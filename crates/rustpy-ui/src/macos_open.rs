@@ -39,7 +39,10 @@ pub fn take_opened_paths(ctx: &egui::Context) -> Vec<PathBuf> {
             *r = Some(ctx.clone());
         }
     }
-    OPENED.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+    OPENED
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
 }
 
 /// Prepares the "open documents" handler. Call once, before the event loop starts.
@@ -55,7 +58,9 @@ mod imp {
     use objc2::rc::Retained;
     use objc2::runtime::NSObject;
     use objc2::{define_class, msg_send, sel, AnyThread};
-    use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSString};
+    use objc2_foundation::{
+        NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSString,
+    };
 
     /// Four-character codes of the Apple Event Manager.
     const fn four_cc(code: &[u8; 4]) -> u32 {
@@ -101,17 +106,25 @@ mod imp {
     fn document_paths(event: &NSAppleEventDescriptor) -> Vec<PathBuf> {
         // SAFETY: paramDescriptorForKeyword: takes an AEKeyword (u32) and returns a
         // nullable NSAppleEventDescriptor.
-        let list: Option<Retained<NSAppleEventDescriptor>> = unsafe { msg_send![event, paramDescriptorForKeyword: KEY_DIRECT_OBJECT] };
+        let list: Option<Retained<NSAppleEventDescriptor>> =
+            unsafe { msg_send![event, paramDescriptorForKeyword: KEY_DIRECT_OBJECT] };
         let Some(list) = list else { return Vec::new() };
         let count = list.numberOfItems();
         let items: Vec<Retained<NSAppleEventDescriptor>> = if count > 0 {
             // AppleEvent lists are 1-based.
-            (1..=count).filter_map(|i| list.descriptorAtIndex(i)).collect()
+            (1..=count)
+                .filter_map(|i| list.descriptorAtIndex(i))
+                .collect()
         } else {
             // A single document can come as the descriptor itself.
             vec![list]
         };
-        items.iter().filter_map(|d| d.fileURLValue()).filter_map(|url| url.path()).map(|p| PathBuf::from(p.to_string())).collect()
+        items
+            .iter()
+            .filter_map(|d| d.fileURLValue())
+            .filter_map(|url| url.path())
+            .map(|p| PathBuf::from(p.to_string()))
+            .collect()
     }
 
     impl OpenDocumentsHandler {
@@ -127,7 +140,12 @@ mod imp {
         let name = NSString::from_str("NSApplicationWillFinishLaunchingNotification");
         // SAFETY: the selector names a method of the handler taking the notification.
         unsafe {
-            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&handler, sel!(applicationWillFinishLaunching:), Some(&*name), None);
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &handler,
+                sel!(applicationWillFinishLaunching:),
+                Some(&*name),
+                None,
+            );
         }
         // Neither the notification center nor the Apple Event manager retains the handler:
         // it lives as long as the process.

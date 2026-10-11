@@ -14,14 +14,23 @@ use crate::stepdefs::{Matcher, StepDef};
 pub fn unresolved_steps(feature: &Feature, defs: &[StepDef]) -> Vec<Step> {
     let resolves = |s: &Step| !find_step_definitions(s, defs).is_empty();
     let mut out: Vec<Step> = Vec::new();
-    let backgrounds = feature.background.iter().chain(feature.rules.iter().filter_map(|r| r.background.as_ref()));
+    let backgrounds = feature
+        .background
+        .iter()
+        .chain(feature.rules.iter().filter_map(|r| r.background.as_ref()));
     for b in backgrounds {
         out.extend(b.steps.iter().filter(|s| !resolves(s)).cloned());
     }
     for sc in &feature.scenarios {
         let expanded = outline_steps_expanded(sc);
         for (i, step) in sc.steps.iter().enumerate() {
-            let ok = if expanded.is_empty() { resolves(step) } else { expanded.iter().all(|e| e.steps.get(i).is_some_and(resolves)) };
+            let ok = if expanded.is_empty() {
+                resolves(step)
+            } else {
+                expanded
+                    .iter()
+                    .all(|e| e.steps.get(i).is_some_and(resolves))
+            };
             if !ok {
                 out.push(step.clone());
             }
@@ -80,7 +89,9 @@ fn segments(text: &str, placeholders: bool) -> Vec<Seg> {
             if let Some(close) = rest[1..].find('"') {
                 let content = &rest[1..1 + close];
                 push_lit(&mut lit, &mut out);
-                match placeholder_at(content, 0).filter(|(_, end)| *end == content.len() && placeholders) {
+                match placeholder_at(content, 0)
+                    .filter(|(_, end)| *end == content.len() && placeholders)
+                {
                     Some((name, _)) => out.push(Seg::QuotedPlaceholder(name)),
                     None => out.push(Seg::Quoted(content.to_string())),
                 }
@@ -90,9 +101,15 @@ fn segments(text: &str, placeholders: bool) -> Vec<Seg> {
         }
         let prev = text[..i].chars().next_back();
         let boundary = prev.is_none_or(|p| !is_word_char(p) && p != '.');
-        let digit_start = c.is_ascii_digit() || (c == '-' && rest[1..].starts_with(|d: char| d.is_ascii_digit()));
+        let digit_start =
+            c.is_ascii_digit() || (c == '-' && rest[1..].starts_with(|d: char| d.is_ascii_digit()));
         if boundary && digit_start {
-            let len = rest.char_indices().skip(1).find(|(_, ch)| !(ch.is_ascii_digit() || *ch == '.')).map(|(p, _)| p).unwrap_or(rest.len());
+            let len = rest
+                .char_indices()
+                .skip(1)
+                .find(|(_, ch)| !(ch.is_ascii_digit() || *ch == '.'))
+                .map(|(p, _)| p)
+                .unwrap_or(rest.len());
             let mut num = rest[..len].trim_end_matches('.').to_string();
             let next = rest[num.len()..].chars().next();
             if is_number(&num) && next.is_none_or(|n| !is_word_char(n)) {
@@ -108,7 +125,11 @@ fn segments(text: &str, placeholders: bool) -> Vec<Seg> {
         }
         if is_word_char(c) {
             // Copy whole words so digits inside them stay literal (`item42`).
-            let len = rest.char_indices().find(|(_, ch)| !is_word_char(*ch)).map(|(p, _)| p).unwrap_or(rest.len());
+            let len = rest
+                .char_indices()
+                .find(|(_, ch)| !is_word_char(*ch))
+                .map(|(p, _)| p)
+                .unwrap_or(rest.len());
             lit.push_str(&rest[..len]);
             i += len;
             continue;
@@ -120,7 +141,12 @@ fn segments(text: &str, placeholders: bool) -> Vec<Seg> {
     out
 }
 
-const PY_KEYWORDS: &[&str] = &["False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "context"];
+const PY_KEYWORDS: &[&str] = &[
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield", "context",
+];
 
 fn identifier(name: &str) -> String {
     let mut s = String::new();
@@ -148,7 +174,10 @@ fn unique(base: &str, params: &[String]) -> String {
     if !params.iter().any(|p| p == base) {
         return base.to_string();
     }
-    (2..).map(|n| format!("{base}{n}")).find(|c| !params.iter().any(|p| p == c)).unwrap_or_else(|| base.to_string())
+    (2..)
+        .map(|n| format!("{base}{n}"))
+        .find(|c| !params.iter().any(|p| p == c))
+        .unwrap_or_else(|| base.to_string())
 }
 
 /// Python's `re.escape` for the characters that matter.
@@ -166,7 +195,12 @@ fn re_escape(s: &str) -> String {
 /// Builds a step pattern for `text` with parameters for numbers, `"quoted"`
 /// strings and `<placeholders>`. `types` gives the parse type (`'d'` / `'f'`)
 /// of a placeholder when known. Returns the pattern and parameter names.
-fn build_pattern(text: &str, matcher: Matcher, placeholders: bool, types: &dyn Fn(&str) -> Option<char>) -> (String, Vec<String>) {
+fn build_pattern(
+    text: &str,
+    matcher: Matcher,
+    placeholders: bool,
+    types: &dyn Fn(&str) -> Option<char>,
+) -> (String, Vec<String>) {
     let segs = segments(text, placeholders);
     if matcher == Matcher::String {
         return (text.to_string(), Vec::new());
@@ -244,7 +278,11 @@ fn build_pattern(text: &str, matcher: Matcher, placeholders: bool, types: &dyn F
 
 /// A Python string literal for `s` (raw when `raw`, if possible).
 fn py_literal(s: &str, raw: bool) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
     let raw_ok = raw && !s.contains(quote) && !s.contains('\n') && !s.ends_with('\\');
     if raw_ok {
         return format!("r{quote}{s}{quote}");
@@ -270,13 +308,27 @@ fn decorator_kind(step: &Step) -> StepKind {
     step.kind
 }
 
-fn behave_stub(step: &Step, matcher: Matcher, placeholders: bool, types: &dyn Fn(&str) -> Option<char>) -> String {
+fn behave_stub(
+    step: &Step,
+    matcher: Matcher,
+    placeholders: bool,
+    types: &dyn Fn(&str) -> Option<char>,
+) -> String {
     // behave has no exact-text matcher: a parse pattern without fields is exact.
-    let matcher = if matcher == Matcher::String { Matcher::Parse } else { matcher };
+    let matcher = if matcher == Matcher::String {
+        Matcher::Parse
+    } else {
+        matcher
+    };
     let (pattern, params) = build_pattern(&step.text, matcher, placeholders, types);
     let mut args = vec!["context".to_string()];
     args.extend(params);
-    format!("@{}({})\ndef step_impl({}):\n    raise NotImplementedError\n", decorator_kind(step).decorator(), py_literal(&pattern, matcher == Matcher::Re), args.join(", "))
+    format!(
+        "@{}({})\ndef step_impl({}):\n    raise NotImplementedError\n",
+        decorator_kind(step).decorator(),
+        py_literal(&pattern, matcher == Matcher::Re),
+        args.join(", ")
+    )
 }
 
 /// A behave step definition stub for `step`, e.g. for `Given I have 5 apples`
@@ -300,11 +352,16 @@ pub fn step_definition_stub(step: &Step, matcher: Matcher) -> String {
 fn column_types(scenario: &Scenario) -> impl Fn(&str) -> Option<char> + '_ {
     move |name: &str| {
         let mut values = scenario.examples.iter().flat_map(|ex| {
-            let col = ex.header.as_ref().and_then(|h| h.cells.iter().position(|c| c == name));
-            ex.rows.iter().filter_map(move |r| col.and_then(|c| r.cells.get(c)))
+            let col = ex
+                .header
+                .as_ref()
+                .and_then(|h| h.cells.iter().position(|c| c == name));
+            ex.rows
+                .iter()
+                .filter_map(move |r| col.and_then(|c| r.cells.get(c)))
         });
         let first = values.next()?.as_str();
-        let int =|v: &str| is_number(v) && !v.contains('.');
+        let int = |v: &str| is_number(v) && !v.contains('.');
         let float = |v: &str| is_number(v) && v.contains('.');
         if int(first) && values.clone().all(|v| int(v.as_str())) {
             Some('d')
@@ -320,7 +377,12 @@ fn column_types(scenario: &Scenario) -> impl Fn(&str) -> Option<char> + '_ {
 /// only parameters in outlines, and their types come from the Examples
 /// (`<count>` with values 5 and 12 becomes `{count:d}`).
 pub fn step_definition_stub_for(scenario: &Scenario, step: &Step, matcher: Matcher) -> String {
-    behave_stub(step, matcher, scenario.is_outline(), &column_types(scenario))
+    behave_stub(
+        step,
+        matcher,
+        scenario.is_outline(),
+        &column_types(scenario),
+    )
 }
 
 /// A pytest-bdd step definition stub:
@@ -335,8 +397,14 @@ pub fn step_definition_stub_for(scenario: &Scenario, step: &Step, matcher: Match
 /// the step has `<placeholders>` (then `parsers.parse` is used, since
 /// pytest-bdd substitutes Examples values before matching).
 pub fn pytest_bdd_step_stub(step: &Step, matcher: Matcher) -> String {
-    let has_placeholders = segments(&step.text, true).iter().any(|s| matches!(s, Seg::Placeholder(_) | Seg::QuotedPlaceholder(_)));
-    let matcher = if matcher == Matcher::String && has_placeholders { Matcher::Parse } else { matcher };
+    let has_placeholders = segments(&step.text, true)
+        .iter()
+        .any(|s| matches!(s, Seg::Placeholder(_) | Seg::QuotedPlaceholder(_)));
+    let matcher = if matcher == Matcher::String && has_placeholders {
+        Matcher::Parse
+    } else {
+        matcher
+    };
     let (pattern, params) = build_pattern(&step.text, matcher, true, &|_| None);
     let literal = py_literal(&pattern, matcher == Matcher::Re);
     let arg = match matcher {
@@ -344,7 +412,11 @@ pub fn pytest_bdd_step_stub(step: &Step, matcher: Matcher) -> String {
         Matcher::Parse if params.is_empty() => literal,
         m => format!("parsers.{}({literal})", m.name()),
     };
-    format!("@{}({arg})\ndef _({}):\n    raise NotImplementedError\n", decorator_kind(step).decorator(), params.join(", "))
+    format!(
+        "@{}({arg})\ndef _({}):\n    raise NotImplementedError\n",
+        decorator_kind(step).decorator(),
+        params.join(", ")
+    )
 }
 
 #[cfg(test)]
@@ -376,7 +448,10 @@ mod tests {
         assert_eq!(step_definition_stub_for(sc, &sc.steps[0], Matcher::Parse), "@given('I have {count:d} apples at {price:f} as \"{kind}\" and {count:d} pears')\ndef step_impl(context, count, price, kind):\n    raise NotImplementedError\n");
         let re_stub = step_definition_stub_for(sc, &sc.steps[0], Matcher::Re);
         assert_eq!(re_stub, "@given(r'I have (?P<count>-?\\d+) apples at (?P<price>-?\\d*\\.\\d+) as \"(?P<kind>[^\"]*)\" and (?P=count) pears')\ndef step_impl(context, count, price, kind):\n    raise NotImplementedError\n");
-        let defs = scan_step_definitions(&format!("use_step_matcher('re')\n{re_stub}"), Path::new("s.py"));
+        let defs = scan_step_definitions(
+            &format!("use_step_matcher('re')\n{re_stub}"),
+            Path::new("s.py"),
+        );
         assert!(defs[0].is_match("I have 5 apples at 1.5 as \"red\" and 5 pears"));
         // In a plain scenario `<b>` is literal text.
         let plain = parse("Feature: F\n  Scenario: s\n    Given the page shows <b>\n");
@@ -386,22 +461,45 @@ mod tests {
     #[test]
     fn pytest_bdd_stubs() {
         assert_eq!(pytest_bdd_step_stub(&step("Given I have 5 apples"), Matcher::Parse), "@given(parsers.parse('I have {number:d} apples'))\ndef _(number):\n    raise NotImplementedError\n");
-        assert_eq!(pytest_bdd_step_stub(&step("Given I have apples"), Matcher::Parse), "@given('I have apples')\ndef _():\n    raise NotImplementedError\n");
-        assert_eq!(pytest_bdd_step_stub(&step("Then I see 5 apples"), Matcher::String), "@then('I see 5 apples')\ndef _():\n    raise NotImplementedError\n");
-        assert_eq!(pytest_bdd_step_stub(&step("When I eat <n>"), Matcher::String), "@when(parsers.parse('I eat {n}'))\ndef _(n):\n    raise NotImplementedError\n");
+        assert_eq!(
+            pytest_bdd_step_stub(&step("Given I have apples"), Matcher::Parse),
+            "@given('I have apples')\ndef _():\n    raise NotImplementedError\n"
+        );
+        assert_eq!(
+            pytest_bdd_step_stub(&step("Then I see 5 apples"), Matcher::String),
+            "@then('I see 5 apples')\ndef _():\n    raise NotImplementedError\n"
+        );
+        assert_eq!(
+            pytest_bdd_step_stub(&step("When I eat <n>"), Matcher::String),
+            "@when(parsers.parse('I eat {n}'))\ndef _(n):\n    raise NotImplementedError\n"
+        );
         assert_eq!(pytest_bdd_step_stub(&step("When I eat 3"), Matcher::Re), "@when(parsers.re(r'I eat (?P<number>-?\\d+)'))\ndef _(number):\n    raise NotImplementedError\n");
     }
 
     #[test]
     fn generated_stubs_match_their_steps() {
-        for (text, m) in [("Given I have 5 apples", Matcher::Parse), ("When I pay 2.50 for \"tea\"", Matcher::Re), ("Then it's {odd} (x)", Matcher::CFParse), ("Then a.b|c [d]", Matcher::Re)] {
+        for (text, m) in [
+            ("Given I have 5 apples", Matcher::Parse),
+            ("When I pay 2.50 for \"tea\"", Matcher::Re),
+            ("Then it's {odd} (x)", Matcher::CFParse),
+            ("Then a.b|c [d]", Matcher::Re),
+        ] {
             let st = step(text);
             let stub = step_definition_stub(&st, m);
-            let defs = scan_step_definitions(&format!("from behave import *\nuse_step_matcher('{}')\n{stub}", m.name()), Path::new("s.py"));
+            let defs = scan_step_definitions(
+                &format!(
+                    "from behave import *\nuse_step_matcher('{}')\n{stub}",
+                    m.name()
+                ),
+                Path::new("s.py"),
+            );
             assert_eq!(defs.len(), 1, "{stub}");
             assert!(defs[0].is_match(&st.text), "{stub} vs {}", st.text);
             let bdd = pytest_bdd_step_stub(&st, m);
-            let defs = scan_step_definitions(&format!("from pytest_bdd import given, when, then, parsers\n{bdd}"), Path::new("t.py"));
+            let defs = scan_step_definitions(
+                &format!("from pytest_bdd import given, when, then, parsers\n{bdd}"),
+                Path::new("t.py"),
+            );
             assert_eq!(defs[0].framework, BddFramework::PytestBdd);
             assert!(defs[0].is_match(&st.text), "{bdd} vs {}", st.text);
         }
@@ -412,8 +510,23 @@ mod tests {
         let f = parse("Feature: F\n  Background:\n    Given a user\n  Scenario: s\n    When I log in\n    Then I see 3 items\n    And nothing\n  Scenario Outline: o\n    When I buy <n> items\n    Examples:\n      | n |\n      | 1 |\n      | x |\n  Rule: r\n    Background:\n      Given rule setup\n    Scenario: in rule\n      Given a user\n");
         let defs = scan_step_definitions("from behave import given, when, then\n@given('a user')\ndef a(c): pass\n@when('I log in')\ndef b(c): pass\n@given('I see {n:d} items')\ndef wrong_kind(c, n): pass\n@when('I buy {n:d} items')\ndef buy(c, n): pass\n", Path::new("steps.py"));
         let unresolved = unresolved_steps(&f, &defs);
-        let got: Vec<(usize, &str)> = unresolved.iter().map(|s| (s.line, s.text.as_str())).collect();
-        assert_eq!(got, vec![(6, "I see 3 items"), (7, "nothing"), (9, "I buy <n> items"), (16, "rule setup")]);
-        assert!(unresolved_steps(&parse("Feature: F\n  Scenario: s\n    Given a user\n"), &defs).is_empty());
+        let got: Vec<(usize, &str)> = unresolved
+            .iter()
+            .map(|s| (s.line, s.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (6, "I see 3 items"),
+                (7, "nothing"),
+                (9, "I buy <n> items"),
+                (16, "rule setup")
+            ]
+        );
+        assert!(unresolved_steps(
+            &parse("Feature: F\n  Scenario: s\n    Given a user\n"),
+            &defs
+        )
+        .is_empty());
     }
 }

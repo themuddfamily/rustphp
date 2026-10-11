@@ -72,7 +72,9 @@ impl PackagesPanel {
     }
 
     pub fn refresh(&mut self) {
-        let Some(interp) = self.interpreter.clone() else { return };
+        let Some(interp) = self.interpreter.clone() else {
+            return;
+        };
         self.loaded_for = Some(interp.clone());
         self.externally_managed = rustpy_packages::is_externally_managed(&interp);
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -117,8 +119,14 @@ impl PackagesPanel {
     /// Installs `spec` (`name` or `name==version`) in the background; the
     /// error message when pip cannot be started.
     pub fn install(&mut self, spec: &str) -> Option<String> {
-        let Some(interp) = self.interpreter.clone() else { return Some("No Python interpreter configured for the project".into()) };
-        let args: Vec<String> = if self.allow_break_system { vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()] } else { Vec::new() };
+        let Some(interp) = self.interpreter.clone() else {
+            return Some("No Python interpreter configured for the project".into());
+        };
+        let args: Vec<String> = if self.allow_break_system {
+            vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()]
+        } else {
+            Vec::new()
+        };
         self.start_task(rustpy_packages::install(&interp, spec, &args))
     }
 
@@ -131,8 +139,14 @@ impl PackagesPanel {
 
     pub fn install_requirements(&mut self, path: &Path) -> Option<String> {
         let interp = self.interpreter.clone()?;
-        let args: Vec<String> = if self.allow_break_system { vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()] } else { Vec::new() };
-        self.start_task(rustpy_packages::install_requirements_with(&interp, path, &args))
+        let args: Vec<String> = if self.allow_break_system {
+            vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()]
+        } else {
+            Vec::new()
+        };
+        self.start_task(rustpy_packages::install_requirements_with(
+            &interp, path, &args,
+        ))
     }
 
     /// Drains background work; returns true when something changed.
@@ -141,13 +155,21 @@ impl PackagesPanel {
         if self.vulns_rx.is_some() || self.installed.is_empty() {
             return;
         }
-        let pkgs: Vec<(String, String)> = self.installed.iter().map(|p| (p.name.clone(), p.version.clone())).collect();
+        let pkgs: Vec<(String, String)> = self
+            .installed
+            .iter()
+            .map(|p| (p.name.clone(), p.version.clone()))
+            .collect();
         let (tx, rx) = crossbeam_channel::unbounded();
         std::thread::spawn(move || {
-            let _ = tx.send(rustpy_packages::check_vulnerabilities(&pkgs).map_err(|e| e.to_string()));
+            let _ =
+                tx.send(rustpy_packages::check_vulnerabilities(&pkgs).map_err(|e| e.to_string()));
         });
         self.vulns_rx = Some(rx);
-        self.vulns_status = Some(format!("Checking {} package(s) against the OSV database…", self.installed.len()));
+        self.vulns_status = Some(format!(
+            "Checking {} package(s) against the OSV database…",
+            self.installed.len()
+        ));
     }
 
     /// Number of vulnerable packages after the last check.
@@ -161,10 +183,20 @@ impl PackagesPanel {
             if let Ok(res) = rx.try_recv() {
                 match res {
                     Ok(list) => {
-                        self.vulns = list.into_iter().map(|(n, v)| (rustpy_packages::normalize_name(&n), v)).collect();
+                        self.vulns = list
+                            .into_iter()
+                            .map(|(n, v)| (rustpy_packages::normalize_name(&n), v))
+                            .collect();
                         let n = self.vulnerable_count();
                         let total: usize = self.vulns.values().map(Vec::len).sum();
-                        self.vulns_status = Some(if n == 0 { "No known vulnerabilities".into() } else { format!("{total} known vulnerabilit{} in {n} package(s)", if total == 1 { "y" } else { "ies" }) });
+                        self.vulns_status = Some(if n == 0 {
+                            "No known vulnerabilities".into()
+                        } else {
+                            format!(
+                                "{total} known vulnerabilit{} in {n} package(s)",
+                                if total == 1 { "y" } else { "ies" }
+                            )
+                        });
                     }
                     Err(e) => self.vulns_status = Some(format!("Vulnerability check failed: {e}")),
                 }
@@ -189,7 +221,10 @@ impl PackagesPanel {
         if let Some(rx) = &self.outdated_rx {
             if let Ok(res) = rx.try_recv() {
                 if let Ok(list) = res {
-                    self.outdated = list.into_iter().map(|(n, _, latest)| (rustpy_packages::normalize_name(&n), latest)).collect();
+                    self.outdated = list
+                        .into_iter()
+                        .map(|(n, _, latest)| (rustpy_packages::normalize_name(&n), latest))
+                        .collect();
                 }
                 self.outdated_rx = None;
                 changed = true;
@@ -240,8 +275,18 @@ impl PackagesPanel {
                     self.log.push("This interpreter is externally managed (PEP 668). Create a virtual environment, or enable 'Allow --break-system-packages' below.".into());
                 }
                 if code.is_some_and(|c| c != 0) {
-                    let tail: Vec<&str> = self.log.iter().rev().filter(|l| !l.trim().is_empty()).take(4).map(String::as_str).collect();
-                    self.failure = Some((label.to_string(), tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
+                    let tail: Vec<&str> = self
+                        .log
+                        .iter()
+                        .rev()
+                        .filter(|l| !l.trim().is_empty())
+                        .take(4)
+                        .map(String::as_str)
+                        .collect();
+                    self.failure = Some((
+                        label.to_string(),
+                        tail.into_iter().rev().collect::<Vec<_>>().join("\n"),
+                    ));
                 }
                 self.task = None;
                 self.refresh();
@@ -254,7 +299,9 @@ impl PackagesPanel {
     fn select(&mut self, name: &str) {
         self.selected = Some(name.to_string());
         self.info = None;
-        let Some(interp) = self.interpreter.clone() else { return };
+        let Some(interp) = self.interpreter.clone() else {
+            return;
+        };
         let (tx, rx) = crossbeam_channel::unbounded();
         let n = name.to_string();
         std::thread::spawn(move || {
@@ -274,17 +321,31 @@ impl PackagesPanel {
         self.pypi_error = None;
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mono: egui::FontId) -> Vec<PackagesEvent> {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        mono: egui::FontId,
+    ) -> Vec<PackagesEvent> {
         let mut events = Vec::new();
         let Some(interp) = self.interpreter.clone() else {
-            ui.label(egui::RichText::new("No Python interpreter configured for this project.").color(theme.text_dim));
+            ui.label(
+                egui::RichText::new("No Python interpreter configured for this project.")
+                    .color(theme.text_dim),
+            );
             return events;
         };
         if self.loaded_for.as_deref() != Some(interp.as_path()) && self.installed_rx.is_none() {
             self.refresh();
         }
-        if self.installed_rx.is_some() || self.outdated_rx.is_some() || self.info_rx.is_some() || self.pypi_rx.is_some() || self.is_running() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        if self.installed_rx.is_some()
+            || self.outdated_rx.is_some()
+            || self.info_rx.is_some()
+            || self.pypi_rx.is_some()
+            || self.is_running()
+        {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
         }
         ui.horizontal(|ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search installed or type a PyPI package name…").desired_width(300.0));
@@ -316,7 +377,11 @@ impl PackagesPanel {
         });
         if let Some(s) = &self.vulns_status {
             let bad = self.vulnerable_count() > 0 || s.starts_with("Vulnerability check failed");
-            ui.label(egui::RichText::new(s).color(if bad { theme.error } else { theme.text_dim }).small());
+            ui.label(
+                egui::RichText::new(s)
+                    .color(if bad { theme.error } else { theme.text_dim })
+                    .small(),
+            );
         }
         ui.separator();
         if let Some(e) = &self.error {
@@ -324,79 +389,156 @@ impl PackagesPanel {
         }
         // Output log at the bottom while / after running pip.
         if !self.log.is_empty() {
-            egui::Panel::bottom("pip_log").resizable(true).default_size(120.0).show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("pip_log_scroll").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-                    for l in &self.log {
-                        ui.label(egui::RichText::new(l).font(mono.clone()).color(theme.text));
-                    }
+            egui::Panel::bottom("pip_log")
+                .resizable(true)
+                .default_size(120.0)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("pip_log_scroll")
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for l in &self.log {
+                                ui.label(
+                                    egui::RichText::new(l).font(mono.clone()).color(theme.text),
+                                );
+                            }
+                        });
                 });
-            });
         }
         // Installed list (left) and details (right).
-        egui::Panel::left("pkg_list").resizable(true).default_size(420.0).min_size(240.0).show(ui, |ui| {
-            let filter = self.filter.trim().to_lowercase();
-            let mut select: Option<String> = None;
-            let mut upgrade: Option<String> = None;
-            let mut uninstall: Option<String> = None;
-            egui::ScrollArea::vertical().id_salt("pkg_list_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                if self.installed.is_empty() && self.installed_rx.is_some() {
-                    ui.label(egui::RichText::new("Loading installed packages…").color(theme.text_dim));
-                }
-                let items: Vec<(String, String)> = self.installed.iter().filter(|p| filter.is_empty() || p.name.to_lowercase().contains(&filter)).map(|p| (p.name.clone(), p.version.clone())).collect();
-                for (name, version) in items {
-                    let latest = self.outdated.get(&rustpy_packages::normalize_name(&name)).cloned();
-                    let selected = self.selected.as_deref() == Some(name.as_str());
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
-                    if selected {
-                        ui.painter().rect_filled(rect, 2.0, theme.selection_bg);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
-                    }
-                    ui.painter().text(egui::Pos2::new(rect.left() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, &name, egui::FontId::proportional(13.0), if selected { egui::Color32::WHITE } else { theme.text });
-                    ui.painter().text(egui::Pos2::new(rect.right() - 120.0, rect.center().y), egui::Align2::RIGHT_CENTER, &version, egui::FontId::proportional(13.0), theme.text_dim);
-                    let nv = self.vulns.get(&rustpy_packages::normalize_name(&name)).map(Vec::len).unwrap_or(0);
-                    if nv > 0 {
-                        let badge = egui::Rect::from_min_size(egui::Pos2::new(rect.right() - 196.0, rect.top() + 3.0), Vec2::new(28.0, 16.0));
-                        ui.painter().rect_filled(badge, 8.0, theme.error);
-                        ui.painter().text(badge.center(), egui::Align2::CENTER_CENTER, format!("!{nv}"), egui::FontId::proportional(11.0), egui::Color32::WHITE);
-                    }
-                    if let Some(l) = &latest {
-                        let r = egui::Rect::from_min_size(egui::Pos2::new(rect.right() - 112.0, rect.top() + 2.0), Vec2::new(104.0, 18.0));
-                        let b = ui.put(r, egui::Button::new(egui::RichText::new(format!("update {l}")).small()));
-                        if b.on_hover_text("Upgrade to the latest version").clicked() {
-                            upgrade = Some(name.clone());
+        egui::Panel::left("pkg_list")
+            .resizable(true)
+            .default_size(420.0)
+            .min_size(240.0)
+            .show(ui, |ui| {
+                let filter = self.filter.trim().to_lowercase();
+                let mut select: Option<String> = None;
+                let mut upgrade: Option<String> = None;
+                let mut uninstall: Option<String> = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("pkg_list_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if self.installed.is_empty() && self.installed_rx.is_some() {
+                            ui.label(
+                                egui::RichText::new("Loading installed packages…")
+                                    .color(theme.text_dim),
+                            );
                         }
-                    }
-                    if resp.clicked() {
-                        select = Some(name.clone());
-                    }
-                    resp.context_menu(|ui| {
-                        if ui.button("Upgrade").clicked() {
-                            upgrade = Some(name.clone());
-                            ui.close();
-                        }
-                        if ui.button("Uninstall").clicked() {
-                            uninstall = Some(name.clone());
-                            ui.close();
+                        let items: Vec<(String, String)> = self
+                            .installed
+                            .iter()
+                            .filter(|p| {
+                                filter.is_empty() || p.name.to_lowercase().contains(&filter)
+                            })
+                            .map(|p| (p.name.clone(), p.version.clone()))
+                            .collect();
+                        for (name, version) in items {
+                            let latest = self
+                                .outdated
+                                .get(&rustpy_packages::normalize_name(&name))
+                                .cloned();
+                            let selected = self.selected.as_deref() == Some(name.as_str());
+                            let (rect, resp) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 22.0),
+                                Sense::click(),
+                            );
+                            if selected {
+                                ui.painter().rect_filled(rect, 2.0, theme.selection_bg);
+                            } else if resp.hovered() {
+                                ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
+                            }
+                            ui.painter().text(
+                                egui::Pos2::new(rect.left() + 8.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                &name,
+                                egui::FontId::proportional(13.0),
+                                if selected {
+                                    egui::Color32::WHITE
+                                } else {
+                                    theme.text
+                                },
+                            );
+                            ui.painter().text(
+                                egui::Pos2::new(rect.right() - 120.0, rect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                &version,
+                                egui::FontId::proportional(13.0),
+                                theme.text_dim,
+                            );
+                            let nv = self
+                                .vulns
+                                .get(&rustpy_packages::normalize_name(&name))
+                                .map(Vec::len)
+                                .unwrap_or(0);
+                            if nv > 0 {
+                                let badge = egui::Rect::from_min_size(
+                                    egui::Pos2::new(rect.right() - 196.0, rect.top() + 3.0),
+                                    Vec2::new(28.0, 16.0),
+                                );
+                                ui.painter().rect_filled(badge, 8.0, theme.error);
+                                ui.painter().text(
+                                    badge.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    format!("!{nv}"),
+                                    egui::FontId::proportional(11.0),
+                                    egui::Color32::WHITE,
+                                );
+                            }
+                            if let Some(l) = &latest {
+                                let r = egui::Rect::from_min_size(
+                                    egui::Pos2::new(rect.right() - 112.0, rect.top() + 2.0),
+                                    Vec2::new(104.0, 18.0),
+                                );
+                                let b = ui.put(
+                                    r,
+                                    egui::Button::new(
+                                        egui::RichText::new(format!("update {l}")).small(),
+                                    ),
+                                );
+                                if b.on_hover_text("Upgrade to the latest version").clicked() {
+                                    upgrade = Some(name.clone());
+                                }
+                            }
+                            if resp.clicked() {
+                                select = Some(name.clone());
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button("Upgrade").clicked() {
+                                    upgrade = Some(name.clone());
+                                    ui.close();
+                                }
+                                if ui.button("Uninstall").clicked() {
+                                    uninstall = Some(name.clone());
+                                    ui.close();
+                                }
+                            });
                         }
                     });
+                if let Some(n) = select {
+                    self.select(&n);
+                }
+                let args: Vec<String> = if self.allow_break_system {
+                    vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()]
+                } else {
+                    Vec::new()
+                };
+                if let Some(n) = upgrade {
+                    if let Some(e) =
+                        self.start_task(rustpy_packages::upgrade_with(&interp, &n, &args))
+                    {
+                        events.push(PackagesEvent::Status(e));
+                    }
+                }
+                if let Some(n) = uninstall {
+                    if let Some(e) =
+                        self.start_task(rustpy_packages::uninstall_with(&interp, &n, &args))
+                    {
+                        events.push(PackagesEvent::Status(e));
+                    }
                 }
             });
-            if let Some(n) = select {
-                self.select(&n);
-            }
-            let args: Vec<String> = if self.allow_break_system { vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()] } else { Vec::new() };
-            if let Some(n) = upgrade {
-                if let Some(e) = self.start_task(rustpy_packages::upgrade_with(&interp, &n, &args)) {
-                    events.push(PackagesEvent::Status(e));
-                }
-            }
-            if let Some(n) = uninstall {
-                if let Some(e) = self.start_task(rustpy_packages::uninstall_with(&interp, &n, &args)) {
-                    events.push(PackagesEvent::Status(e));
-                }
-            }
-        });
         egui::ScrollArea::vertical().id_salt("pkg_details").auto_shrink([false, false]).show(ui, |ui| {
             // PyPI lookup result.
             if self.pypi_rx.is_some() {

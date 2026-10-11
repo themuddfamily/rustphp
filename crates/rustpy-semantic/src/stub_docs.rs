@@ -35,8 +35,13 @@ pub fn doc_for_type(db: &Analysis, ty: &Type) -> Option<String> {
 /// range of the `def` / `class` statement (`None` for a module).
 pub(crate) fn definition_of(ty: &Type) -> Option<(rustpy_core::FileId, Option<TextRange>)> {
     match ty {
-        Type::Function(sig) | Type::BoundMethod(sig, _) => sig.def.as_ref().map(|d| (d.file, Some(d.range))),
-        Type::Overloaded(sigs) => sigs.iter().find_map(|s| s.def.as_ref()).map(|d| (d.file, Some(d.range))),
+        Type::Function(sig) | Type::BoundMethod(sig, _) => {
+            sig.def.as_ref().map(|d| (d.file, Some(d.range)))
+        }
+        Type::Overloaded(sigs) => sigs
+            .iter()
+            .find_map(|s| s.def.as_ref())
+            .map(|d| (d.file, Some(d.range))),
         Type::Class(c, _) => Some((c.file, Some(c.range))),
         Type::Module(fid) => Some((*fid, None)),
         _ => None,
@@ -44,13 +49,18 @@ pub(crate) fn definition_of(ty: &Type) -> Option<(rustpy_core::FileId, Option<Te
 }
 
 /// `["Class", "method"]` for the class or function node with `range`.
-pub(crate) fn qualname_at(root: &rustpy_syntax::SyntaxNode, range: TextRange) -> Option<Vec<String>> {
+pub(crate) fn qualname_at(
+    root: &rustpy_syntax::SyntaxNode,
+    range: TextRange,
+) -> Option<Vec<String>> {
     let el = root.covering_element(range);
     let start = match el {
         rustpy_syntax::rowan::NodeOrToken::Node(n) => n,
         rustpy_syntax::rowan::NodeOrToken::Token(t) => t.parent()?,
     };
-    let node = start.ancestors().find(|a| a.text_range() == range && matches!(a.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF))?;
+    let node = start.ancestors().find(|a| {
+        a.text_range() == range && matches!(a.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF)
+    })?;
     let mut parts: Vec<String> = Vec::new();
     for a in node.ancestors() {
         match a.kind() {
@@ -69,13 +79,22 @@ fn definitions(stmts: impl Iterator<Item = ast::Stmt>, out: &mut Vec<ast::Stmt>)
     for s in stmts {
         match &s {
             ast::Stmt::If(i) => {
-                let blocks = i.body().into_iter().chain(i.elif_clauses().filter_map(|e| e.body())).chain(i.else_clause().and_then(|e| e.body()));
+                let blocks = i
+                    .body()
+                    .into_iter()
+                    .chain(i.elif_clauses().filter_map(|e| e.body()))
+                    .chain(i.else_clause().and_then(|e| e.body()));
                 for b in blocks {
                     definitions(b.statements(), out);
                 }
             }
             ast::Stmt::Try(t) => {
-                let blocks = t.body().into_iter().chain(t.except_clauses().filter_map(|e| e.body())).chain(t.else_clause().and_then(|e| e.body())).chain(t.finally_clause().and_then(|f| f.body()));
+                let blocks = t
+                    .body()
+                    .into_iter()
+                    .chain(t.except_clauses().filter_map(|e| e.body()))
+                    .chain(t.else_clause().and_then(|e| e.body()))
+                    .chain(t.finally_clause().and_then(|f| f.body()));
                 for b in blocks {
                     definitions(b.statements(), out);
                 }
@@ -94,7 +113,10 @@ fn definitions(stmts: impl Iterator<Item = ast::Stmt>, out: &mut Vec<ast::Stmt>)
 /// Parse of an interpreter source file, cached by path and modification
 /// time (hover and Parameter Info ask for the same modules repeatedly).
 fn parsed_source(path: &std::path::Path) -> Option<rustpy_syntax::Parse> {
-    type Cache = std::collections::HashMap<std::path::PathBuf, (Option<std::time::SystemTime>, rustpy_syntax::Parse)>;
+    type Cache = std::collections::HashMap<
+        std::path::PathBuf,
+        (Option<std::time::SystemTime>, rustpy_syntax::Parse),
+    >;
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
@@ -118,8 +140,12 @@ fn parsed_source(path: &std::path::Path) -> Option<rustpy_syntax::Parse> {
 /// level: names typeshed leaves out (`urllib.request.proxy_bypass_environment`,
 /// `socket._GLOBAL_DEFAULT_TIMEOUT`) still exist at run time.
 pub fn source_defines(db: &Analysis, module: &str, name: &str) -> bool {
-    let Some(path) = db.resolver.resolve_source(module) else { return false };
-    let Some(parse) = parsed_source(&path) else { return false };
+    let Some(path) = db.resolver.resolve_source(module) else {
+        return false;
+    };
+    let Some(parse) = parsed_source(&path) else {
+        return false;
+    };
     let scopes = crate::scope::build(&parse);
     !scopes.bindings_in(scopes.module_scope(), name).is_empty()
 }
@@ -138,8 +164,12 @@ pub fn source_docstring(db: &Analysis, module: &str, qualname: &[String]) -> Opt
     let mut doc = None;
     for part in qualname {
         let found = scope.iter().find_map(|s| match s {
-            ast::Stmt::ClassDef(c) if c.name_text() == *part => Some((c.docstring().map(|d| d.value()), c.body())),
-            ast::Stmt::FuncDef(f) if f.name_text() == *part => Some((f.docstring().map(|d| d.value()), None)),
+            ast::Stmt::ClassDef(c) if c.name_text() == *part => {
+                Some((c.docstring().map(|d| d.value()), c.body()))
+            }
+            ast::Stmt::FuncDef(f) if f.name_text() == *part => {
+                Some((f.docstring().map(|d| d.value()), None))
+            }
             _ => None,
         })?;
         doc = found.0;

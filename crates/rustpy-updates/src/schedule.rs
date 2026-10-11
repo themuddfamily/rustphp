@@ -82,7 +82,10 @@ mod tests {
     #[test]
     fn scheduler_runs_one_check_and_waits_after_failures() {
         let mut s = Scheduler::default();
-        assert!(!s.should_start(false, 0, T), "automatic checks switched off");
+        assert!(
+            !s.should_start(false, 0, T),
+            "automatic checks switched off"
+        );
         assert!(s.should_start(true, 0, T));
         s.started();
         assert!(s.is_running());

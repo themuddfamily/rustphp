@@ -76,7 +76,9 @@ pub(crate) struct Matcher {
 
 impl std::fmt::Debug for Matcher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Matcher").field("branches", &self.branches.len()).finish()
+        f.debug_struct("Matcher")
+            .field("branches", &self.branches.len())
+            .finish()
     }
 }
 
@@ -94,7 +96,10 @@ impl Matcher {
         // again.
         let mut alternatives = Vec::new();
         top_branches(node, &mut alternatives);
-        let plans = alternatives.into_iter().map(|a| plan_branch(fold(a))).collect::<Vec<_>>();
+        let plans = alternatives
+            .into_iter()
+            .map(|a| plan_branch(fold(a)))
+            .collect::<Vec<_>>();
         // Consecutive alternatives whose cores need no markers and that have
         // the same leading look-arounds share one regex: `L·A|L·B` is
         // `L·(A|B)`, as the leading checks hold or fail at the start for both
@@ -125,7 +130,11 @@ impl Matcher {
         }
         let uses_a = branches.iter().any(|b| b.uses_a);
         let uses_g = branches.iter().any(|b| b.uses_g);
-        Ok(Matcher { branches, uses_a, uses_g })
+        Ok(Matcher {
+            branches,
+            uses_a,
+            uses_g,
+        })
     }
 
     /// Whether results depend on [`SearchCtx::allow_a`].
@@ -139,7 +148,13 @@ impl Matcher {
     }
 
     /// Leftmost match starting at or after `from`.
-    pub(crate) fn search(&self, text: &str, from: usize, ctx: SearchCtx, want_groups: bool) -> Option<Hit> {
+    pub(crate) fn search(
+        &self,
+        text: &str,
+        from: usize,
+        ctx: SearchCtx,
+        want_groups: bool,
+    ) -> Option<Hit> {
         if from > text.len() || !text.is_char_boundary(from) {
             return None;
         }
@@ -164,7 +179,9 @@ impl Matcher {
             return None;
         }
         let g_on = ctx.g_pos == Some(pos);
-        self.branches.iter().find_map(|b| b.search_at(text, pos, ctx, want_groups, g_on))
+        self.branches
+            .iter()
+            .find_map(|b| b.search_at(text, pos, ctx, want_groups, g_on))
     }
 }
 
@@ -188,7 +205,11 @@ fn wrap_group(capture: Option<usize>, flags: onig::Flags, node: Node) -> Node {
     if capture.is_none() && flags.is_empty() {
         node
     } else {
-        Node::Group(Box::new(Group { capture, flags, node }))
+        Node::Group(Box::new(Group {
+            capture,
+            flags,
+            node,
+        }))
     }
 }
 
@@ -199,7 +220,9 @@ fn wrap_group(capture: Option<usize>, flags: onig::Flags, node: Node) -> Node {
 fn is_alt_group_with_look(node: &Node) -> bool {
     match node {
         Node::Group(g) => match &g.node {
-            Node::Alt(branches) => branches.iter().any(contains_look) && !branches.iter().all(zero_width),
+            Node::Alt(branches) => {
+                branches.iter().any(contains_look) && !branches.iter().all(zero_width)
+            }
             inner @ Node::Group(_) => is_alt_group_with_look(inner),
             _ => false,
         },
@@ -212,13 +235,20 @@ fn is_alt_group_with_look(node: &Node) -> bool {
 fn distribute_groups(node: Node) -> Vec<Node> {
     match node {
         Node::Group(g) => {
-            let Group { capture, flags, node } = *g;
+            let Group {
+                capture,
+                flags,
+                node,
+            } = *g;
             let inner = match node {
                 Node::Alt(branches) => branches,
                 inner @ Node::Group(_) => distribute_groups(inner),
                 other => vec![other],
             };
-            inner.into_iter().map(|b| wrap_group(capture, flags, b)).collect()
+            inner
+                .into_iter()
+                .map(|b| wrap_group(capture, flags, b))
+                .collect()
         }
         other => vec![other],
     }
@@ -238,7 +268,9 @@ fn top_branches(node: Node, out: &mut Vec<Node>) {
         Node::Alt(branches) => branches.into_iter().for_each(|b| top_branches(b, out)),
         Node::Group(g) if g.capture.is_none() && g.flags.is_empty() => top_branches(g.node, out),
         node if is_alt_group_with_look(&node) => {
-            distribute_groups(node).into_iter().for_each(|b| top_branches(b, out));
+            distribute_groups(node)
+                .into_iter()
+                .for_each(|b| top_branches(b, out));
         }
         Node::Concat(mut items) => {
             // `Z(A|B)C` → `ZAC|ZBC` keeps every path's priority when `Z` is
@@ -293,7 +325,11 @@ fn fold(node: Node) -> Node {
         }
         Node::Repeat(mut r) => {
             let inner = fold(std::mem::replace(&mut r.node, Node::Empty));
-            r.node = if r.min == 0 { prune_zero_width(inner) } else { inner };
+            r.node = if r.min == 0 {
+                prune_zero_width(inner)
+            } else {
+                inner
+            };
             if matches!(r.node, Node::Empty) {
                 return Node::Empty;
             }
@@ -317,7 +353,10 @@ fn prune_zero_width(node: Node) -> Node {
             Node::Group(g)
         }
         Node::Alt(branches) => {
-            let kept: Vec<Node> = branches.into_iter().filter(|b| !(zero_width(b) && contains_look(b))).collect();
+            let kept: Vec<Node> = branches
+                .into_iter()
+                .filter(|b| !(zero_width(b) && contains_look(b)))
+                .collect();
             if kept.is_empty() {
                 Node::Empty
             } else {
@@ -331,7 +370,11 @@ fn prune_zero_width(node: Node) -> Node {
 fn flush_zero_width_run(run: &mut Vec<Node>, out: &mut Vec<Node>) {
     if run.len() >= 2 && run.iter().any(contains_look) {
         let node = Node::Alt(std::mem::take(run));
-        out.push(Node::Look(Box::new(Look { ahead: true, negate: false, node })));
+        out.push(Node::Look(Box::new(Look {
+            ahead: true,
+            negate: false,
+            node,
+        })));
     } else {
         out.append(run);
     }
@@ -347,7 +390,10 @@ fn plan_branch(node: Node) -> Plan {
     tailify(&mut items);
     let mut leading = Vec::new();
     peel_leading(&mut items, &mut leading);
-    Plan { core: Node::Concat(items), leading }
+    Plan {
+        core: Node::Concat(items),
+        leading,
+    }
 }
 
 /// Rewrites the trailing look-arounds of a sequence: the first look-ahead
@@ -356,7 +402,11 @@ fn plan_branch(node: Node) -> Plan {
 /// final group, a final optional repetition, each branch of a final
 /// alternation, and the tail's own body.
 fn tailify(items: &mut Vec<Node>) {
-    let count = items.iter().rev().take_while(|n| matches!(n, Node::Look(_))).count();
+    let count = items
+        .iter()
+        .rev()
+        .take_while(|n| matches!(n, Node::Look(_)))
+        .count();
     if count > 0 {
         let looks: Vec<Look> = items
             .drain(items.len() - count..)
@@ -431,10 +481,18 @@ fn tail_form(node: &Node) -> Option<Node> {
     match node {
         Node::Look(l) if l.ahead => into_tail((**l).clone()).ok(),
         Node::Assert(_) | Node::Empty => Some(node.clone()),
-        Node::Alt(branches) => branches.iter().map(tail_form).collect::<Option<Vec<_>>>().map(Node::Alt),
-        Node::Group(g) if g.capture.is_none() => {
-            tail_form(&g.node).map(|n| Node::Group(Box::new(Group { capture: None, flags: g.flags, node: n })))
-        }
+        Node::Alt(branches) => branches
+            .iter()
+            .map(tail_form)
+            .collect::<Option<Vec<_>>>()
+            .map(Node::Alt),
+        Node::Group(g) if g.capture.is_none() => tail_form(&g.node).map(|n| {
+            Node::Group(Box::new(Group {
+                capture: None,
+                flags: g.flags,
+                node: n,
+            }))
+        }),
         Node::Concat(items) => {
             let (last, init) = items.split_last()?;
             if !init.iter().all(|n| matches!(n, Node::Assert(_))) {
@@ -478,11 +536,23 @@ fn peel_leading(items: &mut Vec<Node>, out: &mut Vec<Look>) {
 /// a negative look-ahead are never reported, so capture groups are fine.
 fn negate_single(node: &Node) -> Option<Node> {
     match node {
-        Node::Class(c) => Some(Node::Class(Class { negated: !c.negated, items: c.items.clone() })),
-        Node::Group(g) if !g.flags.is_empty() => {
-            negate_single(&g.node).map(|n| Node::Group(Box::new(Group { capture: None, flags: g.flags, node: n })))
-        }
-        other => class_items(other).map(|items| Node::Class(Class { negated: true, items })),
+        Node::Class(c) => Some(Node::Class(Class {
+            negated: !c.negated,
+            items: c.items.clone(),
+        })),
+        Node::Group(g) if !g.flags.is_empty() => negate_single(&g.node).map(|n| {
+            Node::Group(Box::new(Group {
+                capture: None,
+                flags: g.flags,
+                node: n,
+            }))
+        }),
+        other => class_items(other).map(|items| {
+            Node::Class(Class {
+                negated: true,
+                items,
+            })
+        }),
     }
 }
 
@@ -498,7 +568,11 @@ fn class_items(node: &Node) -> Option<String> {
         Node::Class(c) if c.negated => Some(c.to_bracket()),
         Node::Class(c) => Some(c.items.clone()),
         Node::Group(g) if g.flags.is_empty() => class_items(&g.node),
-        Node::Alt(branches) => branches.iter().map(class_items).collect::<Option<Vec<_>>>().map(|v| v.concat()),
+        Node::Alt(branches) => branches
+            .iter()
+            .map(class_items)
+            .collect::<Option<Vec<_>>>()
+            .map(|v| v.concat()),
         _ => None,
     }
 }
@@ -543,7 +617,12 @@ fn zero_width(node: &Node) -> bool {
     match node {
         Node::Empty | Node::Assert(_) | Node::Look(_) | Node::Keep | Node::Tail(_) => true,
         // Calls / back-references never survive `onig::parse`.
-        Node::Char(_) | Node::Dot | Node::Class(_) | Node::Raw(_) | Node::Call(_) | Node::BackRef(_) => false,
+        Node::Char(_)
+        | Node::Dot
+        | Node::Class(_)
+        | Node::Raw(_)
+        | Node::Call(_)
+        | Node::BackRef(_) => false,
         Node::Group(g) => zero_width(&g.node),
         Node::Concat(items) | Node::Alt(items) => items.iter().all(zero_width),
         Node::Repeat(r) => r.max == Some(0) || zero_width(&r.node),
@@ -557,17 +636,30 @@ fn max_len(node: &Node) -> Option<usize> {
         Node::Char(_) | Node::Dot | Node::Class(_) => Some(1),
         Node::Raw(_) | Node::Tail(_) | Node::Call(_) | Node::BackRef(_) => None,
         Node::Group(g) => max_len(&g.node),
-        Node::Concat(items) => items.iter().try_fold(0usize, |acc, n| acc.checked_add(max_len(n)?)),
-        Node::Alt(items) => items.iter().try_fold(0usize, |acc, n| Some(acc.max(max_len(n)?))),
-        Node::Repeat(r) => r.max.and_then(|m| max_len(&r.node)?.checked_mul(m as usize)),
+        Node::Concat(items) => items
+            .iter()
+            .try_fold(0usize, |acc, n| acc.checked_add(max_len(n)?)),
+        Node::Alt(items) => items
+            .iter()
+            .try_fold(0usize, |acc, n| Some(acc.max(max_len(n)?))),
+        Node::Repeat(r) => r
+            .max
+            .and_then(|m| max_len(&r.node)?.checked_mul(m as usize)),
     }
 }
 
 fn build_regex(source: &str) -> Result<Regex, String> {
-    RegexBuilder::new(source).multi_line(true).build().map_err(|e| {
-        let msg = e.to_string();
-        msg.lines().last().unwrap_or("invalid regex").trim().to_string()
-    })
+    RegexBuilder::new(source)
+        .multi_line(true)
+        .build()
+        .map_err(|e| {
+            let msg = e.to_string();
+            msg.lines()
+                .last()
+                .unwrap_or("invalid regex")
+                .trim()
+                .to_string()
+        })
 }
 
 /// Where `\G` may be satisfied by the empty string.
@@ -608,8 +700,15 @@ struct Emitter {
 }
 
 fn emit(node: &Node, allow_a: bool, g: GMode, behind: bool) -> Result<Emitted, String> {
-    let mut e =
-        Emitter { allow_a, g, behind, next_group: 1, enclosing: Vec::new(), repeat_depth: 0, out: Emitted::default() };
+    let mut e = Emitter {
+        allow_a,
+        g,
+        behind,
+        next_group: 1,
+        enclosing: Vec::new(),
+        repeat_depth: 0,
+        out: Emitted::default(),
+    };
     e.node(node, true, true)?;
     Ok(e.out)
 }
@@ -791,7 +890,12 @@ struct Branch {
 impl Branch {
     /// `anchored_only`: the branch is only matched at given positions (a
     /// look-ahead body), so the unanchored regex is never needed.
-    fn new(core: Node, leading: Vec<Look>, groups: usize, anchored_only: bool) -> Result<Branch, String> {
+    fn new(
+        core: Node,
+        leading: Vec<Look>,
+        groups: usize,
+        anchored_only: bool,
+    ) -> Result<Branch, String> {
         let emitted = emit(&core, false, GMode::Never, false)?;
         // Compile one form up front: an unsupported pattern fails here.
         let variants: Variants<Regex> = Default::default();
@@ -807,7 +911,10 @@ impl Branch {
             .into_iter()
             .map(|(index, look)| Ok((index, Check::new(look, groups)?)))
             .collect::<Result<Vec<_>, String>>()?;
-        let leading = leading.into_iter().map(|l| Check::new(l, groups)).collect::<Result<Vec<_>, _>>()?;
+        let leading = leading
+            .into_iter()
+            .map(|l| Check::new(l, groups))
+            .collect::<Result<Vec<_>, _>>()?;
         let checks = || leading.iter().chain(markers.iter().map(|(_, c)| c));
         let core_a = contains_assert(&core, Assert::TextStart);
         let core_g = contains_assert(&core, Assert::SearchStart);
@@ -834,7 +941,11 @@ impl Branch {
         let (allow_a, g_on) = (allow_a && self.core_a, g_on && self.core_g);
         let g = if g_on { GMode::AtStart } else { GMode::Never };
         self.variants[variant_index(allow_a, g_on)]
-            .get_or_init(|| emit(&self.core, allow_a, g, false).ok().and_then(|e| build_regex(&e.source).ok()))
+            .get_or_init(|| {
+                emit(&self.core, allow_a, g, false)
+                    .ok()
+                    .and_then(|e| build_regex(&e.source).ok())
+            })
             .as_ref()
     }
 
@@ -890,23 +1001,45 @@ impl Branch {
     /// Whether the core (ignoring look-arounds) matches at `pos`.
     fn can_start_at(&self, text: &str, pos: usize, ctx: SearchCtx) -> bool {
         let lead = text[..pos].chars().next_back().map_or(0, char::len_utf8);
-        self.anchored_regex(ctx.allow_a, false, lead > 0).is_some_and(|re| re.is_match(&text[pos - lead..]))
+        self.anchored_regex(ctx.allow_a, false, lead > 0)
+            .is_some_and(|re| re.is_match(&text[pos - lead..]))
     }
 
     /// The match starting exactly at `pos` (a char boundary), found without
     /// scanning past it. `g_on`: `\G` matches at `pos`.
-    fn search_at(&self, text: &str, pos: usize, ctx: SearchCtx, want: bool, g_on: bool) -> Option<Hit> {
-        let lead = text.get(..pos)?.chars().next_back().map_or(0, char::len_utf8);
+    fn search_at(
+        &self,
+        text: &str,
+        pos: usize,
+        ctx: SearchCtx,
+        want: bool,
+        g_on: bool,
+    ) -> Option<Hit> {
+        let lead = text
+            .get(..pos)?
+            .chars()
+            .next_back()
+            .map_or(0, char::len_utf8);
         let hay_start = pos - lead;
         let re = self.anchored_regex(ctx.allow_a, g_on && self.core_g, lead > 0)?;
         let (mut hit, marks) = self.run(re, &text[hay_start..], 0, (hay_start, lead), want)?;
-        self.verify(text, &mut hit, &marks, ctx, want).then_some(hit)
+        self.verify(text, &mut hit, &marks, ctx, want)
+            .then_some(hit)
     }
 
     /// Evaluates the emulated look-arounds of a candidate match.
-    fn verify(&self, text: &str, hit: &mut Hit, marks: &[Option<usize>], ctx: SearchCtx, want: bool) -> bool {
+    fn verify(
+        &self,
+        text: &str,
+        hit: &mut Hit,
+        marks: &[Option<usize>],
+        ctx: SearchCtx,
+        want: bool,
+    ) -> bool {
         let groups = &mut hit.groups;
-        self.leading.iter().all(|c| c.eval(text, hit.raw_start, ctx, want, groups))
+        self.leading
+            .iter()
+            .all(|c| c.eval(text, hit.raw_start, ctx, want, groups))
             && self
                 .markers
                 .iter()
@@ -926,12 +1059,18 @@ impl Branch {
         (offset, lead): (usize, usize),
         want: bool,
     ) -> Option<(Hit, Vec<Option<usize>>)> {
-        let need_locs = want || !self.tails.is_empty() || !self.keeps.is_empty() || !self.markers.is_empty();
+        let need_locs =
+            want || !self.tails.is_empty() || !self.keeps.is_empty() || !self.markers.is_empty();
         let at = |i: usize| i + offset;
         if !need_locs {
             let m = re.find_at(hay, from)?;
             let raw_start = at(m.start() + lead);
-            let hit = Hit { raw_start, start: raw_start, end: at(m.end()), groups: Vec::new() };
+            let hit = Hit {
+                raw_start,
+                start: raw_start,
+                end: at(m.end()),
+                groups: Vec::new(),
+            };
             return Some((hit, Vec::new()));
         }
         let mut locs = re.capture_locations();
@@ -939,7 +1078,11 @@ impl Branch {
         let raw_start = at(m.start() + lead);
         // Tails are emitted outermost first; the first participating one is
         // where the reported match ends.
-        let end = self.tails.iter().find_map(|(index, _)| locs.get(*index).map(|(s, _)| at(s))).unwrap_or(at(m.end()));
+        let end = self
+            .tails
+            .iter()
+            .find_map(|(index, _)| locs.get(*index).map(|(s, _)| at(s)))
+            .unwrap_or(at(m.end()));
         let start = self
             .keeps
             .iter()
@@ -956,14 +1099,17 @@ impl Branch {
                     // (inlined calls, distributed alternatives): report the
                     // one that completes last, outermost on ties.
                     let span = (at(s), at(e));
-                    if slot.is_none_or(|old| span.1 > old.1 || (span.1 == old.1 && span.0 < old.0)) {
+                    if slot.is_none_or(|old| span.1 > old.1 || (span.1 == old.1 && span.0 < old.0))
+                    {
                         *slot = Some(span);
                     }
                 }
             }
             // A group enclosing a consumed look-ahead ends where it starts.
             for (index, enclosing) in &self.tails {
-                let Some((cut, _)) = locs.get(*index) else { continue };
+                let Some((cut, _)) = locs.get(*index) else {
+                    continue;
+                };
                 for k in enclosing {
                     if let Some(Some((s, e))) = groups.get_mut(*k) {
                         *e = (*e).min(at(cut));
@@ -972,8 +1118,20 @@ impl Branch {
                 }
             }
         }
-        let marks = self.markers.iter().map(|(index, _)| locs.get(*index).map(|(s, _)| at(s))).collect();
-        Some((Hit { raw_start, start, end, groups }, marks))
+        let marks = self
+            .markers
+            .iter()
+            .map(|(index, _)| locs.get(*index).map(|(s, _)| at(s)))
+            .collect();
+        Some((
+            Hit {
+                raw_start,
+                start,
+                end,
+                groups,
+            },
+            marks,
+        ))
     }
 }
 
@@ -1008,7 +1166,10 @@ impl Check {
         } else {
             CheckKind::Behind(Box::new(Behind::new(look.node, groups)?))
         };
-        Ok(Check { negate: look.negate, kind })
+        Ok(Check {
+            negate: look.negate,
+            kind,
+        })
     }
 
     fn uses_a(&self) -> bool {
@@ -1032,7 +1193,14 @@ impl Check {
 
     /// Whether the look-around holds at `pos`; captures of a positive one are
     /// merged into `groups` when `want` is set.
-    fn eval(&self, text: &str, pos: usize, ctx: SearchCtx, want: bool, groups: &mut Groups) -> bool {
+    fn eval(
+        &self,
+        text: &str,
+        pos: usize,
+        ctx: SearchCtx,
+        want: bool,
+        groups: &mut Groups,
+    ) -> bool {
         let want = want && !self.negate;
         let found = match &self.kind {
             CheckKind::Ahead(m) => m.match_at(text, pos, ctx, want).map(|h| h.groups),
@@ -1080,9 +1248,15 @@ impl Behind {
             .map(|(index, look)| Ok((index, Check::new(look, groups)?)))
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Behind {
-            window: if has_any_assert(&node) { None } else { max_len(&node) },
-            uses_a: contains_assert(&node, Assert::TextStart) || markers.iter().any(|(_, c)| c.uses_a()),
-            uses_g: contains_assert(&node, Assert::SearchStart) || markers.iter().any(|(_, c)| c.uses_g()),
+            window: if has_any_assert(&node) {
+                None
+            } else {
+                max_len(&node)
+            },
+            uses_a: contains_assert(&node, Assert::TextStart)
+                || markers.iter().any(|(_, c)| c.uses_a()),
+            uses_g: contains_assert(&node, Assert::SearchStart)
+                || markers.iter().any(|(_, c)| c.uses_g()),
             node,
             variants,
             group_map: emitted.group_map,
@@ -1092,13 +1266,20 @@ impl Behind {
     }
 
     fn build(body: &str) -> Result<(Regex, Regex), String> {
-        Ok((build_regex(&format!(r"(?:{body})(?s:.)\z"))?, build_regex(&format!(r"(?:{body})\z"))?))
+        Ok((
+            build_regex(&format!(r"(?:{body})(?s:.)\z"))?,
+            build_regex(&format!(r"(?:{body})\z"))?,
+        ))
     }
 
     fn regexes(&self, allow_a: bool, g_on: bool) -> Option<&(Regex, Regex)> {
         let g = if g_on { GMode::AtEnd } else { GMode::Never };
         self.variants[variant_index(allow_a, g_on)]
-            .get_or_init(|| emit(&self.node, allow_a, g, true).ok().and_then(|e| Behind::build(&e.source).ok()))
+            .get_or_init(|| {
+                emit(&self.node, allow_a, g, true)
+                    .ok()
+                    .and_then(|e| Behind::build(&e.source).ok())
+            })
             .as_ref()
     }
 
@@ -1111,7 +1292,10 @@ impl Behind {
             Some(n) => before.char_indices().rev().nth(n - 1).map_or(0, |(i, _)| i),
             None => 0,
         };
-        let (with_next, at_end) = self.regexes(self.uses_a && ctx.allow_a, self.uses_g && ctx.g_pos == Some(pos))?;
+        let (with_next, at_end) = self.regexes(
+            self.uses_a && ctx.allow_a,
+            self.uses_g && ctx.g_pos == Some(pos),
+        )?;
         let (re, hay) = match text[pos..].chars().next() {
             Some(c) => (with_next, &text[start..pos + c.len_utf8()]),
             None => (at_end, &text[start..pos]),
@@ -1121,7 +1305,11 @@ impl Behind {
         }
         let mut locs = re.capture_locations();
         re.captures_read(&mut locs, hay)?;
-        let mut groups = if want { vec![None; self.groups + 1] } else { Vec::new() };
+        let mut groups = if want {
+            vec![None; self.groups + 1]
+        } else {
+            Vec::new()
+        };
         for (index, k) in &self.group_map {
             if let (Some((s, e)), Some(slot)) = (locs.get(*index), groups.get_mut(*k)) {
                 *slot = Some((start + s, start + e));
@@ -1151,7 +1339,11 @@ pub(crate) fn has_back_references(source: &str) -> bool {
 
 /// Substitutes `\N` in an `end`/`while` pattern with the (escaped) text of
 /// `begin` capture `N`, as TextMate does.
-pub(crate) fn resolve_back_references(source: &str, text: &str, groups: &[Option<(usize, usize)>]) -> String {
+pub(crate) fn resolve_back_references(
+    source: &str,
+    text: &str,
+    groups: &[Option<(usize, usize)>],
+) -> String {
     let mut out = String::with_capacity(source.len());
     let mut chars = source.chars().peekable();
     while let Some(c) = chars.next() {
@@ -1165,7 +1357,12 @@ pub(crate) fn resolve_back_references(source: &str, text: &str, groups: &[Option
                 n = n.saturating_mul(10).saturating_add(d as usize);
                 chars.next();
             }
-            let captured = groups.get(n).copied().flatten().and_then(|(s, e)| text.get(s..e)).unwrap_or("");
+            let captured = groups
+                .get(n)
+                .copied()
+                .flatten()
+                .and_then(|(s, e)| text.get(s..e))
+                .unwrap_or("");
             escape_literal(captured, &mut out);
         } else {
             out.push('\\');
@@ -1203,11 +1400,16 @@ mod tests {
 
     /// `(start, end)` of the first match at or after `from`.
     fn find(src: &str, text: &str, from: usize) -> Option<(usize, usize)> {
-        m(src).search(text, from, SearchCtx::default(), false).map(|h| (h.start, h.end))
+        m(src)
+            .search(text, from, SearchCtx::default(), false)
+            .map(|h| (h.start, h.end))
     }
 
     fn groups(src: &str, text: &str) -> Groups {
-        m(src).search(text, 0, SearchCtx::default(), true).expect("match").groups
+        m(src)
+            .search(text, 0, SearchCtx::default(), true)
+            .expect("match")
+            .groups
     }
 
     #[test]
@@ -1234,7 +1436,10 @@ mod tests {
         assert_eq!(find(r"a{2,0}", "aaa", 0), Some((0, 2)));
         assert_eq!(find(r"\pL", "pL", 0), Some((0, 2)));
         assert_eq!(find(r"[\s\p]+", "x p ", 0), Some((1, 4)));
-        assert_eq!(find(r"[^: \p{Cntrl}\p{Surrogate}]+", ": ab\n", 0), Some((2, 4)));
+        assert_eq!(
+            find(r"[^: \p{Cntrl}\p{Surrogate}]+", ": ab\n", 0),
+            Some((2, 4))
+        );
         assert_eq!(find(r"\p{Surrogate}", "ab", 0), None);
     }
 
@@ -1247,7 +1452,10 @@ mod tests {
 
     #[test]
     fn capture_groups_keep_oniguruma_numbering() {
-        assert_eq!(groups(r"(a)(?<n>b)(c)?", "ab"), vec![Some((0, 2)), Some((0, 1)), Some((1, 2)), None]);
+        assert_eq!(
+            groups(r"(a)(?<n>b)(c)?", "ab"),
+            vec![Some((0, 2)), Some((0, 1)), Some((1, 2)), None]
+        );
         assert_eq!(groups(r"(a|b)", "b"), vec![Some((0, 1)), Some((0, 1))]);
     }
 
@@ -1258,11 +1466,17 @@ mod tests {
         assert_eq!(find(r"\w+(?=\d)", "ab12", 0), Some((0, 3)));
         assert_eq!(find(r"(?=[A-Z])", "abC", 0), Some((2, 2)));
         // Nested in a trailing capture group: the group is clamped.
-        assert_eq!(groups(r"(\w+(?=:))", "key: v"), vec![Some((0, 3)), Some((0, 3))]);
+        assert_eq!(
+            groups(r"(\w+(?=:))", "key: v"),
+            vec![Some((0, 3)), Some((0, 3))]
+        );
         // Captures inside the look-ahead are still reported.
         assert_eq!(groups(r"a(?=(b))", "ab"), vec![Some((0, 1)), Some((1, 2))]);
         // A look-ahead with nested look-arounds still lets the core backtrack.
-        assert_eq!(find(r"\w+\s*(?=\s+(?!in\b)\w)", "raise ValueError", 0), Some((0, 5)));
+        assert_eq!(
+            find(r"\w+\s*(?=\s+(?!in\b)\w)", "raise ValueError", 0),
+            Some((0, 5))
+        );
     }
 
     #[test]
@@ -1299,7 +1513,11 @@ mod tests {
         let line = "a".repeat(5000) + "\n";
         let m = m(r"(?<![b])a(?!a*c)");
         let t0 = std::time::Instant::now();
-        assert_eq!(m.search(&line, 0, SearchCtx::default(), false).map(|h| h.start), Some(0));
+        assert_eq!(
+            m.search(&line, 0, SearchCtx::default(), false)
+                .map(|h| h.start),
+            Some(0)
+        );
         let mut pos = 0;
         let mut count = 0;
         while let Some(h) = m.search(&line, pos, SearchCtx::default(), false) {
@@ -1324,8 +1542,14 @@ mod tests {
         assert_eq!(find(r"a(?=b)\w", "ac ab", 0), Some((3, 5)));
         assert_eq!(find(r"(?:x|(?<=\d))y", "ay 1y", 0), Some((4, 5)));
         // Captures inside positive look-arounds are reported.
-        assert_eq!(groups(r"(?<=(\w))-", "a-"), vec![Some((1, 2)), Some((0, 1))]);
-        assert_eq!(groups(r"(?=(['\x22])|(\n))", "ab\n"), vec![Some((2, 2)), None, Some((2, 3))]);
+        assert_eq!(
+            groups(r"(?<=(\w))-", "a-"),
+            vec![Some((1, 2)), Some((0, 1))]
+        );
+        assert_eq!(
+            groups(r"(?=(['\x22])|(\n))", "ab\n"),
+            vec![Some((2, 2)), None, Some((2, 3))]
+        );
     }
 
     #[test]
@@ -1344,20 +1568,41 @@ mod tests {
 
     #[test]
     fn tails_inside_final_alternations_and_optionals() {
-        assert_eq!(find(r"(//).*?((?=</script)|$\n?)", "// a </script>\n", 0), Some((0, 5)));
-        assert_eq!(find(r"(//).*?((?=</script)|$\n?)", "// a\n", 0), Some((0, 5)));
-        assert_eq!(groups(r"(->)((?:.+?(?=\{|$))?)", "-> T {\n"), vec![Some((0, 5)), Some((0, 2)), Some((2, 5))]);
+        assert_eq!(
+            find(r"(//).*?((?=</script)|$\n?)", "// a </script>\n", 0),
+            Some((0, 5))
+        );
+        assert_eq!(
+            find(r"(//).*?((?=</script)|$\n?)", "// a\n", 0),
+            Some((0, 5))
+        );
+        assert_eq!(
+            groups(r"(->)((?:.+?(?=\{|$))?)", "-> T {\n"),
+            vec![Some((0, 5)), Some((0, 2)), Some((2, 5))]
+        );
         // A tail inside a tail: `\s*` backtracks so `(?!\{)` holds.
-        assert_eq!(find(r"(?=\bif\s*\(\w\)\s*(?!\{))", "if (x) {", 0), Some((0, 0)));
+        assert_eq!(
+            find(r"(?=\bif\s*\(\w\)\s*(?!\{))", "if (x) {", 0),
+            Some((0, 0))
+        );
         assert_eq!(find(r"(?=\bif\s*\(\w\)\s*(?!\{))", "if (x){", 0), None);
     }
 
     #[test]
     fn zero_width_alternations_become_tails() {
-        assert_eq!(groups(r"(,)\s*((?!\S)|(?=\/\/))", "a, b"), vec![Some((1, 2)), Some((1, 2)), Some((2, 2))]);
-        assert_eq!(groups(r"\s*(?:$|(?=%>)|(;))", "a\";\n"), vec![Some((2, 3)), Some((2, 3))]);
+        assert_eq!(
+            groups(r"(,)\s*((?!\S)|(?=\/\/))", "a, b"),
+            vec![Some((1, 2)), Some((1, 2)), Some((2, 2))]
+        );
+        assert_eq!(
+            groups(r"\s*(?:$|(?=%>)|(;))", "a\";\n"),
+            vec![Some((2, 3)), Some((2, 3))]
+        );
         // Zero-width alternatives inside an optional group are skipped.
-        assert_eq!(find(r"([a-z]\w*|(?<=[\])]))?(\[)(?!\])", "a, [x]", 0), Some((3, 4)));
+        assert_eq!(
+            find(r"([a-z]\w*|(?<=[\])]))?(\[)(?!\])", "a, [x]", 0),
+            Some((3, 4))
+        );
         // Flag group around a capture group around an alternation.
         let src = r"(?i:((?<=(\+|=))\s*\b([a-z]+)\b(?!(\(|\.))|\b([a-z]+)\b(?=\s*(\+|=))))";
         assert_eq!(find(src, "x -> V + 1", 0), Some((5, 6)));
@@ -1369,20 +1614,40 @@ mod tests {
         let src = r"(?:(?:(?<=\}|%>)\s*(;)|(;))|(?=[;>]))";
         assert_eq!(groups(src, "x;"), vec![Some((1, 2)), None, Some((1, 2))]);
         assert_eq!(groups(src, "} ;"), vec![Some((1, 3)), Some((2, 3)), None]);
-        assert_eq!(groups(r"(?:(?=\))|(,))|(?=\n)", "a, b)\n"), vec![Some((1, 2)), Some((1, 2))]);
+        assert_eq!(
+            groups(r"(?:(?=\))|(,))|(?=\n)", "a, b)\n"),
+            vec![Some((1, 2)), Some((1, 2))]
+        );
     }
 
     #[test]
     fn search_start_anchor() {
         let g = m(r"\G\s*x");
-        let at = |pos| SearchCtx { allow_a: false, g_pos: Some(pos) };
-        assert_eq!(g.search("a  x", 1, at(1), false).map(|h| (h.start, h.end)), Some((1, 4)));
+        let at = |pos| SearchCtx {
+            allow_a: false,
+            g_pos: Some(pos),
+        };
+        assert_eq!(
+            g.search("a  x", 1, at(1), false).map(|h| (h.start, h.end)),
+            Some((1, 4))
+        );
         assert_eq!(g.search("a  x", 1, SearchCtx::default(), false), None);
         let not_g = m(r"(?!\G)");
-        assert_eq!(not_g.search("abc", 1, at(1), false).map(|h| h.start), Some(2));
-        assert_eq!(not_g.search("abc", 1, SearchCtx::default(), false).map(|h| h.start), Some(1));
+        assert_eq!(
+            not_g.search("abc", 1, at(1), false).map(|h| h.start),
+            Some(2)
+        );
+        assert_eq!(
+            not_g
+                .search("abc", 1, SearchCtx::default(), false)
+                .map(|h| h.start),
+            Some(1)
+        );
         let either = m(r"(?:^|\G)#");
-        assert_eq!(either.search("a#", 1, at(1), false).map(|h| h.start), Some(1));
+        assert_eq!(
+            either.search("a#", 1, at(1), false).map(|h| h.start),
+            Some(1)
+        );
         assert_eq!(either.search("a#", 1, SearchCtx::default(), false), None);
         // `\G` inside a leading look-ahead turned into a tail.
         let tail = m(r"(?=(?>[\t ]++|\G)#)");
@@ -1390,14 +1655,34 @@ mod tests {
         assert_eq!(tail.search("#x", 0, SearchCtx::default(), false), None);
         // `\G` at the end of a look-behind body.
         let behind = m(r"(?<=\G|')\w+");
-        assert_eq!(behind.search("ab 'cd", 0, at(0), false).map(|h| (h.start, h.end)), Some((0, 2)));
-        assert_eq!(behind.search("ab 'cd", 0, SearchCtx::default(), false).map(|h| (h.start, h.end)), Some((4, 6)));
+        assert_eq!(
+            behind
+                .search("ab 'cd", 0, at(0), false)
+                .map(|h| (h.start, h.end)),
+            Some((0, 2))
+        );
+        assert_eq!(
+            behind
+                .search("ab 'cd", 0, SearchCtx::default(), false)
+                .map(|h| (h.start, h.end)),
+            Some((4, 6))
+        );
     }
 
     #[test]
     fn text_start_anchor() {
         let a = m(r"\A#!");
-        assert!(a.search("#!x", 0, SearchCtx { allow_a: true, g_pos: None }, false).is_some());
+        assert!(a
+            .search(
+                "#!x",
+                0,
+                SearchCtx {
+                    allow_a: true,
+                    g_pos: None
+                },
+                false
+            )
+            .is_some());
         assert!(a.search("#!x", 0, SearchCtx::default(), false).is_none());
         assert!(a.uses_a() && !a.uses_g());
     }
@@ -1409,7 +1694,14 @@ mod tests {
 
     #[test]
     fn unsupported_patterns_error_instead_of_panicking() {
-        for src in [r"(.)\1", r"(?:a(?=b))+", r"\g<x>", r"(?<=(?:a(?=b))+)c", r"[z-a]", r"(?<=a\K)b"] {
+        for src in [
+            r"(.)\1",
+            r"(?:a(?=b))+",
+            r"\g<x>",
+            r"(?<=(?:a(?=b))+)c",
+            r"[z-a]",
+            r"(?<=a\K)b",
+        ] {
             assert!(Matcher::new(src).is_err(), "{src:?}");
         }
     }
@@ -1417,14 +1709,26 @@ mod tests {
     #[test]
     fn back_references_to_groups_with_few_texts() {
         // Expected values from libonig.
-        assert_eq!(groups(r#"(['"])x\1"#, "a 'x\" \"x\" 'x'"), vec![Some((6, 9)), Some((6, 7))]);
+        assert_eq!(
+            groups(r#"(['"])x\1"#, "a 'x\" \"x\" 'x'"),
+            vec![Some((6, 9)), Some((6, 7))]
+        );
         assert_eq!(find(r"(`+)[^`]*\1", "a ``b`` c", 0), Some((2, 7)));
         assert_eq!(find(r"(`+)[^`]*\1", "a `b`` c", 0), Some((2, 5)));
-        assert_eq!(groups(r"(?<q>`?)ab\k<q>", "`ab` ab"), vec![Some((0, 4)), Some((0, 1))]);
+        assert_eq!(
+            groups(r"(?<q>`?)ab\k<q>", "`ab` ab"),
+            vec![Some((0, 4)), Some((0, 1))]
+        );
         assert_eq!(find(r"(a)(b)\k<-1>", "abb", 0), Some((0, 3)));
         assert_eq!(find(r"(?i)(a)\1", "aA", 0), Some((0, 2)));
-        assert_eq!(groups(r"(a|ab)(c|bcd)\2", "abcdbcd"), vec![Some((0, 7)), Some((0, 1)), Some((1, 4))]);
-        assert_eq!(groups(r"(a+)b\1", "aaabaa"), vec![Some((1, 6)), Some((1, 3))]);
+        assert_eq!(
+            groups(r"(a|ab)(c|bcd)\2", "abcdbcd"),
+            vec![Some((0, 7)), Some((0, 1)), Some((1, 4))]
+        );
+        assert_eq!(
+            groups(r"(a+)b\1", "aaabaa"),
+            vec![Some((1, 6)), Some((1, 3))]
+        );
         assert_eq!(find(r"(a{2,})-\1", "aaaa-aaaa", 0), Some((0, 9)));
     }
 
@@ -1439,7 +1743,10 @@ mod tests {
         assert_eq!(find(link, "see [a [b] c] x", 0), Some((4, 13)));
         assert_eq!(find(r"\g<+1>(x)", "xx", 0), Some((0, 2)));
         assert_eq!(find(r"(?<x>a)\g<x>", "aa", 0), Some((0, 2)));
-        assert_eq!(find(r"(?:\((?:[^()]|\g<0>)*\))", "((a)(b))", 0), Some((0, 8)));
+        assert_eq!(
+            find(r"(?:\((?:[^()]|\g<0>)*\))", "((a)(b))", 0),
+            Some((0, 8))
+        );
     }
 
     #[test]
@@ -1457,7 +1764,9 @@ mod tests {
 
     #[test]
     fn non_char_boundary_positions_are_rejected() {
-        assert!(m("x").search("éx", 1, SearchCtx::default(), false).is_none());
+        assert!(m("x")
+            .search("éx", 1, SearchCtx::default(), false)
+            .is_none());
         assert_eq!(find("x", "éx", 2), Some((2, 3)));
     }
 }

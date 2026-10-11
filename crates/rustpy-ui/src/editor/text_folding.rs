@@ -16,14 +16,31 @@ fn ts(n: usize) -> TextSize {
 
 /// Whether `language` gets fold regions from this module.
 pub fn supports(language: Language) -> bool {
-    matches!(language, Language::Json | Language::JavaScript | Language::Css | Language::Yaml | Language::Html | Language::Template | Language::Toml | Language::Ini | Language::Markdown)
+    matches!(
+        language,
+        Language::Json
+            | Language::JavaScript
+            | Language::Css
+            | Language::Yaml
+            | Language::Html
+            | Language::Template
+            | Language::Toml
+            | Language::Ini
+            | Language::Markdown
+    )
 }
 
 /// Fold regions of `text` in `language`, sorted like the Python ones.
-pub fn fold_regions(language: Language, text: &str, line_of: &dyn Fn(TextSize) -> usize) -> Vec<FoldRegion> {
+pub fn fold_regions(
+    language: Language,
+    text: &str,
+    line_of: &dyn Fn(TextSize) -> usize,
+) -> Vec<FoldRegion> {
     let lines = split_lines(text);
     let mut out = match language {
-        Language::Json | Language::JavaScript | Language::Css => bracket_regions(text, language, line_of),
+        Language::Json | Language::JavaScript | Language::Css => {
+            bracket_regions(text, language, line_of)
+        }
         Language::Yaml | Language::Html | Language::Template => indent_regions(&lines),
         Language::Toml | Language::Ini => section_regions(&lines),
         Language::Markdown => heading_regions(&lines),
@@ -49,17 +66,30 @@ fn split_lines(text: &str) -> Vec<(usize, &str)> {
 }
 
 fn indent_of(line: &str) -> usize {
-    line.chars().take_while(|c| *c == ' ' || *c == '\t').map(|c| if c == '\t' { 4 } else { 1 }).sum()
+    line.chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum()
 }
 
 /// Region hiding lines `first+1 ..= last` (header line `first`).
 fn block(lines: &[(usize, &str)], first: usize, last: usize, placeholder: &str) -> FoldRegion {
     let start = lines[first].0 + lines[first].1.len();
     let end = lines[last].0 + lines[last].1.len();
-    FoldRegion { range: TextRange::new(ts(start), ts(end.max(start))), first_line: first, last_line: last, placeholder: placeholder.to_string(), kind: FoldKind::Block }
+    FoldRegion {
+        range: TextRange::new(ts(start), ts(end.max(start))),
+        first_line: first,
+        last_line: last,
+        placeholder: placeholder.to_string(),
+        kind: FoldKind::Block,
+    }
 }
 
-fn bracket_regions(text: &str, language: Language, line_of: &dyn Fn(TextSize) -> usize) -> Vec<FoldRegion> {
+fn bracket_regions(
+    text: &str,
+    language: Language,
+    line_of: &dyn Fn(TextSize) -> usize,
+) -> Vec<FoldRegion> {
     let mut out = Vec::new();
     for (open, close) in bracket_pairs(text, language) {
         let (first, close_line) = (line_of(ts(open)), line_of(ts(close)));
@@ -70,7 +100,13 @@ fn bracket_regions(text: &str, language: Language, line_of: &dyn Fn(TextSize) ->
                 b'[' => (FoldKind::Brackets, "[...]"),
                 _ => (FoldKind::Brackets, "(...)"),
             };
-            out.push(FoldRegion { range: TextRange::new(ts(open + 1), ts(close)), first_line: first, last_line: close_line - 1, placeholder: placeholder.to_string(), kind });
+            out.push(FoldRegion {
+                range: TextRange::new(ts(open + 1), ts(close)),
+                first_line: first,
+                last_line: close_line - 1,
+                placeholder: placeholder.to_string(),
+                kind,
+            });
         }
     }
     out
@@ -81,8 +117,19 @@ fn bracket_regions(text: &str, language: Language, line_of: &dyn Fn(TextSize) ->
 /// SQL); other text is scanned as is.
 pub fn bracket_pairs(text: &str, language: Language) -> Vec<(usize, usize)> {
     let line_comments = language == Language::JavaScript;
-    let block_comments = matches!(language, Language::JavaScript | Language::Css | Language::Sql);
-    let strings = matches!(language, Language::Json | Language::JavaScript | Language::Css | Language::Sql | Language::Python | Language::Cython);
+    let block_comments = matches!(
+        language,
+        Language::JavaScript | Language::Css | Language::Sql
+    );
+    let strings = matches!(
+        language,
+        Language::Json
+            | Language::JavaScript
+            | Language::Css
+            | Language::Sql
+            | Language::Python
+            | Language::Cython
+    );
     let bytes = text.as_bytes();
     let mut stack: Vec<(u8, usize)> = Vec::new();
     let mut out = Vec::new();
@@ -203,17 +250,18 @@ fn heading_regions(lines: &[(usize, &str)]) -> Vec<FoldRegion> {
     let mut stack: Vec<(usize, usize)> = Vec::new();
     let mut last_non_blank = 0;
     let mut in_fence = false;
-    let close = |stack: &mut Vec<(usize, usize)>, level: usize, last: usize, out: &mut Vec<FoldRegion>| {
-        while let Some(&(l, line)) = stack.last() {
-            if l < level {
-                break;
+    let close =
+        |stack: &mut Vec<(usize, usize)>, level: usize, last: usize, out: &mut Vec<FoldRegion>| {
+            while let Some(&(l, line)) = stack.last() {
+                if l < level {
+                    break;
+                }
+                stack.pop();
+                if last > line {
+                    out.push(block(lines, line, last, "..."));
+                }
             }
-            stack.pop();
-            if last > line {
-                out.push(block(lines, line, last, "..."));
-            }
-        }
-    };
+        };
     for (i, (_, text)) in lines.iter().enumerate() {
         let t = text.trim_start();
         if t.starts_with("```") || t.starts_with("~~~") {
@@ -239,7 +287,10 @@ mod tests {
 
     fn regions(language: Language, text: &str) -> Vec<(usize, usize)> {
         let line_of = |off: TextSize| text[..usize::from(off)].matches('\n').count();
-        fold_regions(language, text, &line_of).iter().map(|r| (r.first_line, r.last_line)).collect()
+        fold_regions(language, text, &line_of)
+            .iter()
+            .map(|r| (r.first_line, r.last_line))
+            .collect()
     }
 
     #[test]
@@ -262,8 +313,14 @@ mod tests {
 
     #[test]
     fn toml_sections_and_markdown_headings() {
-        assert_eq!(regions(Language::Toml, "[a]\nx = 1\ny = 2\n\n[b]\nz = 3\n"), vec![(0, 2), (4, 5)]);
+        assert_eq!(
+            regions(Language::Toml, "[a]\nx = 1\ny = 2\n\n[b]\nz = 3\n"),
+            vec![(0, 2), (4, 5)]
+        );
         let md = "# Title\ntext\n## Sub\nmore\n```\n# not a heading\n```\n# Next\nend\n";
-        assert_eq!(regions(Language::Markdown, md), vec![(0, 6), (2, 6), (7, 8)]);
+        assert_eq!(
+            regions(Language::Markdown, md),
+            vec![(0, 6), (2, 6), (7, 8)]
+        );
     }
 }

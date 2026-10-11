@@ -21,10 +21,25 @@ const MAX_FILES_PER_CALL: usize = 5000;
 const MAX_BYTES_PER_CALL: usize = 64 * 1024 * 1024;
 /// Directories never snapshotted (also when deleted themselves); virtual
 /// environments are recognized by their `pyvenv.cfg` / `conda-meta`, not by name.
-const SKIP_DIRS: &[&str] = &[".git", ".hg", ".svn", "site-packages", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox"];
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    "site-packages",
+    "node_modules",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+];
 
 fn is_skipped_dir(p: &Path) -> bool {
-    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n)) || p.join("pyvenv.cfg").is_file() || p.join("conda-meta").is_dir()
+    p.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| SKIP_DIRS.contains(&n))
+        || p.join("pyvenv.cfg").is_file()
+        || p.join("conda-meta").is_dir()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,10 +101,20 @@ pub fn list_entries(dir: &Path) -> Vec<HistoryEntry> {
             if p.extension().and_then(|x| x.to_str()) != Some("txt") {
                 continue;
             }
-            let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
-            let Some((ts, label)) = stem.split_once('_') else { continue };
-            let Ok(time) = ts.parse::<i64>() else { continue };
-            out.push(HistoryEntry { file: p.clone(), label: label.replace('-', " "), time });
+            let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some((ts, label)) = stem.split_once('_') else {
+                continue;
+            };
+            let Ok(time) = ts.parse::<i64>() else {
+                continue;
+            };
+            out.push(HistoryEntry {
+                file: p.clone(),
+                label: label.replace('-', " "),
+                time,
+            });
         }
     }
     out.sort_by_key(|e| std::cmp::Reverse(e.time));
@@ -98,26 +123,49 @@ pub fn list_entries(dir: &Path) -> Vec<HistoryEntry> {
 
 /// Stores `text` as the newest snapshot of `path` (skipped when it equals the
 /// newest one); keeps the newest [`KEEP`]. Returns whether a snapshot was written.
-pub fn snapshot_text(base: &Path, root: Option<&Path>, path: &Path, text: &str, label: &str) -> bool {
+pub fn snapshot_text(
+    base: &Path,
+    root: Option<&Path>,
+    path: &Path,
+    text: &str,
+    label: &str,
+) -> bool {
     store(base, root, path, text, label, false)
 }
 
-fn store(base: &Path, root: Option<&Path>, path: &Path, text: &str, label: &str, deleted: bool) -> bool {
+fn store(
+    base: &Path,
+    root: Option<&Path>,
+    path: &Path,
+    text: &str,
+    label: &str,
+    deleted: bool,
+) -> bool {
     let dir = file_dir(base, root, path);
     let entries = list_entries(&dir);
-    let unchanged = entries.first().is_some_and(|newest| std::fs::read_to_string(&newest.file).map(|t| t == text).unwrap_or(false));
+    let unchanged = entries.first().is_some_and(|newest| {
+        std::fs::read_to_string(&newest.file)
+            .map(|t| t == text)
+            .unwrap_or(false)
+    });
     if std::fs::create_dir_all(&dir).is_err() {
         return false;
     }
     // Written every time: it records the path (for folder history) and a pending delete.
-    let meta = Meta { path: path.to_path_buf(), deleted };
+    let meta = Meta {
+        path: path.to_path_buf(),
+        deleted,
+    };
     if let Ok(json) = serde_json::to_string(&meta) {
         let _ = std::fs::write(dir.join("meta.json"), json);
     }
     if unchanged {
         return false;
     }
-    let safe_label: String = label.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+    let safe_label: String = label
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect();
     let mut ts = chrono::Local::now().timestamp_millis();
     if let Some(newest) = entries.first() {
         ts = ts.max(newest.time + 1);
@@ -135,7 +183,13 @@ fn store(base: &Path, root: Option<&Path>, path: &Path, text: &str, label: &str,
 /// (skipping VCS, virtualenv and cache folders, binary and very large files).
 /// `deleting` marks the snapshots as taken before a delete. Returns the number of
 /// snapshots written.
-pub fn snapshot_paths(base: &Path, root: Option<&Path>, paths: &[PathBuf], label: &str, deleting: bool) -> usize {
+pub fn snapshot_paths(
+    base: &Path,
+    root: Option<&Path>,
+    paths: &[PathBuf],
+    label: &str,
+    deleting: bool,
+) -> usize {
     let mut files = Vec::new();
     for p in paths {
         collect_files(p, &mut files);
@@ -150,7 +204,10 @@ pub fn snapshot_paths(base: &Path, root: Option<&Path>, paths: &[PathBuf], label
         if let Some(text) = read_text(&f) {
             bytes += text.len();
             if bytes > MAX_BYTES_PER_CALL {
-                log::warn!("Local History: snapshot limited to {} MB ({label})", MAX_BYTES_PER_CALL / (1024 * 1024));
+                log::warn!(
+                    "Local History: snapshot limited to {} MB ({label})",
+                    MAX_BYTES_PER_CALL / (1024 * 1024)
+                );
                 break;
             }
             if store(base, root, &f, &text, label, deleting) {
@@ -165,14 +222,18 @@ fn collect_files(p: &Path, out: &mut Vec<PathBuf>) {
     if out.len() >= MAX_FILES_PER_CALL {
         return;
     }
-    let Ok(meta) = std::fs::symlink_metadata(p) else { return };
+    let Ok(meta) = std::fs::symlink_metadata(p) else {
+        return;
+    };
     if meta.is_file() {
         out.push(p.to_path_buf());
     } else if meta.is_dir() {
         if is_skipped_dir(p) {
             return;
         }
-        let mut children: Vec<PathBuf> = std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        let mut children: Vec<PathBuf> = std::fs::read_dir(p)
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
         children.sort();
         for c in children {
             collect_files(&c, out);
@@ -202,10 +263,17 @@ fn read_text(p: &Path) -> Option<String> {
 /// file), including deleted ones: deleted first, then by path.
 pub fn files_under(base: &Path, root: Option<&Path>, dir: &Path) -> Vec<HistoryFile> {
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(project_dir(base, root)) else { return out };
+    let Ok(rd) = std::fs::read_dir(project_dir(base, root)) else {
+        return out;
+    };
     for e in rd.flatten() {
         let d = e.path();
-        let Some(meta) = std::fs::read_to_string(d.join("meta.json")).ok().and_then(|t| serde_json::from_str::<Meta>(&t).ok()) else { continue };
+        let Some(meta) = std::fs::read_to_string(d.join("meta.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Meta>(&t).ok())
+        else {
+            continue;
+        };
         if !meta.path.starts_with(dir) {
             continue;
         }
@@ -213,7 +281,12 @@ pub fn files_under(base: &Path, root: Option<&Path>, dir: &Path) -> Vec<HistoryF
         if newest.is_none() {
             continue;
         }
-        out.push(HistoryFile { exists: meta.path.is_file(), path: meta.path, dir: d, newest });
+        out.push(HistoryFile {
+            exists: meta.path.is_file(),
+            path: meta.path,
+            dir: d,
+            newest,
+        });
     }
     out.sort_by(|a, b| a.exists.cmp(&b.exists).then_with(|| a.path.cmp(&b.path)));
     out
@@ -221,7 +294,12 @@ pub fn files_under(base: &Path, root: Option<&Path>, dir: &Path) -> Vec<HistoryF
 
 /// Writes snapshot `entry` back to `path` (re-creating missing folders), after
 /// snapshotting what is there now.
-pub fn restore(base: &Path, root: Option<&Path>, path: &Path, entry: &HistoryEntry) -> std::io::Result<()> {
+pub fn restore(
+    base: &Path,
+    root: Option<&Path>,
+    path: &Path,
+    entry: &HistoryEntry,
+) -> std::io::Result<()> {
     let text = std::fs::read_to_string(&entry.file)?;
     if let Some(current) = read_text(path) {
         snapshot_text(base, root, path, &current, "Before restore");
@@ -250,8 +328,17 @@ mod tests {
         let root = t.join("proj");
         let file = root.join("pkg/mod.py");
         assert!(snapshot_text(&base, Some(&root), &file, "v1\n", "Save"));
-        assert!(!snapshot_text(&base, Some(&root), &file, "v1\n", "Save"), "same text is not stored twice");
-        assert!(snapshot_text(&base, Some(&root), &file, "v2\n", "Before Reformat"));
+        assert!(
+            !snapshot_text(&base, Some(&root), &file, "v1\n", "Save"),
+            "same text is not stored twice"
+        );
+        assert!(snapshot_text(
+            &base,
+            Some(&root),
+            &file,
+            "v2\n",
+            "Before Reformat"
+        ));
         let entries = list_entries(&file_dir(&base, Some(&root), &file));
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].label, "Before Reformat");
@@ -276,25 +363,55 @@ mod tests {
         std::fs::write(root.join("app/sub/b.py"), "b = 2\n").unwrap();
         std::fs::write(root.join("app/__pycache__/a.pyc"), "cache").unwrap();
         std::fs::write(root.join("app/blob.bin"), [0u8, 1, 2, 3]).unwrap();
-        let n = snapshot_paths(&base, Some(&root), &[root.join("app")], "Before delete", true);
+        let n = snapshot_paths(
+            &base,
+            Some(&root),
+            &[root.join("app")],
+            "Before delete",
+            true,
+        );
         assert_eq!(n, 2, "text files only, caches skipped");
         // Deleting a virtualenv (recognized by pyvenv.cfg) does not copy it either…
         std::fs::create_dir_all(root.join(".venv/lib")).unwrap();
         std::fs::write(root.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
         std::fs::write(root.join(".venv/lib/x.py"), "x = 1\n").unwrap();
-        assert_eq!(snapshot_paths(&base, Some(&root), &[root.join(".venv")], "Before delete", true), 0);
+        assert_eq!(
+            snapshot_paths(
+                &base,
+                Some(&root),
+                &[root.join(".venv")],
+                "Before delete",
+                true
+            ),
+            0
+        );
         // …but a source package that is merely named like one is kept.
         std::fs::create_dir_all(root.join("env")).unwrap();
         std::fs::write(root.join("env/settings.py"), "DEBUG = True\n").unwrap();
-        assert_eq!(snapshot_paths(&base, Some(&root), &[root.join("env")], "Before delete", true), 1);
+        assert_eq!(
+            snapshot_paths(
+                &base,
+                Some(&root),
+                &[root.join("env")],
+                "Before delete",
+                true
+            ),
+            1
+        );
         std::fs::remove_dir_all(root.join("app")).unwrap();
         let files = files_under(&base, Some(&root), &root.join("app"));
-        assert_eq!(files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), vec![root.join("app/a.py"), root.join("app/sub/b.py")]);
+        assert_eq!(
+            files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+            vec![root.join("app/a.py"), root.join("app/sub/b.py")]
+        );
         assert!(files.iter().all(|f| !f.exists));
         let entry = files[1].newest.clone().unwrap();
         assert_eq!(entry.label, "Before delete");
         restore(&base, Some(&root), &files[1].path, &entry).unwrap();
-        assert_eq!(std::fs::read_to_string(root.join("app/sub/b.py")).unwrap(), "b = 2\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("app/sub/b.py")).unwrap(),
+            "b = 2\n"
+        );
         std::fs::remove_dir_all(t).ok();
     }
 
@@ -306,7 +423,13 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let f = root.join("m.py");
         std::fs::write(&f, "old\n").unwrap();
-        snapshot_paths(&base, Some(&root), std::slice::from_ref(&f), "Before rollback", false);
+        snapshot_paths(
+            &base,
+            Some(&root),
+            std::slice::from_ref(&f),
+            "Before rollback",
+            false,
+        );
         std::fs::write(&f, "new\n").unwrap();
         let old = list_entries(&file_dir(&base, Some(&root), &f)).remove(0);
         restore(&base, Some(&root), &f, &old).unwrap();

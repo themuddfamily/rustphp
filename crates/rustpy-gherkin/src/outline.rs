@@ -40,7 +40,9 @@ pub fn render_placeholders(text: &str, values: &[(String, String)]) -> String {
     while let Some(open) = rest.find('<') {
         out.push_str(&rest[..open]);
         let after = &rest[open + 1..];
-        let close = after.find(['>', '<']).filter(|&c| after.as_bytes()[c] == b'>');
+        let close = after
+            .find(['>', '<'])
+            .filter(|&c| after.as_bytes()[c] == b'>');
         match close {
             Some(c) => {
                 let name = &after[..c];
@@ -68,7 +70,13 @@ pub fn render_placeholders(text: &str, values: &[(String, String)]) -> String {
 /// schema). `values` are the row's `(column, value)` pairs; behave's special
 /// placeholders `<examples.name>`, `<examples.index>`, `<row.index>` and
 /// `<row.id>` are supported too.
-pub fn behave_outline_name(outline_name: &str, examples_name: &str, examples_index: usize, row_index: usize, values: &[(String, String)]) -> String {
+pub fn behave_outline_name(
+    outline_name: &str,
+    examples_name: &str,
+    examples_index: usize,
+    row_index: usize,
+    values: &[(String, String)],
+) -> String {
     let row_id = format!("{examples_index}.{row_index}");
     let mut params: Vec<(String, String)> = values.to_vec();
     params.push(("examples.name".into(), examples_name.to_string()));
@@ -108,14 +116,38 @@ pub fn outline_steps_expanded(scenario: &Scenario) -> Vec<OutlineExample> {
     for (ei, ex) in scenario.examples.iter().enumerate() {
         let Some(header) = &ex.header else { continue };
         for (ri, row) in ex.rows.iter().enumerate() {
-            let values: Vec<(String, String)> = header.cells.iter().cloned().zip(row.cells.iter().cloned().chain(std::iter::repeat(String::new()))).collect();
+            let values: Vec<(String, String)> = header
+                .cells
+                .iter()
+                .cloned()
+                .zip(
+                    row.cells
+                        .iter()
+                        .cloned()
+                        .chain(std::iter::repeat(String::new())),
+                )
+                .collect();
             let (examples_index, row_index) = (ei + 1, ri + 1);
-            let name = behave_outline_name(&scenario.name, &ex.name, examples_index, row_index, &values);
+            let name =
+                behave_outline_name(&scenario.name, &ex.name, examples_index, row_index, &values);
             let examples_name = render_placeholders(&ex.name, &values);
             let mut tags = scenario.tags.clone();
             tags.extend(ex.tags.iter().cloned());
-            let steps = scenario.steps.iter().map(|s| expand_step(s, &values)).collect();
-            out.push(OutlineExample { name, examples_index, row_index, examples_name, line: row.line, tags, values, steps });
+            let steps = scenario
+                .steps
+                .iter()
+                .map(|s| expand_step(s, &values))
+                .collect();
+            out.push(OutlineExample {
+                name,
+                examples_index,
+                row_index,
+                examples_name,
+                line: row.line,
+                tags,
+                values,
+                steps,
+            });
         }
     }
     out
@@ -128,10 +160,19 @@ mod tests {
 
     #[test]
     fn renders_known_placeholders_only() {
-        let v = vec![("a".to_string(), "1".to_string()), ("first name".to_string(), "Ann".to_string())];
+        let v = vec![
+            ("a".to_string(), "1".to_string()),
+            ("first name".to_string(), "Ann".to_string()),
+        ];
         assert_eq!(render_placeholders("add <a> to <a>", &v), "add 1 to 1");
-        assert_eq!(render_placeholders("hi <first name> <b> <<a>> a<b", &v), "hi Ann <b> <1> a<b");
-        assert_eq!(render_placeholders("no placeholders", &v), "no placeholders");
+        assert_eq!(
+            render_placeholders("hi <first name> <b> <<a>> a<b", &v),
+            "hi Ann <b> <1> a<b"
+        );
+        assert_eq!(
+            render_placeholders("no placeholders", &v),
+            "no placeholders"
+        );
         assert_eq!(render_placeholders("<a", &v), "<a");
     }
 
@@ -141,12 +182,26 @@ mod tests {
         let o = &f.scenarios[0];
         let ex = outline_steps_expanded(o);
         let names: Vec<&str> = ex.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["Add 1 and 2 -- @1.1 Small numbers", "Add 2 and 2 -- @1.2 Small numbers", "Add 10 and 20 -- @2.1 "]);
+        assert_eq!(
+            names,
+            vec![
+                "Add 1 and 2 -- @1.1 Small numbers",
+                "Add 2 and 2 -- @1.2 Small numbers",
+                "Add 10 and 20 -- @2.1 "
+            ]
+        );
         assert_eq!(ex[0].line, 14);
         assert_eq!(ex[2].line, 20);
         assert_eq!((ex[2].examples_index, ex[2].row_index), (2, 1));
         assert_eq!(ex[2].tags, vec!["@o", "@big"]);
-        assert_eq!(ex[1].values, vec![("a".to_string(), "2".to_string()), ("b".to_string(), "2".to_string()), ("sum".to_string(), "4".to_string())]);
+        assert_eq!(
+            ex[1].values,
+            vec![
+                ("a".to_string(), "2".to_string()),
+                ("b".to_string(), "2".to_string()),
+                ("sum".to_string(), "4".to_string())
+            ]
+        );
         let steps: Vec<&str> = ex[0].steps.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(steps, vec!["I add 1 and 2", "the result is 3"]);
         assert_eq!(ex[0].steps[0].table[1].cells, vec!["1"]);
@@ -158,7 +213,16 @@ mod tests {
 
     #[test]
     fn special_placeholders_in_names() {
-        assert_eq!(behave_outline_name("Row <row.id> of <examples.name>", "Set <x>", 1, 3, &[("x".into(), "A".into())]), "Row 1.3 of Set A -- @1.3 Set A");
+        assert_eq!(
+            behave_outline_name(
+                "Row <row.id> of <examples.name>",
+                "Set <x>",
+                1,
+                3,
+                &[("x".into(), "A".into())]
+            ),
+            "Row 1.3 of Set A -- @1.3 Set A"
+        );
     }
 
     #[test]

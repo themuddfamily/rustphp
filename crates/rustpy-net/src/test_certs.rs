@@ -71,5 +71,8 @@ qfBrQ0ljScvynPI=
 
 /// DER of the first certificate in `pem`.
 pub(crate) fn pem_to_der(pem: &str) -> Vec<u8> {
-    crate::certs::pem_certificates(pem.as_bytes()).into_iter().next().expect("certificate")
+    crate::certs::pem_certificates(pem.as_bytes())
+        .into_iter()
+        .next()
+        .expect("certificate")
 }

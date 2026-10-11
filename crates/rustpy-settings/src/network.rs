@@ -69,7 +69,18 @@ pub struct ProxySettings {
 
 impl Default for ProxySettings {
     fn default() -> Self {
-        Self { mode: ProxyMode::AutoDetect, kind: ProxyKind::Http, host: String::new(), port: 0, no_proxy: String::new(), authenticate: false, login: String::new(), password: String::new(), remember_password: true, check_url: String::new() }
+        Self {
+            mode: ProxyMode::AutoDetect,
+            kind: ProxyKind::Http,
+            host: String::new(),
+            port: 0,
+            no_proxy: String::new(),
+            authenticate: false,
+            login: String::new(),
+            password: String::new(),
+            remember_password: true,
+            check_url: String::new(),
+        }
     }
 }
 
@@ -90,7 +101,8 @@ impl ProxySettings {
     /// failed login for every request, which can lock a directory account.
     pub fn credentials(&self) -> Option<(&str, &str)> {
         let login = self.login.trim();
-        (self.authenticate && !login.is_empty() && !self.password.is_empty()).then_some((login, self.password.as_str()))
+        (self.authenticate && !login.is_empty() && !self.password.is_empty())
+            .then_some((login, self.password.as_str()))
     }
 
     /// Authentication is configured but no password is known: requests go to
@@ -114,7 +126,10 @@ pub struct CertificateSettings {
 
 impl Default for CertificateSettings {
     fn default() -> Self {
-        Self { accept_automatically: false, use_system_store: true }
+        Self {
+            accept_automatically: false,
+            use_system_store: true,
+        }
     }
 }
 
@@ -148,7 +163,15 @@ mod tests {
 
     #[test]
     fn proxy_password_is_never_serialized() {
-        let p = ProxySettings { mode: ProxyMode::Manual, host: "proxy.corp".into(), port: 3128, authenticate: true, login: "me".into(), password: "s3cret".into(), ..Default::default() };
+        let p = ProxySettings {
+            mode: ProxyMode::Manual,
+            host: "proxy.corp".into(),
+            port: 3128,
+            authenticate: true,
+            login: "me".into(),
+            password: "s3cret".into(),
+            ..Default::default()
+        };
         let json = serde_json::to_string(&p).unwrap();
         assert!(!json.contains("s3cret"), "{json}");
         let back: ProxySettings = serde_json::from_str(&json).unwrap();
@@ -156,14 +179,21 @@ mod tests {
         assert_eq!(back.login, "me");
         assert_eq!(back.mode, ProxyMode::Manual);
         // A password in the file (hand-edited) is ignored too.
-        let back: ProxySettings = serde_json::from_str(r#"{"password": "x", "mode": "no_proxy"}"#).unwrap();
+        let back: ProxySettings =
+            serde_json::from_str(r#"{"password": "x", "mode": "no_proxy"}"#).unwrap();
         assert_eq!(back.password, "");
         assert_eq!(back.mode, ProxyMode::NoProxy);
     }
 
     #[test]
     fn credentials_need_a_password() {
-        let mut p = ProxySettings { mode: ProxyMode::Manual, host: "proxy.corp".into(), authenticate: true, login: " CORP\\alice ".into(), ..Default::default() };
+        let mut p = ProxySettings {
+            mode: ProxyMode::Manual,
+            host: "proxy.corp".into(),
+            authenticate: true,
+            login: " CORP\\alice ".into(),
+            ..Default::default()
+        };
         // The password is not loaded (or not known): no credentials at all.
         assert_eq!(p.credentials(), None);
         assert!(p.password_missing());
@@ -173,17 +203,28 @@ mod tests {
         p.authenticate = false;
         assert_eq!(p.credentials(), None);
         assert!(!p.password_missing(), "authentication is off");
-        let no_login = ProxySettings { authenticate: true, login: "  ".into(), ..Default::default() };
+        let no_login = ProxySettings {
+            authenticate: true,
+            login: "  ".into(),
+            ..Default::default()
+        };
         assert!(no_login.credentials().is_none() && !no_login.password_missing());
     }
 
     #[test]
     fn defaults_and_ports() {
         let p = ProxySettings::default();
-        assert_eq!(p.mode, ProxyMode::AutoDetect, "environment proxies keep working out of the box");
+        assert_eq!(
+            p.mode,
+            ProxyMode::AutoDetect,
+            "environment proxies keep working out of the box"
+        );
         assert!(p.remember_password);
         assert_eq!(p.effective_port(), 8080);
-        let s = ProxySettings { kind: ProxyKind::Socks, ..Default::default() };
+        let s = ProxySettings {
+            kind: ProxyKind::Socks,
+            ..Default::default()
+        };
         assert_eq!(s.effective_port(), 1080);
         let c = CertificateSettings::default();
         assert!(c.use_system_store && !c.accept_automatically);

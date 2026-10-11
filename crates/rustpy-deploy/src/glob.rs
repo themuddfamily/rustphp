@@ -24,7 +24,10 @@ enum Tok {
     /// `**/`: nothing, or any run of characters ending with `/`.
     GlobstarDir,
     /// `[...]`
-    Class { negated: bool, ranges: Vec<(char, char)> },
+    Class {
+        negated: bool,
+        ranges: Vec<(char, char)>,
+    },
 }
 
 fn compile(pattern: &str) -> Vec<Tok> {
@@ -129,7 +132,9 @@ fn matches(toks: &[Tok], text: &[char]) -> bool {
             cur[j] = match tok {
                 Tok::Lit(c) => j < n && text[j] == *c && next[j + 1],
                 Tok::One => j < n && text[j] != '/' && next[j + 1],
-                Tok::Class { negated, ranges } => j < n && class_matches(*negated, ranges, text[j]) && next[j + 1],
+                Tok::Class { negated, ranges } => {
+                    j < n && class_matches(*negated, ranges, text[j]) && next[j + 1]
+                }
                 Tok::Star => next[j] || (j < n && text[j] != '/' && cur[j + 1]),
                 Tok::Globstar => next[j] || (j < n && cur[j + 1]),
                 Tok::GlobstarDir => {
@@ -209,7 +214,12 @@ impl ExcludeSet {
         }
         if !self.anchored.is_empty() {
             let chars: Vec<char> = rel.chars().collect();
-            let ends = chars.iter().enumerate().filter(|(_, c)| **c == '/').map(|(i, _)| i).chain(std::iter::once(chars.len()));
+            let ends = chars
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| **c == '/')
+                .map(|(i, _)| i)
+                .chain(std::iter::once(chars.len()));
             for end in ends {
                 if self.anchored.iter().any(|t| matches(t, &chars[..end])) {
                     return true;
@@ -227,8 +237,15 @@ pub fn is_excluded<S: AsRef<str>>(patterns: &[S], rel_path: &str) -> bool {
 
 /// `./a//b/` → `a/b` (and `\` → `/` on Windows).
 pub(crate) fn normalize_rel(rel: &str) -> String {
-    let rel = if cfg!(windows) { rel.replace('\\', "/") } else { rel.to_string() };
-    rel.split('/').filter(|s| !s.is_empty() && *s != ".").collect::<Vec<_>>().join("/")
+    let rel = if cfg!(windows) {
+        rel.replace('\\', "/")
+    } else {
+        rel.to_string()
+    };
+    rel.split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[cfg(test)]

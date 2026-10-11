@@ -13,7 +13,12 @@ use crate::raw::{GrammarError, RawGrammar};
 const MAX_BUNDLE_DEPTH: usize = 8;
 
 /// File name suffixes recognized as grammars in bundles (case-insensitive).
-const GRAMMAR_SUFFIXES: [&str; 4] = [".tmlanguage", ".tmlanguage.json", ".tmgrammar.json", ".tmlanguage.plist"];
+const GRAMMAR_SUFFIXES: [&str; 4] = [
+    ".tmlanguage",
+    ".tmlanguage.json",
+    ".tmgrammar.json",
+    ".tmlanguage.plist",
+];
 
 /// Grammars by scope name.
 #[derive(Default)]
@@ -25,7 +30,9 @@ pub struct Registry {
 
 impl std::fmt::Debug for Registry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Registry").field("scopes", &self.grammars.keys().collect::<Vec<_>>()).finish()
+        f.debug_struct("Registry")
+            .field("scopes", &self.grammars.keys().collect::<Vec<_>>())
+            .finish()
     }
 }
 
@@ -65,10 +72,18 @@ impl Registry {
     /// Adds a grammar file: JSON for `*.json`, otherwise sniffed from the
     /// content.
     pub fn load_file(&mut self, path: &Path) -> Result<String, GrammarError> {
-        let src = std::fs::read_to_string(path)
-            .map_err(|e| GrammarError::Io { path: path.to_path_buf(), message: e.to_string() })?;
-        let is_json = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"));
-        let raw = if is_json { RawGrammar::from_json(&src)? } else { RawGrammar::parse(&src)? };
+        let src = std::fs::read_to_string(path).map_err(|e| GrammarError::Io {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+        let is_json = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+        let raw = if is_json {
+            RawGrammar::from_json(&src)?
+        } else {
+            RawGrammar::parse(&src)?
+        };
         Ok(self.add(raw))
     }
 
@@ -118,13 +133,21 @@ impl Registry {
     /// includes. Linked grammars are cached until the registry changes;
     /// grammars handed out earlier keep working with what they linked.
     pub fn grammar(&self, scope_name: &str) -> Option<Arc<Grammar>> {
-        if let Some(grammar) = self.linked.lock().unwrap_or_else(PoisonError::into_inner).get(scope_name) {
+        if let Some(grammar) = self
+            .linked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(scope_name)
+        {
             return Some(grammar.clone());
         }
         let raw = self.grammars.get(scope_name)?;
         let lookup = |scope: &str| self.grammars.get(scope).map(Arc::as_ref);
         let grammar = Arc::new(link(raw, &lookup));
-        self.linked.lock().unwrap_or_else(PoisonError::into_inner).insert(scope_name.to_string(), grammar.clone());
+        self.linked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(scope_name.to_string(), grammar.clone());
         Some(grammar)
     }
 
@@ -144,7 +167,10 @@ impl Registry {
                 }
                 let ft_lower = ft.to_lowercase();
                 // `x.rs` for `rs`; also `.gitignore` for `gitignore`.
-                let matches = file_name == ft || lower.strip_suffix(&ft_lower).is_some_and(|stem| stem.ends_with('.'));
+                let matches = file_name == ft
+                    || lower
+                        .strip_suffix(&ft_lower)
+                        .is_some_and(|stem| stem.ends_with('.'));
                 if matches && best.is_none_or(|(_, len)| ft.len() > len) {
                     best = Some((scope, ft.len()));
                 }
@@ -157,7 +183,10 @@ impl Registry {
     /// matches `line` (e.g. a `#!/usr/bin/env python3` shebang).
     pub fn scope_for_first_line(&self, line: &str) -> Option<&str> {
         let text = format!("{}\n", line.trim_end_matches(['\r', '\n']));
-        let ctx = SearchCtx { allow_a: true, g_pos: Some(0) };
+        let ctx = SearchCtx {
+            allow_a: true,
+            g_pos: Some(0),
+        };
         self.grammars.iter().find_map(|(scope, grammar)| {
             let matcher = Matcher::new(grammar.first_line_match()?).ok()?;
             matcher.search(&text, 0, ctx, false).map(|_| scope.as_str())
@@ -165,15 +194,29 @@ impl Registry {
     }
 
     fn invalidate(&mut self) {
-        self.linked.get_mut().unwrap_or_else(PoisonError::into_inner).clear();
+        self.linked
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 
-fn collect_grammar_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, errors: &mut Vec<(PathBuf, GrammarError)>) {
+fn collect_grammar_files(
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<PathBuf>,
+    errors: &mut Vec<(PathBuf, GrammarError)>,
+) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) => {
-            errors.push((dir.to_path_buf(), GrammarError::Io { path: dir.to_path_buf(), message: e.to_string() }));
+            errors.push((
+                dir.to_path_buf(),
+                GrammarError::Io {
+                    path: dir.to_path_buf(),
+                    message: e.to_string(),
+                },
+            ));
             return;
         }
     };
@@ -181,7 +224,9 @@ fn collect_grammar_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, error
         let path = entry.path();
         // `file_type` does not follow symlinks, so linked directories cannot
         // loop.
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if kind.is_dir() {
             if depth < MAX_BUNDLE_DEPTH {
                 collect_grammar_files(&path, depth + 1, out, errors);
@@ -205,7 +250,8 @@ mod tests {
             r#"{ "scopeName": "source.a", "fileTypes": ["a", "gitignore"], "firstLineMatch": "^#!.*\\bal\\b" }"#,
         )
         .unwrap();
-        r.add_json(r#"{ "scopeName": "text.html.a", "fileTypes": ["html.a", "Afile"] }"#).unwrap();
+        r.add_json(r#"{ "scopeName": "text.html.a", "fileTypes": ["html.a", "Afile"] }"#)
+            .unwrap();
         r
     }
 
@@ -227,7 +273,10 @@ mod tests {
     #[test]
     fn first_line_lookup() {
         let r = registry();
-        assert_eq!(r.scope_for_first_line("#!/usr/bin/env al\n"), Some("source.a"));
+        assert_eq!(
+            r.scope_for_first_line("#!/usr/bin/env al\n"),
+            Some("source.a")
+        );
         assert_eq!(r.scope_for_first_line("print(1)"), None);
     }
 

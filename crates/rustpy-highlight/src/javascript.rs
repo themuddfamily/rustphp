@@ -3,21 +3,152 @@
 
 use rustc_hash::FxHashSet;
 
-use crate::common::{bracket_tag, comment_tag, find_from, finish, is_ident_start, line_end, scan_ident, scan_number, scan_quoted, Sink};
+use crate::common::{
+    bracket_tag, comment_tag, find_from, finish, is_ident_start, line_end, scan_ident, scan_number,
+    scan_quoted, Sink,
+};
 use crate::{HighlightTag, Span};
 
 static KEYWORDS: &[&str] = &[
-    "abstract", "as", "async", "await", "break", "case", "catch", "class", "const", "constructor", "continue", "debugger", "declare", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "from", "function", "get", "if", "implements", "import", "in", "instanceof", "interface", "is", "keyof", "let", "module", "namespace", "new", "null", "of", "override", "package", "private", "protected", "public", "readonly", "return", "satisfies", "set", "static", "switch", "throw", "true", "try", "type", "typeof", "undefined", "var", "void", "while", "with", "yield",
+    "abstract",
+    "as",
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "constructor",
+    "continue",
+    "debugger",
+    "declare",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "from",
+    "function",
+    "get",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "interface",
+    "is",
+    "keyof",
+    "let",
+    "module",
+    "namespace",
+    "new",
+    "null",
+    "of",
+    "override",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "return",
+    "satisfies",
+    "set",
+    "static",
+    "switch",
+    "throw",
+    "true",
+    "try",
+    "type",
+    "typeof",
+    "undefined",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
 ];
 
-static TYPES: &[&str] = &["any", "unknown", "never", "string", "number", "boolean", "symbol", "bigint", "object"];
+static TYPES: &[&str] = &[
+    "any", "unknown", "never", "string", "number", "boolean", "symbol", "bigint", "object",
+];
 
 static BUILTINS: &[&str] = &[
-    "console", "window", "document", "globalThis", "Math", "JSON", "Promise", "Array", "Object", "String", "Number", "Boolean", "Map", "Set", "WeakMap", "WeakSet", "Symbol", "Error", "TypeError", "RangeError", "Date", "RegExp", "Function", "Reflect", "Proxy", "Intl", "parseInt", "parseFloat", "isNaN", "isFinite", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "fetch", "require", "module", "exports", "process", "Buffer", "NaN", "Infinity", "arguments", "navigator", "location", "alert", "encodeURIComponent", "decodeURIComponent", "structuredClone", "queueMicrotask", "BigInt",
+    "console",
+    "window",
+    "document",
+    "globalThis",
+    "Math",
+    "JSON",
+    "Promise",
+    "Array",
+    "Object",
+    "String",
+    "Number",
+    "Boolean",
+    "Map",
+    "Set",
+    "WeakMap",
+    "WeakSet",
+    "Symbol",
+    "Error",
+    "TypeError",
+    "RangeError",
+    "Date",
+    "RegExp",
+    "Function",
+    "Reflect",
+    "Proxy",
+    "Intl",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "setTimeout",
+    "setInterval",
+    "clearTimeout",
+    "clearInterval",
+    "fetch",
+    "require",
+    "module",
+    "exports",
+    "process",
+    "Buffer",
+    "NaN",
+    "Infinity",
+    "arguments",
+    "navigator",
+    "location",
+    "alert",
+    "encodeURIComponent",
+    "decodeURIComponent",
+    "structuredClone",
+    "queueMicrotask",
+    "BigInt",
 ];
 
 /// Keywords after which a `/` starts a regular expression.
-static REGEX_PREFIX_KEYWORDS: &[&str] = &["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"];
+static REGEX_PREFIX_KEYWORDS: &[&str] = &[
+    "return",
+    "typeof",
+    "instanceof",
+    "in",
+    "of",
+    "new",
+    "delete",
+    "void",
+    "throw",
+    "case",
+    "do",
+    "else",
+    "yield",
+    "await",
+];
 
 fn keyword_set() -> &'static FxHashSet<&'static str> {
     static SET: std::sync::OnceLock<FxHashSet<&'static str>> = std::sync::OnceLock::new();
@@ -59,7 +190,9 @@ fn scan_js(src: &str, start: usize, end: usize, sink: &mut Sink) {
                 i = e;
             }
             b'/' if i + 1 < end && bytes[i + 1] == b'*' => {
-                let e = find_from(&bytes[..end], i + 2, b"*/").map(|p| p + 2).unwrap_or(end);
+                let e = find_from(&bytes[..end], i + 2, b"*/")
+                    .map(|p| p + 2)
+                    .unwrap_or(end);
                 sink.push(i, e, comment_tag(&src[i..e]));
                 i = e;
             }
@@ -138,7 +271,11 @@ fn scan_js(src: &str, start: usize, end: usize, sink: &mut Sink) {
                 }
                 let next = bytes.get(k).copied().filter(|_| k < end);
                 let tag = if prev == Prev::Dot {
-                    if next == Some(b'(') { Some(HighlightTag::FunctionCall) } else { None }
+                    if next == Some(b'(') {
+                        Some(HighlightTag::FunctionCall)
+                    } else {
+                        None
+                    }
                 } else if prev == Prev::Function {
                     Some(HighlightTag::FunctionDefinition)
                 } else if prev == Prev::Class {
@@ -166,8 +303,16 @@ fn scan_js(src: &str, start: usize, end: usize, sink: &mut Sink) {
                 i = e;
             }
             b'(' | b')' | b'[' | b']' | b'{' | b'}' => {
-                sink.push(i, i + 1, bracket_tag(b).unwrap_or(HighlightTag::Punctuation));
-                prev = if matches!(b, b')' | b']' | b'}') { Prev::Value } else { Prev::Operand };
+                sink.push(
+                    i,
+                    i + 1,
+                    bracket_tag(b).unwrap_or(HighlightTag::Punctuation),
+                );
+                prev = if matches!(b, b')' | b']' | b'}') {
+                    Prev::Value
+                } else {
+                    Prev::Operand
+                };
                 i += 1;
             }
             b',' => {
@@ -185,9 +330,16 @@ fn scan_js(src: &str, start: usize, end: usize, sink: &mut Sink) {
                 prev = Prev::Dot;
                 i += 1;
             }
-            b'=' | b'+' | b'-' | b'*' | b'%' | b'<' | b'>' | b'!' | b'&' | b'|' | b'^' | b'~' | b'?' | b':' | b'/' => {
+            b'=' | b'+' | b'-' | b'*' | b'%' | b'<' | b'>' | b'!' | b'&' | b'|' | b'^' | b'~'
+            | b'?' | b':' | b'/' => {
                 let mut j = i + 1;
-                while j < end && matches!(bytes[j], b'=' | b'+' | b'-' | b'*' | b'>' | b'<' | b'&' | b'|' | b'?' | b'.') && j - i < 3 {
+                while j < end
+                    && matches!(
+                        bytes[j],
+                        b'=' | b'+' | b'-' | b'*' | b'>' | b'<' | b'&' | b'|' | b'?' | b'.'
+                    )
+                    && j - i < 3
+                {
                     j += 1;
                 }
                 sink.push(i, j, HighlightTag::Operator);
@@ -300,7 +452,10 @@ mod tests {
     #[test]
     fn invariants_and_truncation() {
         check_all(highlight_javascript, SAMPLE);
-        check_all(highlight_javascript, "const s = `open ${ {a: `nested ${x}`} ;\n'unterminated\n/* open");
+        check_all(
+            highlight_javascript,
+            "const s = `open ${ {a: `nested ${x}`} ;\n'unterminated\n/* open",
+        );
         check_all(highlight_javascript, "const имя = 'значение'; // коммент\n");
     }
 }

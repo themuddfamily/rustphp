@@ -88,7 +88,11 @@ impl AskpassRequest {
 
 impl std::fmt::Debug for AskpassRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AskpassRequest").field("prompt", &self.prompt).field("hint", &self.hint).field("job", &self.job).finish()
+        f.debug_struct("AskpassRequest")
+            .field("prompt", &self.prompt)
+            .field("hint", &self.hint)
+            .field("job", &self.job)
+            .finish()
     }
 }
 
@@ -108,17 +112,24 @@ impl AskpassServer {
         let closed = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
         let (expected, stop) = (token.clone(), closed.clone());
-        std::thread::Builder::new().name("askpass".into()).spawn(move || {
-            for stream in listener.incoming() {
-                if stop.load(Ordering::Relaxed) {
-                    break;
+        std::thread::Builder::new()
+            .name("askpass".into())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(stream) = stream else { continue };
+                    let (tx, expected) = (tx.clone(), expected.clone());
+                    std::thread::spawn(move || serve(stream, &expected, &tx));
                 }
-                let Ok(stream) = stream else { continue };
-                let (tx, expected) = (tx.clone(), expected.clone());
-                std::thread::spawn(move || serve(stream, &expected, &tx));
-            }
-        })?;
-        Ok(AskpassServer { addr, token, rx, closed })
+            })?;
+        Ok(AskpassServer {
+            addr,
+            token,
+            rx,
+            closed,
+        })
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -156,14 +167,20 @@ impl Drop for AskpassServer {
 
 fn serve(stream: TcpStream, expected: &str, tx: &Sender<AskpassRequest>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let Ok(read_half) = stream.try_clone() else { return };
+    let Ok(read_half) = stream.try_clone() else {
+        return;
+    };
     let mut reader = BufReader::new(read_half);
     let mut field = || -> Option<String> {
         let mut line = String::new();
         reader.read_line(&mut line).ok().filter(|n| *n > 0)?;
         Some(unescape(line.trim_end_matches(['\n', '\r'])))
     };
-    let (Some(magic), Some(token), Some(job), Some(hint), Some(prompt)) = (field(), field(), field(), field(), field()) else { return };
+    let (Some(magic), Some(token), Some(job), Some(hint), Some(prompt)) =
+        (field(), field(), field(), field(), field())
+    else {
+        return;
+    };
     if magic != MAGIC || token.is_empty() || token != expected {
         log::warn!("askpass: rejected a request with a wrong token");
         return;
@@ -171,11 +188,23 @@ fn serve(stream: TcpStream, expected: &str, tx: &Sender<AskpassRequest>) {
     let job = job.parse().unwrap_or(0);
     let (reply_tx, reply_rx) = channel();
     let notice = hint == "none";
-    if tx.send(AskpassRequest { prompt, hint, job, reply: reply_tx }).is_err() {
+    if tx
+        .send(AskpassRequest {
+            prompt,
+            hint,
+            job,
+            reply: reply_tx,
+        })
+        .is_err()
+    {
         return;
     }
     // A notice needs no answer: ssh kills the helper when it is done.
-    let answer = if notice { Some(String::new()) } else { reply_rx.recv().ok().flatten() };
+    let answer = if notice {
+        Some(String::new())
+    } else {
+        reply_rx.recv().ok().flatten()
+    };
     let mut w = stream;
     let _ = match answer {
         Some(a) => write!(w, "OK\n{}\n", escape(&a)),
@@ -186,9 +215,21 @@ fn serve(stream: TcpStream, expected: &str, tx: &Sender<AskpassRequest>) {
 
 /// Client side: sends one prompt to the IDE and waits for the answer
 /// (`None`: the user cancelled).
-pub fn ask(addr: &str, token: &str, job: u64, hint: &str, prompt: &str) -> std::io::Result<Option<String>> {
+pub fn ask(
+    addr: &str,
+    token: &str,
+    job: u64,
+    hint: &str,
+    prompt: &str,
+) -> std::io::Result<Option<String>> {
     let mut stream = TcpStream::connect(addr)?;
-    write!(stream, "{MAGIC}\n{}\n{job}\n{}\n{}\n", escape(token), escape(hint), escape(prompt))?;
+    write!(
+        stream,
+        "{MAGIC}\n{}\n{job}\n{}\n{}\n",
+        escape(token),
+        escape(hint),
+        escape(prompt)
+    )?;
     stream.flush()?;
     let mut reader = BufReader::new(stream);
     let mut status = String::new();
@@ -205,9 +246,14 @@ pub fn ask(addr: &str, token: &str, job: u64, hint: &str, prompt: &str) -> std::
 /// `SSH_ASKPASS` by a git process of the IDE: returns the exit code to use,
 /// or `None` for a normal start. Call it first thing in `main`.
 pub fn helper_main() -> Option<i32> {
-    let addr = std::env::var(ADDR_ENV).ok().filter(|a| !a.trim().is_empty())?;
+    let addr = std::env::var(ADDR_ENV)
+        .ok()
+        .filter(|a| !a.trim().is_empty())?;
     let token = std::env::var(TOKEN_ENV).unwrap_or_default();
-    let job = std::env::var(JOB_ENV).ok().and_then(|j| j.parse().ok()).unwrap_or(0);
+    let job = std::env::var(JOB_ENV)
+        .ok()
+        .and_then(|j| j.parse().ok())
+        .unwrap_or(0);
     let hint = std::env::var("SSH_ASKPASS_PROMPT").unwrap_or_default();
     let prompt = std::env::args().nth(1).unwrap_or_default();
     Some(match ask(&addr, &token, job, &hint, &prompt) {
@@ -222,7 +268,9 @@ pub fn helper_main() -> Option<i32> {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r")
+    s.replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
 }
 
 fn unescape(s: &str) -> String {
@@ -250,12 +298,18 @@ fn random_token() -> String {
     {
         use std::io::Read;
         let mut bytes = [0u8; 16];
-        if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_ok() {
+        if std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut bytes))
+            .is_ok()
+        {
             return bytes.iter().map(|b| format!("{b:02x}")).collect();
         }
     }
     use std::hash::{BuildHasher, Hasher};
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     (0..2u64)
         .map(|i| {
             let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -285,7 +339,12 @@ mod tests {
     fn prompts_round_trip_through_the_server() {
         let server = AskpassServer::start().unwrap();
         let env = server.env(Path::new("/opt/rustpy"), 7);
-        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
+        let get = |k: &str| {
+            env.iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap()
+        };
         assert_eq!(get("GIT_ASKPASS"), "/opt/rustpy");
         assert_eq!(get("SSH_ASKPASS_REQUIRE"), "force");
         let (addr, token) = (get(ADDR_ENV), get(TOKEN_ENV));
@@ -304,7 +363,16 @@ mod tests {
         // Cancel.
         let client = {
             let (addr, token) = (addr.clone(), token.clone());
-            std::thread::spawn(move || ask(&addr, &token, 7, "", "Password for 'https://me@example.com': ").unwrap())
+            std::thread::spawn(move || {
+                ask(
+                    &addr,
+                    &token,
+                    7,
+                    "",
+                    "Password for 'https://me@example.com': ",
+                )
+                .unwrap()
+            })
         };
         let req = wait_request(&server);
         assert_eq!(req.kind(), PromptKind::Secret);
@@ -313,11 +381,15 @@ mod tests {
         // A secret with a backslash and a dropped request (cancel by drop).
         let client = {
             let (addr, token) = (addr.clone(), token.clone());
-            std::thread::spawn(move || ask(&addr, &token, 1, "", "Enter passphrase for key '/k': ").unwrap())
+            std::thread::spawn(move || {
+                ask(&addr, &token, 1, "", "Enter passphrase for key '/k': ").unwrap()
+            })
         };
         wait_request(&server).answer("p\\a ss\\n");
         assert_eq!(client.join().unwrap().as_deref(), Some("p\\a ss\\n"));
-        let client = std::thread::spawn(move || ask(&addr, &token, 1, "", "Username for 'https://example.com': ").unwrap());
+        let client = std::thread::spawn(move || {
+            ask(&addr, &token, 1, "", "Username for 'https://example.com': ").unwrap()
+        });
         drop(wait_request(&server));
         assert_eq!(client.join().unwrap(), None);
     }
@@ -329,15 +401,30 @@ mod tests {
         let answer = ask(&addr, "not-the-token", 1, "", "Password: ").unwrap();
         assert_eq!(answer, None);
         std::thread::sleep(Duration::from_millis(50));
-        assert!(server.try_recv().is_none(), "the UI never saw the forged prompt");
+        assert!(
+            server.try_recv().is_none(),
+            "the UI never saw the forged prompt"
+        );
     }
 
     #[test]
     fn notices_do_not_wait_for_the_user() {
         let server = AskpassServer::start().unwrap();
         let env = server.env(Path::new("x"), 3);
-        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
-        let answer = ask(&get(ADDR_ENV), &get(TOKEN_ENV), 3, "none", "Confirm user presence for key ED25519-SK").unwrap();
+        let get = |k: &str| {
+            env.iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap()
+        };
+        let answer = ask(
+            &get(ADDR_ENV),
+            &get(TOKEN_ENV),
+            3,
+            "none",
+            "Confirm user presence for key ED25519-SK",
+        )
+        .unwrap();
         assert_eq!(answer.as_deref(), Some(""));
         let req = wait_request(&server);
         assert_eq!(req.kind(), PromptKind::Info);
@@ -345,10 +432,22 @@ mod tests {
 
     #[test]
     fn prompt_kinds() {
-        assert_eq!(prompt_kind("Username for 'https://github.com': ", ""), PromptKind::Text);
-        assert_eq!(prompt_kind("Password for 'https://u@github.com': ", ""), PromptKind::Secret);
-        assert_eq!(prompt_kind("Enter passphrase for key '/home/u/.ssh/id_ed25519': ", ""), PromptKind::Secret);
-        assert_eq!(prompt_kind("Allow use of key?", "confirm"), PromptKind::Confirm);
+        assert_eq!(
+            prompt_kind("Username for 'https://github.com': ", ""),
+            PromptKind::Text
+        );
+        assert_eq!(
+            prompt_kind("Password for 'https://u@github.com': ", ""),
+            PromptKind::Secret
+        );
+        assert_eq!(
+            prompt_kind("Enter passphrase for key '/home/u/.ssh/id_ed25519': ", ""),
+            PromptKind::Secret
+        );
+        assert_eq!(
+            prompt_kind("Allow use of key?", "confirm"),
+            PromptKind::Confirm
+        );
         assert_eq!(escape("a\\b\nc"), "a\\\\b\\nc");
         assert_eq!(unescape(&escape("a\\b\nc\r")), "a\\b\nc\r");
     }

@@ -36,7 +36,14 @@ pub const FRAME_BUDGET: Duration = Duration::from_millis(8);
 /// Lines the warm-up thread tokenizes to compile the patterns they need.
 const WARM_UP_LINES: usize = 100;
 
-const RAINBOW: [HighlightTag; 6] = [HighlightTag::Rainbow1, HighlightTag::Rainbow2, HighlightTag::Rainbow3, HighlightTag::Rainbow4, HighlightTag::Rainbow5, HighlightTag::Rainbow6];
+const RAINBOW: [HighlightTag; 6] = [
+    HighlightTag::Rainbow1,
+    HighlightTag::Rainbow2,
+    HighlightTag::Rainbow3,
+    HighlightTag::Rainbow4,
+    HighlightTag::Rainbow5,
+    HighlightTag::Rainbow6,
+];
 
 /// The highlight tag for a tag name of `rustpy_textmate::scope_to_tag` /
 /// `Token::tag` (every name of `rustpy_textmate::TAG_NAMES`).
@@ -65,7 +72,9 @@ pub fn tag_from_name(name: &str) -> Option<HighlightTag> {
 fn spans_of(tokens: &[Token]) -> Vec<(u32, u32, HighlightTag)> {
     let mut out: Vec<(u32, u32, HighlightTag)> = Vec::new();
     for token in tokens {
-        let Some(tag) = token.tag().and_then(tag_from_name) else { continue };
+        let Some(tag) = token.tag().and_then(tag_from_name) else {
+            continue;
+        };
         let (start, end) = (token.range.start as u32, token.range.end as u32);
         match out.last_mut() {
             Some(last) if last.1 == start && last.2 == tag => last.1 = end,
@@ -82,7 +91,9 @@ fn in_string_or_comment(spans: &[(u32, u32, HighlightTag)], k: &mut usize, i: us
     while *k < spans.len() && spans[*k].1 <= i {
         *k += 1;
     }
-    spans.get(*k).is_some_and(|&(start, _, tag)| start <= i && matches!(tag, HighlightTag::String | HighlightTag::Comment))
+    spans.get(*k).is_some_and(|&(start, _, tag)| {
+        start <= i && matches!(tag, HighlightTag::String | HighlightTag::Comment)
+    })
 }
 
 /// What a line's brackets (outside strings and comments) do to the nesting
@@ -98,7 +109,9 @@ impl Brackets {
     fn of(text: &str, spans: &[(u32, u32, HighlightTag)]) -> Brackets {
         let (mut sum, mut min, mut k) = (0i32, 0i32, 0usize);
         for (i, b) in text.bytes().enumerate() {
-            if !matches!(b, b'(' | b'[' | b'{' | b')' | b']' | b'}') || in_string_or_comment(spans, &mut k, i) {
+            if !matches!(b, b'(' | b'[' | b'{' | b')' | b']' | b'}')
+                || in_string_or_comment(spans, &mut k, i)
+            {
                 continue;
             }
             if matches!(b, b'(' | b'[' | b'{') {
@@ -108,7 +121,10 @@ impl Brackets {
                 min = min.min(sum);
             }
         }
-        Brackets { dip: min.unsigned_abs(), net: sum }
+        Brackets {
+            dip: min.unsigned_abs(),
+            net: sum,
+        }
     }
 
     fn apply(self, depth: usize) -> usize {
@@ -149,38 +165,63 @@ pub struct TextMateHighlight {
 
 impl std::fmt::Debug for TextMateHighlight {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TextMateHighlight").field("scope", &self.grammar.scope_name()).field("name", &self.name).field("lines", &self.entries.len()).field("valid", &self.valid).finish()
+        f.debug_struct("TextMateHighlight")
+            .field("scope", &self.grammar.scope_name())
+            .field("name", &self.name)
+            .field("lines", &self.entries.len())
+            .field("valid", &self.valid)
+            .finish()
     }
 }
 
 impl TextMateHighlight {
     pub fn new(grammar: Arc<Grammar>, name: String, base_language: Language) -> Self {
         let initial = Arc::new(StackState::default());
-        Self { grammar, name, base_language, version: None, entries: Vec::new(), valid: 0, next: initial.clone(), initial, tokenized: 0, warm: None }
+        Self {
+            grammar,
+            name,
+            base_language,
+            version: None,
+            entries: Vec::new(),
+            valid: 0,
+            next: initial.clone(),
+            initial,
+            tokenized: 0,
+            warm: None,
+        }
     }
 
     /// Like [`Self::new`], and compiles the patterns the first lines of `doc`
     /// need on a background thread (see [`Self::warming_up`]).
-    pub fn with_warm_up(grammar: Arc<Grammar>, name: String, base_language: Language, doc: &Document) -> Self {
-        let lines: Vec<String> = (0..doc.line_count().min(WARM_UP_LINES)).map(|line| doc.line_text(line)).collect();
+    pub fn with_warm_up(
+        grammar: Arc<Grammar>,
+        name: String,
+        base_language: Language,
+        doc: &Document,
+    ) -> Self {
+        let lines: Vec<String> = (0..doc.line_count().min(WARM_UP_LINES))
+            .map(|line| doc.line_text(line))
+            .collect();
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
         let shared = grammar.clone();
-        let spawned = std::thread::Builder::new().name("textmate-warm-up".into()).spawn(move || {
-            // Set the flag even if tokenizing panics, or the editor would wait
-            // (and repaint) forever.
-            struct Done(Arc<AtomicBool>);
-            impl Drop for Done {
-                fn drop(&mut self) {
-                    self.0.store(true, Ordering::Release);
+        let spawned = std::thread::Builder::new()
+            .name("textmate-warm-up".into())
+            .spawn(move || {
+                // Set the flag even if tokenizing panics, or the editor would wait
+                // (and repaint) forever.
+                struct Done(Arc<AtomicBool>);
+                impl Drop for Done {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Release);
+                    }
                 }
-            }
-            let _done = Done(flag);
-            let mut state = StackState::default();
-            for line in &lines {
-                rustpy_textmate::tokenize_line(&shared, line, &mut state);
-            }
-        });
+                let _done = Done(flag);
+                let mut state = StackState::default();
+                for line in &lines {
+                    rustpy_textmate::tokenize_line(&shared, line, &mut state);
+                }
+            });
         let mut tm = Self::new(grammar, name, base_language);
         tm.warm = spawned.is_ok().then_some(done);
         tm
@@ -253,8 +294,17 @@ impl TextMateHighlight {
             let spans = spans_of(&tokens);
             let brackets = Brackets::of(&text, &spans);
             // Most lines end in the state they started in: share it.
-            let end_state = if after == *state { state.clone() } else { Arc::new(after) };
-            self.entries[line] = Some(LineEntry { start: state, end: end_state.clone(), spans, brackets });
+            let end_state = if after == *state {
+                state.clone()
+            } else {
+                Arc::new(after)
+            };
+            self.entries[line] = Some(LineEntry {
+                start: state,
+                end: end_state.clone(),
+                spans,
+                brackets,
+            });
             state = end_state;
             line += 1;
             tokenized_now += 1;
@@ -272,14 +322,22 @@ impl TextMateHighlight {
         let mut out = Vec::new();
         let end = last.saturating_add(1).min(self.entries.len());
         for line in first.min(end)..end {
-            let Some(entry) = &self.entries[line] else { continue };
+            let Some(entry) = &self.entries[line] else {
+                continue;
+            };
             let range = doc.line_range(line);
             let base = u32::from(range.start());
             let len = u32::from(range.len());
             for &(start, end, tag) in &entry.spans {
                 let (start, end) = (start.min(len), end.min(len));
                 if start < end {
-                    out.push(Span { range: TextRange::new(TextSize::new(base + start), TextSize::new(base + end)), tag });
+                    out.push(Span {
+                        range: TextRange::new(
+                            TextSize::new(base + start),
+                            TextSize::new(base + end),
+                        ),
+                        tag,
+                    });
                 }
             }
         }
@@ -307,15 +365,22 @@ impl TextMateHighlight {
     pub fn rainbow_overlay(&self, doc: &Document, first: usize, last: usize) -> Vec<Span> {
         let end = last.saturating_add(1).min(self.entries.len());
         let first = first.min(end);
-        let mut depth = self.entries[..first].iter().flatten().fold(0, |depth, entry| entry.brackets.apply(depth));
+        let mut depth = self.entries[..first]
+            .iter()
+            .flatten()
+            .fold(0, |depth, entry| entry.brackets.apply(depth));
         let mut out = Vec::new();
         for line in first..end {
             let text = doc.line_text(line);
-            let spans = self.entries[line].as_ref().map_or(&[][..], |entry| &entry.spans[..]);
+            let spans = self.entries[line]
+                .as_ref()
+                .map_or(&[][..], |entry| &entry.spans[..]);
             let base = u32::from(doc.line_range(line).start());
             let mut k = 0;
             for (i, b) in text.bytes().enumerate() {
-                if !matches!(b, b'(' | b'[' | b'{' | b')' | b']' | b'}') || in_string_or_comment(spans, &mut k, i) {
+                if !matches!(b, b'(' | b'[' | b'{' | b')' | b']' | b'}')
+                    || in_string_or_comment(spans, &mut k, i)
+                {
                     continue;
                 }
                 let tag = if matches!(b, b'(' | b'[' | b'{') {
@@ -326,7 +391,10 @@ impl TextMateHighlight {
                     RAINBOW[depth % RAINBOW.len()]
                 };
                 let at = base + i as u32;
-                out.push(Span { range: TextRange::new(TextSize::new(at), TextSize::new(at + 1)), tag });
+                out.push(Span {
+                    range: TextRange::new(TextSize::new(at), TextSize::new(at + 1)),
+                    tag,
+                });
             }
         }
         out
@@ -369,7 +437,8 @@ impl TextMateHighlight {
         if old_end <= first as i64 || old_end > self.entries.len() as i64 {
             return false;
         }
-        self.entries.splice(first..old_end as usize, (first..=last).map(|_| None));
+        self.entries
+            .splice(first..old_end as usize, (first..=last).map(|_| None));
         if self.valid > first {
             self.valid = first;
             self.next = match first.checked_sub(1) {
@@ -454,7 +523,14 @@ mod tests {
     }
 
     fn edit(doc: &mut Document, start: usize, end: usize, text: &str) {
-        doc.edit(vec![Edit::replace(TextRange::new(ts(start), ts(end)), text)], &[], &[Selection::caret(ts(start))], EditGroup::Separate, None).unwrap();
+        doc.edit(
+            vec![Edit::replace(TextRange::new(ts(start), ts(end)), text)],
+            &[],
+            &[Selection::caret(ts(start))],
+            EditGroup::Separate,
+            None,
+        )
+        .unwrap();
     }
 
     /// `(text, tag)` of every span.
@@ -560,7 +636,9 @@ mod tests {
 
     #[test]
     fn typing_in_a_line_retokenizes_only_that_line() {
-        let text: String = (0..500).map(|i| format!("let x{i} = {i} // note\n")).collect();
+        let text: String = (0..500)
+            .map(|i| format!("let x{i} = {i} // note\n"))
+            .collect();
         let mut doc = Document::new(&text);
         let mut tm = highlight();
         tm.update(&doc, 499, None);
@@ -573,7 +651,10 @@ mod tests {
         }
         assert_eq!(tm.tokenized_lines(), 503);
         assert_eq!(tm.spans(&doc, 0, 499), fresh_spans(&doc));
-        assert_eq!(tagged(&doc, &tm.spans(&doc, 200, 200))[0], ("if".into(), HighlightTag::Keyword));
+        assert_eq!(
+            tagged(&doc, &tm.spans(&doc, 200, 200))[0],
+            ("if".into(), HighlightTag::Keyword)
+        );
     }
 
     #[test]
@@ -588,7 +669,9 @@ mod tests {
         // Every line from 100 on is now inside the comment.
         assert_eq!(tm.tokenized_lines(), 300 + 200);
         assert_eq!(tm.spans(&doc, 0, 299), fresh_spans(&doc));
-        assert!(tagged(&doc, &tm.spans(&doc, 250, 250)).iter().all(|(_, tag)| *tag == HighlightTag::Comment));
+        assert!(tagged(&doc, &tm.spans(&doc, 250, 250))
+            .iter()
+            .all(|(_, tag)| *tag == HighlightTag::Comment));
         // Closing it at the end of line 101: the lines below start outside a
         // comment again, unlike their cached entries (tokenized inside the
         // comment), so they are tokenized once more.
@@ -597,7 +680,10 @@ mod tests {
         tm.update(&doc, 299, None);
         assert_eq!(tm.tokenized_lines(), 500 + 199);
         assert_eq!(tm.spans(&doc, 0, 299), fresh_spans(&doc));
-        assert_eq!(tagged(&doc, &tm.spans(&doc, 250, 250))[0], ("let".into(), HighlightTag::Keyword));
+        assert_eq!(
+            tagged(&doc, &tm.spans(&doc, 250, 250))[0],
+            ("let".into(), HighlightTag::Keyword)
+        );
         let before = tm.tokenized_lines();
         // Now an edit inside the closed comment converges right away.
         let at = usize::from(doc.line_range(100).start()) + 2;
@@ -609,7 +695,15 @@ mod tests {
 
     #[test]
     fn inserting_and_deleting_lines_moves_cached_lines() {
-        let text: String = (0..200).map(|i| if i % 3 == 0 { format!("\"str {i}\" // c\n") } else { format!("fn f{i} {i}\n") }).collect();
+        let text: String = (0..200)
+            .map(|i| {
+                if i % 3 == 0 {
+                    format!("\"str {i}\" // c\n")
+                } else {
+                    format!("fn f{i} {i}\n")
+                }
+            })
+            .collect();
         let mut doc = Document::new(&text);
         let mut tm = highlight();
         tm.update(&doc, 199, None);
@@ -621,12 +715,19 @@ mod tests {
         assert_eq!(tm.spans(&doc, 0, 300), fresh_spans(&doc));
         assert!(tm.tokenized_lines() <= 200 + 5, "{}", tm.tokenized_lines());
         // Join lines 10..=20 into one.
-        let (start, end) = (usize::from(doc.line_range(10).end()), usize::from(doc.line_range(20).start()));
+        let (start, end) = (
+            usize::from(doc.line_range(10).end()),
+            usize::from(doc.line_range(20).start()),
+        );
         edit(&mut doc, start, end, " ");
         let before = tm.tokenized_lines();
         tm.update(&doc, 300, None);
         assert_eq!(tm.spans(&doc, 0, 300), fresh_spans(&doc));
-        assert!(tm.tokenized_lines() <= before + 2, "{}", tm.tokenized_lines() - before);
+        assert!(
+            tm.tokenized_lines() <= before + 2,
+            "{}",
+            tm.tokenized_lines() - before
+        );
     }
 
     #[test]
@@ -644,7 +745,9 @@ mod tests {
 
     #[test]
     fn many_steps_undo_redo_and_reload_stay_consistent() {
-        let text: String = (0..120).map(|i| format!("fn f{i} {{ return {i} }} /* c{i}\n */\n")).collect();
+        let text: String = (0..120)
+            .map(|i| format!("fn f{i} {{ return {i} }} /* c{i}\n */\n"))
+            .collect();
         let mut doc = Document::new(&text);
         let mut tm = highlight();
         tm.update(&doc, usize::MAX, None);
@@ -652,7 +755,9 @@ mod tests {
         // of the document; the result always matches a fresh tokenization.
         let mut seed = 7u64;
         let mut next = |n: usize| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((seed >> 33) as usize) % n.max(1)
         };
         let pieces = ["\"", "/*", "*/", "\n", "if 1", "x", "\n\n", "// c", ""];
@@ -660,7 +765,10 @@ mod tests {
             let len = usize::from(doc.len());
             let start = next(len + 1);
             let end = (start + next(12)).min(len);
-            let (start, end) = (usize::from(doc.clamp(ts(start))), usize::from(doc.clamp(ts(end))));
+            let (start, end) = (
+                usize::from(doc.clamp(ts(start))),
+                usize::from(doc.clamp(ts(end))),
+            );
             // Stay on character boundaries (the text is ASCII).
             edit(&mut doc, start, end, pieces[next(pieces.len())]);
             if round % 5 == 0 {
@@ -673,7 +781,14 @@ mod tests {
             if round % 3 != 0 {
                 let last = next(doc.line_count());
                 tm.update(&doc, last, None);
-                assert_eq!(tm.spans(&doc, 0, last), fresh_spans(&doc).into_iter().filter(|s| doc.line_of(s.range.start()) <= last).collect::<Vec<_>>(), "round {round}");
+                assert_eq!(
+                    tm.spans(&doc, 0, last),
+                    fresh_spans(&doc)
+                        .into_iter()
+                        .filter(|s| doc.line_of(s.range.start()) <= last)
+                        .collect::<Vec<_>>(),
+                    "round {round}"
+                );
             }
         }
         // More than the change log covers between two updates: starts over.
@@ -686,7 +801,14 @@ mod tests {
         // Reloading from disk replaces the text.
         doc.reset("let reloaded = 1\n/* x\n");
         assert_eq!(tm.document_spans(&doc), fresh_spans(&doc));
-        assert_eq!(tagged(&doc, &tm.document_spans(&doc)), vec![("let".into(), HighlightTag::Keyword), ("1".into(), HighlightTag::Number), ("/* x".into(), HighlightTag::Comment)]);
+        assert_eq!(
+            tagged(&doc, &tm.document_spans(&doc)),
+            vec![
+                ("let".into(), HighlightTag::Keyword),
+                ("1".into(), HighlightTag::Number),
+                ("/* x".into(), HighlightTag::Comment)
+            ]
+        );
     }
 
     #[test]
@@ -694,17 +816,32 @@ mod tests {
         // Caches keyed by the document version (the TextMate lines, the
         // built-in highlighting) must see a reload from disk, also of a file
         // never edited (version 0).
-        let mut state = crate::editor::EditorState::new(Document::new("x = 1\n"), Some("/p/a.py".into()));
-        assert_eq!(state.highlight_spans().iter().map(|s| s.tag).collect::<Vec<_>>(), vec![HighlightTag::Operator, HighlightTag::Number]);
+        let mut state =
+            crate::editor::EditorState::new(Document::new("x = 1\n"), Some("/p/a.py".into()));
+        assert_eq!(
+            state
+                .highlight_spans()
+                .iter()
+                .map(|s| s.tag)
+                .collect::<Vec<_>>(),
+            vec![HighlightTag::Operator, HighlightTag::Number]
+        );
         state.doc.reset("def f(): pass\n");
         assert_eq!(state.highlight_spans()[0].tag, HighlightTag::Keyword);
-        let mut state = crate::editor::EditorState::new(Document::new("let a = 1\n"), Some("/p/a.demo".into()));
+        let mut state =
+            crate::editor::EditorState::new(Document::new("let a = 1\n"), Some("/p/a.demo".into()));
         state.set_textmate_grammar(Some((grammar(), "Demo".into())));
         let spans = state.highlight_spans().to_vec();
-        assert_eq!(tagged(&state.doc, &spans)[0], ("let".into(), HighlightTag::Keyword));
+        assert_eq!(
+            tagged(&state.doc, &spans)[0],
+            ("let".into(), HighlightTag::Keyword)
+        );
         state.doc.reset("// gone\n");
         let spans = state.highlight_spans().to_vec();
-        assert_eq!(tagged(&state.doc, &spans), vec![("// gone".into(), HighlightTag::Comment)]);
+        assert_eq!(
+            tagged(&state.doc, &spans),
+            vec![("// gone".into(), HighlightTag::Comment)]
+        );
     }
 
     #[test]
@@ -736,18 +873,30 @@ mod tests {
         // budgets have tokenized down to them.
         let spans = view_frames(&mut state, 250, 260);
         assert_eq!(spans.len(), 2 * 11);
-        assert_eq!(tagged(&state.doc, &spans)[0], ("let".into(), HighlightTag::Keyword));
+        assert_eq!(
+            tagged(&state.doc, &spans)[0],
+            ("let".into(), HighlightTag::Keyword)
+        );
         assert_eq!(state.doc.line_of(spans[0].range.start()), 250);
     }
 
     #[test]
     fn view_spans_carry_rainbow_brackets_outside_strings() {
-        let mut state = crate::editor::EditorState::new(Document::new("fn f(a) {\n  \"(\"\n}\n"), Some("/p/a.demo".into()));
+        let mut state = crate::editor::EditorState::new(
+            Document::new("fn f(a) {\n  \"(\"\n}\n"),
+            Some("/p/a.demo".into()),
+        );
         state.set_textmate_grammar(Some((grammar(), "Demo".into())));
         state.rainbow_brackets = true;
         let spans = view_frames(&mut state, 1, 3);
         // The `}` closes the `{` of line 0: depth carried from above the view.
-        assert_eq!(tagged(&state.doc, &spans), vec![("\"(\"".into(), HighlightTag::String), ("}".into(), HighlightTag::Rainbow1)]);
+        assert_eq!(
+            tagged(&state.doc, &spans),
+            vec![
+                ("\"(\"".into(), HighlightTag::String),
+                ("}".into(), HighlightTag::Rainbow1)
+            ]
+        );
         let spans = view_frames(&mut state, 0, 3);
         assert_eq!(
             tagged(&state.doc, &spans),
@@ -765,9 +914,12 @@ mod tests {
 
     #[test]
     fn the_view_waits_for_the_warm_up_thread() {
-        let text: String = (0..300).map(|i| format!("fn f{i} {{ return {i} }}\n")).collect();
+        let text: String = (0..300)
+            .map(|i| format!("fn f{i} {{ return {i} }}\n"))
+            .collect();
         let doc = Document::new(&text);
-        let mut tm = TextMateHighlight::with_warm_up(grammar(), "Demo".into(), Language::Other, &doc);
+        let mut tm =
+            TextMateHighlight::with_warm_up(grammar(), "Demo".into(), Language::Other, &doc);
         let start = Instant::now();
         while tm.warming_up() {
             assert!(start.elapsed() < Duration::from_secs(30));
@@ -778,7 +930,12 @@ mod tests {
         assert_eq!(tm.tokenized_lines(), 0);
         assert_eq!(tm.document_spans(&doc), fresh_spans(&doc));
         // An empty document warms up too.
-        let mut empty = TextMateHighlight::with_warm_up(grammar(), "Demo".into(), Language::Other, &Document::new(""));
+        let mut empty = TextMateHighlight::with_warm_up(
+            grammar(),
+            "Demo".into(),
+            Language::Other,
+            &Document::new(""),
+        );
         while empty.warming_up() {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -794,7 +951,11 @@ mod tests {
         let step2 = [Edit::replace(r(2, 4), "")];
         assert_eq!(damaged_range(&[&step1, &step2]), Some((2, 11)));
         // Several edits in one step, in pre-step coordinates.
-        let step = [Edit::replace(r(1, 2), "xx"), Edit::delete(r(5, 8)), Edit::insert(ts(20), "y")];
+        let step = [
+            Edit::replace(r(1, 2), "xx"),
+            Edit::delete(r(5, 8)),
+            Edit::insert(ts(20), "y"),
+        ];
         assert_eq!(damaged_range(&[&step]), Some((1, 19)));
         // A deletion is an empty range at its place.
         let del = [Edit::delete(r(3, 9))];
@@ -810,7 +971,10 @@ mod tests {
         assert_eq!(Brackets::of(")) ((( ", &none).apply(5), 6);
         // Brackets in strings and comments do not count.
         let spans = vec![(2, 5, HighlightTag::String), (6, 9, HighlightTag::Comment)];
-        assert_eq!(Brackets::of("( \")\" /*(*/", &spans), Brackets { dip: 0, net: 1 });
+        assert_eq!(
+            Brackets::of("( \")\" /*(*/", &spans),
+            Brackets { dip: 0, net: 1 }
+        );
     }
 
     #[test]

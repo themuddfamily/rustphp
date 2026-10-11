@@ -19,7 +19,10 @@ pub struct LocalTransport {
 
 impl LocalTransport {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), root_path: "/".to_string() }
+        Self {
+            root: root.into(),
+            root_path: "/".to_string(),
+        }
     }
 
     /// The server's root path (checked by [`Transport::test_connection`]).
@@ -54,10 +57,14 @@ fn copy_file(src: &Path, dst: &Path) -> anyhow::Result<()> {
         }
     }
     download_via_temp(dst, |tmp| {
-        fs::copy(src, tmp).with_context(|| format!("cannot copy {} to {}", src.display(), dst.display()))?;
+        fs::copy(src, tmp)
+            .with_context(|| format!("cannot copy {} to {}", src.display(), dst.display()))?;
         if let Ok(mtime) = meta.modified() {
             if let Err(e) = set_file_mtime(tmp, mtime) {
-                log::warn!("deployment: cannot keep the modification time of {}: {e}", dst.display());
+                log::warn!(
+                    "deployment: cannot keep the modification time of {}: {e}",
+                    dst.display()
+                );
             }
         }
         Ok(())
@@ -74,8 +81,15 @@ fn set_file_mtime(path: &Path, mtime: std::time::SystemTime) -> std::io::Result<
 }
 
 fn entry_of(name: String, path: &Path) -> Option<RemoteEntry> {
-    let meta = fs::metadata(path).or_else(|_| fs::symlink_metadata(path)).ok()?;
-    Some(RemoteEntry { name, is_dir: meta.is_dir(), size: if meta.is_dir() { 0 } else { meta.len() }, mtime: mtime_secs(&meta) })
+    let meta = fs::metadata(path)
+        .or_else(|_| fs::symlink_metadata(path))
+        .ok()?;
+    Some(RemoteEntry {
+        name,
+        is_dir: meta.is_dir(),
+        size: if meta.is_dir() { 0 } else { meta.len() },
+        mtime: mtime_secs(&meta),
+    })
 }
 
 impl Transport for LocalTransport {
@@ -90,7 +104,10 @@ impl Transport for LocalTransport {
     fn list(&self, remote_dir: &str) -> anyhow::Result<Vec<RemoteEntry>> {
         let dir = self.resolve(remote_dir)?;
         let rd = fs::read_dir(&dir).with_context(|| format!("cannot list {}", dir.display()))?;
-        let mut out: Vec<RemoteEntry> = rd.filter_map(Result::ok).filter_map(|de| entry_of(de.file_name().to_string_lossy().into_owned(), &de.path())).collect();
+        let mut out: Vec<RemoteEntry> = rd
+            .filter_map(Result::ok)
+            .filter_map(|de| entry_of(de.file_name().to_string_lossy().into_owned(), &de.path()))
+            .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
     }
@@ -120,17 +137,28 @@ impl Transport for LocalTransport {
 
     fn test_connection(&self) -> anyhow::Result<String> {
         if !self.root.is_dir() {
-            bail!("folder {} does not exist or is not a directory", self.root.display());
+            bail!(
+                "folder {} does not exist or is not a directory",
+                self.root.display()
+            );
         }
         let root = self.resolve(&self.root_path)?;
         if !root.is_dir() {
-            bail!("root path {} does not exist in {}", self.root_path, self.root.display());
+            bail!(
+                "root path {} does not exist in {}",
+                self.root_path,
+                self.root.display()
+            );
         }
         fs::read_dir(&root).with_context(|| format!("cannot read {}", root.display()))?;
         Ok(format!("Folder {} is accessible", root.display()))
     }
 
-    fn list_recursive(&self, remote_dir: &str, excluded: &[String]) -> anyhow::Result<Vec<RemoteEntry>> {
+    fn list_recursive(
+        &self,
+        remote_dir: &str,
+        excluded: &[String],
+    ) -> anyhow::Result<Vec<RemoteEntry>> {
         let base = self.resolve(remote_dir)?;
         if !base.exists() {
             return Ok(Vec::new());
@@ -139,22 +167,34 @@ impl Transport for LocalTransport {
         let mut out = Vec::new();
         let mut stack = vec![(base, String::new())];
         while let Some((dir, rel)) = stack.pop() {
-            let rd = fs::read_dir(&dir).with_context(|| format!("cannot list {}", dir.display()))?;
+            let rd =
+                fs::read_dir(&dir).with_context(|| format!("cannot list {}", dir.display()))?;
             for de in rd.filter_map(Result::ok) {
                 let name = de.file_name().to_string_lossy().into_owned();
-                let child = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+                let child = if rel.is_empty() {
+                    name
+                } else {
+                    format!("{rel}/{name}")
+                };
                 if set.is_excluded(&child) {
                     continue;
                 }
                 let path = de.path();
-                let Some(entry) = entry_of(child.clone(), &path) else { continue };
-                let is_link = fs::symlink_metadata(&path).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+                let Some(entry) = entry_of(child.clone(), &path) else {
+                    continue;
+                };
+                let is_link = fs::symlink_metadata(&path)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false);
                 if entry.is_dir && !is_link {
                     stack.push((path, child));
                 }
                 out.push(entry);
                 if out.len() > MAX_ENTRIES {
-                    bail!("{} contains more than {MAX_ENTRIES} entries", self.root.display());
+                    bail!(
+                        "{} contains more than {MAX_ENTRIES} entries",
+                        self.root.display()
+                    );
                 }
             }
         }
@@ -181,9 +221,15 @@ mod tests {
         let t = LocalTransport::new("/mnt/www");
         assert_eq!(t.resolve("/").unwrap(), PathBuf::from("/mnt/www"));
         assert_eq!(t.resolve(".").unwrap(), PathBuf::from("/mnt/www"));
-        assert_eq!(t.resolve("/a/b c.py").unwrap(), PathBuf::from("/mnt/www/a/b c.py"));
+        assert_eq!(
+            t.resolve("/a/b c.py").unwrap(),
+            PathBuf::from("/mnt/www/a/b c.py")
+        );
         assert_eq!(t.resolve("a/../b").unwrap(), PathBuf::from("/mnt/www/b"));
-        assert_eq!(t.resolve("/../../etc/passwd").unwrap(), PathBuf::from("/mnt/www/etc/passwd"));
+        assert_eq!(
+            t.resolve("/../../etc/passwd").unwrap(),
+            PathBuf::from("/mnt/www/etc/passwd")
+        );
         assert!(t.resolve("../etc").is_err());
     }
 
@@ -196,7 +242,10 @@ mod tests {
         t.upload(&src, "/deep/er/a.txt").unwrap();
         let dst = tmp.path().join("dest/deep/er/a.txt");
         assert_eq!(fs::read_to_string(&dst).unwrap(), "hello");
-        assert_eq!(mtime_secs(&fs::metadata(&dst).unwrap()), Some(1_600_000_000));
+        assert_eq!(
+            mtime_secs(&fs::metadata(&dst).unwrap()),
+            Some(1_600_000_000)
+        );
         assert!(!tmp.path().join("dest/deep/er/.a.txt.rustpy-part").exists());
         // Uploading a file onto itself is a no-op (not a truncation).
         let same = LocalTransport::new(tmp.path());
@@ -205,8 +254,13 @@ mod tests {
         // Errors are readable.
         let err = t.upload(&tmp.path().join("missing.txt"), "/x").unwrap_err();
         assert!(format!("{err:#}").contains("missing.txt"), "{err:#}");
-        assert!(t.upload(&tmp.path().join("src"), "/x").is_err(), "directories are not files");
-        assert!(t.download("/nope.txt", &tmp.path().join("got.txt")).is_err());
+        assert!(
+            t.upload(&tmp.path().join("src"), "/x").is_err(),
+            "directories are not files"
+        );
+        assert!(t
+            .download("/nope.txt", &tmp.path().join("got.txt"))
+            .is_err());
         assert!(!tmp.path().join("got.txt").exists());
     }
 
@@ -215,11 +269,16 @@ mod tests {
         let tmp = TempDir::new("local-ops");
         let t = LocalTransport::new(tmp.path()).with_root_path("/site");
         let err = t.test_connection().unwrap_err();
-        assert!(format!("{err:#}").contains("root path /site does not exist"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("root path /site does not exist"),
+            "{err:#}"
+        );
         t.mkdirs("/site/pkg/sub dir").unwrap();
         t.mkdirs("site/pkg/sub dir/").unwrap();
         assert!(t.test_connection().unwrap().contains("accessible"));
-        assert!(LocalTransport::new(tmp.path().join("missing")).test_connection().is_err());
+        assert!(LocalTransport::new(tmp.path().join("missing"))
+            .test_connection()
+            .is_err());
 
         let a = tmp.write("site/a.py", "abc");
         set_mtime(&a, 1_650_000_000);
@@ -229,25 +288,52 @@ mod tests {
         tmp.write("site/.git/HEAD", "ref");
 
         let entries = t.list("/site").unwrap();
-        let summary: Vec<(&str, bool, u64)> = entries.iter().map(|e| (e.name.as_str(), e.is_dir, e.size)).collect();
-        assert_eq!(summary, [(".git", true, 0), ("a.py", false, 3), ("pkg", true, 0)]);
+        let summary: Vec<(&str, bool, u64)> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.is_dir, e.size))
+            .collect();
+        assert_eq!(
+            summary,
+            [(".git", true, 0), ("a.py", false, 3), ("pkg", true, 0)]
+        );
         assert_eq!(entries[1].mtime, Some(1_650_000_000));
         assert!(t.list("/site/missing").is_err());
         assert!(t.list("../etc").is_err());
 
-        let all = t.list_recursive("/site", &crate::default_excluded()).unwrap();
+        let all = t
+            .list_recursive("/site", &crate::default_excluded())
+            .unwrap();
         let names: Vec<&str> = all.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, ["a.py", "pkg", "pkg/m.py", "pkg/sub dir", "pkg/sub dir/it's \"q\".txt"]);
-        assert!(t.list_recursive("/nope", &[]).unwrap().is_empty(), "a missing directory lists as empty");
+        assert_eq!(
+            names,
+            [
+                "a.py",
+                "pkg",
+                "pkg/m.py",
+                "pkg/sub dir",
+                "pkg/sub dir/it's \"q\".txt"
+            ]
+        );
+        assert!(
+            t.list_recursive("/nope", &[]).unwrap().is_empty(),
+            "a missing directory lists as empty"
+        );
 
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(tmp.path().join("site/pkg"), tmp.path().join("site/link")).unwrap();
+            std::os::unix::fs::symlink(tmp.path().join("site/pkg"), tmp.path().join("site/link"))
+                .unwrap();
             let all = t.list_recursive("/site", &[]).unwrap();
             assert!(all.iter().any(|e| e.name == "link" && e.is_dir));
-            assert!(!all.iter().any(|e| e.name.starts_with("link/")), "symlinked directories are not followed");
+            assert!(
+                !all.iter().any(|e| e.name.starts_with("link/")),
+                "symlinked directories are not followed"
+            );
             t.delete("/site/link").unwrap();
-            assert!(tmp.path().join("site/pkg/m.py").exists(), "deleting a symlink keeps its target");
+            assert!(
+                tmp.path().join("site/pkg/m.py").exists(),
+                "deleting a symlink keeps its target"
+            );
         }
 
         t.delete("/site/pkg/sub dir").unwrap();

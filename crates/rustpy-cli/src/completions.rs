@@ -294,7 +294,16 @@ mod tests {
             for cmd in crate::args::COMMANDS {
                 assert!(s.contains(cmd), "{shell:?} lacks {cmd}");
             }
-            for opt in ["config-dir", "system-dir", "log-dir", "disable-plugins", "allowDefaults", "changes", "sarif", "UTF-16LE"] {
+            for opt in [
+                "config-dir",
+                "system-dir",
+                "log-dir",
+                "disable-plugins",
+                "allowDefaults",
+                "changes",
+                "sarif",
+                "UTF-16LE",
+            ] {
                 assert!(s.contains(opt), "{shell:?} lacks {opt}");
             }
         }
@@ -305,12 +314,24 @@ mod tests {
     #[test]
     fn scripts_parse_in_their_shells() {
         let dir = tempfile::tempdir().unwrap();
-        for (shell, exe, args) in [(Shell::Bash, "bash", vec!["-n"]), (Shell::Zsh, "zsh", vec!["-n"]), (Shell::Fish, "fish", vec!["--no-execute"])] {
+        for (shell, exe, args) in [
+            (Shell::Bash, "bash", vec!["-n"]),
+            (Shell::Zsh, "zsh", vec!["-n"]),
+            (Shell::Fish, "fish", vec!["--no-execute"]),
+        ] {
             let Ok(path) = which(exe) else { continue };
             let file = dir.path().join(format!("rustpy.{exe}"));
             std::fs::write(&file, script(shell)).unwrap();
-            let out = std::process::Command::new(path).args(&args).arg(&file).output().unwrap();
-            assert!(out.status.success(), "{exe}: {}", String::from_utf8_lossy(&out.stderr));
+            let out = std::process::Command::new(path)
+                .args(&args)
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{exe}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         }
     }
 
@@ -332,9 +353,20 @@ c rustpy pro
 c rustpy help me
 "#;
         std::fs::write(dir.path().join("driver.sh"), driver).unwrap();
-        let out = std::process::Command::new(bash).arg("driver.sh").current_dir(dir.path()).output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        let lines: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect();
+        let out = std::process::Command::new(bash)
+            .arg("driver.sh")
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect();
         assert_eq!(lines.len(), 7, "{lines:?}");
         assert_eq!(lines[0], "format");
         assert_eq!(lines[1], "-d -dry");
@@ -347,6 +379,9 @@ c rustpy help me
 
     fn which(exe: &str) -> Result<std::path::PathBuf, ()> {
         let path = std::env::var_os("PATH").ok_or(())?;
-        std::env::split_paths(&path).map(|d| d.join(exe)).find(|p| p.is_file()).ok_or(())
+        std::env::split_paths(&path)
+            .map(|d| d.join(exe))
+            .find(|p| p.is_file())
+            .ok_or(())
     }
 }

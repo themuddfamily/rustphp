@@ -79,7 +79,18 @@ pub fn show_output(ui: &mut egui::Ui, theme: &UiTheme, mono: &FontId, output: &[
     let buf = console_lines(output);
     let style = RowStyle::new(theme, mono.clone());
     for (n, line) in buf.lines_from(buf.first_line()) {
-        ui.label(row_job(line, VisualRow { line: n, start: 0, end: line.char_len() }, &[], &[], None, &style));
+        ui.label(row_job(
+            line,
+            VisualRow {
+                line: n,
+                start: 0,
+                end: line.char_len(),
+            },
+            &[],
+            &[],
+            None,
+            &style,
+        ));
     }
 }
 
@@ -89,28 +100,80 @@ mod tests {
     use rustpy_run::OutputKind::{Stderr, Stdout, System};
 
     fn chunk(kind: rustpy_run::OutputKind, text: &str) -> OutputChunk {
-        OutputChunk { kind, text: text.into() }
+        OutputChunk {
+            kind,
+            text: text.into(),
+        }
     }
 
     #[test]
     fn typed_lines_are_program_input_while_it_runs() {
-        assert_eq!(ConsoleInput::for_state(&DebugState::Running), ConsoleInput::Stdin);
-        assert_eq!(ConsoleInput::for_state(&DebugState::Starting), ConsoleInput::Stdin);
-        let stopped = DebugState::Stopped { thread_id: 1, reason: "breakpoint".into(), description: String::new() };
+        assert_eq!(
+            ConsoleInput::for_state(&DebugState::Running),
+            ConsoleInput::Stdin
+        );
+        assert_eq!(
+            ConsoleInput::for_state(&DebugState::Starting),
+            ConsoleInput::Stdin
+        );
+        let stopped = DebugState::Stopped {
+            thread_id: 1,
+            reason: "breakpoint".into(),
+            description: String::new(),
+        };
         assert_eq!(ConsoleInput::for_state(&stopped), ConsoleInput::Evaluate);
-        assert_eq!(ConsoleInput::for_state(&DebugState::Terminated(Some(0))), ConsoleInput::Closed);
-        assert_eq!(ConsoleInput::for_state(&DebugState::Failed("x".into())), ConsoleInput::Closed);
-        assert_eq!((ConsoleInput::Stdin.prompt(), ConsoleInput::Evaluate.prompt()), ("›", ">>>"));
+        assert_eq!(
+            ConsoleInput::for_state(&DebugState::Terminated(Some(0))),
+            ConsoleInput::Closed
+        );
+        assert_eq!(
+            ConsoleInput::for_state(&DebugState::Failed("x".into())),
+            ConsoleInput::Closed
+        );
+        assert_eq!(
+            (
+                ConsoleInput::Stdin.prompt(),
+                ConsoleInput::Evaluate.prompt()
+            ),
+            ("›", ">>>")
+        );
     }
 
     #[test]
     fn a_prompt_and_the_typed_answer_share_a_line() {
-        let output = [chunk(System, "python3 -m debugpy … ask.py\n"), chunk(Stdout, "Enter your name: "), chunk(System, "Bob\n"), chunk(Stdout, "Hello, "), chunk(Stderr, "warning\n"), chunk(Stdout, "Bob!\n"), chunk(System, "\nProcess finished with exit code 0\n")];
+        let output = [
+            chunk(System, "python3 -m debugpy … ask.py\n"),
+            chunk(Stdout, "Enter your name: "),
+            chunk(System, "Bob\n"),
+            chunk(Stdout, "Hello, "),
+            chunk(Stderr, "warning\n"),
+            chunk(Stdout, "Bob!\n"),
+            chunk(System, "\nProcess finished with exit code 0\n"),
+        ];
         let buf = console_lines(&output);
-        let lines: Vec<&str> = buf.lines_from(buf.first_line()).map(|(_, l)| l.text.as_str()).collect();
-        assert_eq!(lines, vec!["python3 -m debugpy … ask.py", "Enter your name: Bob", "Hello, Bob!", "warning", "", "Process finished with exit code 0"]);
+        let lines: Vec<&str> = buf
+            .lines_from(buf.first_line())
+            .map(|(_, l)| l.text.as_str())
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                "python3 -m debugpy … ask.py",
+                "Enter your name: Bob",
+                "Hello, Bob!",
+                "warning",
+                "",
+                "Process finished with exit code 0"
+            ]
+        );
         // The answer keeps its own (input) color.
         let answer = buf.lines_from(buf.first_line()).nth(1).unwrap().1;
-        assert_eq!(answer.spans().map(|(r, _, kind)| (r, kind)).collect::<Vec<_>>(), vec![(0..17, Stdout), (17..20, System)]);
+        assert_eq!(
+            answer
+                .spans()
+                .map(|(r, _, kind)| (r, kind))
+                .collect::<Vec<_>>(),
+            vec![(0..17, Stdout), (17..20, System)]
+        );
     }
 }

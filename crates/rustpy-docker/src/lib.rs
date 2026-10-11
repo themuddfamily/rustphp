@@ -35,7 +35,9 @@ impl Container {
 
     /// Compose project from the `com.docker.compose.project` label.
     pub fn compose_project(&self) -> Option<&str> {
-        self.labels.split(',').find_map(|kv| kv.strip_prefix("com.docker.compose.project="))
+        self.labels
+            .split(',')
+            .find_map(|kv| kv.strip_prefix("com.docker.compose.project="))
     }
 }
 
@@ -87,7 +89,10 @@ pub struct Snapshot {
 
 /// `docker ps --format '{{json .}}'` / `docker images --format '{{json .}}'`: one JSON object per line.
 fn parse_lines<T: for<'de> Deserialize<'de>>(out: &str) -> Vec<T> {
-    out.lines().filter(|l| l.trim_start().starts_with('{')).filter_map(|l| serde_json::from_str(l).ok()).collect()
+    out.lines()
+        .filter(|l| l.trim_start().starts_with('{'))
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
 }
 
 pub fn parse_containers(out: &str) -> Vec<Container> {
@@ -105,7 +110,13 @@ pub fn parse_compose_ls(out: &str) -> Vec<ComposeProject> {
 
 /// Runs `program args…` with a timeout; returns stdout or an error with stderr.
 pub fn run(program: &str, args: &[&str], timeout: Duration) -> anyhow::Result<String> {
-    let mut child = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().with_context(|| format!("cannot run {program}"))?;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("cannot run {program}"))?;
     let (tx, rx) = mpsc::channel();
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
@@ -128,8 +139,19 @@ pub fn run(program: &str, args: &[&str], timeout: Duration) -> anyhow::Result<St
                 Ok(out)
             } else {
                 // Some wrappers (e.g. the WSL stub) explain themselves on stdout.
-                let msg = if err.trim().is_empty() { out.trim() } else { err.trim() };
-                bail!("{}", if msg.is_empty() { format!("{program} exited with {status}") } else { msg.lines().next().unwrap_or(msg).to_string() })
+                let msg = if err.trim().is_empty() {
+                    out.trim()
+                } else {
+                    err.trim()
+                };
+                bail!(
+                    "{}",
+                    if msg.is_empty() {
+                        format!("{program} exited with {status}")
+                    } else {
+                        msg.lines().next().unwrap_or(msg).to_string()
+                    }
+                )
             }
         }
         Err(_) => {
@@ -142,11 +164,25 @@ pub fn run(program: &str, args: &[&str], timeout: Duration) -> anyhow::Result<St
 /// Collects containers, images and Compose projects.
 pub fn snapshot(program: &str) -> anyhow::Result<Snapshot> {
     let t = Duration::from_secs(10);
-    let server_version = run(program, &["version", "--format", "{{.Server.Version}}"], t)?.trim().to_string();
-    let containers = parse_containers(&run(program, &["ps", "-a", "--no-trunc", "--format", "{{json .}}"], t)?);
-    let images = parse_images(&run(program, &["images", "--format", "{{json .}}"], t).unwrap_or_default());
-    let compose = parse_compose_ls(&run(program, &["compose", "ls", "--all", "--format", "json"], t).unwrap_or_default());
-    Ok(Snapshot { server_version, containers, images, compose })
+    let server_version = run(program, &["version", "--format", "{{.Server.Version}}"], t)?
+        .trim()
+        .to_string();
+    let containers = parse_containers(&run(
+        program,
+        &["ps", "-a", "--no-trunc", "--format", "{{json .}}"],
+        t,
+    )?);
+    let images =
+        parse_images(&run(program, &["images", "--format", "{{json .}}"], t).unwrap_or_default());
+    let compose = parse_compose_ls(
+        &run(program, &["compose", "ls", "--all", "--format", "json"], t).unwrap_or_default(),
+    );
+    Ok(Snapshot {
+        server_version,
+        containers,
+        images,
+        compose,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,7 +212,12 @@ pub fn container_args(action: ContainerAction, id: &str) -> Vec<String> {
 /// Arguments for `docker compose -f <files…> <verb>` on a project.
 pub fn compose_args(project: &ComposeProject, verb: &str) -> Vec<String> {
     let mut v = vec!["compose".to_string()];
-    for f in project.config_files.split(',').map(str::trim).filter(|f| !f.is_empty()) {
+    for f in project
+        .config_files
+        .split(',')
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+    {
         v.push("-f".into());
         v.push(f.to_string());
     }
@@ -217,14 +258,38 @@ mod tests {
     fn parses_compose_ls_array_and_builds_args() {
         let ps = parse_compose_ls("[{\"Name\":\"shop\",\"Status\":\"running(2)\",\"ConfigFiles\":\"/srv/shop/compose.yaml,/srv/shop/compose.override.yaml\"}]");
         assert_eq!(ps.len(), 1);
-        assert_eq!(compose_args(&ps[0], "up -d"), vec!["compose", "-f", "/srv/shop/compose.yaml", "-f", "/srv/shop/compose.override.yaml", "-p", "shop", "up", "-d"]);
-        assert_eq!(container_args(ContainerAction::Remove, "abc"), vec!["rm", "-f", "abc"]);
-        assert_eq!(container_args(ContainerAction::Start, "abc"), vec!["start", "abc"]);
+        assert_eq!(
+            compose_args(&ps[0], "up -d"),
+            vec![
+                "compose",
+                "-f",
+                "/srv/shop/compose.yaml",
+                "-f",
+                "/srv/shop/compose.override.yaml",
+                "-p",
+                "shop",
+                "up",
+                "-d"
+            ]
+        );
+        assert_eq!(
+            container_args(ContainerAction::Remove, "abc"),
+            vec!["rm", "-f", "abc"]
+        );
+        assert_eq!(
+            container_args(ContainerAction::Start, "abc"),
+            vec!["start", "abc"]
+        );
     }
 
     #[test]
     fn missing_program_is_an_error_not_a_panic() {
-        let e = run("definitely-not-a-docker-binary", &["ps"], Duration::from_secs(2)).unwrap_err();
+        let e = run(
+            "definitely-not-a-docker-binary",
+            &["ps"],
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
         assert!(e.to_string().contains("cannot run"));
     }
 

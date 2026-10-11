@@ -22,7 +22,9 @@ impl DebugPortLease {
         Self::allocate_with(|| TcpListener::bind("127.0.0.1:0"))
     }
 
-    fn allocate_with(mut bind: impl FnMut() -> std::io::Result<TcpListener>) -> anyhow::Result<Self> {
+    fn allocate_with(
+        mut bind: impl FnMut() -> std::io::Result<TcpListener>,
+    ) -> anyhow::Result<Self> {
         let mut ports = leased_ports().lock().unwrap_or_else(|e| e.into_inner());
         // Keep rejected OS listeners bound during allocation so the OS cannot
         // repeatedly offer the same logically leased port. Bound the work even
@@ -32,14 +34,19 @@ impl DebugPortLease {
             let listener = bind()?;
             let port = listener.local_addr()?.port();
             if ports.insert(port) {
-                return Ok(Self { port, listener: Some(listener) });
+                return Ok(Self {
+                    port,
+                    listener: Some(listener),
+                });
             }
             rejected.push(listener);
         }
         anyhow::bail!("Cannot allocate an unleased debug adapter port")
     }
 
-    pub(crate) fn port(&self) -> u16 { self.port }
+    pub(crate) fn port(&self) -> u16 {
+        self.port
+    }
 
     pub(crate) fn hand_off(&mut self) {
         self.listener = None;
@@ -49,7 +56,10 @@ impl DebugPortLease {
 impl Drop for DebugPortLease {
     fn drop(&mut self) {
         self.listener = None;
-        leased_ports().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.port);
+        leased_ports()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.port);
     }
 }
 
@@ -74,8 +84,13 @@ mod tests {
         let mut attempts = 0;
         let second = DebugPortLease::allocate_with(|| {
             attempts += 1;
-            if attempts == 1 { reservation.try_clone() } else { TcpListener::bind("127.0.0.1:0") }
-        }).unwrap();
+            if attempts == 1 {
+                reservation.try_clone()
+            } else {
+                TcpListener::bind("127.0.0.1:0")
+            }
+        })
+        .unwrap();
         assert_eq!(attempts, 2);
         assert_ne!(port, second.port());
         assert!(leased_ports().lock().unwrap().contains(&port));
@@ -91,7 +106,8 @@ mod tests {
         let port = lease.port();
         let reservation = lease.listener.as_ref().unwrap().try_clone().unwrap();
         assert!(TcpListener::bind(("127.0.0.1", port)).is_err());
-        let error = DebugPortLease::allocate_with(|| Err(std::io::Error::other("fixture bind error")));
+        let error =
+            DebugPortLease::allocate_with(|| Err(std::io::Error::other("fixture bind error")));
         assert!(error.is_err());
         assert!(leased_ports().lock().unwrap().contains(&port));
         drop(lease);
@@ -113,5 +129,4 @@ mod tests {
         assert_eq!(attempts, 128);
         assert!(is_leased(lease.port()));
     }
-
 }

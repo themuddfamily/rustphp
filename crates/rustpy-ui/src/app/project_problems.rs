@@ -50,7 +50,10 @@ pub(super) fn line_col(text: &str, offset: usize) -> (usize, usize) {
 }
 
 /// The errors among `problems`, with their positions in `text`.
-pub(super) fn errors_of(text: &str, problems: Vec<inspections::Problem>) -> Vec<(usize, usize, Diagnostic)> {
+pub(super) fn errors_of(
+    text: &str,
+    problems: Vec<inspections::Problem>,
+) -> Vec<(usize, usize, Diagnostic)> {
     problems
         .into_iter()
         .filter(|p| p.diagnostic.severity == rustpy_core::Severity::Error)
@@ -71,34 +74,51 @@ impl IdeApp {
         self.sync_open_tabs_now();
         let opts = self.analysis_inputs().inspections;
         self.bg.problems.cancel();
-        let handle = TaskManager::global().task("Inspecting project").exclusive(INSPECT_TASK).spawn(move |progress| {
-            progress.set_text("Inspecting project files");
-            let files: Vec<PathBuf> = rustpy_search::project_files_with_progress(&root, &excluded, progress).into_iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py")).collect();
-            progress.check()?;
-            let found = inspections::inspect_files(&db, &files, &opts, progress)?;
-            let errors: Vec<FileErrors> = found
-                .into_iter()
-                .filter_map(|(path, problems)| {
-                    let text = db.current_text(&path)?;
-                    let errors = errors_of(&text, problems);
-                    (!errors.is_empty()).then_some((path, errors))
-                })
-                .collect();
-            Ok((errors, files.len()))
-        });
+        let handle = TaskManager::global()
+            .task("Inspecting project")
+            .exclusive(INSPECT_TASK)
+            .spawn(move |progress| {
+                progress.set_text("Inspecting project files");
+                let files: Vec<PathBuf> =
+                    rustpy_search::project_files_with_progress(&root, &excluded, progress)
+                        .into_iter()
+                        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py"))
+                        .collect();
+                progress.check()?;
+                let found = inspections::inspect_files(&db, &files, &opts, progress)?;
+                let errors: Vec<FileErrors> = found
+                    .into_iter()
+                    .filter_map(|(path, problems)| {
+                        let text = db.current_text(&path)?;
+                        let errors = errors_of(&text, problems);
+                        (!errors.is_empty()).then_some((path, errors))
+                    })
+                    .collect();
+                Ok((errors, files.len()))
+            });
         self.bg.problems.job = Some(handle);
     }
 
     pub(super) fn poll_project_problems(&mut self) {
-        let Some(result) = self.bg.problems.job.as_mut().and_then(|j| j.try_result()) else { return };
-        let took = self.bg.problems.job.take().map(|j| j.elapsed()).unwrap_or_default();
+        let Some(result) = self.bg.problems.job.as_mut().and_then(|j| j.try_result()) else {
+            return;
+        };
+        let took = self
+            .bg
+            .problems
+            .job
+            .take()
+            .map(|j| j.elapsed())
+            .unwrap_or_default();
         match result {
             Ok((errors, files)) => {
                 self.bg.problems.results = errors;
                 self.bg.problems.summary = Some((files, took));
             }
             Err(TaskError::Cancelled) => {}
-            Err(TaskError::Failed(e)) => self.set_status(format!("Inspecting the project failed: {e}")),
+            Err(TaskError::Failed(e)) => {
+                self.set_status(format!("Inspecting the project failed: {e}"))
+            }
         }
     }
 
@@ -110,11 +130,19 @@ impl IdeApp {
             if ui.selectable_label(!project, "Current File").clicked() {
                 project = false;
             }
-            if ui.selectable_label(project, "Project Errors").on_hover_text("Errors in every Python file of the project").clicked() {
+            if ui
+                .selectable_label(project, "Project Errors")
+                .on_hover_text("Errors in every Python file of the project")
+                .clicked()
+            {
                 project = true;
             }
         });
-        if project && !self.bg.problems.show && self.bg.problems.summary.is_none() && self.bg.problems.job.is_none() {
+        if project
+            && !self.bg.problems.show
+            && self.bg.problems.summary.is_none()
+            && self.bg.problems.job.is_none()
+        {
             self.inspect_project();
         }
         self.bg.problems.show = project;
@@ -126,54 +154,110 @@ impl IdeApp {
 
     fn project_errors_view(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
         let running = self.bg.problems.job.as_ref().map(|j| j.progress());
         let mut rerun = false;
         ui.horizontal(|ui| {
             match (&running, self.bg.problems.summary) {
                 (Some((_, details, fraction)), _) => {
                     ui.add(egui::Spinner::new().size(12.0));
-                    let pct = fraction.map(|f| format!(" {:.0}%", f * 100.0)).unwrap_or_default();
-                    ui.label(egui::RichText::new(format!("Inspecting…{pct} {}", crate::progress_ui::ellipsize(details, 60))).color(theme.text_dim));
+                    let pct = fraction
+                        .map(|f| format!(" {:.0}%", f * 100.0))
+                        .unwrap_or_default();
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Inspecting…{pct} {}",
+                            crate::progress_ui::ellipsize(details, 60)
+                        ))
+                        .color(theme.text_dim),
+                    );
                     ui.ctx().request_repaint_after(Duration::from_millis(150));
                 }
                 (None, Some((files, took))) => {
                     let errors: usize = self.bg.problems.results.iter().map(|(_, e)| e.len()).sum();
-                    ui.label(egui::RichText::new(format!("{errors} error(s) in {} file(s) · {files} file(s) inspected in {}", self.bg.problems.results.len(), crate::progress_ui::format_elapsed(took))).color(theme.text_dim));
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{errors} error(s) in {} file(s) · {files} file(s) inspected in {}",
+                            self.bg.problems.results.len(),
+                            crate::progress_ui::format_elapsed(took)
+                        ))
+                        .color(theme.text_dim),
+                    );
                 }
                 (None, None) => {
-                    ui.label(egui::RichText::new("The project has not been inspected yet").color(theme.text_dim));
+                    ui.label(
+                        egui::RichText::new("The project has not been inspected yet")
+                            .color(theme.text_dim),
+                    );
                 }
             }
-            rerun = ui.small_button("⟳").on_hover_text("Inspect the project again").clicked();
+            rerun = ui
+                .small_button("⟳")
+                .on_hover_text("Inspect the project again")
+                .clicked();
         });
         ui.separator();
         let mut open: Option<(PathBuf, usize, usize)> = None;
-        egui::ScrollArea::vertical().id_salt("project_errors").auto_shrink([false, false]).show(ui, |ui| {
-            if running.is_none() && self.bg.problems.summary.is_some() && self.bg.problems.results.is_empty() {
-                ui.label(egui::RichText::new("✔ No errors found").color(theme.success));
-            }
-            for (path, errors) in &self.bg.problems.results {
-                ui.label(egui::RichText::new(format!("{} ({})", path.strip_prefix(&root).unwrap_or(path).display(), errors.len())).strong().color(theme.text));
-                for (line, col, d) in errors {
-                    let resp = ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 4.0, theme.error);
-                        ui.add(egui::Label::new(egui::RichText::new(&d.message).color(theme.text)).sense(Sense::click())).on_hover_text(d.code.as_str()).union(ui.add(egui::Label::new(egui::RichText::new(format!("{}:{}", line + 1, col + 1)).color(theme.text_dim)).sense(Sense::click())))
-                    });
-                    if resp.inner.clicked() {
-                        open = Some((path.clone(), *line, *col));
+        egui::ScrollArea::vertical()
+            .id_salt("project_errors")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if running.is_none()
+                    && self.bg.problems.summary.is_some()
+                    && self.bg.problems.results.is_empty()
+                {
+                    ui.label(egui::RichText::new("✔ No errors found").color(theme.success));
+                }
+                for (path, errors) in &self.bg.problems.results {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} ({})",
+                            path.strip_prefix(&root).unwrap_or(path).display(),
+                            errors.len()
+                        ))
+                        .strong()
+                        .color(theme.text),
+                    );
+                    for (line, col, d) in errors {
+                        let resp = ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            let (dot, _) =
+                                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 4.0, theme.error);
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&d.message).color(theme.text))
+                                    .sense(Sense::click()),
+                            )
+                            .on_hover_text(d.code.as_str())
+                            .union(
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("{}:{}", line + 1, col + 1))
+                                            .color(theme.text_dim),
+                                    )
+                                    .sense(Sense::click()),
+                                ),
+                            )
+                        });
+                        if resp.inner.clicked() {
+                            open = Some((path.clone(), *line, *col));
+                        }
                     }
                 }
-            }
-        });
+            });
         if rerun {
             self.inspect_project();
         }
         if let Some((path, line, col)) = open {
             self.open_file(&path);
-            if let Some(tab) = self.opened_editor_index(&path).and_then(|i| self.tabs.get_mut(i)) {
+            if let Some(tab) = self
+                .opened_editor_index(&path)
+                .and_then(|i| self.tabs.get_mut(i))
+            {
                 tab.view.cancel_session_restore();
                 tab.state.go_to_line(line + 1, Some(col + 1));
                 tab.state.scroll_to_caret = true;
@@ -206,10 +290,23 @@ mod tests {
         let id = db.set_file_text(Path::new("/proj/m.py"), src);
         let f = db.file(id).unwrap();
         let problems = inspections::inspect(&db, &f, &InspectionOptions::default());
-        assert!(problems.iter().any(|p| p.diagnostic.severity != rustpy_core::Severity::Error), "the unused import is a warning");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.diagnostic.severity != rustpy_core::Severity::Error),
+            "the unused import is a warning"
+        );
         let errors = errors_of(src, problems);
         assert!(!errors.is_empty());
-        assert!(errors.iter().all(|(_, _, d)| d.severity == rustpy_core::Severity::Error));
-        assert!(errors.iter().any(|(line, col, d)| (*line, *col) == (1, 4) && d.message.contains("undefined_name")), "{errors:?}");
+        assert!(errors
+            .iter()
+            .all(|(_, _, d)| d.severity == rustpy_core::Severity::Error));
+        assert!(
+            errors
+                .iter()
+                .any(|(line, col, d)| (*line, *col) == (1, 4)
+                    && d.message.contains("undefined_name")),
+            "{errors:?}"
+        );
     }
 }

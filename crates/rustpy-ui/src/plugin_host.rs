@@ -137,7 +137,11 @@ pub fn reload() {
 /// The live templates the editor uses: builtin ones, replaced by plugin
 /// templates with the same abbreviation (the first plugin wins among plugins),
 /// replaced in turn by the user's own.
-pub fn merge_live_templates(builtin: Vec<LiveTemplate>, plugins: &Contributions, user: Vec<LiveTemplate>) -> Vec<LiveTemplate> {
+pub fn merge_live_templates(
+    builtin: Vec<LiveTemplate>,
+    plugins: &Contributions,
+    user: Vec<LiveTemplate>,
+) -> Vec<LiveTemplate> {
     let mut all = builtin;
     let mut from_plugins: HashSet<String> = HashSet::new();
     for t in plugins.all_live_templates() {
@@ -156,7 +160,15 @@ pub fn merge_live_templates(builtin: Vec<LiveTemplate>, plugins: &Contributions,
 
 /// The id of the plugin `template` comes from (same abbreviation and text).
 pub fn template_plugin(template: &LiveTemplate, plugins: &Contributions) -> Option<String> {
-    plugins.live_templates.iter().find(|file| file.templates.iter().any(|t| t.abbreviation == template.abbreviation && t.template == template.template)).map(|file| file.plugin_id.clone())
+    plugins
+        .live_templates
+        .iter()
+        .find(|file| {
+            file.templates
+                .iter()
+                .any(|t| t.abbreviation == template.abbreviation && t.template == template.template)
+        })
+        .map(|file| file.plugin_id.clone())
 }
 
 /// The Group column of Settings › Live Templates: plugin templates name their plugin.
@@ -176,7 +188,10 @@ pub fn template_group_label(template: &LiveTemplate) -> String {
 
 /// Display name of an installed plugin (its id when unknown).
 pub fn plugin_name(id: &str) -> String {
-    registry().get(id).map(|p| p.name().to_string()).unwrap_or_else(|| id.to_string())
+    registry()
+        .get(id)
+        .map(|p| p.name().to_string())
+        .unwrap_or_else(|| id.to_string())
 }
 
 // ----- color schemes -----------------------------------------------------------
@@ -204,7 +219,10 @@ pub fn merge_scheme_names(user: Vec<String>, plugins: &Contributions) -> Vec<Str
 /// Keymap names for Settings › Keymap: the bundled presets, then plugin
 /// keymaps (one named like a bundled preset is shadowed by it).
 pub fn keymap_names_with(plugins: &Contributions) -> Vec<String> {
-    let mut out: Vec<String> = Keymap::preset_names().into_iter().map(str::to_string).collect();
+    let mut out: Vec<String> = Keymap::preset_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     for k in &plugins.keymaps {
         if !out.contains(&k.name) {
             out.push(k.name.clone());
@@ -235,7 +253,12 @@ pub fn keymap(name: &str) -> Keymap {
 
 /// A plugin keymap and what could not be applied (unknown actions, bad shortcuts).
 pub fn keymap_from_contribution(k: &KeymapContribution) -> (Keymap, Vec<String>) {
-    Keymap::from_bindings(&k.name, k.bindings.iter().map(|(id, shortcuts)| (id.as_str(), shortcuts.as_slice())))
+    Keymap::from_bindings(
+        &k.name,
+        k.bindings
+            .iter()
+            .map(|(id, shortcuts)| (id.as_str(), shortcuts.as_slice())),
+    )
 }
 
 /// Whether `name` is a keymap a plugin contributes (not a bundled preset).
@@ -254,9 +277,22 @@ pub struct ToolEntry {
 }
 
 /// The user's tools, then the plugins' tools.
-pub fn merge_external_tools(user: &[ExternalTool], plugins: &Contributions, plugin_name: impl Fn(&str) -> String) -> Vec<ToolEntry> {
-    let mut out: Vec<ToolEntry> = user.iter().map(|t| ToolEntry { tool: t.clone(), plugin: None }).collect();
-    out.extend(plugins.external_tools.iter().map(|c| ToolEntry { tool: c.tool.clone(), plugin: Some(plugin_name(&c.plugin_id)) }));
+pub fn merge_external_tools(
+    user: &[ExternalTool],
+    plugins: &Contributions,
+    plugin_name: impl Fn(&str) -> String,
+) -> Vec<ToolEntry> {
+    let mut out: Vec<ToolEntry> = user
+        .iter()
+        .map(|t| ToolEntry {
+            tool: t.clone(),
+            plugin: None,
+        })
+        .collect();
+    out.extend(plugins.external_tools.iter().map(|c| ToolEntry {
+        tool: c.tool.clone(),
+        plugin: Some(plugin_name(&c.plugin_id)),
+    }));
     out
 }
 
@@ -266,22 +302,48 @@ pub fn merge_external_tools(user: &[ExternalTool], plugins: &Contributions, plug
 /// plugin tools to use (besides `$PluginDir$`, which is filled in when a
 /// plugin loads); External Tools and File Watchers fill in theirs with
 /// `crate::external_tools`.
-pub fn tool_macro_values(file: Option<&Path>, project_root: &Path, line: usize, interpreter_dir: Option<&Path>) -> Vec<(&'static str, String)> {
-    let text = |p: Option<&std::ffi::OsStr>| p.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+pub fn tool_macro_values(
+    file: Option<&Path>,
+    project_root: &Path,
+    line: usize,
+    interpreter_dir: Option<&Path>,
+) -> Vec<(&'static str, String)> {
+    let text = |p: Option<&std::ffi::OsStr>| {
+        p.map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
     vec![
-        ("FilePath", file.map(|f| f.display().to_string()).unwrap_or_default()),
-        ("FileDir", file.and_then(Path::parent).map(|d| d.display().to_string()).unwrap_or_default()),
+        (
+            "FilePath",
+            file.map(|f| f.display().to_string()).unwrap_or_default(),
+        ),
+        (
+            "FileDir",
+            file.and_then(Path::parent)
+                .map(|d| d.display().to_string())
+                .unwrap_or_default(),
+        ),
         ("FileName", text(file.and_then(Path::file_name))),
-        ("FileNameWithoutExtension", text(file.and_then(Path::file_stem))),
+        (
+            "FileNameWithoutExtension",
+            text(file.and_then(Path::file_stem)),
+        ),
         ("ProjectFileDir", project_root.display().to_string()),
         ("LineNumber", line.to_string()),
-        ("PyInterpreterDirectory", interpreter_dir.map(|d| d.display().to_string()).unwrap_or_default()),
+        (
+            "PyInterpreterDirectory",
+            interpreter_dir
+                .map(|d| d.display().to_string())
+                .unwrap_or_default(),
+        ),
     ]
 }
 
 /// `text` with the macros replaced by their values as they are.
 pub fn expand_macros_verbatim(text: &str, values: &[(&'static str, String)]) -> String {
-    values.iter().fold(text.to_string(), |text, (name, value)| text.replace(&format!("${name}$"), value))
+    values.iter().fold(text.to_string(), |text, (name, value)| {
+        text.replace(&format!("${name}$"), value)
+    })
 }
 
 /// The command line a tool runs (macros unexpanded), for tooltips.
@@ -308,7 +370,11 @@ pub fn external_tools_menu(ui: &mut egui::Ui, user: &[ExternalTool]) -> Option<E
         for e in &entries {
             match &e.plugin {
                 None => {
-                    if ui.button(&e.tool.name).on_hover_text(tool_command_line(&e.tool)).clicked() {
+                    if ui
+                        .button(&e.tool.name)
+                        .on_hover_text(tool_command_line(&e.tool))
+                        .clicked()
+                    {
                         picked = Some(e.tool.clone());
                         ui.close();
                     }
@@ -319,7 +385,11 @@ pub fn external_tools_menu(ui: &mut egui::Ui, user: &[ExternalTool]) -> Option<E
         for (group, tools) in groups {
             ui.menu_button(group, |ui| {
                 for e in tools {
-                    let hover = format!("{}\nFrom the plugin {}", tool_command_line(&e.tool), e.plugin.as_deref().unwrap_or_default());
+                    let hover = format!(
+                        "{}\nFrom the plugin {}",
+                        tool_command_line(&e.tool),
+                        e.plugin.as_deref().unwrap_or_default()
+                    );
                     if ui.button(&e.tool.name).on_hover_text(hover).clicked() {
                         picked = Some(e.tool.clone());
                         ui.close();
@@ -357,13 +427,21 @@ pub fn file_template_kind(t: &FileTemplateContribution) -> String {
 
 /// New-menu entries for the plugins' file templates: (label, kind).
 pub fn file_template_menu_entries() -> Vec<(String, &'static str)> {
-    contributions().file_templates.iter().map(|t| (t.name.clone(), intern(file_template_kind(t)))).collect()
+    contributions()
+        .file_templates
+        .iter()
+        .map(|t| (t.name.clone(), intern(file_template_kind(t))))
+        .collect()
 }
 
 /// The plugin file template of `kind`.
 pub fn file_template_for(kind: &str, plugins: &Contributions) -> Option<FileTemplateContribution> {
     kind.strip_prefix(KIND_PREFIX)?;
-    plugins.file_templates.iter().find(|t| file_template_kind(t) == kind).cloned()
+    plugins
+        .file_templates
+        .iter()
+        .find(|t| file_template_kind(t) == kind)
+        .cloned()
 }
 
 /// Suggested name for a new file from `kind`: the template file's own name
@@ -375,7 +453,10 @@ pub fn default_file_name(kind: &str) -> Option<String> {
 
 fn suggested_file_name(t: &FileTemplateContribution) -> String {
     let own = t.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if own.to_ascii_lowercase().ends_with(&format!(".{}", t.extension.to_ascii_lowercase())) {
+    if own
+        .to_ascii_lowercase()
+        .ends_with(&format!(".{}", t.extension.to_ascii_lowercase()))
+    {
         own.to_string()
     } else {
         format!("new_file.{}", t.extension)
@@ -390,7 +471,10 @@ pub fn file_name_for(name: &str, kind: &str) -> Option<String> {
 }
 
 fn with_extension(name: &str, extension: &str) -> String {
-    let base = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or(name);
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(name);
     if base.contains('.') {
         name.to_string()
     } else {
@@ -403,17 +487,49 @@ fn with_extension(name: &str, extension: &str) -> String {
 /// `${USER}`, `${DATE}`, `${TIME}`, `${YEAR}`, `${MONTH}` and `${DAY}` filled.
 pub fn render_file_template(kind: &str, file_name: &str, project_name: &str) -> Option<String> {
     let t = file_template_for(kind, &contributions())?;
-    Some(render_with_now(&t, file_name, project_name, chrono::Local::now().naive_local()))
+    Some(render_with_now(
+        &t,
+        file_name,
+        project_name,
+        chrono::Local::now().naive_local(),
+    ))
 }
 
-fn render_with_now(t: &FileTemplateContribution, file_name: &str, project_name: &str, now: chrono::NaiveDateTime) -> String {
-    let base = Path::new(file_name).file_name().and_then(|n| n.to_str()).unwrap_or(file_name);
-    let stem = Path::new(base).file_stem().and_then(|s| s.to_str()).unwrap_or(base);
-    let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
+fn render_with_now(
+    t: &FileTemplateContribution,
+    file_name: &str,
+    project_name: &str,
+    now: chrono::NaiveDateTime,
+) -> String {
+    let base = Path::new(file_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(file_name);
+    let stem = Path::new(base)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(base);
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_default();
     let date = now.format("%Y-%m-%d").to_string();
     let time = now.format("%H:%M").to_string();
-    let (year, month, day) = (now.format("%Y").to_string(), now.format("%m").to_string(), now.format("%d").to_string());
-    t.render(&[("NAME", stem), ("FILE_NAME", base), ("PROJECT_NAME", project_name), ("USER", &user), ("DATE", &date), ("TIME", &time), ("YEAR", &year), ("MONTH", &month), ("DAY", &day)])
+    let (year, month, day) = (
+        now.format("%Y").to_string(),
+        now.format("%m").to_string(),
+        now.format("%d").to_string(),
+    );
+    t.render(&[
+        ("NAME", stem),
+        ("FILE_NAME", base),
+        ("PROJECT_NAME", project_name),
+        ("USER", &user),
+        ("DATE", &date),
+        ("TIME", &time),
+        ("YEAR", &year),
+        ("MONTH", &month),
+        ("DAY", &day),
+    ])
 }
 
 // ----- TextMate grammars -------------------------------------------------------
@@ -430,7 +546,9 @@ pub fn textmate_grammars() -> Vec<GrammarContribution> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustpy_plugins::{ColorSchemeContribution, ExternalToolContribution, LiveTemplateContribution};
+    use rustpy_plugins::{
+        ColorSchemeContribution, ExternalToolContribution, LiveTemplateContribution,
+    };
     use rustpy_templates::TemplateContext;
 
     fn template(abbr: &str, text: &str, group: &str) -> LiveTemplate {
@@ -438,43 +556,111 @@ mod tests {
     }
 
     fn plugin_templates(id: &str, templates: Vec<LiveTemplate>) -> LiveTemplateContribution {
-        LiveTemplateContribution { plugin_id: id.into(), path: PathBuf::from(format!("/p/{id}/t.json")), templates }
+        LiveTemplateContribution {
+            plugin_id: id.into(),
+            path: PathBuf::from(format!("/p/{id}/t.json")),
+            templates,
+        }
     }
 
     #[test]
     fn live_templates_merge_builtin_then_plugins_then_user() {
-        let builtin = vec![template("main", "builtin main", "Python"), template("iter", "builtin iter", "Python")];
+        let builtin = vec![
+            template("main", "builtin main", "Python"),
+            template("iter", "builtin iter", "Python"),
+        ];
         let plugins = Contributions {
             live_templates: vec![
-                plugin_templates("com.a", vec![template("main", "plugin a main", "A"), template("bp", "breakpoint()", "A")]),
-                plugin_templates("com.b", vec![template("bp", "plugin b bp", "B"), template("fx", "fixture", "B")]),
+                plugin_templates(
+                    "com.a",
+                    vec![
+                        template("main", "plugin a main", "A"),
+                        template("bp", "breakpoint()", "A"),
+                    ],
+                ),
+                plugin_templates(
+                    "com.b",
+                    vec![
+                        template("bp", "plugin b bp", "B"),
+                        template("fx", "fixture", "B"),
+                    ],
+                ),
             ],
             ..Contributions::default()
         };
         let user = vec![template("fx", "my fixture", "user")];
         let merged = merge_live_templates(builtin, &plugins, user);
-        let by_abbr = |a: &str| merged.iter().filter(|t| t.abbreviation == a).map(|t| t.template.as_str()).collect::<Vec<_>>();
-        assert_eq!(by_abbr("main"), ["plugin a main"], "a plugin replaces a builtin template");
+        let by_abbr = |a: &str| {
+            merged
+                .iter()
+                .filter(|t| t.abbreviation == a)
+                .map(|t| t.template.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            by_abbr("main"),
+            ["plugin a main"],
+            "a plugin replaces a builtin template"
+        );
         assert_eq!(by_abbr("iter"), ["builtin iter"]);
-        assert_eq!(by_abbr("bp"), ["breakpoint()"], "the first plugin wins among plugins");
-        assert_eq!(by_abbr("fx"), ["my fixture"], "the user's template wins over plugins");
+        assert_eq!(
+            by_abbr("bp"),
+            ["breakpoint()"],
+            "the first plugin wins among plugins"
+        );
+        assert_eq!(
+            by_abbr("fx"),
+            ["my fixture"],
+            "the user's template wins over plugins"
+        );
         assert_eq!(merged.len(), 4, "abbreviations stay unique: {merged:?}");
-        assert_eq!(template_plugin(&merged.iter().find(|t| t.abbreviation == "main").unwrap().clone(), &plugins).as_deref(), Some("com.a"));
-        assert_eq!(template_plugin(&template("iter", "builtin iter", "Python"), &plugins), None);
-        assert_eq!(template_plugin(&template("fx", "my fixture", "user"), &plugins), None, "a user override is not the plugin's");
+        assert_eq!(
+            template_plugin(
+                &merged
+                    .iter()
+                    .find(|t| t.abbreviation == "main")
+                    .unwrap()
+                    .clone(),
+                &plugins
+            )
+            .as_deref(),
+            Some("com.a")
+        );
+        assert_eq!(
+            template_plugin(&template("iter", "builtin iter", "Python"), &plugins),
+            None
+        );
+        assert_eq!(
+            template_plugin(&template("fx", "my fixture", "user"), &plugins),
+            None,
+            "a user override is not the plugin's"
+        );
     }
 
     fn scheme(name: &str) -> ColorSchemeContribution {
         let mut s = ColorScheme::darcula();
         s.name = name.into();
-        ColorSchemeContribution { plugin_id: "com.x".into(), path: PathBuf::from("/p/x.json"), scheme: s }
+        ColorSchemeContribution {
+            plugin_id: "com.x".into(),
+            path: PathBuf::from("/p/x.json"),
+            scheme: s,
+        }
     }
 
     #[test]
     fn scheme_names_list_user_schemes_before_plugin_schemes() {
-        let plugins = Contributions { color_schemes: vec![scheme("Solarized Dark"), scheme("Mine"), scheme("Darcula")], ..Contributions::default() };
-        assert_eq!(merge_scheme_names(vec!["Mine".into(), "Other".into()], &plugins), ["Mine", "Other", "Solarized Dark"]);
-        assert_eq!(merge_scheme_names(Vec::new(), &Contributions::default()), Vec::<String>::new());
+        let plugins = Contributions {
+            color_schemes: vec![scheme("Solarized Dark"), scheme("Mine"), scheme("Darcula")],
+            ..Contributions::default()
+        };
+        assert_eq!(
+            merge_scheme_names(vec!["Mine".into(), "Other".into()], &plugins),
+            ["Mine", "Other", "Solarized Dark"]
+        );
+        assert_eq!(
+            merge_scheme_names(Vec::new(), &Contributions::default()),
+            Vec::<String>::new()
+        );
     }
 
     fn keymap_contribution(name: &str, bindings: &[(&str, &[&str])]) -> KeymapContribution {
@@ -482,7 +668,10 @@ mod tests {
             plugin_id: "com.keys".into(),
             path: PathBuf::from("/p/k.json"),
             name: name.into(),
-            bindings: bindings.iter().map(|(id, s)| (id.to_string(), s.iter().map(|x| x.to_string()).collect())).collect(),
+            bindings: bindings
+                .iter()
+                .map(|(id, s)| (id.to_string(), s.iter().map(|x| x.to_string()).collect()))
+                .collect(),
         }
     }
 
@@ -491,62 +680,141 @@ mod tests {
         use crate::actions::{Action, KeyChord};
         let plugins = Contributions {
             keymaps: vec![
-                keymap_contribution("Emacs", &[("$Copy", &["Alt+W"]), ("GotoAction", &["Alt+X"]), ("NoSuchAction", &["F1"]), ("GotoLine", &["Ctrl+Bogus"])]),
+                keymap_contribution(
+                    "Emacs",
+                    &[
+                        ("$Copy", &["Alt+W"]),
+                        ("GotoAction", &["Alt+X"]),
+                        ("NoSuchAction", &["F1"]),
+                        ("GotoLine", &["Ctrl+Bogus"]),
+                    ],
+                ),
                 keymap_contribution("VS Code", &[("GotoFile", &["F4"])]),
             ],
             ..Contributions::default()
         };
         let names = keymap_names_with(&plugins);
-        assert_eq!(names.iter().filter(|n| *n == "VS Code").count(), 1, "{names:?}");
+        assert_eq!(
+            names.iter().filter(|n| *n == "VS Code").count(),
+            1,
+            "{names:?}"
+        );
         assert_eq!(names.last().map(String::as_str), Some("Emacs"));
         let km = keymap_with("Emacs", &plugins);
         assert_eq!(km.name, "Emacs");
         let chord = |s: &str| KeyChord::parse(s).unwrap();
         assert_eq!(km.lookup(chord("Alt+W")), Some(Action::Copy));
-        assert_eq!(km.lookup(chord("Ctrl+C")), None, "the listed action gets exactly the plugin's shortcuts");
+        assert_eq!(
+            km.lookup(chord("Ctrl+C")),
+            None,
+            "the listed action gets exactly the plugin's shortcuts"
+        );
         assert_eq!(km.lookup(chord("Alt+X")), Some(Action::FindAction));
-        assert_eq!(km.lookup(chord("Ctrl+S")), Some(Action::Save), "everything else stays Default");
+        assert_eq!(
+            km.lookup(chord("Ctrl+S")),
+            Some(Action::Save),
+            "everything else stays Default"
+        );
         let (_, problems) = keymap_from_contribution(&plugins.keymaps[0]);
         assert_eq!(problems.len(), 2, "{problems:?}");
-        assert!(problems.iter().any(|p| p.contains("NoSuchAction")) && problems.iter().any(|p| p.contains("Ctrl+Bogus")), "{problems:?}");
+        assert!(
+            problems.iter().any(|p| p.contains("NoSuchAction"))
+                && problems.iter().any(|p| p.contains("Ctrl+Bogus")),
+            "{problems:?}"
+        );
         // A bundled preset keeps its own bindings even when a plugin keymap has its name.
-        assert_eq!(keymap_with("VS Code", &plugins).lookup(chord("Ctrl+P")), Some(Action::GoToFile));
+        assert_eq!(
+            keymap_with("VS Code", &plugins).lookup(chord("Ctrl+P")),
+            Some(Action::GoToFile)
+        );
         assert!(is_plugin_keymap("Emacs", &plugins) && !is_plugin_keymap("VS Code", &plugins));
         assert_eq!(keymap_with("Gone", &plugins).name, "Default");
     }
 
     #[test]
     fn plugin_tools_follow_the_users_tools() {
-        let mine = ExternalTool { name: "Mine".into(), program: "echo".into(), ..Default::default() };
-        let theirs = ExternalTool { name: "Lint".into(), group: "Linters".into(), program: "ruff".into(), arguments: "check $FilePath$".into(), ..Default::default() };
-        let plugins = Contributions { external_tools: vec![ExternalToolContribution { plugin_id: "com.lint".into(), tool: theirs.clone() }], ..Contributions::default() };
-        let entries = merge_external_tools(std::slice::from_ref(&mine), &plugins, |id| format!("name of {id}"));
-        assert_eq!(entries, vec![ToolEntry { tool: mine, plugin: None }, ToolEntry { tool: theirs.clone(), plugin: Some("name of com.lint".into()) }]);
+        let mine = ExternalTool {
+            name: "Mine".into(),
+            program: "echo".into(),
+            ..Default::default()
+        };
+        let theirs = ExternalTool {
+            name: "Lint".into(),
+            group: "Linters".into(),
+            program: "ruff".into(),
+            arguments: "check $FilePath$".into(),
+            ..Default::default()
+        };
+        let plugins = Contributions {
+            external_tools: vec![ExternalToolContribution {
+                plugin_id: "com.lint".into(),
+                tool: theirs.clone(),
+            }],
+            ..Contributions::default()
+        };
+        let entries = merge_external_tools(std::slice::from_ref(&mine), &plugins, |id| {
+            format!("name of {id}")
+        });
+        assert_eq!(
+            entries,
+            vec![
+                ToolEntry {
+                    tool: mine,
+                    plugin: None
+                },
+                ToolEntry {
+                    tool: theirs.clone(),
+                    plugin: Some("name of com.lint".into())
+                }
+            ]
+        );
         assert_eq!(tool_command_line(&theirs), "ruff check $FilePath$");
     }
 
     fn file_template(name: &str, ext: &str, path: &str, text: &str) -> FileTemplateContribution {
-        FileTemplateContribution { plugin_id: "com.kit".into(), path: PathBuf::from(path), name: name.into(), extension: ext.into(), text: text.into() }
+        FileTemplateContribution {
+            plugin_id: "com.kit".into(),
+            path: PathBuf::from(path),
+            name: name.into(),
+            extension: ext.into(),
+            text: text.into(),
+        }
     }
 
     #[test]
     fn file_templates_have_kinds_names_and_variables() {
         let module = file_template("Pytest Module", "py", "/p/file-templates/test_module.py", "\"\"\"${NAME} in ${PROJECT_NAME} (${FILE_NAME}) ${DATE} ${TIME} ${YEAR}-${MONTH}-${DAY} ${UNKNOWN}\"\"\"\n");
         let odd = file_template("Odd", "toml", "/p/file-templates/template.txt", "");
-        let plugins = Contributions { file_templates: vec![module.clone(), odd.clone()], ..Contributions::default() };
+        let plugins = Contributions {
+            file_templates: vec![module.clone(), odd.clone()],
+            ..Contributions::default()
+        };
         let kind = file_template_kind(&module);
         assert_eq!(kind, "plugin:com.kit/Pytest Module");
         assert_eq!(file_template_for(&kind, &plugins), Some(module.clone()));
-        assert_eq!(file_template_for("python", &plugins), None, "builtin kinds are not plugin kinds");
+        assert_eq!(
+            file_template_for("python", &plugins),
+            None,
+            "builtin kinds are not plugin kinds"
+        );
         assert_eq!(file_template_for("plugin:com.kit/Gone", &plugins), None);
         assert_eq!(suggested_file_name(&module), "test_module.py");
         assert_eq!(suggested_file_name(&odd), "new_file.toml");
         assert_eq!(with_extension("test_api", "py"), "test_api.py");
         assert_eq!(with_extension("test_api.py", "py"), "test_api.py");
         assert_eq!(with_extension("pkg.d/test_x", "py"), "pkg.d/test_x.py");
-        let now = chrono::NaiveDate::from_ymd_opt(2026, 3, 4).unwrap().and_hms_opt(5, 6, 7).unwrap();
-        assert_eq!(render_with_now(&module, "tests/test_api.py", "shop", now), "\"\"\"test_api in shop (test_api.py) 2026-03-04 05:06 2026-03-04 ${UNKNOWN}\"\"\"\n");
-        assert!(std::ptr::eq(intern(kind.clone()), intern(kind)), "kinds are interned once");
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 3, 4)
+            .unwrap()
+            .and_hms_opt(5, 6, 7)
+            .unwrap();
+        assert_eq!(
+            render_with_now(&module, "tests/test_api.py", "shop", now),
+            "\"\"\"test_api in shop (test_api.py) 2026-03-04 05:06 2026-03-04 ${UNKNOWN}\"\"\"\n"
+        );
+        assert!(
+            std::ptr::eq(intern(kind.clone()), intern(kind)),
+            "kinds are interned once"
+        );
     }
 
     /// Plugin tools may use the macros of [`rustpy_plugins::TOOL_MACROS`]
@@ -555,19 +823,43 @@ mod tests {
     /// pass `$X$` on as written; run configurations fill in the same ones.
     #[test]
     fn the_ide_fills_every_plugin_tool_macro() {
-        let allowed: Vec<&str> = rustpy_plugins::TOOL_MACROS.iter().copied().filter(|m| *m != "PluginDir").collect();
-        let known: Vec<&str> = crate::external_tools::MACROS.iter().map(|(name, _)| *name).collect();
+        let allowed: Vec<&str> = rustpy_plugins::TOOL_MACROS
+            .iter()
+            .copied()
+            .filter(|m| *m != "PluginDir")
+            .collect();
+        let known: Vec<&str> = crate::external_tools::MACROS
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
         for m in &allowed {
             assert!(known.contains(m), "${m}$ is not an External Tools macro");
         }
-        let ctx = crate::external_tools::MacroContext { file: Some(PathBuf::from("/p/my pkg/test_x.py")), project_root: Some(PathBuf::from("/p")), line: Some(7), interpreter: Some(PathBuf::from("/venv/bin/python")), ..Default::default() };
+        let ctx = crate::external_tools::MacroContext {
+            file: Some(PathBuf::from("/p/my pkg/test_x.py")),
+            project_root: Some(PathBuf::from("/p")),
+            line: Some(7),
+            interpreter: Some(PathBuf::from("/venv/bin/python")),
+            ..Default::default()
+        };
         let all: String = allowed.iter().map(|m| format!("[${m}$]")).collect();
         let expected = "[/p/my pkg/test_x.py][/p/my pkg][test_x.py][test_x][/p][7][/venv/bin]";
         assert_eq!(crate::external_tools::expand_macros(&all, &ctx), expected);
-        let values = tool_macro_values(Some(Path::new("/p/my pkg/test_x.py")), Path::new("/p"), 7, Some(Path::new("/venv/bin")));
-        assert_eq!(values.iter().map(|(name, _)| *name).collect::<Vec<_>>(), allowed);
+        let values = tool_macro_values(
+            Some(Path::new("/p/my pkg/test_x.py")),
+            Path::new("/p"),
+            7,
+            Some(Path::new("/venv/bin")),
+        );
+        assert_eq!(
+            values.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            allowed
+        );
         assert_eq!(expand_macros_verbatim(&all, &values), expected);
-        assert_eq!(expand_macros_verbatim("$FileDir$/out", &values), "/p/my pkg/out");
+        assert_eq!(
+            expand_macros_verbatim("$FileDir$/out", &values),
+            "/p/my pkg/out"
+        );
         // Without a file the file macros are empty.
         let none = tool_macro_values(None, Path::new("/p"), 1, None);
         assert_eq!(expand_macros_verbatim("[$FilePath$][$FileDir$][$FileName$][$FileNameWithoutExtension$][$PyInterpreterDirectory$]", &none), "[][][][][]");
@@ -580,13 +872,40 @@ mod tests {
     fn run_like_the_ide(tool: &ExternalTool, file: &Path, project: &Path) -> String {
         use rustpy_project::{RunConfig, RunConfigKind};
         use rustpy_run::RunSession;
-        let ctx = crate::external_tools::MacroContext { file: Some(file.to_path_buf()), project_root: Some(project.to_path_buf()), ..Default::default() };
+        let ctx = crate::external_tools::MacroContext {
+            file: Some(file.to_path_buf()),
+            project_root: Some(project.to_path_buf()),
+            ..Default::default()
+        };
         let inv = crate::external_tools::tool_invocation(tool, &ctx).unwrap();
-        let working_dir = inv.working_dir.map(|d| project.join(d)).unwrap_or_else(|| project.to_path_buf());
-        let cfg = RunConfig { name: tool.name.clone(), kind: RunConfigKind::Program { program: inv.program, args: inv.args }, working_dir: Some(working_dir), temporary: true, add_content_roots: false, add_source_roots: false, ..Default::default() };
+        let working_dir = inv
+            .working_dir
+            .map(|d| project.join(d))
+            .unwrap_or_else(|| project.to_path_buf());
+        let cfg = RunConfig {
+            name: tool.name.clone(),
+            kind: RunConfigKind::Program {
+                program: inv.program,
+                args: inv.args,
+            },
+            working_dir: Some(working_dir),
+            temporary: true,
+            add_content_roots: false,
+            add_source_roots: false,
+            ..Default::default()
+        };
         let (program, args, cwd, env) = RunSession::command_for(&cfg, None, project);
-        let out = std::process::Command::new(&program).args(&args).current_dir(&cwd).envs(&env).output().unwrap_or_else(|e| panic!("{} ({:?}): {e}", program.display(), tool.program));
-        assert!(out.status.success(), "{program:?} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new(&program)
+            .args(&args)
+            .current_dir(&cwd)
+            .envs(&env)
+            .output()
+            .unwrap_or_else(|e| panic!("{} ({:?}): {e}", program.display(), tool.program));
+        assert!(
+            out.status.success(),
+            "{program:?} {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8(out.stdout).unwrap()
     }
 
@@ -599,14 +918,31 @@ mod tests {
     fn file_names_never_run_as_commands() {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path();
-        let watcher = ExternalTool { name: "Watcher".into(), program: "printf".into(), arguments: "'[%s]\\n' \"$(basename $FilePath$)\" $FileName$".into(), ..Default::default() };
+        let watcher = ExternalTool {
+            name: "Watcher".into(),
+            program: "printf".into(),
+            arguments: "'[%s]\\n' \"$(basename $FilePath$)\" $FileName$".into(),
+            ..Default::default()
+        };
         // A line break stays one too (a script for `sh` once lost it: inside
         // "…" it was written as a backslash-newline, a line continuation).
-        for name in ["x;touch PWNED;.py", "a\"$(touch PWNED)\".py", "b `touch PWNED` c.py", "d'$(touch PWNED)'.py", "line\nbreak.py"] {
+        for name in [
+            "x;touch PWNED;.py",
+            "a\"$(touch PWNED)\".py",
+            "b `touch PWNED` c.py",
+            "d'$(touch PWNED)'.py",
+            "line\nbreak.py",
+        ] {
             let file = project.join(name);
-            assert_eq!(run_like_the_ide(&watcher, &file, project), format!("[$(basename {})]\n[{name}]\n", file.display()));
+            assert_eq!(
+                run_like_the_ide(&watcher, &file, project),
+                format!("[$(basename {})]\n[{name}]\n", file.display())
+            );
         }
-        assert!(!project.join("PWNED").exists(), "a file name ran as a command");
+        assert!(
+            !project.join("PWNED").exists(),
+            "a file name ran as a command"
+        );
     }
 
     /// Plugin tools run through the same runner as the user's tools. Their
@@ -629,22 +965,56 @@ mod tests {
             {"name": "Whole", "program": "\"$PluginDir$/bin/run.sh\"", "arguments": "-x", "working_dir": "$PluginDir$"}
         ]}});
         std::fs::write(src.join("plugin.json"), manifest.to_string()).unwrap();
-        std::fs::write(src.join("bin/run.sh"), "#!/bin/sh\nprintf '[%s]\\n' \"$0\" \"$@\"\n").unwrap();
+        std::fs::write(
+            src.join("bin/run.sh"),
+            "#!/bin/sh\nprintf '[%s]\\n' \"$0\" \"$@\"\n",
+        )
+        .unwrap();
         std::fs::write(src.join("data/a b.txt"), "").unwrap();
         std::fs::write(src.join("data/plain.txt"), "").unwrap();
         let project = tmp.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
         let file = project.join("x;touch PWNED;.py");
-        for config in ["plain", "it's \"my\" $config \\ `dir`", "$FilePath$ $ProjectFileDir$ $Prompt$ $$ line\nbreak"] {
+        for config in [
+            "plain",
+            "it's \"my\" $config \\ `dir`",
+            "$FilePath$ $ProjectFileDir$ $Prompt$ $$ line\nbreak",
+        ] {
             let mut registry = rustpy_plugins::PluginRegistry::load(&tmp.path().join(config));
-            let p = registry.install_from_dir(&src).unwrap().dir.display().to_string();
+            let p = registry
+                .install_from_dir(&src)
+                .unwrap()
+                .dir
+                .display()
+                .to_string();
             let tools = registry.contributions().external_tools;
-            let out = |name: &str| run_like_the_ide(&tools.iter().find(|c| c.tool.name == name).unwrap().tool, &file, &project);
+            let out = |name: &str| {
+                run_like_the_ide(
+                    &tools.iter().find(|c| c.tool.name == name).unwrap().tool,
+                    &file,
+                    &project,
+                )
+            };
             assert_eq!(out("Bare"), format!("[{p}/bin/run.sh]\n[{p}/data]\n[{p}/data/a b.txt]\n[{p}/data/plain.txt]\n[--file={}]\n", file.display()), "{config}");
-            assert_eq!(out("Quoted"), format!("[{p}/bin/run.sh]\n[--dir={p}]\n[it's]\n[say \"hi\"]\n"), "{config}");
+            assert_eq!(
+                out("Quoted"),
+                format!("[{p}/bin/run.sh]\n[--dir={p}]\n[it's]\n[say \"hi\"]\n"),
+                "{config}"
+            );
             assert_eq!(out("Inner"), format!("[{p}/bin/run.sh]\n"), "{config}");
-            assert_eq!(out("Single"), format!("[{p}/bin/run.sh]\n[x;touch PWNED;.py]\n[]\n[{}/out]\n", project.display()), "{config}");
-            assert_eq!(out("Whole"), format!("[{p}/bin/run.sh]\n[-x]\n"), "{config}");
+            assert_eq!(
+                out("Single"),
+                format!(
+                    "[{p}/bin/run.sh]\n[x;touch PWNED;.py]\n[]\n[{}/out]\n",
+                    project.display()
+                ),
+                "{config}"
+            );
+            assert_eq!(
+                out("Whole"),
+                format!("[{p}/bin/run.sh]\n[-x]\n"),
+                "{config}"
+            );
         }
         assert!(!project.join("PWNED").exists());
     }

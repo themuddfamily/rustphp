@@ -49,7 +49,13 @@ fn set_style(opts: &mut EditOptions, style: IndentStyle) {
 /// Applies the per-file layers on top of `opts` (built from the settings):
 /// detected indentation (when `detect` is on), then EditorConfig, then the
 /// per-file override. Returns the layer that decided the indentation.
-pub fn apply_file_indent(opts: &mut EditOptions, detect: bool, detected: Option<IndentStyle>, ec: &EditorConfigProps, file_override: Option<IndentStyle>) -> IndentSource {
+pub fn apply_file_indent(
+    opts: &mut EditOptions,
+    detect: bool,
+    detected: Option<IndentStyle>,
+    ec: &EditorConfigProps,
+    file_override: Option<IndentStyle>,
+) -> IndentSource {
     let mut source = IndentSource::Settings;
     // The tab width first: a detected tab indent is one tab of the file's width.
     if let Some(n) = ec.tab_width {
@@ -93,13 +99,24 @@ pub fn style_of(opts: &EditOptions) -> IndentStyle {
 
 /// Edit options for one editor: settings plus its file's indentation layers.
 /// EditorConfig is resolved through a short-lived cache (this runs every frame).
-pub fn file_edit_options(settings: &EditorSettings, state: &EditorState) -> (EditOptions, IndentSource) {
+pub fn file_edit_options(
+    settings: &EditorSettings,
+    state: &EditorState,
+) -> (EditOptions, IndentSource) {
     let mut opts = EditOptions::from_settings(settings);
     let ec = match &state.path {
-        Some(path) if !path.starts_with("<typeshed>") => rustpy_settings::editorconfig::resolve_cached(path),
+        Some(path) if !path.starts_with("<typeshed>") => {
+            rustpy_settings::editorconfig::resolve_cached(path)
+        }
         _ => EditorConfigProps::default(),
     };
-    let source = apply_file_indent(&mut opts, settings.detect_indents, state.detected_indent, &ec, state.indent_override);
+    let source = apply_file_indent(
+        &mut opts,
+        settings.detect_indents,
+        state.detected_indent,
+        &ec,
+        state.indent_override,
+    );
     (opts, source)
 }
 
@@ -108,7 +125,12 @@ mod tests {
     use super::*;
 
     fn ec(style: Option<&str>, size: Option<usize>) -> EditorConfigProps {
-        EditorConfigProps { indent_style: style.map(str::to_string), indent_size: size, tab_width: size, ..Default::default() }
+        EditorConfigProps {
+            indent_style: style.map(str::to_string),
+            indent_size: size,
+            tab_width: size,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -116,64 +138,123 @@ mod tests {
         let base = EditOptions::default();
         let none = EditorConfigProps::default();
         let mut o = base.clone();
-        assert_eq!(apply_file_indent(&mut o, true, None, &none, None), IndentSource::Settings);
+        assert_eq!(
+            apply_file_indent(&mut o, true, None, &none, None),
+            IndentSource::Settings
+        );
         assert_eq!((o.use_tabs, o.indent_size), (false, 4));
 
         let mut o = base.clone();
-        assert_eq!(apply_file_indent(&mut o, true, Some(IndentStyle::Spaces(2)), &none, None), IndentSource::Detected);
+        assert_eq!(
+            apply_file_indent(&mut o, true, Some(IndentStyle::Spaces(2)), &none, None),
+            IndentSource::Detected
+        );
         assert_eq!((o.use_tabs, o.indent_size), (false, 2));
 
         // "Detect and use existing file indents" off: the settings win.
         let mut o = base.clone();
-        assert_eq!(apply_file_indent(&mut o, false, Some(IndentStyle::Spaces(2)), &none, None), IndentSource::Settings);
+        assert_eq!(
+            apply_file_indent(&mut o, false, Some(IndentStyle::Spaces(2)), &none, None),
+            IndentSource::Settings
+        );
         assert_eq!(o.indent_size, 4);
 
         // EditorConfig wins over detection.
         let mut o = base.clone();
-        assert_eq!(apply_file_indent(&mut o, true, Some(IndentStyle::Spaces(2)), &ec(Some("space"), Some(3)), None), IndentSource::EditorConfig);
+        assert_eq!(
+            apply_file_indent(
+                &mut o,
+                true,
+                Some(IndentStyle::Spaces(2)),
+                &ec(Some("space"), Some(3)),
+                None
+            ),
+            IndentSource::EditorConfig
+        );
         assert_eq!((o.use_tabs, o.indent_size, o.tab_size), (false, 3, 3));
 
         // The status-bar choice wins over everything.
         let mut o = base.clone();
-        assert_eq!(apply_file_indent(&mut o, true, Some(IndentStyle::Spaces(2)), &ec(Some("space"), Some(3)), Some(IndentStyle::Tabs)), IndentSource::File);
+        assert_eq!(
+            apply_file_indent(
+                &mut o,
+                true,
+                Some(IndentStyle::Spaces(2)),
+                &ec(Some("space"), Some(3)),
+                Some(IndentStyle::Tabs)
+            ),
+            IndentSource::File
+        );
         assert!(o.use_tabs);
         assert_eq!(o.indent_size, o.tab_size);
     }
 
     #[test]
     fn detected_tabs_use_the_tab_size() {
-        let mut o = EditOptions { tab_size: 8, ..EditOptions::default() };
-        apply_file_indent(&mut o, true, Some(IndentStyle::Tabs), &EditorConfigProps::default(), None);
+        let mut o = EditOptions {
+            tab_size: 8,
+            ..EditOptions::default()
+        };
+        apply_file_indent(
+            &mut o,
+            true,
+            Some(IndentStyle::Tabs),
+            &EditorConfigProps::default(),
+            None,
+        );
         assert_eq!((o.use_tabs, o.indent_size), (true, 8));
         assert_eq!(style_of(&o), IndentStyle::Tabs);
         // An EditorConfig tab_width (without indent properties) is the width of the detected tab.
-        let props = EditorConfigProps { tab_width: Some(8), ..Default::default() };
+        let props = EditorConfigProps {
+            tab_width: Some(8),
+            ..Default::default()
+        };
         let mut o = EditOptions::default();
-        assert_eq!(apply_file_indent(&mut o, true, Some(IndentStyle::Tabs), &props, None), IndentSource::Detected);
+        assert_eq!(
+            apply_file_indent(&mut o, true, Some(IndentStyle::Tabs), &props, None),
+            IndentSource::Detected
+        );
         assert_eq!((o.use_tabs, o.indent_size, o.tab_size), (true, 8, 8));
     }
 
     #[test]
     fn editorconfig_tab_style_without_size_indents_by_one_tab() {
-        let props = EditorConfigProps { indent_style: Some("tab".into()), tab_width: Some(8), ..Default::default() };
+        let props = EditorConfigProps {
+            indent_style: Some("tab".into()),
+            tab_width: Some(8),
+            ..Default::default()
+        };
         let mut o = EditOptions::default();
-        assert_eq!(apply_file_indent(&mut o, true, None, &props, None), IndentSource::EditorConfig);
+        assert_eq!(
+            apply_file_indent(&mut o, true, None, &props, None),
+            IndentSource::EditorConfig
+        );
         assert_eq!((o.use_tabs, o.indent_size, o.tab_size), (true, 8, 8));
         // Only the line length: the indentation still comes from detection.
-        let props = EditorConfigProps { max_line_length: Some(79), ..Default::default() };
+        let props = EditorConfigProps {
+            max_line_length: Some(79),
+            ..Default::default()
+        };
         let mut o = EditOptions::default();
-        assert_eq!(apply_file_indent(&mut o, true, Some(IndentStyle::Spaces(2)), &props, None), IndentSource::Detected);
+        assert_eq!(
+            apply_file_indent(&mut o, true, Some(IndentStyle::Spaces(2)), &props, None),
+            IndentSource::Detected
+        );
         assert_eq!((o.indent_size, o.right_margin), (2, 79));
     }
 
     #[test]
     fn file_options_use_detection_from_the_state() {
-        let state = EditorState::from_text("def f():\n  return 1\n", super::super::Language::Python);
+        let state =
+            EditorState::from_text("def f():\n  return 1\n", super::super::Language::Python);
         assert_eq!(state.detected_indent, Some(IndentStyle::Spaces(2)));
         let settings = EditorSettings::default();
         let (o, source) = file_edit_options(&settings, &state);
         assert_eq!((o.indent_size, source), (2, IndentSource::Detected));
-        let off = EditorSettings { detect_indents: false, ..EditorSettings::default() };
+        let off = EditorSettings {
+            detect_indents: false,
+            ..EditorSettings::default()
+        };
         assert_eq!(file_edit_options(&off, &state).0.indent_size, 4);
     }
 }

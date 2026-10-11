@@ -1,9 +1,9 @@
 //! Semantic queries for PEP 702 deprecation metadata.
 
+use crate::db::FileInfo;
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 use smol_str::SmolStr;
-use crate::db::FileInfo;
 
 /// Names of the `@deprecated` definitions of `f` (a deprecated
 /// `__init__`/`__new__` also names its class), cached with the file version.
@@ -13,14 +13,29 @@ pub fn deprecated_names(f: &FileInfo) -> &[SmolStr] {
         if !f.text.contains("deprecated") {
             return out;
         }
-        let name = |n: &SyntaxNode| n.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == SyntaxKind::IDENT).map(|t| SmolStr::new(t.text()));
-        for def in f.parse.syntax_node().descendants().filter(|n| matches!(n.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF)) {
+        let name = |n: &SyntaxNode| {
+            n.children_with_tokens()
+                .filter_map(|e| e.into_token())
+                .find(|t| t.kind() == SyntaxKind::IDENT)
+                .map(|t| SmolStr::new(t.text()))
+        };
+        for def in f
+            .parse
+            .syntax_node()
+            .descendants()
+            .filter(|n| matches!(n.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF))
+        {
             if deprecation_message(&def).is_none() {
                 continue;
             }
             let Some(def_name) = name(&def) else { continue };
             if matches!(def_name.as_str(), "__init__" | "__new__") {
-                if let Some(class) = def.ancestors().skip(1).find(|n| n.kind() == SyntaxKind::CLASS_DEF).and_then(|c| name(&c)) {
+                if let Some(class) = def
+                    .ancestors()
+                    .skip(1)
+                    .find(|n| n.kind() == SyntaxKind::CLASS_DEF)
+                    .and_then(|c| name(&c))
+                {
                     out.push(class);
                 }
             }
@@ -51,7 +66,14 @@ pub fn deprecation_message(def: &SyntaxNode) -> Option<String> {
                 .arg_list()
                 .and_then(|l| l.args().next())
                 .and_then(|a| a.value())
-                .map(|v| v.syntax().descendants_with_tokens().filter_map(|e| e.into_node()).filter_map(ast::StringExpr::cast).map(|s| s.value()).collect::<String>())
+                .map(|v| {
+                    v.syntax()
+                        .descendants_with_tokens()
+                        .filter_map(|e| e.into_node())
+                        .filter_map(ast::StringExpr::cast)
+                        .map(|s| s.value())
+                        .collect::<String>()
+                })
                 .unwrap_or_default(),
             _ => String::new(),
         };
@@ -62,9 +84,9 @@ pub fn deprecation_message(def: &SyntaxNode) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use super::*;
     use crate::db::Analysis;
+    use std::path::Path;
 
     #[test]
     fn deprecated_names_cache_belongs_to_each_file_version() {
@@ -73,7 +95,13 @@ mod tests {
         let id = db.set_file_text(Path::new("/proj/lib.py"), text);
         let file = db.file(id).unwrap();
         assert!(file.deprecated_names.get().is_none());
-        assert_eq!(deprecated_names(&file).iter().map(|n| n.as_str()).collect::<Vec<_>>(), vec!["Api", "__init__", "start"]);
+        assert_eq!(
+            deprecated_names(&file)
+                .iter()
+                .map(|n| n.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Api", "__init__", "start"]
+        );
         let cached = file.deprecated_names.get().unwrap();
         assert!(std::ptr::eq(deprecated_names(&file), cached.as_slice()));
         db.set_file_text(Path::new("/proj/lib.py"), &format!("{text}\n"));

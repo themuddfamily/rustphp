@@ -22,7 +22,10 @@ fn rotate(dir: &std::path::Path) {
     let current = dir.join("rustpy.log");
     let _ = std::fs::remove_file(dir.join("rustpy.3.log"));
     for i in (1..3).rev() {
-        let _ = std::fs::rename(dir.join(format!("rustpy.{i}.log")), dir.join(format!("rustpy.{}.log", i + 1)));
+        let _ = std::fs::rename(
+            dir.join(format!("rustpy.{i}.log")),
+            dir.join(format!("rustpy.{}.log", i + 1)),
+        );
     }
     let _ = std::fs::rename(current, dir.join("rustpy.1.log"));
 }
@@ -40,7 +43,9 @@ fn open_log(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(windows)]
     {
@@ -51,19 +56,38 @@ fn open_log(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if file.metadata()?.file_attributes() & 0x400 != 0 { return Err(std::io::Error::other("log reparse points are excluded")); }
+        if file.metadata()?.file_attributes() & 0x400 != 0 {
+            return Err(std::io::Error::other("log reparse points are excluded"));
+        }
     }
-    if !file.metadata()?.is_file() { return Err(std::io::Error::other("log destination is not a regular file")); }
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other(
+            "log destination is not a regular file",
+        ));
+    }
     Ok(file)
 }
 
 impl Tee {
     fn new(dir: std::path::PathBuf, stderr: bool) -> Self {
         let _ = std::fs::create_dir_all(&dir);
-        if std::fs::symlink_metadata(dir.join("rustpy.log")).map(|m| m.is_file() && m.len() >= FILE_BYTES).unwrap_or(false) { rotate(&dir); }
+        if std::fs::symlink_metadata(dir.join("rustpy.log"))
+            .map(|m| m.is_file() && m.len() >= FILE_BYTES)
+            .unwrap_or(false)
+        {
+            rotate(&dir);
+        }
         let file = open_log(&dir).ok();
-        let bytes = file.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len());
-        Self { dir, file, bytes, stderr }
+        let bytes = file
+            .as_ref()
+            .and_then(|f| f.metadata().ok())
+            .map_or(0, |m| m.len());
+        Self {
+            dir,
+            file,
+            bytes,
+            stderr,
+        }
     }
 }
 
@@ -78,12 +102,28 @@ impl Write for Tee {
                 self.file = None;
                 rotate(&self.dir);
                 self.file = open_log(&self.dir).ok();
-                self.bytes = self.file.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len());
+                self.bytes = self
+                    .file
+                    .as_ref()
+                    .and_then(|f| f.metadata().ok())
+                    .map_or(0, |m| m.len());
                 // Failed rotation must not loop forever or grow a full file.
-                if self.bytes >= FILE_BYTES || self.file.is_none() { self.file = None; break; }
+                if self.bytes >= FILE_BYTES || self.file.is_none() {
+                    self.file = None;
+                    break;
+                }
             }
             let length = pending.len().min((FILE_BYTES - self.bytes) as usize);
-            if self.file.as_mut().unwrap().write_all(&pending[..length]).is_err() { self.file = None; break; }
+            if self
+                .file
+                .as_mut()
+                .unwrap()
+                .write_all(&pending[..length])
+                .is_err()
+            {
+                self.file = None;
+                break;
+            }
             self.bytes += length as u64;
             pending = &pending[length..];
         }
@@ -103,11 +143,29 @@ impl Write for Tee {
 pub fn init(verbose: bool, mode: Mode) {
     let dir = rustpy_settings::Settings::log_dir();
     let stderr = mode == Mode::Window || verbose;
-    let context = match mode { Mode::Window => "window", Mode::Headless => "headless", Mode::Protocol => "lsp" };
+    let context = match mode {
+        Mode::Window => "window",
+        Mode::Headless => "headless",
+        Mode::Protocol => "lsp",
+    };
     crate::diagnostics::set_runtime_mode(context);
     // D-Bus (zbus: accessibility, the Secret Service keyring) logs every handshake at info.
-    if env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if verbose { "debug" } else { "info,zbus=warn,tracing=warn" })).target(env_logger::Target::Pipe(Box::new(Tee::new(dir, stderr)))).try_init().is_ok() {
-        log::info!("RustPy {} started (mode={context}, os={}, arch={}, pid={})", crate::help::VERSION, std::env::consts::OS, std::env::consts::ARCH, std::process::id());
+    if env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if verbose {
+        "debug"
+    } else {
+        "info,zbus=warn,tracing=warn"
+    }))
+    .target(env_logger::Target::Pipe(Box::new(Tee::new(dir, stderr))))
+    .try_init()
+    .is_ok()
+    {
+        log::info!(
+            "RustPy {} started (mode={context}, os={}, arch={}, pid={})",
+            crate::help::VERSION,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            std::process::id()
+        );
     }
 }
 
@@ -119,9 +177,16 @@ mod tests {
     fn long_running_writes_rotate_and_keep_three_old_files() {
         let dir = tempfile::tempdir().unwrap();
         let mut tee = Tee::new(dir.path().into(), false);
-        for byte in b'a'..=b'e' { tee.write_all(&vec![byte; FILE_BYTES as usize]).unwrap(); }
+        for byte in b'a'..=b'e' {
+            tee.write_all(&vec![byte; FILE_BYTES as usize]).unwrap();
+        }
         tee.flush().unwrap();
-        for (name, byte) in [("rustpy.log", b'e'), ("rustpy.1.log", b'd'), ("rustpy.2.log", b'c'), ("rustpy.3.log", b'b')] {
+        for (name, byte) in [
+            ("rustpy.log", b'e'),
+            ("rustpy.1.log", b'd'),
+            ("rustpy.2.log", b'c'),
+            ("rustpy.3.log", b'b'),
+        ] {
             let contents = std::fs::read(dir.path().join(name)).unwrap();
             assert_eq!(contents.len(), FILE_BYTES as usize);
             assert!(contents.iter().all(|&b| b == byte));

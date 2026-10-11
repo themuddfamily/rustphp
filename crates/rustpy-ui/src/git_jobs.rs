@@ -18,7 +18,10 @@ pub enum GitOp {
     Fetch,
     /// Pull / Update Project: the working tree changes.
     Pull,
-    Push { request: PushRequest, commits: Option<usize> },
+    Push {
+        request: PushRequest,
+        commits: Option<usize>,
+    },
 }
 
 impl GitOp {
@@ -161,9 +164,28 @@ impl GitJobs {
         self.job_finished(r.id, success, &output);
         let summary = r.job.summary_line();
         let stopped = r.job.was_stopped();
-        let note = if stopped { "Cancelled".to_string() } else if success { format!("Done in {:.1} s", r.job.elapsed().as_secs_f32()) } else { format!("Failed (exit code {})", r.job.exit_code().unwrap_or(-1)) };
-        self.log(if success { ConsoleKind::Success } else { ConsoleKind::Failure }, note);
-        Some(FinishedJob { op: r.op, success, stopped, output, summary })
+        let note = if stopped {
+            "Cancelled".to_string()
+        } else if success {
+            format!("Done in {:.1} s", r.job.elapsed().as_secs_f32())
+        } else {
+            format!("Failed (exit code {})", r.job.exit_code().unwrap_or(-1))
+        };
+        self.log(
+            if success {
+                ConsoleKind::Success
+            } else {
+                ConsoleKind::Failure
+            },
+            note,
+        );
+        Some(FinishedJob {
+            op: r.op,
+            success,
+            stopped,
+            output,
+            summary,
+        })
     }
 
     /// Bookkeeping when a git process started with [`Self::new_job`] ended:
@@ -185,9 +207,14 @@ impl GitJobs {
         while let Some(req) = self.server.as_ref().and_then(|s| s.try_recv()) {
             match req.kind() {
                 PromptKind::Info => notices.push(req.prompt.trim().to_string()),
-                PromptKind::Secret | PromptKind::Text if self.remembered.contains_key(&req.prompt) => {
+                PromptKind::Secret | PromptKind::Text
+                    if self.remembered.contains_key(&req.prompt) =>
+                {
                     let answer = self.remembered[&req.prompt].clone();
-                    self.answered.entry(req.job).or_default().push(req.prompt.clone());
+                    self.answered
+                        .entry(req.job)
+                        .or_default()
+                        .push(req.prompt.clone());
                     req.answer(&answer);
                 }
                 _ => self.queue.push_back(req),
@@ -195,7 +222,12 @@ impl GitJobs {
         }
         if self.prompt.is_none() {
             if let Some(request) = self.queue.pop_front() {
-                self.prompt = Some(PendingPrompt { request, input: String::new(), remember: false, focus: true });
+                self.prompt = Some(PendingPrompt {
+                    request,
+                    input: String::new(),
+                    remember: false,
+                    focus: true,
+                });
             }
         }
         notices
@@ -212,7 +244,10 @@ impl GitJobs {
             Some(a) => {
                 if p.remember && matches!(p.request.kind(), PromptKind::Secret | PromptKind::Text) {
                     self.remembered.insert(p.request.prompt.clone(), a.clone());
-                    self.answered.entry(p.request.job).or_default().push(p.request.prompt.clone());
+                    self.answered
+                        .entry(p.request.job)
+                        .or_default()
+                        .push(p.request.prompt.clone());
                 }
                 p.request.answer(&a);
             }
@@ -230,57 +265,76 @@ impl GitJobs {
             _ => "Git Authentication",
         };
         let mut decision: Option<Option<String>> = None;
-        egui::Window::new(title).id(egui::Id::new("git_askpass")).collapsible(false).resizable(false).default_width(480.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).order(egui::Order::Foreground).show(ctx, |ui| {
-            ui.set_max_width(560.0);
-            ui.label(egui::RichText::new(p.request.prompt.trim()).color(theme.text));
-            ui.add_space(4.0);
-            match kind {
-                PromptKind::Secret | PromptKind::Text => {
-                    let r = ui.add(egui::TextEdit::singleline(&mut p.input).password(kind == PromptKind::Secret).desired_width(f32::INFINITY));
-                    if p.focus {
-                        r.request_focus();
-                        p.focus = false;
-                    }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        decision = Some(Some(p.input.clone()));
-                    }
-                    ui.checkbox(&mut p.remember, "Remember for this session");
-                    ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() {
+        egui::Window::new(title)
+            .id(egui::Id::new("git_askpass"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(480.0)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.set_max_width(560.0);
+                ui.label(egui::RichText::new(p.request.prompt.trim()).color(theme.text));
+                ui.add_space(4.0);
+                match kind {
+                    PromptKind::Secret | PromptKind::Text => {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut p.input)
+                                .password(kind == PromptKind::Secret)
+                                .desired_width(f32::INFINITY),
+                        );
+                        if p.focus {
+                            r.request_focus();
+                            p.focus = false;
+                        }
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             decision = Some(Some(p.input.clone()));
                         }
-                        if ui.button("Cancel").clicked() {
-                            decision = Some(None);
-                        }
-                    });
+                        ui.checkbox(&mut p.remember, "Remember for this session");
+                        ui.horizontal(|ui| {
+                            if ui.button("OK").clicked() {
+                                decision = Some(Some(p.input.clone()));
+                            }
+                            if ui.button("Cancel").clicked() {
+                                decision = Some(None);
+                            }
+                        });
+                    }
+                    PromptKind::YesNo => {
+                        ui.label(
+                            egui::RichText::new("Connect and add the host key to known_hosts?")
+                                .color(theme.text_dim)
+                                .small(),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button("Yes").clicked() {
+                                decision = Some(Some("yes".into()));
+                            }
+                            if ui.button("No").clicked() {
+                                decision = Some(Some("no".into()));
+                            }
+                        });
+                    }
+                    PromptKind::Confirm | PromptKind::Info => {
+                        ui.horizontal(|ui| {
+                            if ui.button("OK").clicked() {
+                                decision = Some(Some(String::new()));
+                            }
+                            if ui.button("Cancel").clicked() {
+                                decision = Some(None);
+                            }
+                        });
+                    }
                 }
-                PromptKind::YesNo => {
-                    ui.label(egui::RichText::new("Connect and add the host key to known_hosts?").color(theme.text_dim).small());
-                    ui.horizontal(|ui| {
-                        if ui.button("Yes").clicked() {
-                            decision = Some(Some("yes".into()));
-                        }
-                        if ui.button("No").clicked() {
-                            decision = Some(Some("no".into()));
-                        }
-                    });
+                ui.label(
+                    egui::RichText::new("Asked by a Git operation started from the IDE.")
+                        .color(theme.text_dim)
+                        .small(),
+                );
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    decision = Some(None);
                 }
-                PromptKind::Confirm | PromptKind::Info => {
-                    ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() {
-                            decision = Some(Some(String::new()));
-                        }
-                        if ui.button("Cancel").clicked() {
-                            decision = Some(None);
-                        }
-                    });
-                }
-            }
-            ui.label(egui::RichText::new("Asked by a Git operation started from the IDE.").color(theme.text_dim).small());
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                decision = Some(None);
-            }
-        });
+            });
         if let Some(d) = decision {
             self.respond(d);
         }
@@ -308,26 +362,39 @@ impl GitJobs {
     /// The Git console: commands the IDE ran and their output.
     pub fn console_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme) {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Commands run by the IDE and their output").color(theme.text_dim).small());
+            ui.label(
+                egui::RichText::new("Commands run by the IDE and their output")
+                    .color(theme.text_dim)
+                    .small(),
+            );
             if ui.small_button("Clear").clicked() {
                 self.console.clear();
             }
         });
         ui.separator();
-        egui::ScrollArea::vertical().id_salt("git_console").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-            if self.console.is_empty() {
-                ui.label(egui::RichText::new("No Git commands yet. Fetch, Pull, Push and Clone log here.").color(theme.text_dim));
-            }
-            for l in &self.console {
-                let color = match l.kind {
-                    ConsoleKind::Command => theme.accent,
-                    ConsoleKind::Output => theme.text,
-                    ConsoleKind::Success => theme.success,
-                    ConsoleKind::Failure => theme.error,
-                };
-                ui.label(egui::RichText::new(&l.text).monospace().color(color));
-            }
-        });
+        egui::ScrollArea::vertical()
+            .id_salt("git_console")
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                if self.console.is_empty() {
+                    ui.label(
+                        egui::RichText::new(
+                            "No Git commands yet. Fetch, Pull, Push and Clone log here.",
+                        )
+                        .color(theme.text_dim),
+                    );
+                }
+                for l in &self.console {
+                    let color = match l.kind {
+                        ConsoleKind::Command => theme.accent,
+                        ConsoleKind::Output => theme.text,
+                        ConsoleKind::Success => theme.success,
+                        ConsoleKind::Failure => theme.error,
+                    };
+                    ui.label(egui::RichText::new(&l.text).monospace().color(color));
+                }
+            });
     }
 }
 
@@ -364,7 +431,11 @@ mod tests {
     use rustpy_vcs::askpass::{ask, ADDR_ENV, TOKEN_ENV};
 
     fn var(env: &GitEnv, k: &str) -> String {
-        env.vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default()
+        env.vars
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
     }
 
     fn pump_until_prompt(jobs: &mut GitJobs) {
@@ -382,7 +453,10 @@ mod tests {
     fn remembered_answers_are_reused_and_forgotten_after_an_auth_failure() {
         let mut jobs = GitJobs::default();
         let (id, env) = jobs.new_job();
-        assert!(var(&env, "GIT_ASKPASS").len() > 1, "the IDE executable answers prompts");
+        assert!(
+            var(&env, "GIT_ASKPASS").len() > 1,
+            "the IDE executable answers prompts"
+        );
         let (addr, token) = (var(&env, ADDR_ENV), var(&env, TOKEN_ENV));
         let prompt = "Password for 'https://me@example.com': ";
         let ask_in_thread = |job: u64| {
@@ -409,7 +483,11 @@ mod tests {
         };
         assert_eq!(answer.as_deref(), Some("s3cret"));
         // That job fails to authenticate: the answer is forgotten.
-        jobs.job_finished(id2, false, "fatal: Authentication failed for 'https://example.com/'");
+        jobs.job_finished(
+            id2,
+            false,
+            "fatal: Authentication failed for 'https://example.com/'",
+        );
         let (id3, _) = jobs.new_job();
         let client = ask_in_thread(id3);
         pump_until_prompt(&mut jobs);
@@ -419,13 +497,20 @@ mod tests {
 
     #[test]
     fn jobs_run_one_at_a_time_and_log_to_the_console() {
-        if std::process::Command::new("git").arg("--version").output().is_err() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
             return;
         }
         let dir = crate::git_jobs::TestDir::new("jobs");
         let mut jobs = GitJobs::default();
-        jobs.start(GitOp::Fetch, dir.path(), vec!["--version".into()]).unwrap();
-        assert!(jobs.start(GitOp::Fetch, dir.path(), vec!["--version".into()]).is_err());
+        jobs.start(GitOp::Fetch, dir.path(), vec!["--version".into()])
+            .unwrap();
+        assert!(jobs
+            .start(GitOp::Fetch, dir.path(), vec!["--version".into()])
+            .is_err());
         let finished = loop {
             if let Some(f) = jobs.poll() {
                 break f;

@@ -275,7 +275,9 @@ pub fn normalize_unicode_escape_sequences(text: &str) -> String {
         for _ in 0..run {
             out.push('\\');
         }
-        let hex = |from: usize, n: usize| -> bool { from + n <= c.len() && c[from..from + n].iter().all(|x| x.is_ascii_hexdigit()) };
+        let hex = |from: usize, n: usize| -> bool {
+            from + n <= c.len() && c[from..from + n].iter().all(|x| x.is_ascii_hexdigit())
+        };
         let body_len = match c.get(j) {
             Some('u') if !bytes && hex(j + 1, 4) => Some(5),
             Some('U') if !bytes && hex(j + 1, 8) => Some(9),
@@ -319,7 +321,10 @@ pub fn normalize_unicode_escape_sequences(text: &str) -> String {
 }
 
 fn is_py_space(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c' | '\x1c'..='\x1f' | '\u{85}') || (c as u32 > 127 && c.is_whitespace())
+    matches!(
+        c,
+        ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c' | '\x1c'..='\x1f' | '\u{85}'
+    ) || (c as u32 > 127 && c.is_whitespace())
 }
 
 /// Python `str.strip()` (whitespace as `str.isspace`).
@@ -412,7 +417,11 @@ pub fn fix_multiline_docstring(docstring: &str, prefix: &str) -> String {
         let last_line_idx = lines.len().saturating_sub(2);
         for (i, line) in lines[1..].iter().enumerate() {
             let chars: Vec<char> = line.chars().collect();
-            let rest: String = if indent < chars.len() { chars[indent..].iter().collect() } else { String::new() };
+            let rest: String = if indent < chars.len() {
+                chars[indent..].iter().collect()
+            } else {
+                String::new()
+            };
             let stripped_line = py_rstrip(&rest);
             if !stripped_line.is_empty() || i == last_line_idx {
                 trimmed.push(format!("{prefix}{stripped_line}"));
@@ -431,7 +440,8 @@ pub fn py_splitlines(s: &str) -> Vec<String> {
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
+            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}'
+            | '\u{2029}' => {
                 out.push(std::mem::take(&mut cur));
             }
             '\r' => {
@@ -539,6 +549,9 @@ mod tests {
 
     #[test]
     fn escapes() {
-        assert_eq!(normalize_unicode_escape_sequences("'\\xAB\\\\xAB\\N{dash}'"), "'\\xab\\\\xAB\\N{DASH}'");
+        assert_eq!(
+            normalize_unicode_escape_sequences("'\\xAB\\\\xAB\\N{dash}'"),
+            "'\\xab\\\\xAB\\N{DASH}'"
+        );
     }
 }

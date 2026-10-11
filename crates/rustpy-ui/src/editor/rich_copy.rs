@@ -22,14 +22,25 @@ fn escape(s: &str) -> String {
 }
 
 /// HTML for `text[start..end]` given the document's highlight `spans` (absolute offsets).
-pub fn to_html(text: &str, start: usize, end: usize, spans: &[Span], scheme: &ColorScheme, font: &str, font_size: f32) -> String {
+pub fn to_html(
+    text: &str,
+    start: usize,
+    end: usize,
+    spans: &[Span],
+    scheme: &ColorScheme,
+    font: &str,
+    font_size: f32,
+) -> String {
     let (start, end) = (start.min(text.len()), end.min(text.len()));
     let bg = hex(scheme.editor.background);
     let fg = hex(scheme.editor.foreground);
     let mut html = format!("<pre style=\"background-color:{bg};color:{fg};font-family:'{font}',monospace;font-size:{font_size}pt;padding:8px\">");
     let mut pos = start;
     for s in spans {
-        let (a, b) = (usize::from(s.range.start()).max(start), usize::from(s.range.end()).min(end));
+        let (a, b) = (
+            usize::from(s.range.start()).max(start),
+            usize::from(s.range.end()).min(end),
+        );
         if b <= a {
             continue;
         }
@@ -84,9 +95,21 @@ mod tests {
         assert!(html.starts_with("<pre style=\"background-color:#"));
         assert!(html.contains("&lt;"), "markup is escaped: {html}");
         let body = &html[html.find('>').unwrap() + 1..html.len() - "</pre>".len()];
-        assert!(!body.replace("<span", "").replace("</span>", "").contains('<'), "no raw '<' in content: {html}");
-        let kw = scheme.style(rustpy_highlight::HighlightTag::Keyword).fg.unwrap();
-        assert!(html.contains(&format!("color:{};", hex(kw))), "keywords keep their color");
+        assert!(
+            !body
+                .replace("<span", "")
+                .replace("</span>", "")
+                .contains('<'),
+            "no raw '<' in content: {html}"
+        );
+        let kw = scheme
+            .style(rustpy_highlight::HighlightTag::Keyword)
+            .fg
+            .unwrap();
+        assert!(
+            html.contains(&format!("color:{};", hex(kw))),
+            "keywords keep their color"
+        );
         assert!(html.ends_with("</pre>"));
     }
 

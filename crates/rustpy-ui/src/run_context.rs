@@ -25,7 +25,12 @@ pub enum RunMode {
 }
 
 impl RunMode {
-    pub const ALL: [RunMode; 4] = [RunMode::Run, RunMode::Debug, RunMode::Coverage, RunMode::Profile];
+    pub const ALL: [RunMode; 4] = [
+        RunMode::Run,
+        RunMode::Debug,
+        RunMode::Coverage,
+        RunMode::Profile,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -54,7 +59,11 @@ pub enum GutterTarget {
     Script,
     /// A test function, method or class: its node id (relative to the
     /// project root) and display name.
-    Test { id: String, name: String, kind: TestKind },
+    Test {
+        id: String,
+        name: String,
+        kind: TestKind,
+    },
     /// The first line of a `>>>` doctest block.
     Doctest,
 }
@@ -81,7 +90,9 @@ struct Definition {
 }
 
 fn line_starts(text: &str) -> Vec<usize> {
-    std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect()
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect()
 }
 
 fn line_of(starts: &[usize], offset: usize) -> usize {
@@ -113,7 +124,12 @@ fn definitions(text: &str, parse: &Parse) -> Vec<Definition> {
         while end > start + 1 && bytes[end - 1].is_ascii_whitespace() {
             end -= 1;
         }
-        out.push(Definition { keyword_line: line_of(&starts, keyword.text_range().start().into()), first_line: line_of(&starts, start), last_line: line_of(&starts, end.saturating_sub(1).max(start)), test_case_class });
+        out.push(Definition {
+            keyword_line: line_of(&starts, keyword.text_range().start().into()),
+            first_line: line_of(&starts, start),
+            last_line: line_of(&starts, end.saturating_sub(1).max(start)),
+            test_case_class,
+        });
     }
     out
 }
@@ -132,15 +148,33 @@ pub fn located_tests_in(root: &Path, path: &Path, text: &str, parse: &Parse) -> 
     }
     let rel = path.strip_prefix(root).unwrap_or(path);
     let test_file = is_test_file(rel);
-    let defs: std::collections::HashMap<usize, Definition> = definitions(text, parse).into_iter().map(|d| (d.keyword_line, d)).collect();
+    let defs: std::collections::HashMap<usize, Definition> = definitions(text, parse)
+        .into_iter()
+        .map(|d| (d.keyword_line, d))
+        .collect();
     let mut out = Vec::new();
-    fn walk(item: &TestItem, defs: &std::collections::HashMap<usize, Definition>, allowed: bool, out: &mut Vec<LocatedTest>) {
+    fn walk(
+        item: &TestItem,
+        defs: &std::collections::HashMap<usize, Definition>,
+        allowed: bool,
+        out: &mut Vec<LocatedTest>,
+    ) {
         let line = item.line.saturating_sub(1);
         let def = defs.get(&line);
-        let allowed = allowed || (item.kind == TestKind::Class && def.is_some_and(|d| d.test_case_class));
+        let allowed =
+            allowed || (item.kind == TestKind::Class && def.is_some_and(|d| d.test_case_class));
         if allowed {
-            let (first_line, last_line) = def.map(|d| (d.first_line, d.last_line)).unwrap_or((line, line));
-            out.push(LocatedTest { id: item.id.clone(), name: item.name.clone(), kind: item.kind, line, first_line, last_line });
+            let (first_line, last_line) = def
+                .map(|d| (d.first_line, d.last_line))
+                .unwrap_or((line, line));
+            out.push(LocatedTest {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                kind: item.kind,
+                line,
+                first_line,
+                last_line,
+            });
         }
         for c in &item.children {
             walk(c, defs, allowed, out);
@@ -159,7 +193,12 @@ pub fn gutter_targets(root: &Path, path: &Path, text: &str) -> Vec<(usize, Gutte
 
 /// [`gutter_targets`] with the file's parse tree (an editor's cached one,
 /// so nothing is parsed again while typing).
-pub fn gutter_targets_in(root: &Path, path: &Path, text: &str, parse: &Parse) -> Vec<(usize, GutterTarget)> {
+pub fn gutter_targets_in(
+    root: &Path,
+    path: &Path,
+    text: &str,
+    parse: &Parse,
+) -> Vec<(usize, GutterTarget)> {
     let mut out: Vec<(usize, GutterTarget)> = Vec::new();
     let mut prev_doctest = false;
     for (idx, line) in text.lines().enumerate() {
@@ -174,12 +213,25 @@ pub fn gutter_targets_in(root: &Path, path: &Path, text: &str, parse: &Parse) ->
         }
     }
     for t in located_tests_in(root, path, text, parse) {
-        out.push((t.line, GutterTarget::Test { id: t.id, name: t.name, kind: t.kind }));
+        out.push((
+            t.line,
+            GutterTarget::Test {
+                id: t.id,
+                name: t.name,
+                kind: t.kind,
+            },
+        ));
     }
     // (`#%%` cells have their own ▶, which runs the cell in the Python Console.)
-    if out.is_empty() && !text.trim().is_empty() && crate::editor::console_code::cell_marker_lines(text).is_empty() {
+    if out.is_empty()
+        && !text.trim().is_empty()
+        && crate::editor::console_code::cell_marker_lines(text).is_empty()
+    {
         // A script without a main guard: the first statement line.
-        if let Some(first) = text.lines().position(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
+        if let Some(first) = text
+            .lines()
+            .position(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        {
             out.push((first, GutterTarget::Script));
         }
     }
@@ -190,18 +242,27 @@ pub fn gutter_targets_in(root: &Path, path: &Path, text: &str, parse: &Parse) ->
 
 /// The target of the ▶ on `line0`.
 pub fn target_at(root: &Path, path: &Path, text: &str, line0: usize) -> Option<GutterTarget> {
-    gutter_targets(root, path, text).into_iter().find(|(l, _)| *l == line0).map(|(_, t)| t)
+    gutter_targets(root, path, text)
+        .into_iter()
+        .find(|(l, _)| *l == line0)
+        .map(|(_, t)| t)
 }
 
 /// The innermost test whose definition contains `line0`.
 pub fn test_containing(root: &Path, path: &Path, text: &str, line0: usize) -> Option<LocatedTest> {
-    located_tests(root, path, text).into_iter().filter(|t| t.first_line <= line0 && line0 <= t.last_line).min_by_key(|t| t.last_line - t.first_line)
+    located_tests(root, path, text)
+        .into_iter()
+        .filter(|t| t.first_line <= line0 && line0 <= t.last_line)
+        .min_by_key(|t| t.last_line - t.first_line)
 }
 
 /// `test_x.TestA.test_b` for `tests/test_x.py::TestA::test_b`.
 pub fn dotted_test_name(id: &str) -> String {
     let (file, rest) = id.split_once("::").unwrap_or((id, ""));
-    let stem = Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| file.to_string());
+    let stem = Path::new(file)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file.to_string());
     if rest.is_empty() {
         stem
     } else {
@@ -218,12 +279,29 @@ pub fn test_config(id: &str, root: &Path) -> RunConfig {
 
 /// The doctest runner for a file (`python -m doctest -v file`).
 pub fn doctest_config(path: &Path) -> RunConfig {
-    let name = format!("doctest {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-    RunConfig { name, kind: RunConfigKind::PythonModule { module: "doctest".into() }, parameters: format!("-v \"{}\"", path.display()), working_dir: path.parent().map(Path::to_path_buf), temporary: true, ..Default::default() }
+    let name = format!(
+        "doctest {}",
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    );
+    RunConfig {
+        name,
+        kind: RunConfigKind::PythonModule {
+            module: "doctest".into(),
+        },
+        parameters: format!("-v \"{}\"", path.display()),
+        working_dir: path.parent().map(Path::to_path_buf),
+        temporary: true,
+        ..Default::default()
+    }
 }
 
 fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// The configuration a ▶ target runs.
@@ -238,7 +316,9 @@ pub fn config_for_target(root: &Path, path: &Path, target: &GutterTarget) -> Run
 /// What "Current File" runs for an editor file: the tests of a test file,
 /// otherwise the file as a script.
 pub fn file_config(root: &Path, path: &Path, text: &str) -> RunConfig {
-    if is_test_file(path.strip_prefix(root).unwrap_or(path)) && !located_tests(root, path, text).is_empty() {
+    if is_test_file(path.strip_prefix(root).unwrap_or(path))
+        && !located_tests(root, path, text).is_empty()
+    {
         return RunConfig::for_pytest(&relative(root, path), root);
     }
     RunConfig::for_script(path)
@@ -264,13 +344,20 @@ pub fn config_for_path(root: &Path, path: &Path) -> RunConfig {
         }
         return cfg;
     }
-    file_config(root, path, &std::fs::read_to_string(path).unwrap_or_default())
+    file_config(
+        root,
+        path,
+        &std::fs::read_to_string(path).unwrap_or_default(),
+    )
 }
 
 /// True when Project view entries at `path` can run tests (directories and
 /// test files): the menu then reads "Run 'pytest in …'".
 pub fn runs_tests(root: &Path, path: &Path) -> bool {
-    matches!(config_for_path(root, path).kind, RunConfigKind::Pytest { .. })
+    matches!(
+        config_for_path(root, path).kind,
+        RunConfigKind::Pytest { .. }
+    )
 }
 
 /// Test kind of a configuration created from a context (`None` for others).
@@ -371,7 +458,13 @@ if __name__ == "__main__":
         );
         // The ▶ of a method runs the method inside its class (not `file::method`).
         let cfg = config_for_target(root, &path, &target_at(root, &path, TESTS, 14).unwrap());
-        assert_eq!(cfg.kind, RunConfigKind::Pytest { target: format!("{f}::TestThing::test_param"), keywords: String::new() });
+        assert_eq!(
+            cfg.kind,
+            RunConfigKind::Pytest {
+                target: format!("{f}::TestThing::test_param"),
+                keywords: String::new()
+            }
+        );
         assert_eq!(cfg.name, "pytest for test_things.TestThing.test_param");
         assert!(cfg.temporary);
     }
@@ -381,12 +474,26 @@ if __name__ == "__main__":
         let root = Path::new("/proj");
         let path = root.join("app/models.py");
         let got = ids(&gutter_targets(root, &path, TESTS));
-        assert_eq!(got, vec![(28, "app/models.py::Cases".to_string()), (29, "app/models.py::Cases::testCamel".to_string()), (33, "<script>".to_string())]);
+        assert_eq!(
+            got,
+            vec![
+                (28, "app/models.py::Cases".to_string()),
+                (29, "app/models.py::Cases::testCamel".to_string()),
+                (33, "<script>".to_string())
+            ]
+        );
         // A plain script gets its first statement.
-        let got = ids(&gutter_targets(root, &root.join("main.py"), "# comment\n\nprint('hi')\n"));
+        let got = ids(&gutter_targets(
+            root,
+            &root.join("main.py"),
+            "# comment\n\nprint('hi')\n",
+        ));
         assert_eq!(got, vec![(2, "<script>".to_string())]);
         let doc = "def f():\n    \"\"\"\n    >>> f()\n    >>> 1 + 1\n    2\n    \"\"\"\n";
-        assert_eq!(ids(&gutter_targets(root, &root.join("lib.py"), doc)), vec![(2, "<doctest>".to_string())]);
+        assert_eq!(
+            ids(&gutter_targets(root, &root.join("lib.py"), doc)),
+            vec![(2, "<doctest>".to_string())]
+        );
     }
 
     #[test]
@@ -402,22 +509,48 @@ if __name__ == "__main__":
         assert_eq!(target(13), format!("{f}::TestThing::test_param"));
         assert_eq!(target(15), format!("{f}::TestThing::test_param"));
         // Multi-line signatures and their bodies.
-        assert_eq!(target(19), format!("{f}::TestThing::test_multi_line_signature"));
-        assert_eq!(target(21), format!("{f}::TestThing::test_multi_line_signature"));
+        assert_eq!(
+            target(19),
+            format!("{f}::TestThing::test_multi_line_signature")
+        );
+        assert_eq!(
+            target(21),
+            format!("{f}::TestThing::test_multi_line_signature")
+        );
         // Between methods: the class; innermost wins for nested classes.
         assert_eq!(target(16), format!("{f}::TestThing"));
-        assert_eq!(target(25), format!("{f}::TestThing::TestNested::test_inner"));
+        assert_eq!(
+            target(25),
+            format!("{f}::TestThing::TestNested::test_inner")
+        );
         // Outside any test: the whole test file.
         assert_eq!(target(5), f);
         // Non-test files run as scripts.
         let script = root.join("main.py");
-        assert_eq!(context_config(root, &script, "print(1)\n", 0).kind, RunConfigKind::Python { script: script.clone() });
+        assert_eq!(
+            context_config(root, &script, "print(1)\n", 0).kind,
+            RunConfigKind::Python {
+                script: script.clone()
+            }
+        );
         // "Current File" runs the whole test file wherever the caret is.
-        assert_eq!(file_config(root, &path, TESTS).kind, RunConfigKind::Pytest { target: f.to_string(), keywords: String::new() });
-        assert_eq!(file_config(root, &script, "print(1)\n").kind, RunConfigKind::Python { script });
+        assert_eq!(
+            file_config(root, &path, TESTS).kind,
+            RunConfigKind::Pytest {
+                target: f.to_string(),
+                keywords: String::new()
+            }
+        );
+        assert_eq!(
+            file_config(root, &script, "print(1)\n").kind,
+            RunConfigKind::Python { script }
+        );
         // A test file without tests is a script.
         let empty = root.join("tests/test_empty.py");
-        assert!(matches!(file_config(root, &empty, "print(1)\n").kind, RunConfigKind::Python { .. }));
+        assert!(matches!(
+            file_config(root, &empty, "print(1)\n").kind,
+            RunConfigKind::Python { .. }
+        ));
     }
 
     /// A scratch directory removed on drop.
@@ -425,8 +558,12 @@ if __name__ == "__main__":
 
     impl ScratchDir {
         pub(crate) fn new(tag: &str) -> Self {
-            let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-            let p = std::env::temp_dir().join(format!("rustpy-ui-{tag}-{}-{n}", std::process::id()));
+            let n = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let p =
+                std::env::temp_dir().join(format!("rustpy-ui-{tag}-{}-{n}", std::process::id()));
             std::fs::create_dir_all(&p).unwrap();
             ScratchDir(p.canonicalize().unwrap())
         }
@@ -447,10 +584,31 @@ if __name__ == "__main__":
         std::fs::write(root.join("tests/helpers.py"), "def helper():\n    pass\n").unwrap();
         std::fs::write(root.join("main.py"), "print(1)\n").unwrap();
         let dir_cfg = config_for_path(root, &root.join("tests"));
-        assert_eq!((dir_cfg.name.as_str(), &dir_cfg.kind), ("pytest in tests", &RunConfigKind::Pytest { target: "tests".into(), keywords: String::new() }));
-        assert_eq!(config_for_path(root, &root.join("tests/test_a.py")).kind, RunConfigKind::Pytest { target: "tests/test_a.py".into(), keywords: String::new() });
-        assert!(matches!(config_for_path(root, &root.join("tests/helpers.py")).kind, RunConfigKind::Python { .. }));
-        assert!(matches!(config_for_path(root, &root.join("main.py")).kind, RunConfigKind::Python { .. }));
+        assert_eq!(
+            (dir_cfg.name.as_str(), &dir_cfg.kind),
+            (
+                "pytest in tests",
+                &RunConfigKind::Pytest {
+                    target: "tests".into(),
+                    keywords: String::new()
+                }
+            )
+        );
+        assert_eq!(
+            config_for_path(root, &root.join("tests/test_a.py")).kind,
+            RunConfigKind::Pytest {
+                target: "tests/test_a.py".into(),
+                keywords: String::new()
+            }
+        );
+        assert!(matches!(
+            config_for_path(root, &root.join("tests/helpers.py")).kind,
+            RunConfigKind::Python { .. }
+        ));
+        assert!(matches!(
+            config_for_path(root, &root.join("main.py")).kind,
+            RunConfigKind::Python { .. }
+        ));
         assert_eq!(config_for_path(root, root).name, "pytest in project");
         assert!(runs_tests(root, &root.join("tests")) && !runs_tests(root, &root.join("main.py")));
     }
@@ -458,7 +616,12 @@ if __name__ == "__main__":
     #[test]
     fn doctest_configuration() {
         let cfg = doctest_config(Path::new("/proj/lib.py"));
-        assert_eq!(cfg.kind, RunConfigKind::PythonModule { module: "doctest".into() });
+        assert_eq!(
+            cfg.kind,
+            RunConfigKind::PythonModule {
+                module: "doctest".into()
+            }
+        );
         assert_eq!(cfg.parameters, "-v \"/proj/lib.py\"");
         assert_eq!(cfg.working_dir.as_deref(), Some(Path::new("/proj")));
     }

@@ -1,6 +1,9 @@
 //! CSS / SCSS highlighter: selectors, properties, values, at-rules, comments.
 
-use crate::common::{comment_tag, find_from, finish, is_ident_continue, is_ident_start, line_end, scan_number, scan_quoted, Sink};
+use crate::common::{
+    comment_tag, find_from, finish, is_ident_continue, is_ident_start, line_end, scan_number,
+    scan_quoted, Sink,
+};
 use crate::{HighlightTag, Span};
 
 /// Whether the statement starting at `i` (inside a block) is a nested rule
@@ -11,7 +14,9 @@ fn statement_is_rule(bytes: &[u8], mut i: usize, end: usize) -> bool {
             b'{' => return true,
             b';' | b'}' => return false,
             b'"' | b'\'' => i = scan_quoted(bytes, i, bytes[i], true, false),
-            b'/' if i + 1 < end && bytes[i + 1] == b'*' => i = find_from(bytes, i + 2, b"*/").map(|p| p + 2).unwrap_or(end),
+            b'/' if i + 1 < end && bytes[i + 1] == b'*' => {
+                i = find_from(bytes, i + 2, b"*/").map(|p| p + 2).unwrap_or(end)
+            }
             _ => i += 1,
         }
     }
@@ -31,12 +36,15 @@ fn scan_css(src: &str, start: usize, end: usize, sink: &mut Sink) {
         if statement_start && !matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
             statement_start = false;
             after_colon = false;
-            selector_mode = depth == 0 || b == b'@' || b == b'&' || statement_is_rule(bytes, i, end);
+            selector_mode =
+                depth == 0 || b == b'@' || b == b'&' || statement_is_rule(bytes, i, end);
         }
         match b {
             b' ' | b'\t' | b'\r' | b'\n' => i += 1,
             b'/' if i + 1 < end && bytes[i + 1] == b'*' => {
-                let e = find_from(&bytes[..end], i + 2, b"*/").map(|p| p + 2).unwrap_or(end);
+                let e = find_from(&bytes[..end], i + 2, b"*/")
+                    .map(|p| p + 2)
+                    .unwrap_or(end);
                 sink.push(i, e, comment_tag(&src[i..e]));
                 i = e;
             }
@@ -117,7 +125,11 @@ fn scan_css(src: &str, start: usize, end: usize, sink: &mut Sink) {
                 i = e.max(i + 1);
             }
             b'[' if selector_mode => {
-                let close = bytes[i..end].iter().position(|c| *c == b']').map(|p| i + p + 1).unwrap_or(end);
+                let close = bytes[i..end]
+                    .iter()
+                    .position(|c| *c == b']')
+                    .map(|p| i + p + 1)
+                    .unwrap_or(end);
                 sink.push(i, i + 1, HighlightTag::Bracket);
                 let name_end = scan_ident(bytes, i + 1, close);
                 sink.push(i + 1, name_end, HighlightTag::Parameter);
@@ -166,7 +178,11 @@ fn scan_css(src: &str, start: usize, end: usize, sink: &mut Sink) {
                 let tag = if selector_mode {
                     if next == Some(b'(') {
                         HighlightTag::FunctionCall
-                    } else if depth > 0 && !after_colon && next == Some(b':') && !statement_is_rule(bytes, i, end) {
+                    } else if depth > 0
+                        && !after_colon
+                        && next == Some(b':')
+                        && !statement_is_rule(bytes, i, end)
+                    {
                         HighlightTag::Key
                     } else {
                         HighlightTag::Tag
@@ -175,7 +191,10 @@ fn scan_css(src: &str, start: usize, end: usize, sink: &mut Sink) {
                     HighlightTag::Key
                 } else if next == Some(b'(') {
                     HighlightTag::FunctionCall
-                } else if matches!(word, "inherit" | "initial" | "unset" | "none" | "auto" | "important") {
+                } else if matches!(
+                    word,
+                    "inherit" | "initial" | "unset" | "none" | "auto" | "important"
+                ) {
                     HighlightTag::Keyword
                 } else {
                     HighlightTag::Default

@@ -265,7 +265,8 @@ impl SyntaxKind {
     }
 
     pub fn is_keyword(self) -> bool {
-        (self >= FALSE_KW && self <= YIELD_KW) || matches!(self, MATCH_KW | CASE_KW | TYPE_KW | UNDERSCORE_KW)
+        (self >= FALSE_KW && self <= YIELD_KW)
+            || matches!(self, MATCH_KW | CASE_KW | TYPE_KW | UNDERSCORE_KW)
     }
 
     pub fn is_soft_keyword(self) -> bool {
@@ -273,7 +274,17 @@ impl SyntaxKind {
     }
 
     pub fn is_literal_token(self) -> bool {
-        matches!(self, INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER | STRING | TRUE_KW | FALSE_KW | NONE_KW | ELLIPSIS)
+        matches!(
+            self,
+            INT_NUMBER
+                | FLOAT_NUMBER
+                | COMPLEX_NUMBER
+                | STRING
+                | TRUE_KW
+                | FALSE_KW
+                | NONE_KW
+                | ELLIPSIS
+        )
     }
 
     /// Maps an identifier to its hard keyword kind, if any.
@@ -428,19 +439,69 @@ impl SyntaxKind {
     }
 
     pub fn is_comparison_op(self) -> bool {
-        matches!(self, LT | GT | LT_EQ | GT_EQ | EQ_EQ | NOT_EQ | IN_KW | NOT_KW | IS_KW)
+        matches!(
+            self,
+            LT | GT | LT_EQ | GT_EQ | EQ_EQ | NOT_EQ | IN_KW | NOT_KW | IS_KW
+        )
     }
 
     pub fn is_statement(self) -> bool {
-        self >= EXPR_STMT && self <= MATCH_STMT && !matches!(self, IMPORT_ALIAS | DOTTED_NAME | RELATIVE_LEVEL | ELIF_CLAUSE | ELSE_CLAUSE | EXCEPT_CLAUSE | FINALLY_CLAUSE | WITH_ITEM | DECORATOR | DECORATORS | PARAM_LIST | PARAM | STAR_PARAM | STAR_STAR_PARAM | SLASH_SEPARATOR | STAR_SEPARATOR | DEFAULT_VALUE | ANNOTATION | RETURN_ANNOTATION | TYPE_PARAM_LIST | TYPE_PARAM | TYPE_VAR_TUPLE_PARAM | PARAM_SPEC_PARAM | CASE_CLAUSE | GUARD)
+        self >= EXPR_STMT
+            && self <= MATCH_STMT
+            && !matches!(
+                self,
+                IMPORT_ALIAS
+                    | DOTTED_NAME
+                    | RELATIVE_LEVEL
+                    | ELIF_CLAUSE
+                    | ELSE_CLAUSE
+                    | EXCEPT_CLAUSE
+                    | FINALLY_CLAUSE
+                    | WITH_ITEM
+                    | DECORATOR
+                    | DECORATORS
+                    | PARAM_LIST
+                    | PARAM
+                    | STAR_PARAM
+                    | STAR_STAR_PARAM
+                    | SLASH_SEPARATOR
+                    | STAR_SEPARATOR
+                    | DEFAULT_VALUE
+                    | ANNOTATION
+                    | RETURN_ANNOTATION
+                    | TYPE_PARAM_LIST
+                    | TYPE_PARAM
+                    | TYPE_VAR_TUPLE_PARAM
+                    | PARAM_SPEC_PARAM
+                    | CASE_CLAUSE
+                    | GUARD
+            )
     }
 
     pub fn is_expression(self) -> bool {
-        self >= NAME_EXPR && self <= YIELD_FROM_EXPR && !matches!(self, DICT_ITEM | DICT_UNPACK | COMP_FOR | COMP_IF | SLICE_LIST | COMPARE_OP | FSTRING_REPLACEMENT | FSTRING_FORMAT_SPEC | FSTRING_CONVERSION)
+        self >= NAME_EXPR
+            && self <= YIELD_FROM_EXPR
+            && !matches!(
+                self,
+                DICT_ITEM
+                    | DICT_UNPACK
+                    | COMP_FOR
+                    | COMP_IF
+                    | SLICE_LIST
+                    | COMPARE_OP
+                    | FSTRING_REPLACEMENT
+                    | FSTRING_FORMAT_SPEC
+                    | FSTRING_CONVERSION
+            )
     }
 
     pub fn is_pattern(self) -> bool {
-        self >= MATCH_VALUE_PATTERN && self <= MATCH_GROUP_PATTERN && !matches!(self, MATCH_MAPPING_ITEM | MATCH_MAPPING_REST | MATCH_CLASS_ARG)
+        self >= MATCH_VALUE_PATTERN
+            && self <= MATCH_GROUP_PATTERN
+            && !matches!(
+                self,
+                MATCH_MAPPING_ITEM | MATCH_MAPPING_REST | MATCH_CLASS_ARG
+            )
     }
 }
 

@@ -12,7 +12,12 @@ pub mod usages;
 
 pub use index::FileIndex;
 // Compatibility exports: implementation and policy belong to rustpy-project.
-pub use rustpy_project::{ProjectScope, files::{project_files, project_files_excluding, project_files_in, project_files_with_progress}};
+pub use rustpy_project::{
+    files::{
+        project_files, project_files_excluding, project_files_in, project_files_with_progress,
+    },
+    ProjectScope,
+};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -36,7 +41,13 @@ pub struct SearchOptions {
 
 impl Default for SearchOptions {
     fn default() -> Self {
-        Self { case_sensitive: false, whole_words: false, regex: false, file_mask: String::new(), max_results: 5000 }
+        Self {
+            case_sensitive: false,
+            whole_words: false,
+            regex: false,
+            file_mask: String::new(),
+            max_results: 5000,
+        }
     }
 }
 
@@ -60,18 +71,29 @@ pub struct SearchResults {
 
 /// Compiles the regex for a query under the given options.
 pub fn build_regex(query: &str, opts: &SearchOptions) -> Result<regex::Regex, String> {
-    let mut pattern = if opts.regex { query.to_string() } else { regex::escape(query) };
+    let mut pattern = if opts.regex {
+        query.to_string()
+    } else {
+        regex::escape(query)
+    };
     if opts.whole_words {
         pattern = format!(r"\b(?:{pattern})\b");
     }
-    regex::RegexBuilder::new(&pattern).case_insensitive(!opts.case_sensitive).build().map_err(|e| e.to_string())
+    regex::RegexBuilder::new(&pattern)
+        .case_insensitive(!opts.case_sensitive)
+        .build()
+        .map_err(|e| e.to_string())
 }
 
 /// Parses a file mask like `*.py, *.pyi, !*_test.py` into (include, exclude) globs.
 fn parse_mask(mask: &str) -> (Vec<glob_like::Pattern>, Vec<glob_like::Pattern>) {
     let mut inc = Vec::new();
     let mut exc = Vec::new();
-    for part in mask.split([',', ';']).map(str::trim).filter(|p| !p.is_empty()) {
+    for part in mask
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
         if let Some(neg) = part.strip_prefix('!') {
             exc.push(glob_like::Pattern::new(neg));
         } else {
@@ -89,7 +111,9 @@ mod glob_like {
     }
     impl Pattern {
         pub fn new(s: &str) -> Self {
-            Self { text: s.to_string() }
+            Self {
+                text: s.to_string(),
+            }
         }
         pub fn matches(&self, name: &str) -> bool {
             fn m(p: &[char], s: &[char]) -> bool {
@@ -112,8 +136,16 @@ mod glob_like {
 }
 
 fn is_text_file(path: &Path) -> bool {
-    let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
-    const BINARY: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "ico", "pdf", "zip", "gz", "tar", "xz", "7z", "exe", "dll", "so", "dylib", "pyc", "pyo", "whl", "ttf", "otf", "woff", "woff2", "mp3", "mp4", "wav", "db", "sqlite", "class", "jar", "o", "a", "lock"];
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    const BINARY: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "bmp", "ico", "pdf", "zip", "gz", "tar", "xz", "7z", "exe",
+        "dll", "so", "dylib", "pyc", "pyo", "whl", "ttf", "otf", "woff", "woff2", "mp3", "mp4",
+        "wav", "db", "sqlite", "class", "jar", "o", "a", "lock",
+    ];
     !BINARY.contains(&ext.as_str())
 }
 
@@ -182,9 +214,26 @@ fn mask_filter(root: &Path, opts: &SearchOptions) -> impl Fn(&Path) -> bool {
             return false;
         }
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let rel = p.strip_prefix(&root).unwrap_or(p).to_string_lossy().replace('\\', "/");
-        let ok_inc = inc.is_empty() || inc.iter().any(|g| if g.has_slash() { g.matches(&rel) } else { g.matches(name) });
-        let ok_exc = !exc.iter().any(|g| if g.has_slash() { g.matches(&rel) } else { g.matches(name) });
+        let rel = p
+            .strip_prefix(&root)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let ok_inc = inc.is_empty()
+            || inc.iter().any(|g| {
+                if g.has_slash() {
+                    g.matches(&rel)
+                } else {
+                    g.matches(name)
+                }
+            });
+        let ok_exc = !exc.iter().any(|g| {
+            if g.has_slash() {
+                g.matches(&rel)
+            } else {
+                g.matches(name)
+            }
+        });
         ok_inc && ok_exc
     }
 }
@@ -195,35 +244,75 @@ fn mask_filter(root: &Path, opts: &SearchOptions) -> impl Fn(&Path) -> bool {
 /// `sink` one file at a time as they are found (from worker threads, in no
 /// particular order; see [`sort_matches`]). `control` cancels the search and
 /// counts progress.
-pub fn find_in_files_with(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchSources, control: &SearchControl, sink: &(dyn Fn(Vec<SearchMatch>) + Sync)) -> Result<SearchSummary, String> {
+pub fn find_in_files_with(
+    root: &Path,
+    query: &str,
+    opts: &SearchOptions,
+    sources: &SearchSources,
+    control: &SearchControl,
+    sink: &(dyn Fn(Vec<SearchMatch>) + Sync),
+) -> Result<SearchSummary, String> {
     search_impl(root, query, opts, sources, control, None, sink)
 }
 
 /// Searches in the background scan pool ([`rustpy_core::parallel`]): a
 /// long search never holds up parallel work the UI thread waits for.
-fn search_impl(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchSources, control: &SearchControl, extra_cancel: Option<&AtomicBool>, sink: &(dyn Fn(Vec<SearchMatch>) + Sync)) -> Result<SearchSummary, String> {
-    rustpy_core::parallel::in_background_pool(|| search_here(root, query, opts, sources, control, extra_cancel, sink))
+fn search_impl(
+    root: &Path,
+    query: &str,
+    opts: &SearchOptions,
+    sources: &SearchSources,
+    control: &SearchControl,
+    extra_cancel: Option<&AtomicBool>,
+    sink: &(dyn Fn(Vec<SearchMatch>) + Sync),
+) -> Result<SearchSummary, String> {
+    rustpy_core::parallel::in_background_pool(|| {
+        search_here(root, query, opts, sources, control, extra_cancel, sink)
+    })
 }
 
-fn search_here(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchSources, control: &SearchControl, extra_cancel: Option<&AtomicBool>, sink: &(dyn Fn(Vec<SearchMatch>) + Sync)) -> Result<SearchSummary, String> {
+fn search_here(
+    root: &Path,
+    query: &str,
+    opts: &SearchOptions,
+    sources: &SearchSources,
+    control: &SearchControl,
+    extra_cancel: Option<&AtomicBool>,
+    sink: &(dyn Fn(Vec<SearchMatch>) + Sync),
+) -> Result<SearchSummary, String> {
     if query.is_empty() {
         return Ok(SearchSummary::default());
     }
     let re = build_regex(query, opts)?;
     let keep = mask_filter(root, opts);
-    let scope = ProjectScope::new(root).with_content_roots(sources.content_roots.iter().cloned()).with_excluded(sources.excluded.iter().cloned());
+    let scope = ProjectScope::new(root)
+        .with_content_roots(sources.content_roots.iter().cloned())
+        .with_excluded(sources.excluded.iter().cloned());
     let mut files: Vec<PathBuf> = match &sources.only {
-        Some(only) => only.iter().filter(|p| keep(p) && !scope.is_excluded(p)).cloned().collect(),
-        None => project_files_in(&scope).into_iter().filter(|p| keep(p)).collect(),
+        Some(only) => only
+            .iter()
+            .filter(|p| keep(p) && !scope.is_excluded(p))
+            .cloned()
+            .collect(),
+        None => project_files_in(&scope)
+            .into_iter()
+            .filter(|p| keep(p))
+            .collect(),
     };
     if sources.only.is_none() {
         // Open editors whose file is not on disk (any more) are searched too.
-        let mut extra: Vec<PathBuf> = sources.overrides.keys().filter(|p| scope.contains(p) && keep(p) && !p.exists()).cloned().collect();
+        let mut extra: Vec<PathBuf> = sources
+            .overrides
+            .keys()
+            .filter(|p| scope.contains(p) && keep(p) && !p.exists())
+            .cloned()
+            .collect();
         extra.sort();
         files.extend(extra);
     }
     control.files_total.store(files.len(), Ordering::Relaxed);
-    let cancelled = || control.is_cancelled() || extra_cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+    let cancelled =
+        || control.is_cancelled() || extra_cancel.is_some_and(|c| c.load(Ordering::Relaxed));
     let count = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
     let max = opts.max_results;
@@ -235,7 +324,10 @@ fn search_here(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchS
         let text: &str = match sources.overrides.get(path) {
             Some(t) => t,
             None => match std::fs::read(path) {
-                Ok(bytes) if bytes.len() <= 4 * 1024 * 1024 && !bytes.iter().take(8000).any(|b| *b == 0) => {
+                Ok(bytes)
+                    if bytes.len() <= 4 * 1024 * 1024
+                        && !bytes.iter().take(8000).any(|b| *b == 0) =>
+                {
                     disk = String::from_utf8_lossy(&bytes).into_owned();
                     &disk
                 }
@@ -248,7 +340,13 @@ fn search_here(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchS
         let mut local = Vec::new();
         for (i, (_, line)) in lines_with_offsets(text).enumerate() {
             for m in re.find_iter(line) {
-                local.push(SearchMatch { path: path.clone(), line: i, start: m.start(), end: m.end(), line_text: line.to_string() });
+                local.push(SearchMatch {
+                    path: path.clone(),
+                    line: i,
+                    start: m.start(),
+                    end: m.end(),
+                    line_text: line.to_string(),
+                });
                 if local.len() > 500 {
                     break;
                 }
@@ -266,49 +364,104 @@ fn search_here(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchS
             }
         }
     });
-    Ok(SearchSummary { files_searched: files.len(), matches: count.load(Ordering::Relaxed).min(max), truncated: truncated.load(Ordering::Relaxed), cancelled: cancelled() })
+    Ok(SearchSummary {
+        files_searched: files.len(),
+        matches: count.load(Ordering::Relaxed).min(max),
+        truncated: truncated.load(Ordering::Relaxed),
+        cancelled: cancelled(),
+    })
 }
 
 /// Orders matches by file, line and column (streamed batches arrive unordered).
 pub fn sort_matches(matches: &mut [SearchMatch]) {
-    matches.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)).then(a.start.cmp(&b.start)));
+    matches.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then(a.line.cmp(&b.line))
+            .then(a.start.cmp(&b.start))
+    });
 }
 
 /// Searches `root` for `query` (parallel over files). `cancel` may be set to stop early.
-pub fn find_in_files(root: &Path, query: &str, opts: &SearchOptions, cancel: Option<Arc<AtomicBool>>) -> Result<SearchResults, String> {
-    collect_search(root, query, opts, &SearchSources::default(), cancel.as_deref())
+pub fn find_in_files(
+    root: &Path,
+    query: &str,
+    opts: &SearchOptions,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<SearchResults, String> {
+    collect_search(
+        root,
+        query,
+        opts,
+        &SearchSources::default(),
+        cancel.as_deref(),
+    )
 }
 
 /// Searches the files of `scope` for `query`: content roots are searched and
 /// excluded directories are skipped.
-pub fn find_in_files_in(scope: &ProjectScope, query: &str, opts: &SearchOptions, cancel: Option<Arc<AtomicBool>>) -> Result<SearchResults, String> {
-    let sources = SearchSources { excluded: scope.excluded.clone(), content_roots: scope.content_roots.clone(), ..Default::default() };
+pub fn find_in_files_in(
+    scope: &ProjectScope,
+    query: &str,
+    opts: &SearchOptions,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<SearchResults, String> {
+    let sources = SearchSources {
+        excluded: scope.excluded.clone(),
+        content_roots: scope.content_roots.clone(),
+        ..Default::default()
+    };
     collect_search(&scope.root, query, opts, &sources, cancel.as_deref())
 }
 
 /// Searches exactly `files` (for example a [`FileIndex`] list) for `query`
 /// without walking the disk. File masks that contain `/` match the path
 /// relative to `root`.
-pub fn find_in_files_among(root: &Path, files: &[PathBuf], query: &str, opts: &SearchOptions, cancel: Option<Arc<AtomicBool>>) -> Result<SearchResults, String> {
-    let sources = SearchSources { only: Some(files.to_vec()), ..Default::default() };
+pub fn find_in_files_among(
+    root: &Path,
+    files: &[PathBuf],
+    query: &str,
+    opts: &SearchOptions,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<SearchResults, String> {
+    let sources = SearchSources {
+        only: Some(files.to_vec()),
+        ..Default::default()
+    };
     collect_search(root, query, opts, &sources, cancel.as_deref())
 }
 
 /// Runs a search to the end and returns its matches in order.
-fn collect_search(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchSources, cancel: Option<&AtomicBool>) -> Result<SearchResults, String> {
+fn collect_search(
+    root: &Path,
+    query: &str,
+    opts: &SearchOptions,
+    sources: &SearchSources,
+    cancel: Option<&AtomicBool>,
+) -> Result<SearchResults, String> {
     let control = SearchControl::default();
     let results: Mutex<Vec<SearchMatch>> = Mutex::new(Vec::new());
     let sink = |batch: Vec<SearchMatch>| results.lock().unwrap().extend(batch);
     let summary = search_impl(root, query, opts, sources, &control, cancel, &sink)?;
     let mut matches = results.into_inner().unwrap();
     sort_matches(&mut matches);
-    Ok(SearchResults { matches, files_searched: summary.files_searched, truncated: summary.truncated })
+    Ok(SearchResults {
+        matches,
+        files_searched: summary.files_searched,
+        truncated: summary.truncated,
+    })
 }
 
 /// The text that replaces the match of `re` starting at byte `start` of
 /// `line`: `replacement` with `$1`/`${name}` groups expanded in regex mode,
 /// verbatim otherwise.
-pub fn replacement_text(re: &regex::Regex, line: &str, start: usize, replacement: &str, regex_mode: bool) -> String {
+pub fn replacement_text(
+    re: &regex::Regex,
+    line: &str,
+    start: usize,
+    replacement: &str,
+    regex_mode: bool,
+) -> String {
     if !regex_mode {
         return replacement.to_string();
     }
@@ -326,7 +479,13 @@ pub fn replacement_text(re: &regex::Regex, line: &str, start: usize, replacement
 /// found line by line exactly as [`find_in_files_with`] reports them, minus
 /// the ones `keep(line, start_column)` rejects (occurrences excluded in the
 /// preview).
-pub fn replace_edits(text: &str, query: &str, replacement: &str, opts: &SearchOptions, keep: &dyn Fn(usize, usize) -> bool) -> Result<Vec<(std::ops::Range<usize>, String)>, String> {
+pub fn replace_edits(
+    text: &str,
+    query: &str,
+    replacement: &str,
+    opts: &SearchOptions,
+    keep: &dyn Fn(usize, usize) -> bool,
+) -> Result<Vec<(std::ops::Range<usize>, String)>, String> {
     let re = build_regex(query, opts)?;
     let mut out = Vec::new();
     for (i, (off, line)) in lines_with_offsets(text).enumerate() {
@@ -334,7 +493,10 @@ pub fn replace_edits(text: &str, query: &str, replacement: &str, opts: &SearchOp
             if !keep(i, m.start()) {
                 continue;
             }
-            out.push((off + m.start()..off + m.end(), replacement_text(&re, line, m.start(), replacement, opts.regex)));
+            out.push((
+                off + m.start()..off + m.end(),
+                replacement_text(&re, line, m.start(), replacement, opts.regex),
+            ));
         }
     }
     Ok(out)
@@ -357,7 +519,12 @@ pub fn apply_edits(text: &str, edits: &[(std::ops::Range<usize>, String)]) -> St
 /// (regex groups allowed). Matches are found line by line, exactly as Find in
 /// Files reports them: `^` and `$` are line boundaries and no match spans a
 /// line break.
-pub fn replace_in_file(path: &Path, query: &str, replacement: &str, opts: &SearchOptions) -> Result<usize, String> {
+pub fn replace_in_file(
+    path: &Path,
+    query: &str,
+    replacement: &str,
+    opts: &SearchOptions,
+) -> Result<usize, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let edits = replace_edits(&text, query, replacement, opts, &|_, _| true)?;
     if edits.is_empty() {
@@ -393,10 +560,18 @@ pub fn fuzzy_score(candidate: &str, query: &str) -> Option<i32> {
     }
     // Substring match, by character (byte offsets of the lowercased text do
     // not index `cand` once a name has non-ASCII characters).
-    let lc: Vec<char> = cand.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
-    let lq: Vec<char> = q.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    let lc: Vec<char> = cand
+        .iter()
+        .map(|c| c.to_lowercase().next().unwrap_or(*c))
+        .collect();
+    let lq: Vec<char> = q
+        .iter()
+        .map(|c| c.to_lowercase().next().unwrap_or(*c))
+        .collect();
     if let Some(pos) = lc.windows(lq.len()).position(|w| w == lq.as_slice()) {
-        let boundary = pos == 0 || !cand[pos - 1].is_alphanumeric() || (cand[pos].is_uppercase() && cand[pos - 1].is_lowercase());
+        let boundary = pos == 0
+            || !cand[pos - 1].is_alphanumeric()
+            || (cand[pos].is_uppercase() && cand[pos - 1].is_lowercase());
         return Some(if boundary { 600 } else { 400 } - pos as i32 - candidate.len() as i32 / 4);
     }
     // Subsequence with hump bonuses.
@@ -405,8 +580,16 @@ pub fn fuzzy_score(candidate: &str, query: &str) -> Option<i32> {
     let mut prev_matched = false;
     for (i, c) in cand.iter().enumerate() {
         if qi < q.len() && c.to_lowercase().next() == q[qi].to_lowercase().next() {
-            let is_start = i == 0 || !cand[i - 1].is_alphanumeric() || (c.is_uppercase() && !cand[i - 1].is_uppercase());
-            score += if is_start { 30 } else if prev_matched { 15 } else { 3 };
+            let is_start = i == 0
+                || !cand[i - 1].is_alphanumeric()
+                || (c.is_uppercase() && !cand[i - 1].is_uppercase());
+            score += if is_start {
+                30
+            } else if prev_matched {
+                15
+            } else {
+                3
+            };
             if c.is_uppercase() == q[qi].is_uppercase() {
                 score += 2;
             }
@@ -428,10 +611,17 @@ fn fuzzy_score_ascii(cand: &[u8], q: &[u8]) -> Option<i32> {
     let len = cand.len() as i32;
     if cand.len() >= q.len() {
         if cand[..q.len()].eq_ignore_ascii_case(q) {
-            return Some(if cand.len() == q.len() { 1000 } else { 800 - len });
+            return Some(if cand.len() == q.len() {
+                1000
+            } else {
+                800 - len
+            });
         }
-        if let Some(pos) = (1..=cand.len() - q.len()).find(|&p| cand[p].eq_ignore_ascii_case(&q[0]) && cand[p..p + q.len()].eq_ignore_ascii_case(q)) {
-            let boundary = !cand[pos - 1].is_ascii_alphanumeric() || (cand[pos].is_ascii_uppercase() && cand[pos - 1].is_ascii_lowercase());
+        if let Some(pos) = (1..=cand.len() - q.len()).find(|&p| {
+            cand[p].eq_ignore_ascii_case(&q[0]) && cand[p..p + q.len()].eq_ignore_ascii_case(q)
+        }) {
+            let boundary = !cand[pos - 1].is_ascii_alphanumeric()
+                || (cand[pos].is_ascii_uppercase() && cand[pos - 1].is_ascii_lowercase());
             return Some(if boundary { 600 } else { 400 } - pos as i32 - len / 4);
         }
     }
@@ -440,8 +630,16 @@ fn fuzzy_score_ascii(cand: &[u8], q: &[u8]) -> Option<i32> {
     let mut prev_matched = false;
     for (i, &c) in cand.iter().enumerate() {
         if qi < q.len() && c.eq_ignore_ascii_case(&q[qi]) {
-            let is_start = i == 0 || !cand[i - 1].is_ascii_alphanumeric() || (c.is_ascii_uppercase() && !cand[i - 1].is_ascii_uppercase());
-            score += if is_start { 30 } else if prev_matched { 15 } else { 3 };
+            let is_start = i == 0
+                || !cand[i - 1].is_ascii_alphanumeric()
+                || (c.is_ascii_uppercase() && !cand[i - 1].is_ascii_uppercase());
+            score += if is_start {
+                30
+            } else if prev_matched {
+                15
+            } else {
+                3
+            };
             if c.is_ascii_uppercase() == q[qi].is_ascii_uppercase() {
                 score += 2;
             }
@@ -467,15 +665,28 @@ pub fn find_files_in(scope: &ProjectScope, query: &str, limit: usize) -> Vec<(Pa
 
 /// [`find_files`] over a cached file list (no disk access); paths inside
 /// `root` are matched relative to it.
-pub fn find_files_among(root: &Path, files: &[PathBuf], query: &str, limit: usize) -> Vec<(PathBuf, i32)> {
+pub fn find_files_among(
+    root: &Path,
+    files: &[PathBuf],
+    query: &str,
+    limit: usize,
+) -> Vec<(PathBuf, i32)> {
     let (q, _) = split_line_suffix(query);
     let q = q.trim();
     let mut scored: Vec<(PathBuf, i32)> = files
         .par_iter()
         .filter_map(|p| {
-            let rel = p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/");
+            let rel = p
+                .strip_prefix(root)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .replace('\\', "/");
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let s = if q.contains('/') { fuzzy_score(&rel, q) } else { fuzzy_score(name, q).or_else(|| fuzzy_score(&rel, q).map(|s| s - 200)) }?;
+            let s = if q.contains('/') {
+                fuzzy_score(&rel, q)
+            } else {
+                fuzzy_score(name, q).or_else(|| fuzzy_score(&rel, q).map(|s| s - 200))
+            }?;
             Some((p.clone(), s))
         })
         .collect();
@@ -514,24 +725,83 @@ mod tests {
     fn finds_matches_with_options() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("pkg")).unwrap();
-        std::fs::write(dir.path().join("a.py"), "def Hello():\n    hello = 1\n    return hello_world\n").unwrap();
+        std::fs::write(
+            dir.path().join("a.py"),
+            "def Hello():\n    hello = 1\n    return hello_world\n",
+        )
+        .unwrap();
         std::fs::write(dir.path().join("pkg/b.py"), "HELLO = 'x'\n").unwrap();
         std::fs::write(dir.path().join("notes.txt"), "hello there\n").unwrap();
         let r = find_in_files(dir.path(), "hello", &SearchOptions::default(), None).unwrap();
         assert_eq!(r.matches.len(), 5);
-        let r = find_in_files(dir.path(), "hello", &SearchOptions { case_sensitive: true, ..Default::default() }, None).unwrap();
+        let r = find_in_files(
+            dir.path(),
+            "hello",
+            &SearchOptions {
+                case_sensitive: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
         assert_eq!(r.matches.len(), 3);
-        let r = find_in_files(dir.path(), "hello", &SearchOptions { whole_words: true, case_sensitive: true, ..Default::default() }, None).unwrap();
+        let r = find_in_files(
+            dir.path(),
+            "hello",
+            &SearchOptions {
+                whole_words: true,
+                case_sensitive: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
         assert_eq!(r.matches.len(), 2);
-        let r = find_in_files(dir.path(), "hel+o", &SearchOptions { regex: true, file_mask: "*.py".into(), ..Default::default() }, None).unwrap();
+        let r = find_in_files(
+            dir.path(),
+            "hel+o",
+            &SearchOptions {
+                regex: true,
+                file_mask: "*.py".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
         assert_eq!(r.matches.len(), 4);
-        let r = find_in_files(dir.path(), "hello", &SearchOptions { file_mask: "*.py, !pkg/*".into(), ..Default::default() }, None).unwrap();
+        let r = find_in_files(
+            dir.path(),
+            "hello",
+            &SearchOptions {
+                file_mask: "*.py, !pkg/*".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
         assert_eq!(r.matches.len(), 3);
-        assert_eq!(replace_in_file(&dir.path().join("notes.txt"), "hello", "bye", &SearchOptions::default()).unwrap(), 1);
-        assert_eq!(std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(), "bye there\n");
+        assert_eq!(
+            replace_in_file(
+                &dir.path().join("notes.txt"),
+                "hello",
+                "bye",
+                &SearchOptions::default()
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+            "bye there\n"
+        );
     }
 
-    fn collect(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchSources) -> (Vec<SearchMatch>, SearchSummary, usize) {
+    fn collect(
+        root: &Path,
+        query: &str,
+        opts: &SearchOptions,
+        sources: &SearchSources,
+    ) -> (Vec<SearchMatch>, SearchSummary, usize) {
         let control = SearchControl::default();
         let batches = Mutex::new(Vec::new());
         let sink = |b: Vec<SearchMatch>| batches.lock().unwrap().push(b);
@@ -540,7 +810,11 @@ mod tests {
         let n_batches = batches.len();
         let mut all: Vec<SearchMatch> = batches.into_iter().flatten().collect();
         sort_matches(&mut all);
-        assert_eq!(control.files_done.load(Ordering::Relaxed), control.files_total.load(Ordering::Relaxed), "every file is counted");
+        assert_eq!(
+            control.files_done.load(Ordering::Relaxed),
+            control.files_total.load(Ordering::Relaxed),
+            "every file is counted"
+        );
         (all, summary, n_batches)
     }
 
@@ -553,28 +827,69 @@ mod tests {
         std::fs::write(root.join("b.py"), "nothing here\n").unwrap();
         std::fs::write(root.join("gen/out.py"), "needle()\n").unwrap();
         // Disk only: three files searched, two contain the needle.
-        let (m, s, batches) = collect(root, "needle", &SearchOptions::default(), &SearchSources::default());
+        let (m, s, batches) = collect(
+            root,
+            "needle",
+            &SearchOptions::default(),
+            &SearchSources::default(),
+        );
         assert_eq!((m.len(), s.files_searched, batches), (2, 3, 2), "{m:?}");
         // The editor buffer of b.py has an unsaved needle; a.py's buffer lost it.
         let mut sources = SearchSources::default();
-        sources.overrides.insert(root.join("b.py"), "x = 0\nprint(needle)\n".into());
-        sources.overrides.insert(root.join("a.py"), "haystack = 1\n".into());
+        sources
+            .overrides
+            .insert(root.join("b.py"), "x = 0\nprint(needle)\n".into());
+        sources
+            .overrides
+            .insert(root.join("a.py"), "haystack = 1\n".into());
         sources.excluded.push(root.join("gen"));
         let (m, s, _) = collect(root, "needle", &SearchOptions::default(), &sources);
         assert_eq!(s.files_searched, 2, "the excluded folder is not walked");
         assert_eq!(m.len(), 1, "{m:?}");
-        assert_eq!((m[0].path.file_name().unwrap().to_str().unwrap(), m[0].line, m[0].start), ("b.py", 1, 6));
+        assert_eq!(
+            (
+                m[0].path.file_name().unwrap().to_str().unwrap(),
+                m[0].line,
+                m[0].start
+            ),
+            ("b.py", 1, 6)
+        );
         // An open editor whose file is not on disk is searched too.
-        sources.overrides.insert(root.join("new.py"), "needle\n".into());
-        assert_eq!(collect(root, "needle", &SearchOptions::default(), &sources).0.len(), 2);
+        sources
+            .overrides
+            .insert(root.join("new.py"), "needle\n".into());
+        assert_eq!(
+            collect(root, "needle", &SearchOptions::default(), &sources)
+                .0
+                .len(),
+            2
+        );
         // `only`: just the listed files (Open Files scope).
-        let only = SearchSources { only: Some(vec![root.join("gen/out.py")]), ..Default::default() };
-        assert_eq!(collect(root, "needle", &SearchOptions::default(), &only).0.len(), 1);
-        assert!(project_files_excluding(root, &[root.join("gen")]).iter().all(|p| !p.starts_with(root.join("gen"))));
+        let only = SearchSources {
+            only: Some(vec![root.join("gen/out.py")]),
+            ..Default::default()
+        };
+        assert_eq!(
+            collect(root, "needle", &SearchOptions::default(), &only)
+                .0
+                .len(),
+            1
+        );
+        assert!(project_files_excluding(root, &[root.join("gen")])
+            .iter()
+            .all(|p| !p.starts_with(root.join("gen"))));
         // A cancelled search reports so and stops early.
         let control = SearchControl::default();
         control.cancel();
-        let s = find_in_files_with(root, "needle", &SearchOptions::default(), &SearchSources::default(), &control, &|_| panic!("no results after cancel")).unwrap();
+        let s = find_in_files_with(
+            root,
+            "needle",
+            &SearchOptions::default(),
+            &SearchSources::default(),
+            &control,
+            &|_| panic!("no results after cancel"),
+        )
+        .unwrap();
         assert!(s.cancelled);
     }
 
@@ -582,14 +897,34 @@ mod tests {
     fn replace_edits_expand_groups_and_skip_excluded_occurrences() {
         let text = "foo(1)\r\nbar = foo(2) + foo(3)\nfoo";
         let lines: Vec<(usize, &str)> = lines_with_offsets(text).collect();
-        assert_eq!(lines, vec![(0, "foo(1)"), (8, "bar = foo(2) + foo(3)"), (30, "foo")]);
-        let opts = SearchOptions { regex: true, case_sensitive: true, ..Default::default() };
+        assert_eq!(
+            lines,
+            vec![(0, "foo(1)"), (8, "bar = foo(2) + foo(3)"), (30, "foo")]
+        );
+        let opts = SearchOptions {
+            regex: true,
+            case_sensitive: true,
+            ..Default::default()
+        };
         // Exclude the second occurrence on line 1 (column 15).
-        let edits = replace_edits(text, r"foo\((\d)\)", "baz($1, 0)", &opts, &|line, col| !(line == 1 && col == 15)).unwrap();
-        assert_eq!(edits, vec![(0..6, "baz(1, 0)".to_string()), (14..20, "baz(2, 0)".to_string())]);
-        assert_eq!(apply_edits(text, &edits), "baz(1, 0)\r\nbar = baz(2, 0) + foo(3)\nfoo");
+        let edits = replace_edits(text, r"foo\((\d)\)", "baz($1, 0)", &opts, &|line, col| {
+            !(line == 1 && col == 15)
+        })
+        .unwrap();
+        assert_eq!(
+            edits,
+            vec![
+                (0..6, "baz(1, 0)".to_string()),
+                (14..20, "baz(2, 0)".to_string())
+            ]
+        );
+        assert_eq!(
+            apply_edits(text, &edits),
+            "baz(1, 0)\r\nbar = baz(2, 0) + foo(3)\nfoo"
+        );
         // Literal mode never expands `$1`.
-        let edits = replace_edits(text, "foo", "$1", &SearchOptions::default(), &|_, _| true).unwrap();
+        let edits =
+            replace_edits(text, "foo", "$1", &SearchOptions::default(), &|_, _| true).unwrap();
         assert_eq!(edits.len(), 4);
         assert!(edits.iter().all(|(_, t)| t == "$1"));
         let re = build_regex(r"(\w+)=(\w+)", &opts).unwrap();
@@ -598,17 +933,29 @@ mod tests {
 
     #[test]
     fn zero_width_replacements_preserve_lines_unicode_and_exclusions() {
-        let opts = SearchOptions { regex: true, ..Default::default() };
+        let opts = SearchOptions {
+            regex: true,
+            ..Default::default()
+        };
         for ending in ["\n", "\r\n"] {
             let text = format!("alpha{ending}βeta{ending}");
             let edits = replace_edits(&text, "^", "start_", &opts, &|_, _| true).unwrap();
             assert_eq!(edits.len(), 2);
-            assert_eq!(apply_edits(&text, &edits), format!("start_alpha{ending}start_βeta{ending}"));
+            assert_eq!(
+                apply_edits(&text, &edits),
+                format!("start_alpha{ending}start_βeta{ending}")
+            );
             let edits = replace_edits(&text, "$", "_end", &opts, &|_, _| true).unwrap();
             assert_eq!(edits.len(), 2);
-            assert_eq!(apply_edits(&text, &edits), format!("alpha_end{ending}βeta_end{ending}"));
+            assert_eq!(
+                apply_edits(&text, &edits),
+                format!("alpha_end{ending}βeta_end{ending}")
+            );
             let edits = replace_edits(&text, "^", "start_", &opts, &|line, _| line != 0).unwrap();
-            assert_eq!(apply_edits(&text, &edits), format!("alpha{ending}start_βeta{ending}"));
+            assert_eq!(
+                apply_edits(&text, &edits),
+                format!("alpha{ending}start_βeta{ending}")
+            );
         }
         let edits = replace_edits("é中", "()", "${1}_", &opts, &|_, _| true).unwrap();
         assert_eq!(apply_edits("é中", &edits), "_é_中_");
@@ -654,16 +1001,34 @@ mod tests {
         for _ in 0..20_000 {
             let clen = 1 + next(12);
             let qlen = 1 + next(4);
-            let cand: String = (0..clen).map(|_| alphabet[next(alphabet.len())] as char).collect();
-            let query: String = (0..qlen).map(|_| alphabet[next(alphabet.len())] as char).collect();
+            let cand: String = (0..clen)
+                .map(|_| alphabet[next(alphabet.len())] as char)
+                .collect();
+            let query: String = (0..qlen)
+                .map(|_| alphabet[next(alphabet.len())] as char)
+                .collect();
             if query.contains('\u{e9}') {
                 continue;
             }
-            assert_eq!(fuzzy_score(&cand, &query), fuzzy_score_chars(&cand, &query), "{cand:?} / {query:?}");
+            assert_eq!(
+                fuzzy_score(&cand, &query),
+                fuzzy_score_chars(&cand, &query),
+                "{cand:?} / {query:?}"
+            );
             checked += 1;
         }
         assert!(checked > 10_000);
-        for (c, q) in [("getattr", "gtattr"), ("JSONDecoder", "jsondecoder"), ("JSONDecoder", "Decoder"), ("decode_hook", "dec"), ("FooBar", "fb"), ("main.py", "mp"), ("a", "a"), ("ab", "abc"), ("x_y", "_y")] {
+        for (c, q) in [
+            ("getattr", "gtattr"),
+            ("JSONDecoder", "jsondecoder"),
+            ("JSONDecoder", "Decoder"),
+            ("decode_hook", "dec"),
+            ("FooBar", "fb"),
+            ("main.py", "mp"),
+            ("a", "a"),
+            ("ab", "abc"),
+            ("x_y", "_y"),
+        ] {
             assert_eq!(fuzzy_score(c, q), fuzzy_score_chars(c, q), "{c:?} / {q:?}");
         }
     }
@@ -677,15 +1042,42 @@ mod tests {
         let path = dir.path().join("m.py");
         let text = "import os\nimport sys\r\nx = 1  \n  import json\nimport re";
         std::fs::write(&path, text).unwrap();
-        let opts = SearchOptions { regex: true, case_sensitive: true, ..Default::default() };
-        let found = find_in_files(dir.path(), "^import", &opts, None).unwrap().matches.len();
+        let opts = SearchOptions {
+            regex: true,
+            case_sensitive: true,
+            ..Default::default()
+        };
+        let found = find_in_files(dir.path(), "^import", &opts, None)
+            .unwrap()
+            .matches
+            .len();
         assert_eq!(found, 3);
-        assert_eq!(replace_in_file(&path, "^import", "IMPORT", &opts).unwrap(), found);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "IMPORT os\nIMPORT sys\r\nx = 1  \n  import json\nIMPORT re");
-        assert_eq!(replace_in_file(&path, r"\s+$", "", &opts).unwrap(), 1, "trailing blanks of one line only");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "IMPORT os\nIMPORT sys\r\nx = 1\n  import json\nIMPORT re");
-        assert_eq!(replace_in_file(&path, r"(\w+)$", "<$1>", &opts).unwrap(), 5, "groups expand at each line end");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "IMPORT <os>\nIMPORT <sys>\r\nx = <1>\n  import <json>\nIMPORT <re>");
+        assert_eq!(
+            replace_in_file(&path, "^import", "IMPORT", &opts).unwrap(),
+            found
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "IMPORT os\nIMPORT sys\r\nx = 1  \n  import json\nIMPORT re"
+        );
+        assert_eq!(
+            replace_in_file(&path, r"\s+$", "", &opts).unwrap(),
+            1,
+            "trailing blanks of one line only"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "IMPORT os\nIMPORT sys\r\nx = 1\n  import json\nIMPORT re"
+        );
+        assert_eq!(
+            replace_in_file(&path, r"(\w+)$", "<$1>", &opts).unwrap(),
+            5,
+            "groups expand at each line end"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "IMPORT <os>\nIMPORT <sys>\r\nx = <1>\n  import <json>\nIMPORT <re>"
+        );
         assert_eq!(replace_in_file(&path, "nothing", "x", &opts).unwrap(), 0);
     }
 
@@ -705,7 +1097,10 @@ mod tests {
         plain.sort();
         assert_eq!(walked, plain);
         assert_eq!(walked.len(), 50, "the excluded folder is left out");
-        assert_eq!(project_files_with_progress(dir.path(), &[], &live).len(), 51);
+        assert_eq!(
+            project_files_with_progress(dir.path(), &[], &live).len(),
+            51
+        );
         let cancelled = ProgressReporter::new();
         cancelled.token().cancel();
         assert!(project_files_with_progress(dir.path(), &[], &cancelled).is_empty());
@@ -717,7 +1112,10 @@ mod tests {
         assert!(fuzzy_score("FooBar", "foo").unwrap() > fuzzy_score("BarFoo", "foo").unwrap());
         assert!(fuzzy_score("main.py", "mp").is_some());
         assert_eq!(fuzzy_score("abc", "x"), None);
-        assert_eq!(split_line_suffix("main.py:12:3"), ("main.py", Some((12, Some(3)))));
+        assert_eq!(
+            split_line_suffix("main.py:12:3"),
+            ("main.py", Some((12, Some(3))))
+        );
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src/util")).unwrap();
         std::fs::write(dir.path().join("src/util/helpers.py"), "").unwrap();
@@ -739,10 +1137,16 @@ mod tests {
         }
         std::fs::create_dir_all(dir.path().join("shared")).unwrap();
         std::fs::write(root.join("src/main.py"), "import helpers\nhelpers.run()\n").unwrap();
-        std::fs::write(root.join("vendor/lib/helpers.py"), "def run(): pass  # helpers\n").unwrap();
+        std::fs::write(
+            root.join("vendor/lib/helpers.py"),
+            "def run(): pass  # helpers\n",
+        )
+        .unwrap();
         std::fs::write(root.join("vendorx/helpers_x.py"), "helpers = 1\n").unwrap();
         std::fs::write(dir.path().join("shared/helpers_shared.py"), "helpers = 2\n").unwrap();
-        let scope = ProjectScope::new(&root).with_excluded([root.join("vendor")]).with_content_roots([dir.path().join("shared"), root.join("src")]);
+        let scope = ProjectScope::new(&root)
+            .with_excluded([root.join("vendor")])
+            .with_content_roots([dir.path().join("shared"), root.join("src")]);
         (dir, scope)
     }
 
@@ -751,24 +1155,57 @@ mod tests {
         let (dir, scope) = scoped_project();
         let root = scope.root.clone();
         let files = project_files_in(&scope);
-        let mut expected = vec![root.join("src/main.py"), root.join("vendorx/helpers_x.py"), dir.path().join("shared/helpers_shared.py")];
+        let mut expected = vec![
+            root.join("src/main.py"),
+            root.join("vendorx/helpers_x.py"),
+            dir.path().join("shared/helpers_shared.py"),
+        ];
         expected.sort();
         assert_eq!(files, expected);
         assert!(scope.is_excluded(&root.join("vendor/lib/helpers.py")));
-        assert!(!scope.is_excluded(&root.join("vendorx/helpers_x.py")), "prefix match is per path component");
-        assert_eq!(scope.walk_roots(), vec![root.clone(), dir.path().join("shared")], "a content root inside the root is walked once");
+        assert!(
+            !scope.is_excluded(&root.join("vendorx/helpers_x.py")),
+            "prefix match is per path component"
+        );
+        assert_eq!(
+            scope.walk_roots(),
+            vec![root.clone(), dir.path().join("shared")],
+            "a content root inside the root is walked once"
+        );
         // Without the scope the vendored file is found.
         assert_eq!(project_files(&root).len(), 3);
 
         let r = find_in_files_in(&scope, "helpers", &SearchOptions::default(), None).unwrap();
-        let hit_files: std::collections::BTreeSet<_> = r.matches.iter().map(|m| m.path.clone()).collect();
-        assert!(!hit_files.contains(&root.join("vendor/lib/helpers.py")), "{hit_files:?}");
+        let hit_files: std::collections::BTreeSet<_> =
+            r.matches.iter().map(|m| m.path.clone()).collect();
+        assert!(
+            !hit_files.contains(&root.join("vendor/lib/helpers.py")),
+            "{hit_files:?}"
+        );
         assert!(hit_files.contains(&root.join("src/main.py")));
-        assert!(hit_files.contains(&dir.path().join("shared/helpers_shared.py")), "content roots are searched");
-        assert!(find_in_files_in(&scope, "(", &SearchOptions { regex: true, ..Default::default() }, None).is_err());
+        assert!(
+            hit_files.contains(&dir.path().join("shared/helpers_shared.py")),
+            "content roots are searched"
+        );
+        assert!(find_in_files_in(
+            &scope,
+            "(",
+            &SearchOptions {
+                regex: true,
+                ..Default::default()
+            },
+            None
+        )
+        .is_err());
 
-        let found: Vec<PathBuf> = find_files_in(&scope, "helpers", 10).into_iter().map(|(p, _)| p).collect();
-        assert!(!found.contains(&root.join("vendor/lib/helpers.py")), "{found:?}");
+        let found: Vec<PathBuf> = find_files_in(&scope, "helpers", 10)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        assert!(
+            !found.contains(&root.join("vendor/lib/helpers.py")),
+            "{found:?}"
+        );
         assert_eq!(found.len(), 2);
     }
 
@@ -777,18 +1214,32 @@ mod tests {
         let (_dir, scope) = scoped_project();
         let root = scope.root.clone();
         // A cached list may name files that no longer exist: scoring never touches the disk.
-        let cached = vec![root.join("src/main.py"), root.join("gone/helpers_cached.py")];
+        let cached = vec![
+            root.join("src/main.py"),
+            root.join("gone/helpers_cached.py"),
+        ];
         let found = find_files_among(&root, &cached, "helpers", 10);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, root.join("gone/helpers_cached.py"));
         let found = find_files_among(&root, &cached, "gone/hel", 10);
         assert_eq!(found.len(), 1);
-        let r = find_in_files_among(&root, &cached, "helpers", &SearchOptions::default(), None).unwrap();
+        let r = find_in_files_among(&root, &cached, "helpers", &SearchOptions::default(), None)
+            .unwrap();
         assert_eq!(r.files_searched, 2);
         assert_eq!(r.matches.len(), 2, "only main.py is readable");
         let cancel = Arc::new(AtomicBool::new(true));
-        let r = find_in_files_among(&root, &cached, "helpers", &SearchOptions::default(), Some(cancel)).unwrap();
+        let r = find_in_files_among(
+            &root,
+            &cached,
+            "helpers",
+            &SearchOptions::default(),
+            Some(cancel),
+        )
+        .unwrap();
         assert!(r.matches.is_empty(), "a cancelled search stops");
-        assert_eq!(scope.filter(&[root.join("vendor/x.py"), root.join("src/main.py")]), vec![root.join("src/main.py")]);
+        assert_eq!(
+            scope.filter(&[root.join("vendor/x.py"), root.join("src/main.py")]),
+            vec![root.join("src/main.py")]
+        );
     }
 }

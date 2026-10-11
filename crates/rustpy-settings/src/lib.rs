@@ -4,19 +4,21 @@
 //! lives in `<project>/.rustpy/workspace.json` (the `.idea` equivalent), and
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
-pub mod editorconfig;
-pub mod tasks;
 pub mod bundle;
-pub mod persist;
+pub mod editorconfig;
 pub mod network;
+pub mod persist;
+pub mod tasks;
 pub mod ui_themes;
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use network::{
+    CertificateSettings, PasswordSettings, PasswordStorage, ProxyKind, ProxyMode, ProxySettings,
+};
 pub use persist::LoadError;
-pub use network::{CertificateSettings, PasswordSettings, PasswordStorage, ProxyKind, ProxyMode, ProxySettings};
 
 pub const APP_DIR_NAME: &str = "rustpy";
 pub const PROJECT_DIR_NAME: &str = ".rustpy";
@@ -49,7 +51,20 @@ pub struct AppearanceSettings {
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
-        Self { theme: "Dark".into(), ui_font_size: 13.0, show_tool_window_bars: true, show_status_bar: true, show_navigation_bar: true, show_main_toolbar: true, compact_mode: false, show_memory_indicator: false, dark_scheme: String::new(), light_scheme: String::new(), language: String::new(), ui_font_family: String::new() }
+        Self {
+            theme: "Dark".into(),
+            ui_font_size: 13.0,
+            show_tool_window_bars: true,
+            show_status_bar: true,
+            show_navigation_bar: true,
+            show_main_toolbar: true,
+            compact_mode: false,
+            show_memory_indicator: false,
+            dark_scheme: String::new(),
+            light_scheme: String::new(),
+            language: String::new(),
+            ui_font_family: String::new(),
+        }
     }
 }
 
@@ -78,7 +93,15 @@ pub struct AiSettings {
 
 impl Default for AiSettings {
     fn default() -> Self {
-        Self { api_key: String::new(), legacy_api_key: String::new(), remember_api_key: true, model: String::new(), max_tokens: 0, base_url: String::new(), refusal_fallback: false }
+        Self {
+            api_key: String::new(),
+            legacy_api_key: String::new(),
+            remember_api_key: true,
+            model: String::new(),
+            max_tokens: 0,
+            base_url: String::new(),
+            refusal_fallback: false,
+        }
     }
 }
 
@@ -176,7 +199,13 @@ pub struct ReaderModeSettings {
 
 impl Default for ReaderModeSettings {
     fn default() -> Self {
-        Self { protect_library_sources: true, enabled: true, render_docs: true, show_warnings: false, increase_line_height: false }
+        Self {
+            protect_library_sources: true,
+            enabled: true,
+            render_docs: true,
+            show_warnings: false,
+            increase_line_height: false,
+        }
     }
 }
 
@@ -286,7 +315,21 @@ pub struct InspectionSettings {
 
 impl Default for InspectionSettings {
     fn default() -> Self {
-        Self { pep8: true, unused_imports: true, unused_variables: true, unresolved_references: true, type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, probable_bugs: true, grammar: true, spelling: true }
+        Self {
+            pep8: true,
+            unused_imports: true,
+            unused_variables: true,
+            unresolved_references: true,
+            type_checker: true,
+            security: true,
+            compatibility: true,
+            code_smells: true,
+            naming: true,
+            missing_docstrings: false,
+            probable_bugs: true,
+            grammar: true,
+            spelling: true,
+        }
     }
 }
 
@@ -308,7 +351,16 @@ pub struct CodeStyleSettings {
 
 impl Default for CodeStyleSettings {
     fn default() -> Self {
-        Self { quote_style: "preserve".into(), magic_trailing_comma: true, blank_lines_top_level: 2, blank_lines_in_class: 1, formatter: "builtin".into(), format_on_save: false, optimize_imports_on_save: false, formatter_args: String::new() }
+        Self {
+            quote_style: "preserve".into(),
+            magic_trailing_comma: true,
+            blank_lines_top_level: 2,
+            blank_lines_in_class: 1,
+            formatter: "builtin".into(),
+            format_on_save: false,
+            optimize_imports_on_save: false,
+            formatter_args: String::new(),
+        }
     }
 }
 
@@ -322,7 +374,11 @@ pub struct RefactoringSettings {
 
 impl Default for RefactoringSettings {
     fn default() -> Self {
-        Self { rename_in_place: true, search_in_comments: true, prefer_from_imports: true }
+        Self {
+            rename_in_place: true,
+            search_in_comments: true,
+            prefer_from_imports: true,
+        }
     }
 }
 
@@ -353,7 +409,10 @@ pub struct TextMateBundle {
 
 impl Default for TextMateBundle {
     fn default() -> Self {
-        Self { path: PathBuf::new(), enabled: true }
+        Self {
+            path: PathBuf::new(),
+            enabled: true,
+        }
     }
 }
 
@@ -393,7 +452,14 @@ pub struct CompletionPrefs {
 
 impl Default for CompletionPrefs {
     fn default() -> Self {
-        Self { show_as_you_type: true, case_sensitive: false, match_middle: true, hide_used: false, auto_popup_delay_ms: 0, insert_parentheses: true }
+        Self {
+            show_as_you_type: true,
+            case_sensitive: false,
+            match_middle: true,
+            hide_used: false,
+            auto_popup_delay_ms: 0,
+            insert_parentheses: true,
+        }
     }
 }
 
@@ -408,7 +474,11 @@ pub struct CopyrightSettings {
 
 impl Default for CopyrightSettings {
     fn default() -> Self {
-        Self { enabled: false, text: "Copyright (c) $today.year $user. All rights reserved.".into(), add_to_new_files: false }
+        Self {
+            enabled: false,
+            text: "Copyright (c) $today.year $user. All rights reserved.".into(),
+            add_to_new_files: false,
+        }
     }
 }
 
@@ -426,7 +496,10 @@ pub struct TerminalSettings {
 
 impl Default for TerminalSettings {
     fn default() -> Self {
-        Self { shell: String::new(), activate_virtualenv: true }
+        Self {
+            shell: String::new(),
+            activate_virtualenv: true,
+        }
     }
 }
 
@@ -446,7 +519,13 @@ pub struct VcsSettings {
 
 impl Default for VcsSettings {
     fn default() -> Self {
-        Self { git_executable: String::new(), confirm_before_push: false, update_method: "merge".into(), update_autostash: true, update_dont_ask: false }
+        Self {
+            git_executable: String::new(),
+            confirm_before_push: false,
+            update_method: "merge".into(),
+            update_autostash: true,
+            update_dont_ask: false,
+        }
     }
 }
 
@@ -474,7 +553,15 @@ pub struct UpdateSettings {
 
 impl Default for UpdateSettings {
     fn default() -> Self {
-        Self { check_automatically: true, channel: "release".into(), repository: String::new(), last_check: 0, ignored_versions: Vec::new(), last_seen_version: String::new(), show_whats_new: true }
+        Self {
+            check_automatically: true,
+            channel: "release".into(),
+            repository: String::new(),
+            last_check: 0,
+            ignored_versions: Vec::new(),
+            last_seen_version: String::new(),
+            show_whats_new: true,
+        }
     }
 }
 
@@ -577,7 +664,9 @@ impl Settings {
         if let Ok(dir) = std::env::var("RUSTPY_CONFIG_DIR") {
             return PathBuf::from(dir);
         }
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join(APP_DIR_NAME)
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(APP_DIR_NAME)
     }
 
     /// Caches and other state that can be rebuilt (PyCharm's system directory):
@@ -617,7 +706,13 @@ impl Settings {
     }
 
     pub(crate) fn default_with_flags() -> Settings {
-        Settings { keymap: "Default".into(), reopen_last_project: true, confirm_exit: true, show_tips_on_startup: false, ..Default::default() }
+        Settings {
+            keymap: "Default".into(),
+            reopen_last_project: true,
+            confirm_exit: true,
+            show_tips_on_startup: false,
+            ..Default::default()
+        }
     }
 
     /// Writes `settings.json` atomically. When another RustPy process changed the
@@ -642,10 +737,13 @@ impl Settings {
         if self.trusted_projects.iter().any(|t| t == root) {
             return true;
         }
-        self.trusted_locations.iter().filter(|l| l.is_absolute()).any(|l| {
-            let canonical = l.canonicalize().unwrap_or_else(|_| l.clone());
-            root.starts_with(l) || root.starts_with(&canonical)
-        })
+        self.trusted_locations
+            .iter()
+            .filter(|l| l.is_absolute())
+            .any(|l| {
+                let canonical = l.canonicalize().unwrap_or_else(|_| l.clone());
+                root.starts_with(l) || root.starts_with(&canonical)
+            })
     }
 
     /// Records `root` as trusted; returns false when it already was listed.
@@ -659,7 +757,11 @@ impl Settings {
 
     /// The selected keymap preset ("Default" when unset).
     pub fn keymap_name(&self) -> &str {
-        if self.keymap.is_empty() { "Default" } else { &self.keymap }
+        if self.keymap.is_empty() {
+            "Default"
+        } else {
+            &self.keymap
+        }
     }
 
     /// Selects keymap preset `name`: the shortcut changes of the current preset
@@ -685,7 +787,9 @@ impl Settings {
         if name == self.keymap_name() {
             !self.custom_shortcuts.is_empty()
         } else {
-            self.keymap_overrides.iter().any(|(p, o)| p == name && !o.is_empty())
+            self.keymap_overrides
+                .iter()
+                .any(|(p, o)| p == name && !o.is_empty())
         }
     }
 
@@ -780,7 +884,12 @@ pub struct DebuggerSettings {
 
 impl Default for DebuggerSettings {
     fn default() -> Self {
-        Self { just_my_code: true, show_return_values: true, gevent_compatible: false, inline_values: true }
+        Self {
+            just_my_code: true,
+            show_return_values: true,
+            gevent_compatible: false,
+            inline_values: true,
+        }
     }
 }
 
@@ -808,7 +917,17 @@ pub struct LineBreakpointState {
 
 impl Default for LineBreakpointState {
     fn default() -> Self {
-        Self { path: PathBuf::new(), line: 1, enabled: true, suspend: true, condition: String::new(), log_message: String::new(), log_hit: false, temporary: false, hit_condition: String::new() }
+        Self {
+            path: PathBuf::new(),
+            line: 1,
+            enabled: true,
+            suspend: true,
+            condition: String::new(),
+            log_message: String::new(),
+            log_hit: false,
+            temporary: false,
+            hit_condition: String::new(),
+        }
     }
 }
 
@@ -827,7 +946,12 @@ pub struct ExceptionBreakpointSettings {
 
 impl Default for ExceptionBreakpointSettings {
     fn default() -> Self {
-        Self { on_raise: false, on_terminate: true, user_unhandled: false, classes: Vec::new() }
+        Self {
+            on_raise: false,
+            on_terminate: true,
+            user_unhandled: false,
+            classes: Vec::new(),
+        }
     }
 }
 
@@ -843,7 +967,12 @@ pub struct ExceptionClassState {
 
 impl Default for ExceptionClassState {
     fn default() -> Self {
-        Self { name: String::new(), enabled: true, on_raise: false, on_terminate: true }
+        Self {
+            name: String::new(),
+            enabled: true,
+            on_raise: false,
+            on_terminate: true,
+        }
     }
 }
 
@@ -900,7 +1029,18 @@ pub struct ToolWindowLayout {
 
 impl Default for ToolWindowLayout {
     fn default() -> Self {
-        Self { project_visible: true, project_width: 260.0, structure_visible: false, bottom_visible: false, bottom_height: 300.0, bottom_tab: "Terminal".into(), left_tool: "Project".into(), bottom_floating: false, bottom_maximized: false, last_tool: String::new() }
+        Self {
+            project_visible: true,
+            project_width: 260.0,
+            structure_visible: false,
+            bottom_visible: false,
+            bottom_height: 300.0,
+            bottom_tab: "Terminal".into(),
+            left_tool: "Project".into(),
+            bottom_floating: false,
+            bottom_maximized: false,
+            last_tool: String::new(),
+        }
     }
 }
 
@@ -910,7 +1050,10 @@ impl Workspace {
     }
 
     pub fn load(project: &Path) -> Workspace {
-        let mut ws: Workspace = std::fs::read_to_string(Self::path_for(project)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut ws: Workspace = std::fs::read_to_string(Self::path_for(project))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
         let saved_root = ws.root.take();
         ws.map_paths(|p| {
             if p.is_relative() {
@@ -919,7 +1062,11 @@ impl Workspace {
             match &saved_root {
                 // Written from another location (a copy or a move): paths under
                 // the old root belong to this project.
-                Some(old) => Some(p.strip_prefix(old).map(|rel| project.join(rel)).unwrap_or_else(|_| p.to_path_buf())),
+                Some(old) => Some(
+                    p.strip_prefix(old)
+                        .map(|rel| project.join(rel))
+                        .unwrap_or_else(|_| p.to_path_buf()),
+                ),
                 // Older files stored absolute paths only: anything outside this
                 // project may be another copy's file, so it is not restored.
                 None => p.starts_with(project).then(|| p.to_path_buf()),
@@ -934,7 +1081,13 @@ impl Workspace {
             std::fs::create_dir_all(parent)?;
         }
         let mut ws = self.clone();
-        ws.map_paths(|p| Some(p.strip_prefix(project).map(Path::to_path_buf).unwrap_or_else(|_| p.to_path_buf())));
+        ws.map_paths(|p| {
+            Some(
+                p.strip_prefix(project)
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|_| p.to_path_buf()),
+            )
+        });
         ws.root = Some(project.to_path_buf());
         std::fs::write(&path, serde_json::to_string_pretty(&ws)?)?;
         Ok(())
@@ -942,26 +1095,52 @@ impl Workspace {
 
     /// Applies `f` to every stored path; entries mapped to `None` are dropped.
     fn map_paths(&mut self, f: impl Fn(&Path) -> Option<PathBuf>) {
-        self.open_files = std::mem::take(&mut self.open_files).into_iter().filter_map(|mut o| f(&o.path).map(|p| {
-            o.path = p;
-            o
-        })).collect();
-        self.file_encodings = std::mem::take(&mut self.file_encodings).into_iter().filter_map(|mut entry| f(&entry.path).map(|path| {
-            entry.path = path;
-            entry
-        })).collect();
+        self.open_files = std::mem::take(&mut self.open_files)
+            .into_iter()
+            .filter_map(|mut o| {
+                f(&o.path).map(|p| {
+                    o.path = p;
+                    o
+                })
+            })
+            .collect();
+        self.file_encodings = std::mem::take(&mut self.file_encodings)
+            .into_iter()
+            .filter_map(|mut entry| {
+                f(&entry.path).map(|path| {
+                    entry.path = path;
+                    entry
+                })
+            })
+            .collect();
         self.active_file = self.active_file.as_deref().and_then(&f);
         self.expanded_dirs = self.expanded_dirs.iter().filter_map(|p| f(p)).collect();
-        self.interpreter = self.interpreter.as_deref().and_then(|p| f(p).or_else(|| Some(p.to_path_buf())));
-        self.breakpoints = std::mem::take(&mut self.breakpoints).into_iter().filter_map(|(p, l)| f(&p).map(|p| (p, l))).collect();
-        self.line_breakpoints = std::mem::take(&mut self.line_breakpoints).into_iter().filter_map(|mut b| f(&b.path).map(|p| {
-            b.path = p;
-            b
-        })).collect();
-        self.bookmarks = std::mem::take(&mut self.bookmarks).into_iter().filter_map(|mut b| f(&b.path).map(|p| {
-            b.path = p;
-            b
-        })).collect();
+        self.interpreter = self
+            .interpreter
+            .as_deref()
+            .and_then(|p| f(p).or_else(|| Some(p.to_path_buf())));
+        self.breakpoints = std::mem::take(&mut self.breakpoints)
+            .into_iter()
+            .filter_map(|(p, l)| f(&p).map(|p| (p, l)))
+            .collect();
+        self.line_breakpoints = std::mem::take(&mut self.line_breakpoints)
+            .into_iter()
+            .filter_map(|mut b| {
+                f(&b.path).map(|p| {
+                    b.path = p;
+                    b
+                })
+            })
+            .collect();
+        self.bookmarks = std::mem::take(&mut self.bookmarks)
+            .into_iter()
+            .filter_map(|mut b| {
+                f(&b.path).map(|p| {
+                    b.path = p;
+                    b
+                })
+            })
+            .collect();
         self.recent_files = self.recent_files.iter().filter_map(|p| f(p)).collect();
         self.source_roots = self.source_roots.iter().filter_map(|p| f(p)).collect();
         self.excluded_dirs = self.excluded_dirs.iter().filter_map(|p| f(p)).collect();
@@ -979,19 +1158,32 @@ mod tests {
         s.custom_shortcuts = vec![("SaveDocument".into(), vec!["Ctrl+Alt+S".into()])];
         s.switch_keymap("VS Code");
         assert_eq!(s.keymap, "VS Code");
-        assert!(s.custom_shortcuts.is_empty(), "Default's change does not follow into VS Code");
+        assert!(
+            s.custom_shortcuts.is_empty(),
+            "Default's change does not follow into VS Code"
+        );
         assert!(s.keymap_modified("Default") && !s.keymap_modified("VS Code"));
         s.custom_shortcuts = vec![("GotoFile".into(), vec!["Ctrl+E".into()])];
         s.switch_keymap("Default");
-        assert_eq!(s.custom_shortcuts, vec![("SaveDocument".to_string(), vec!["Ctrl+Alt+S".to_string()])]);
+        assert_eq!(
+            s.custom_shortcuts,
+            vec![("SaveDocument".to_string(), vec!["Ctrl+Alt+S".to_string()])]
+        );
         s.switch_keymap("VS Code");
-        assert_eq!(s.custom_shortcuts, vec![("GotoFile".to_string(), vec!["Ctrl+E".to_string()])]);
+        assert_eq!(
+            s.custom_shortcuts,
+            vec![("GotoFile".to_string(), vec!["Ctrl+E".to_string()])]
+        );
         // Selecting the current preset changes nothing; a preset without changes stores nothing.
         s.switch_keymap("VS Code");
         assert_eq!(s.custom_shortcuts.len(), 1);
         s.custom_shortcuts.clear();
         s.switch_keymap("Eclipse");
-        assert!(s.keymap_overrides.iter().all(|(p, _)| p != "VS Code"), "{:?}", s.keymap_overrides);
+        assert!(
+            s.keymap_overrides.iter().all(|(p, _)| p != "VS Code"),
+            "{:?}",
+            s.keymap_overrides
+        );
         let json = serde_json::to_string(&s).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.keymap_overrides, s.keymap_overrides);
@@ -1018,9 +1210,22 @@ mod tests {
         let (a, b) = (base.join("projA"), base.join("projB"));
         std::fs::create_dir_all(&a).unwrap();
         let ws = Workspace {
-            open_files: vec![OpenFileState { path: a.join("main.py"), ..Default::default() }, OpenFileState { path: PathBuf::from("/usr/lib/python3/os.py"), ..Default::default() }],
+            open_files: vec![
+                OpenFileState {
+                    path: a.join("main.py"),
+                    ..Default::default()
+                },
+                OpenFileState {
+                    path: PathBuf::from("/usr/lib/python3/os.py"),
+                    ..Default::default()
+                },
+            ],
             active_file: Some(a.join("main.py")),
-            bookmarks: vec![BookmarkState { path: a.join("pkg/util.py"), line: 3, ..Default::default() }],
+            bookmarks: vec![BookmarkState {
+                path: a.join("pkg/util.py"),
+                line: 3,
+                ..Default::default()
+            }],
             recent_files: vec![a.join("main.py")],
             breakpoints: vec![(a.join("main.py"), vec![2])],
             ..Default::default()
@@ -1033,25 +1238,57 @@ mod tests {
         std::fs::copy(Workspace::path_for(&a), Workspace::path_for(&b)).unwrap();
         let loaded = Workspace::load(&b);
         assert_eq!(loaded.open_files[0].path, b.join("main.py"));
-        assert_eq!(loaded.open_files[1].path, PathBuf::from("/usr/lib/python3/os.py"), "files outside the project keep their path");
+        assert_eq!(
+            loaded.open_files[1].path,
+            PathBuf::from("/usr/lib/python3/os.py"),
+            "files outside the project keep their path"
+        );
         assert_eq!(loaded.active_file, Some(b.join("main.py")));
         assert_eq!(loaded.bookmarks[0].path, b.join("pkg/util.py"));
         assert_eq!(loaded.recent_files, vec![b.join("main.py")]);
         assert_eq!(loaded.breakpoints[0].0, b.join("main.py"));
         // An old file with absolute paths only: entries of another folder are dropped.
-        std::fs::write(Workspace::path_for(&b), serde_json::to_string(&Workspace { open_files: vec![OpenFileState { path: a.join("main.py"), ..Default::default() }, OpenFileState { path: b.join("x.py"), ..Default::default() }], ..Default::default() }).unwrap()).unwrap();
+        std::fs::write(
+            Workspace::path_for(&b),
+            serde_json::to_string(&Workspace {
+                open_files: vec![
+                    OpenFileState {
+                        path: a.join("main.py"),
+                        ..Default::default()
+                    },
+                    OpenFileState {
+                        path: b.join("x.py"),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
         let legacy = Workspace::load(&b);
-        assert_eq!(legacy.open_files.iter().map(|o| o.path.clone()).collect::<Vec<_>>(), vec![b.join("x.py")]);
+        assert_eq!(
+            legacy
+                .open_files
+                .iter()
+                .map(|o| o.path.clone())
+                .collect::<Vec<_>>(),
+            vec![b.join("x.py")]
+        );
         std::fs::remove_dir_all(base).ok();
     }
 
     #[test]
     fn workspace_cannot_mark_a_project_trusted() {
         // Older workspace.json files (or a hostile repository) may carry `trusted: true`.
-        let ws: Workspace = serde_json::from_str(r#"{"trusted": true, "startup_tasks": ["serve"]}"#).unwrap();
+        let ws: Workspace =
+            serde_json::from_str(r#"{"trusted": true, "startup_tasks": ["serve"]}"#).unwrap();
         assert_eq!(ws.startup_tasks, vec!["serve".to_string()]);
         let written = serde_json::to_string(&ws).unwrap();
-        assert!(!written.contains("trusted"), "trust is never written into the project: {written}");
+        assert!(
+            !written.contains("trusted"),
+            "trust is never written into the project: {written}"
+        );
         let s = Settings::default();
         assert!(!s.is_project_trusted(Path::new("/work/repo")));
     }
@@ -1062,12 +1299,25 @@ mod tests {
         assert!(s.trust_project(Path::new("/work/repo")));
         assert!(!s.trust_project(Path::new("/work/repo")), "listed once");
         assert!(s.is_project_trusted(Path::new("/work/repo")));
-        assert!(!s.is_project_trusted(Path::new("/work/repo/sub")), "a trusted project does not trust other roots");
-        s.trusted_locations = vec![PathBuf::from("/home/u/dev"), PathBuf::new(), PathBuf::from("relative")];
+        assert!(
+            !s.is_project_trusted(Path::new("/work/repo/sub")),
+            "a trusted project does not trust other roots"
+        );
+        s.trusted_locations = vec![
+            PathBuf::from("/home/u/dev"),
+            PathBuf::new(),
+            PathBuf::from("relative"),
+        ];
         assert!(s.is_project_trusted(Path::new("/home/u/dev/proj")));
         assert!(s.is_project_trusted(Path::new("/home/u/dev")));
-        assert!(!s.is_project_trusted(Path::new("/home/u/devil/proj")), "component-wise prefix");
-        assert!(!s.is_project_trusted(Path::new("/tmp/proj")), "empty and relative locations are ignored");
+        assert!(
+            !s.is_project_trusted(Path::new("/home/u/devil/proj")),
+            "component-wise prefix"
+        );
+        assert!(
+            !s.is_project_trusted(Path::new("/tmp/proj")),
+            "empty and relative locations are ignored"
+        );
     }
 
     #[test]
@@ -1083,9 +1333,15 @@ mod tests {
 
     #[test]
     fn ui_language_round_trips_and_defaults_to_the_system_language() {
-        assert_eq!(Settings::default().appearance.language, "", "empty = system default");
+        assert_eq!(
+            Settings::default().appearance.language,
+            "",
+            "empty = system default"
+        );
         // Files written before the setting existed keep the other appearance values.
-        let old: Settings = serde_json::from_str(r#"{"appearance": {"theme": "Light", "ui_font_size": 15}}"#).unwrap();
+        let old: Settings =
+            serde_json::from_str(r#"{"appearance": {"theme": "Light", "ui_font_size": 15}}"#)
+                .unwrap();
         assert_eq!(old.appearance.language, "");
         assert_eq!(old.appearance.theme, "Light");
         let mut s = Settings::default();
@@ -1099,7 +1355,8 @@ mod tests {
 
     #[test]
     fn ui_language_survives_a_save_and_load() {
-        let dir = std::env::temp_dir().join(format!("rustpy-settings-language-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustpy-settings-language-{}", std::process::id()));
         let path = dir.join("settings.json");
         let (mut s, mut base, _) = persist::load_from(&path);
         s.appearance.language = "ja".into();
@@ -1112,17 +1369,34 @@ mod tests {
 
     #[test]
     fn debugger_settings_and_breakpoints_default_sensibly() {
-        let s: Settings = serde_json::from_str(r#"{"debugger": {"gevent_compatible": true}}"#).unwrap();
-        assert!(s.debugger.just_my_code && s.debugger.show_return_values && s.debugger.inline_values && s.debugger.gevent_compatible);
-        assert!(Settings::default().debugger.just_my_code, "Do not step into library scripts is on, as in PyCharm");
+        let s: Settings =
+            serde_json::from_str(r#"{"debugger": {"gevent_compatible": true}}"#).unwrap();
+        assert!(
+            s.debugger.just_my_code
+                && s.debugger.show_return_values
+                && s.debugger.inline_values
+                && s.debugger.gevent_compatible
+        );
+        assert!(
+            Settings::default().debugger.just_my_code,
+            "Do not step into library scripts is on, as in PyCharm"
+        );
         // Older workspaces only have plain breakpoint lines.
-        let ws: Workspace = serde_json::from_str(r#"{"breakpoints": [["/p/a.py", [3, 7]]]}"#).unwrap();
+        let ws: Workspace =
+            serde_json::from_str(r#"{"breakpoints": [["/p/a.py", [3, 7]]]}"#).unwrap();
         assert_eq!(ws.breakpoints, vec![(PathBuf::from("/p/a.py"), vec![3, 7])]);
         assert!(ws.line_breakpoints.is_empty());
-        assert!(ws.exception_breakpoints.on_terminate && !ws.exception_breakpoints.on_raise && !ws.breakpoints_muted);
+        assert!(
+            ws.exception_breakpoints.on_terminate
+                && !ws.exception_breakpoints.on_raise
+                && !ws.breakpoints_muted
+        );
         let ws: Workspace = serde_json::from_str(r#"{"line_breakpoints": [{"path": "/p/a.py", "line": 4, "condition": "x > 1"}], "exception_breakpoints": {"classes": [{"name": "ValueError"}]}}"#).unwrap();
         let bp = &ws.line_breakpoints[0];
-        assert!(bp.enabled && bp.suspend && !bp.temporary, "missing flags keep their defaults: {bp:?}");
+        assert!(
+            bp.enabled && bp.suspend && !bp.temporary,
+            "missing flags keep their defaults: {bp:?}"
+        );
         assert_eq!((bp.line, bp.condition.as_str()), (4, "x > 1"));
         let class = &ws.exception_breakpoints.classes[0];
         assert!(class.enabled && class.on_terminate && !class.on_raise);
@@ -1134,26 +1408,52 @@ mod tests {
         let (a, b) = (base.join("projA"), base.join("projB"));
         std::fs::create_dir_all(&a).unwrap();
         let library = PathBuf::from("/usr/lib/python3/json/decoder.py");
-        let ws = Workspace { line_breakpoints: vec![LineBreakpointState { path: a.join("main.py"), line: 4, condition: "x > 1".into(), ..Default::default() }, LineBreakpointState { path: library.clone(), line: 9, ..Default::default() }], ..Default::default() };
+        let ws = Workspace {
+            line_breakpoints: vec![
+                LineBreakpointState {
+                    path: a.join("main.py"),
+                    line: 4,
+                    condition: "x > 1".into(),
+                    ..Default::default()
+                },
+                LineBreakpointState {
+                    path: library.clone(),
+                    line: 9,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
         ws.save(&a).unwrap();
         let text = std::fs::read_to_string(Workspace::path_for(&a)).unwrap();
         assert!(text.contains("\"main.py\""), "stored relative: {text}");
         std::fs::create_dir_all(b.join(".rustpy")).unwrap();
         std::fs::copy(Workspace::path_for(&a), Workspace::path_for(&b)).unwrap();
         let loaded = Workspace::load(&b);
-        assert_eq!((loaded.line_breakpoints[0].path.clone(), loaded.line_breakpoints[0].condition.as_str()), (b.join("main.py"), "x > 1"));
-        assert_eq!(loaded.line_breakpoints[1].path, library, "files outside the project keep their path");
+        assert_eq!(
+            (
+                loaded.line_breakpoints[0].path.clone(),
+                loaded.line_breakpoints[0].condition.as_str()
+            ),
+            (b.join("main.py"), "x > 1")
+        );
+        assert_eq!(
+            loaded.line_breakpoints[1].path, library,
+            "files outside the project keep their path"
+        );
         std::fs::remove_dir_all(base).ok();
     }
 
     #[test]
     fn library_source_protection_defaults_safely_and_persists_independently_of_reader_mode() {
-        let old: Settings = serde_json::from_str(r#"{"editor":{"reader_mode":{"enabled":false}}}"#).unwrap();
+        let old: Settings =
+            serde_json::from_str(r#"{"editor":{"reader_mode":{"enabled":false}}}"#).unwrap();
         assert!(old.editor.reader_mode.protect_library_sources);
         assert!(!old.editor.reader_mode.enabled);
         let mut settings = Settings::default();
         settings.editor.reader_mode.protect_library_sources = false;
-        let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        let restored: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert!(!restored.editor.reader_mode.protect_library_sources);
         assert!(restored.editor.reader_mode.enabled);
     }
@@ -1161,23 +1461,40 @@ mod tests {
     #[test]
     fn textmate_bundles_roundtrip_and_default_to_enabled() {
         let mut s = Settings::default();
-        s.textmate_bundles.push(TextMateBundle { path: PathBuf::from("/b/rust"), enabled: false });
+        s.textmate_bundles.push(TextMateBundle {
+            path: PathBuf::from("/b/rust"),
+            enabled: false,
+        });
         let json = serde_json::to_string(&s).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.textmate_bundles, s.textmate_bundles);
         // An entry without `enabled` (hand-written settings) is enabled.
-        let s: Settings = serde_json::from_str(r#"{"textmate_bundles": [{"path": "/b/go"}]}"#).unwrap();
-        assert_eq!(s.textmate_bundles, vec![TextMateBundle { path: PathBuf::from("/b/go"), enabled: true }]);
+        let s: Settings =
+            serde_json::from_str(r#"{"textmate_bundles": [{"path": "/b/go"}]}"#).unwrap();
+        assert_eq!(
+            s.textmate_bundles,
+            vec![TextMateBundle {
+                path: PathBuf::from("/b/go"),
+                enabled: true
+            }]
+        );
         // Older settings files have no list.
-        assert!(serde_json::from_str::<Settings>("{}").unwrap().textmate_bundles.is_empty());
+        assert!(serde_json::from_str::<Settings>("{}")
+            .unwrap()
+            .textmate_bundles
+            .is_empty());
     }
 
     #[test]
     fn ai_key_is_never_written_back_to_settings_json() {
         // Older builds stored the key in plain text under `ai.api_key`.
-        let s: Settings = serde_json::from_str(r#"{"ai": {"api_key": "sk-old", "model": "m"}}"#).unwrap();
+        let s: Settings =
+            serde_json::from_str(r#"{"ai": {"api_key": "sk-old", "model": "m"}}"#).unwrap();
         assert_eq!(s.ai.legacy_api_key, "sk-old");
-        assert_eq!(s.ai.api_key, "", "the session key comes from the password safe");
+        assert_eq!(
+            s.ai.api_key, "",
+            "the session key comes from the password safe"
+        );
         assert!(s.ai.remember_api_key);
         // Until it is moved into the password safe the legacy key is kept (no data loss) ...
         assert!(serde_json::to_string(&s).unwrap().contains("sk-old"));
@@ -1199,8 +1516,18 @@ mod tests {
         let s: Settings = serde_json::from_str("{}").unwrap();
         assert!(s.updates.check_automatically && s.updates.show_whats_new);
         assert_eq!(s.updates.channel, "release");
-        assert_eq!((s.updates.last_check, s.updates.last_seen_version.as_str(), s.updates.repository.as_str()), (0, "", ""));
-        let s: Settings = serde_json::from_str(r#"{"updates": {"channel": "eap", "ignored_versions": ["0.2.0"]}}"#).unwrap();
+        assert_eq!(
+            (
+                s.updates.last_check,
+                s.updates.last_seen_version.as_str(),
+                s.updates.repository.as_str()
+            ),
+            (0, "", "")
+        );
+        let s: Settings = serde_json::from_str(
+            r#"{"updates": {"channel": "eap", "ignored_versions": ["0.2.0"]}}"#,
+        )
+        .unwrap();
         assert_eq!(s.updates.channel, "eap");
         assert_eq!(s.updates.ignored_versions, vec!["0.2.0".to_string()]);
         assert!(s.updates.check_automatically);
@@ -1217,13 +1544,16 @@ mod tests {
         assert!(!ws.tool_windows.bottom_floating && ws.tool_windows.last_tool.is_empty());
         let s: Settings = serde_json::from_str(r#"{"confirm_exit": true}"#).unwrap();
         assert!(s.notifications.disabled_groups.is_empty());
-        let s: Settings = serde_json::from_str(r#"{"notifications": {"disabled_groups": ["Git"]}}"#).unwrap();
+        let s: Settings =
+            serde_json::from_str(r#"{"notifications": {"disabled_groups": ["Git"]}}"#).unwrap();
         assert_eq!(s.notifications.disabled_groups, vec!["Git".to_string()]);
     }
 
     #[test]
     fn unknown_fields_are_ignored_and_missing_defaulted() {
-        let s: Settings = serde_json::from_str(r#"{"editor": {"font_size": 15, "bogus": 1}, "future": true}"#).unwrap();
+        let s: Settings =
+            serde_json::from_str(r#"{"editor": {"font_size": 15, "bogus": 1}, "future": true}"#)
+                .unwrap();
         assert_eq!(s.editor.font_size, 15.0);
         assert_eq!(s.editor.tab_size, 4);
     }
@@ -1231,8 +1561,16 @@ mod tests {
     #[test]
     fn plugin_catalog_url_defaults_to_the_bundled_catalog_and_roundtrips() {
         // Settings files from before plugins: empty = the catalog bundled with the IDE.
-        assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().plugin_catalog_url, "");
-        let s = Settings { plugin_catalog_url: "https://example.com/catalog.json".into(), ..Settings::default() };
+        assert_eq!(
+            serde_json::from_str::<Settings>("{}")
+                .unwrap()
+                .plugin_catalog_url,
+            ""
+        );
+        let s = Settings {
+            plugin_catalog_url: "https://example.com/catalog.json".into(),
+            ..Settings::default()
+        };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.plugin_catalog_url, s.plugin_catalog_url);
     }
@@ -1241,10 +1579,14 @@ mod tests {
     fn terminal_activates_virtualenv_by_default() {
         assert!(Settings::default().terminal.activate_virtualenv);
         // Older builds saved the (then unused) option as `false` under its old key.
-        let s: Settings = serde_json::from_str(r#"{"terminal": {"shell": "/bin/zsh", "activate_virtualenv": false}}"#).unwrap();
+        let s: Settings = serde_json::from_str(
+            r#"{"terminal": {"shell": "/bin/zsh", "activate_virtualenv": false}}"#,
+        )
+        .unwrap();
         assert!(s.terminal.activate_virtualenv);
         assert_eq!(s.terminal.shell, "/bin/zsh");
-        let s: Settings = serde_json::from_str(r#"{"terminal": {"activate_venv": false}}"#).unwrap();
+        let s: Settings =
+            serde_json::from_str(r#"{"terminal": {"activate_venv": false}}"#).unwrap();
         assert!(!s.terminal.activate_virtualenv);
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains(r#""activate_venv":false"#), "{json}");
@@ -1252,10 +1594,28 @@ mod tests {
 
     #[test]
     fn vcs_update_options_default_for_older_settings_files() {
-        let s: Settings = serde_json::from_str(r#"{"vcs": {"git_executable": "/usr/bin/git"}}"#).unwrap();
+        let s: Settings =
+            serde_json::from_str(r#"{"vcs": {"git_executable": "/usr/bin/git"}}"#).unwrap();
         assert_eq!(s.vcs.git_executable, "/usr/bin/git");
-        assert_eq!((s.vcs.update_method.as_str(), s.vcs.update_autostash, s.vcs.update_dont_ask), ("merge", true, false));
-        let s: Settings = serde_json::from_str(r#"{"vcs": {"update_method": "rebase", "update_dont_ask": true}}"#).unwrap();
-        assert_eq!((s.vcs.update_method.as_str(), s.vcs.update_autostash, s.vcs.update_dont_ask), ("rebase", true, true));
+        assert_eq!(
+            (
+                s.vcs.update_method.as_str(),
+                s.vcs.update_autostash,
+                s.vcs.update_dont_ask
+            ),
+            ("merge", true, false)
+        );
+        let s: Settings = serde_json::from_str(
+            r#"{"vcs": {"update_method": "rebase", "update_dont_ask": true}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                s.vcs.update_method.as_str(),
+                s.vcs.update_autostash,
+                s.vcs.update_dont_ask
+            ),
+            ("rebase", true, true)
+        );
     }
 }

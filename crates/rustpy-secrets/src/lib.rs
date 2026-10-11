@@ -91,18 +91,35 @@ impl Backend for MemoryBackend {
         "memory (forgotten when RustPy exits)".into()
     }
     fn get(&self, key: &str) -> Result<Option<String>, SafeError> {
-        Ok(self.entries.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned())
+        Ok(self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned())
     }
     fn set(&self, key: &str, secret: &str) -> Result<(), SafeError> {
-        self.entries.lock().unwrap_or_else(|e| e.into_inner()).insert(key.into(), secret.into());
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.into(), secret.into());
         Ok(())
     }
     fn delete(&self, key: &str) -> Result<(), SafeError> {
-        self.entries.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
         Ok(())
     }
     fn keys(&self) -> Result<Vec<String>, SafeError> {
-        Ok(self.entries.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect())
+        Ok(self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect())
     }
 }
 
@@ -121,8 +138,13 @@ pub struct NativeKeyring {
 const RECONNECT_AFTER: Duration = Duration::from_secs(30);
 
 impl NativeKeyring {
-    pub fn new(connect: impl Fn() -> Result<Arc<dyn Backend>, String> + Send + Sync + 'static) -> Self {
-        NativeKeyring { connect: Box::new(connect), state: Mutex::new(None) }
+    pub fn new(
+        connect: impl Fn() -> Result<Arc<dyn Backend>, String> + Send + Sync + 'static,
+    ) -> Self {
+        NativeKeyring {
+            connect: Box::new(connect),
+            state: Mutex::new(None),
+        }
     }
 
     /// The platform keyring.
@@ -182,13 +204,25 @@ pub struct SafeConfig {
 impl SafeConfig {
     /// `settings.database` (default `<config dir>/passwords.db`) and `<config dir>/passwords.key`.
     pub fn from_settings(settings: &PasswordSettings, config_dir: &Path) -> SafeConfig {
-        let database = if settings.database.trim().is_empty() { config_dir.join("passwords.db") } else { PathBuf::from(settings.database.trim()) };
-        SafeConfig { storage: settings.storage, database, key_file: config_dir.join("passwords.key") }
+        let database = if settings.database.trim().is_empty() {
+            config_dir.join("passwords.db")
+        } else {
+            PathBuf::from(settings.database.trim())
+        };
+        SafeConfig {
+            storage: settings.storage,
+            database,
+            key_file: config_dir.join("passwords.key"),
+        }
     }
 
     /// Memory-only storage (the default before [`configure`]).
     pub fn memory() -> SafeConfig {
-        SafeConfig { storage: PasswordStorage::Memory, database: PathBuf::new(), key_file: PathBuf::new() }
+        SafeConfig {
+            storage: PasswordStorage::Memory,
+            database: PathBuf::new(),
+            key_file: PathBuf::new(),
+        }
     }
 }
 
@@ -220,11 +254,31 @@ impl Safe {
 
     /// A safe whose Native storage uses `native` (tests use fake keyrings).
     pub fn with_native(config: SafeConfig, native: NativeKeyring) -> Safe {
-        let file = || Some(Arc::new(EncryptedFile::new(config.database.clone(), config.key_file.clone())));
+        let file = || {
+            Some(Arc::new(EncryptedFile::new(
+                config.database.clone(),
+                config.key_file.clone(),
+            )))
+        };
         match config.storage {
-            PasswordStorage::Memory => Safe { native: None, file: None, memory: Some(MemoryBackend::default()), config },
-            PasswordStorage::EncryptedFile => Safe { native: None, file: file(), memory: None, config },
-            PasswordStorage::Native => Safe { native: Some(native), file: file(), memory: None, config },
+            PasswordStorage::Memory => Safe {
+                native: None,
+                file: None,
+                memory: Some(MemoryBackend::default()),
+                config,
+            },
+            PasswordStorage::EncryptedFile => Safe {
+                native: None,
+                file: file(),
+                memory: None,
+                config,
+            },
+            PasswordStorage::Native => Safe {
+                native: Some(native),
+                file: file(),
+                memory: None,
+                config,
+            },
         }
     }
 
@@ -273,7 +327,9 @@ impl Safe {
             },
             _ => None,
         };
-        let Some(file) = &self.file else { return Ok(None) };
+        let Some(file) = &self.file else {
+            return Ok(None);
+        };
         match file.get(key) {
             Ok(Some(v)) => {
                 if let Some(n) = native {
@@ -378,12 +434,18 @@ impl Safe {
     /// Status for the settings page (connects to the keyring: call off the UI thread).
     pub fn status(&self) -> SafeStatus {
         let (locked, master_password) = match &self.file {
-            Some(f) => (f.is_locked(), matches!(f.protection(), Ok(Some(Protection::MasterPassword)))),
+            Some(f) => (
+                f.is_locked(),
+                matches!(f.protection(), Ok(Some(Protection::MasterPassword))),
+            ),
             None => (false, false),
         };
         let file_name = || self.file.as_ref().map(|f| f.name()).unwrap_or_default();
         let (location, problem) = match self.config.storage {
-            PasswordStorage::Memory => ("memory only (forgotten when RustPy exits)".to_string(), None),
+            PasswordStorage::Memory => (
+                "memory only (forgotten when RustPy exits)".to_string(),
+                None,
+            ),
             PasswordStorage::EncryptedFile => (file_name(), None),
             PasswordStorage::Native => match self.native() {
                 Some(Ok(n)) => (n.name(), None),
@@ -391,7 +453,12 @@ impl Safe {
                 None => (file_name(), None),
             },
         };
-        SafeStatus { location, problem, locked: locked && self.config.storage != PasswordStorage::Memory, master_password }
+        SafeStatus {
+            location,
+            problem,
+            locked: locked && self.config.storage != PasswordStorage::Memory,
+            master_password,
+        }
     }
 }
 
@@ -403,11 +470,19 @@ static SAFE: RwLock<Option<Arc<Safe>>> = RwLock::new(None);
 static CACHE: Mutex<Option<HashMap<String, Option<String>>>> = Mutex::new(None);
 
 fn cache_put(key: &str, value: Option<String>) {
-    CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key.to_string(), value);
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(key.to_string(), value);
 }
 
 fn cache_get(key: &str) -> Option<Option<String>> {
-    CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|c| c.get(key).cloned())
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|c| c.get(key).cloned())
 }
 
 fn cache_clear() {
@@ -420,7 +495,8 @@ pub fn safe() -> Arc<Safe> {
         return s.clone();
     }
     let mut w = SAFE.write().unwrap_or_else(|e| e.into_inner());
-    w.get_or_insert_with(|| Arc::new(Safe::new(SafeConfig::memory()))).clone()
+    w.get_or_insert_with(|| Arc::new(Safe::new(SafeConfig::memory())))
+        .clone()
 }
 
 /// Uses `config` from now on (unchanged configurations keep the session cache).
@@ -505,7 +581,9 @@ pub fn unlock(master_password: &str) -> Result<(), SafeError> {
 pub fn set_master_password(password: Option<&str>) -> Result<(), SafeError> {
     match safe().file() {
         Some(f) => f.set_master_password(password),
-        None => Err(SafeError::Unavailable("the passwords are not stored in a file".into())),
+        None => Err(SafeError::Unavailable(
+            "the passwords are not stored in a file".into(),
+        )),
     }
 }
 
@@ -532,7 +610,9 @@ pub fn switch_storage_to(new: Safe) -> Result<usize, SafeError> {
         }
     }
     // Remove the old copies from storage the new safe does not use.
-    let same_file = old.config.storage != PasswordStorage::Memory && new.config.storage != PasswordStorage::Memory && old.config.database == new.config.database;
+    let same_file = old.config.storage != PasswordStorage::Memory
+        && new.config.storage != PasswordStorage::Memory
+        && old.config.database == new.config.database;
     for key in &keys {
         if let (Some(Ok(n)), None) = (old.native(), new.native.as_ref()) {
             let _ = n.delete(key);

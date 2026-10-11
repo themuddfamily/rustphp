@@ -45,7 +45,9 @@ pub use yaml::highlight_yaml;
 
 /// Semantic category of a highlighted span, mirroring PyCharm's color scheme
 /// attribute keys for Python (plus a few shared by the bundled languages).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum HighlightTag {
     Default,
     Keyword,
@@ -124,9 +126,13 @@ pub fn highlight_for(language: &str, src: &str) -> Vec<Span> {
         "ini" | "cfg" | "editorconfig" | "properties" => highlight_ini(src),
         "markdown" | "md" => highlight_markdown(src),
         "html" | "htm" | "xml" | "svg" | "xhtml" | "vue" => highlight_html(src),
-        "jinja" | "jinja2" | "j2" | "django" | "django-html" | "html+jinja" | "template" => highlight_jinja(src),
+        "jinja" | "jinja2" | "j2" | "django" | "django-html" | "html+jinja" | "template" => {
+            highlight_jinja(src)
+        }
         "css" | "scss" | "less" => highlight_css(src),
-        "javascript" | "js" | "jsx" | "mjs" | "cjs" | "typescript" | "ts" | "tsx" => highlight_javascript(src),
+        "javascript" | "js" | "jsx" | "mjs" | "cjs" | "typescript" | "ts" | "tsx" => {
+            highlight_javascript(src)
+        }
         "shell" | "sh" | "bash" | "zsh" | "shell script" => highlight_shell(src),
         "rst" | "restructuredtext" => highlight_rst(src),
         "requirements" | "requirements.txt" | "pip" => highlight_requirements(src),
@@ -154,7 +160,22 @@ mod tests {
 
     #[test]
     fn every_language_handles_empty_and_garbage() {
-        let names = ["python", "json", "yaml", "toml", "ini", "markdown", "html", "css", "javascript", "shell", "rst", "requirements", "dockerfile", "sql"];
+        let names = [
+            "python",
+            "json",
+            "yaml",
+            "toml",
+            "ini",
+            "markdown",
+            "html",
+            "css",
+            "javascript",
+            "shell",
+            "rst",
+            "requirements",
+            "dockerfile",
+            "sql",
+        ];
         let garbage = "\u{0}\u{1}\"'`\\<>{}[]()$#;:=*_~|&@!-\n\t\u{fffd}ü\n";
         for n in names {
             assert!(highlight_for(n, "").is_empty(), "{n} on empty input");

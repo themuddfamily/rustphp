@@ -56,7 +56,11 @@ impl WrappedLine {
         stops.push(col);
         let trailing: usize = hints[h..].iter().map(|(_, n)| n).sum();
         let cols = wrap.cols.max(1);
-        Self { stops, rows: rows_for_width(col + trailing, cols), cols }
+        Self {
+            stops,
+            rows: rows_for_width(col + trailing, cols),
+            cols,
+        }
     }
 
     pub fn rows(&self) -> usize {
@@ -79,14 +83,23 @@ impl WrappedLine {
     pub fn col_at(&self, row: usize, x: usize) -> usize {
         let row = row.min(self.rows - 1);
         let start = row * self.cols;
-        let x = if row + 1 == self.rows { x } else { x.min(self.cols - 1) };
+        let x = if row + 1 == self.rows {
+            x
+        } else {
+            x.min(self.cols - 1)
+        };
         let target = start.saturating_add(x);
-        let at_or_before = self.stops.partition_point(|d| *d <= target).saturating_sub(1);
+        let at_or_before = self
+            .stops
+            .partition_point(|d| *d <= target)
+            .saturating_sub(1);
         if self.stops[at_or_before] >= start {
             return at_or_before;
         }
         // A tab or hint crosses into this row: its first caret position on the row.
-        self.stops.partition_point(|d| *d < start).min(self.stops.len() - 1)
+        self.stops
+            .partition_point(|d| *d < start)
+            .min(self.stops.len() - 1)
     }
 }
 
@@ -97,7 +110,10 @@ mod tests {
     use super::*;
     use rustpy_core::{Position, TextSize};
 
-    const WRAP: SoftWrap = SoftWrap { cols: 10, tab_size: 4 };
+    const WRAP: SoftWrap = SoftWrap {
+        cols: 10,
+        tab_size: 4,
+    };
 
     #[test]
     fn rows_and_columns_of_a_wrapped_line() {
@@ -105,10 +121,18 @@ mod tests {
         assert_eq!(line.rows(), 3);
         assert_eq!(line.row_col(0), (0, 0));
         assert_eq!(line.row_col(9), (0, 9));
-        assert_eq!(line.row_col(10), (1, 0), "a caret at the wrap starts the next row");
+        assert_eq!(
+            line.row_col(10),
+            (1, 0),
+            "a caret at the wrap starts the next row"
+        );
         assert_eq!(line.row_col(23), (2, 3));
         assert_eq!(line.col_at(1, 4), 14);
-        assert_eq!(line.col_at(2, 7), 23, "past the end of the last row: the line end");
+        assert_eq!(
+            line.col_at(2, 7),
+            23,
+            "past the end of the last row: the line end"
+        );
         assert_eq!(line.col_at(0, 15), 9, "a full row keeps the caret on it");
         // A line that fills its last row exactly: its end stays on that row.
         let full = WrappedLine::new("0123456789abcdefghij", &[], WRAP);
@@ -125,7 +149,11 @@ mod tests {
         assert_eq!(line_width("\tabcdefgh", 7, 4), 19);
         assert_eq!(line.rows(), 2);
         assert_eq!(line.row_col(1), (0, 4));
-        assert_eq!(line.row_col(2), (0, 5), "the caret before `b` is drawn before the hint");
+        assert_eq!(
+            line.row_col(2),
+            (0, 5),
+            "the caret before `b` is drawn before the hint"
+        );
         assert_eq!(line.row_col(3), (1, 3));
         // Row 1 starts inside the hint: its first caret position is after it.
         assert_eq!(line.col_at(1, 0), 3);
@@ -134,9 +162,18 @@ mod tests {
 
     /// A 47-character line wrapped at 10 columns (5 rows), then two short lines.
     fn wrapped_state() -> EditorState {
-        let long = format!("data = [{}]", (0..13).map(|i| format!("{i:02}")).collect::<Vec<_>>().join(","));
+        let long = format!(
+            "data = [{}]",
+            (0..13)
+                .map(|i| format!("{i:02}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
         assert_eq!(long.chars().count(), 47);
-        let mut s = EditorState::from_text(&format!("{long}\nsecond = 2\nthird = 3\n"), Language::Python);
+        let mut s = EditorState::from_text(
+            &format!("{long}\nsecond = 2\nthird = 3\n"),
+            Language::Python,
+        );
         s.soft_wrap = Some(WRAP);
         s
     }
@@ -156,9 +193,15 @@ mod tests {
         s.move_vertical(1, false);
         assert_eq!(pos(&s), (1, 0));
         s.move_vertical(-1, false);
-        assert_eq!(pos(&s), (0, 40), "Up from the next line lands on the last row");
+        assert_eq!(
+            pos(&s),
+            (0, 40),
+            "Up from the next line lands on the last row"
+        );
         // The column within the row is kept; a short last row ends the line.
-        s.set_carets(vec![Caret::at(s.doc.position_to_offset(Position::new(0, 8)))]);
+        s.set_carets(vec![Caret::at(
+            s.doc.position_to_offset(Position::new(0, 8)),
+        )]);
         for col in [18, 28, 38, 47] {
             s.move_vertical(1, false);
             assert_eq!(pos(&s), (0, col));
@@ -168,12 +211,20 @@ mod tests {
         s.move_vertical(1, false);
         assert_eq!(pos(&s), (2, 8));
         s.move_vertical(-3, false);
-        assert_eq!(pos(&s), (0, 38), "a multi-row step (Page Up) counts visual rows");
+        assert_eq!(
+            pos(&s),
+            (0, 38),
+            "a multi-row step (Page Up) counts visual rows"
+        );
         // The QA case: Home, Down, type — the text goes into the second row of line 1.
         s.set_carets(vec![Caret::at(TextSize::new(0))]);
         s.move_vertical(1, false);
         s.insert_text("Z", &Default::default());
-        assert!(s.doc.line_text(0).starts_with("data = [00Z"), "{}", s.doc.line_text(0));
+        assert!(
+            s.doc.line_text(0).starts_with("data = [00Z"),
+            "{}",
+            s.doc.line_text(0)
+        );
         assert_eq!(s.doc.line_text(1), "second = 2");
     }
 
@@ -187,7 +238,11 @@ mod tests {
         assert_eq!(pos(&s), (0, 15), "the column is kept for the next move");
         s.set_carets(vec![Caret::at(TextSize::new(0))]);
         s.move_vertical(1, true);
-        assert_eq!(s.primary().range(), rustpy_core::TextRange::new(TextSize::new(0), TextSize::new(10)), "Shift+Down selects one visual row");
+        assert_eq!(
+            s.primary().range(),
+            rustpy_core::TextRange::new(TextSize::new(0), TextSize::new(10)),
+            "Shift+Down selects one visual row"
+        );
         let end = s.doc.len();
         s.set_carets(vec![Caret::at(end)]);
         s.move_vertical(1, false);
@@ -202,7 +257,10 @@ mod tests {
     #[test]
     fn folded_lines_are_skipped_between_wrapped_rows() {
         // A def header of 24 characters (3 rows at 10 columns) with a folded body.
-        let mut s = EditorState::from_text("def function_name(a, b):\n    a = 1\n    b = 2\nz = 3\n", Language::Python);
+        let mut s = EditorState::from_text(
+            "def function_name(a, b):\n    a = 1\n    b = 2\nz = 3\n",
+            Language::Python,
+        );
         s.soft_wrap = Some(WRAP);
         s.toggle_fold_at_line(0);
         s.set_carets(vec![Caret::at(TextSize::new(0))]);
@@ -214,7 +272,10 @@ mod tests {
         s.move_vertical(-1, false);
         assert_eq!(pos(&s), (0, 20), "Up lands on the header's last row");
         // A fold reaching the end of the text: Down stops at the end of the header.
-        let mut t = EditorState::from_text("def function_name(a, b):\n    a = 1\n    b = 2", Language::Python);
+        let mut t = EditorState::from_text(
+            "def function_name(a, b):\n    a = 1\n    b = 2",
+            Language::Python,
+        );
         t.soft_wrap = Some(WRAP);
         t.toggle_fold_at_line(0);
         t.set_carets(vec![Caret::at(TextSize::new(20))]);

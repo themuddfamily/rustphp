@@ -14,7 +14,11 @@ use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
 use rustpy_semantic::db::{Analysis, FileInfo};
-use rustpy_semantic::edit_helpers::{after_last_line, ancestor_at, deletion_range, element_with_comma, indent_at, is_assignment_target, is_atom, line_start, normalize, reindent, rng, slice, stmt_lines, token_at, Edit};
+use rustpy_semantic::edit_helpers::{
+    after_last_line, ancestor_at, deletion_range, element_with_comma, indent_at,
+    is_assignment_target, is_atom, line_start, normalize, reindent, rng, slice, stmt_lines,
+    token_at, Edit,
+};
 use rustpy_semantic::scope::BindingKind;
 
 /// A code-transform intention: a title and the edits that apply it.
@@ -81,7 +85,10 @@ fn expr_text(text: &str, e: &ast::Expr) -> String {
 
 /// Lines of an indented block body with its indentation; `None` for inline bodies.
 fn block_lines(text: &str, block: &ast::Block) -> Option<(TextRange, String)> {
-    let has_indent = block.syntax().children_with_tokens().any(|e| e.kind() == SyntaxKind::INDENT);
+    let has_indent = block
+        .syntax()
+        .children_with_tokens()
+        .any(|e| e.kind() == SyntaxKind::INDENT);
     if !has_indent {
         return None;
     }
@@ -90,12 +97,25 @@ fn block_lines(text: &str, block: &ast::Block) -> Option<(TextRange, String)> {
     let last = stmts.last()?;
     let start = line_start(text, first.text_range().start().into());
     let end: usize = stmt_lines(text, last.text_range()).end().into();
-    Some((rng(start, end), indent_at(text, first.text_range().start().into())))
+    Some((
+        rng(start, end),
+        indent_at(text, first.text_range().start().into()),
+    ))
 }
 
 /// Innermost compound statement of type `N` whose header (before the body) contains `offset`.
-fn header_at<N: AstNode>(root: &SyntaxNode, offset: TextSize, body: impl Fn(&N) -> Option<ast::Block>) -> Option<N> {
-    token_at(root, offset)?.parent_ancestors().filter_map(N::cast).find(|n| body(n).is_some_and(|b| offset < b.text_range().start()) && n.text_range().start() <= offset)
+fn header_at<N: AstNode>(
+    root: &SyntaxNode,
+    offset: TextSize,
+    body: impl Fn(&N) -> Option<ast::Block>,
+) -> Option<N> {
+    token_at(root, offset)?
+        .parent_ancestors()
+        .filter_map(N::cast)
+        .find(|n| {
+            body(n).is_some_and(|b| offset < b.text_range().start())
+                && n.text_range().start() <= offset
+        })
 }
 
 fn if_at(root: &SyntaxNode, offset: TextSize) -> Option<ast::IfStmt> {
@@ -162,8 +182,14 @@ fn single_compare(c: &ast::CompareExpr) -> Option<(ast::Expr, String, ast::Expr)
 pub fn negate(text: &str, cond: &ast::Expr) -> String {
     let src = expr_text(text, cond);
     match cond {
-        ast::Expr::Not(n) => n.operand().map(|o| expr_text(text, &o)).unwrap_or_else(|| "True".into()),
-        ast::Expr::Paren(p) => p.inner().map(|i| negate(text, &i)).unwrap_or_else(|| format!("not {src}")),
+        ast::Expr::Not(n) => n
+            .operand()
+            .map(|o| expr_text(text, &o))
+            .unwrap_or_else(|| "True".into()),
+        ast::Expr::Paren(p) => p
+            .inner()
+            .map(|i| negate(text, &i))
+            .unwrap_or_else(|| format!("not {src}")),
         ast::Expr::Compare(c) => match single_compare(c) {
             Some((l, op, r)) => match negated_op(&op) {
                 Some(n) => format!("{} {n} {}", expr_text(text, &l), expr_text(text, &r)),
@@ -176,14 +202,25 @@ pub fn negate(text: &str, cond: &ast::Expr) -> String {
             Some(SyntaxKind::FALSE_KW) => "True".into(),
             _ => format!("not {src}"),
         },
-        _ if is_atom(cond) || matches!(cond, ast::Expr::Unary(_) | ast::Expr::Binary(_) | ast::Expr::Await(_)) => format!("not {src}"),
+        _ if is_atom(cond)
+            || matches!(
+                cond,
+                ast::Expr::Unary(_) | ast::Expr::Binary(_) | ast::Expr::Await(_)
+            ) =>
+        {
+            format!("not {src}")
+        }
         _ => format!("not ({src})"),
     }
 }
 
 fn and_operand(text: &str, e: &ast::Expr) -> String {
     let src = expr_text(text, e);
-    let needs = matches!(e, ast::Expr::BoolOp(b) if b.is_or()) || matches!(e, ast::Expr::Conditional(_) | ast::Expr::Lambda(_) | ast::Expr::Named(_));
+    let needs = matches!(e, ast::Expr::BoolOp(b) if b.is_or())
+        || matches!(
+            e,
+            ast::Expr::Conditional(_) | ast::Expr::Lambda(_) | ast::Expr::Named(_)
+        );
     if needs {
         format!("({src})")
     } else {
@@ -197,13 +234,18 @@ fn string_at(root: &SyntaxNode, offset: TextSize) -> Option<ast::StringExpr> {
 
 /// `(prefix, quote, content, is_triple)` of a string literal.
 fn string_parts(raw: &str) -> Option<(String, char, String, bool)> {
-    let prefix: String = raw.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    let prefix: String = raw
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
     let body = &raw[prefix.len()..];
     let q = body.chars().next()?;
     if q != '"' && q != '\'' {
         return None;
     }
-    let triple = body.len() >= 6 && body.starts_with(&q.to_string().repeat(3)) && body.ends_with(&q.to_string().repeat(3));
+    let triple = body.len() >= 6
+        && body.starts_with(&q.to_string().repeat(3))
+        && body.ends_with(&q.to_string().repeat(3));
     let ql = if triple { 3 } else { 1 };
     if body.len() < 2 * ql || !body.ends_with(q) {
         return None;
@@ -234,9 +276,18 @@ pub fn invert_if(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
             edits.push((body_lines, slice(text, else_lines).to_string()));
             edits.push((else_lines, slice(text, body_lines).to_string()));
         }
-        None => edits.push((body_lines, format!("{body_indent}pass\n{indent}else:\n{}", slice(text, body_lines)))),
+        None => edits.push((
+            body_lines,
+            format!(
+                "{body_indent}pass\n{indent}else:\n{}",
+                slice(text, body_lines)
+            ),
+        )),
     }
-    Some(Intention { title: "Invert 'if' condition".into(), edits })
+    Some(Intention {
+        title: "Invert 'if' condition".into(),
+        edits,
+    })
 }
 
 /// Split `if a and b:` into nested `if a:` / `if b:`.
@@ -248,7 +299,9 @@ pub fn split_if(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
         return None;
     }
     let cond = if_.condition()?.unparen();
-    let ast::Expr::BoolOp(b) = &cond else { return None };
+    let ast::Expr::BoolOp(b) = &cond else {
+        return None;
+    };
     if b.is_or() {
         return None;
     }
@@ -260,8 +313,18 @@ pub fn split_if(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
     let first = expr_text(text, &operands[0]);
     let rest: Vec<String> = operands[1..].iter().map(|o| expr_text(text, o)).collect();
     let inner_indent = format!("{body_indent}    ");
-    let new_body = format!("{body_indent}if {}:\n{}", rest.join(" and "), reindent(slice(text, body_lines), &body_indent, &inner_indent));
-    Some(Intention { title: "Split 'if' into nested ifs".into(), edits: vec![(if_.condition()?.text_range(), first), (body_lines, new_body)] })
+    let new_body = format!(
+        "{body_indent}if {}:\n{}",
+        rest.join(" and "),
+        reindent(slice(text, body_lines), &body_indent, &inner_indent)
+    );
+    Some(Intention {
+        title: "Split 'if' into nested ifs".into(),
+        edits: vec![
+            (if_.condition()?.text_range(), first),
+            (body_lines, new_body),
+        ],
+    })
 }
 
 /// Merge `if a:` containing only `if b:` into `if a and b:`.
@@ -273,14 +336,29 @@ pub fn merge_ifs(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
         return None;
     }
     let outer_body = outer.body()?;
-    let ast::Stmt::If(inner) = single_stmt(&outer_body)? else { return None };
+    let ast::Stmt::If(inner) = single_stmt(&outer_body)? else {
+        return None;
+    };
     if !is_plain_if(&inner) {
         return None;
     }
     let (outer_lines, outer_indent) = block_lines(text, &outer_body)?;
     let (inner_lines, inner_indent) = block_lines(text, &inner.body()?)?;
-    let new_cond = format!("{} and {}", and_operand(text, &outer.condition()?), and_operand(text, &inner.condition()?));
-    Some(Intention { title: "Merge nested 'if's".into(), edits: vec![(outer.condition()?.text_range(), new_cond), (outer_lines, reindent(slice(text, inner_lines), &inner_indent, &outer_indent))] })
+    let new_cond = format!(
+        "{} and {}",
+        and_operand(text, &outer.condition()?),
+        and_operand(text, &inner.condition()?)
+    );
+    Some(Intention {
+        title: "Merge nested 'if's".into(),
+        edits: vec![
+            (outer.condition()?.text_range(), new_cond),
+            (
+                outer_lines,
+                reindent(slice(text, inner_lines), &inner_indent, &outer_indent),
+            ),
+        ],
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -294,7 +372,13 @@ pub fn flip_comparison(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intenti
     let c = ancestor_at::<ast::CompareExpr>(&root, offset)?;
     let (l, op, r) = single_compare(&c)?;
     let flipped = flipped_op(&op)?;
-    Some(Intention { title: format!("Flip '{op}'"), edits: vec![(c.text_range(), format!("{} {flipped} {}", expr_text(text, &r), expr_text(text, &l)))] })
+    Some(Intention {
+        title: format!("Flip '{op}'"),
+        edits: vec![(
+            c.text_range(),
+            format!("{} {flipped} {}", expr_text(text, &r), expr_text(text, &l)),
+        )],
+    })
 }
 
 /// `a == b` → `a != b`; `not a == b` → `a != b`.
@@ -307,13 +391,25 @@ pub fn negate_comparison(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inten
     let replacement = format!("{} {neg} {}", expr_text(text, &l), expr_text(text, &r));
     // `not (a == b)` / `not a == b`: drop the `not`.
     let mut outer = c.syntax().clone();
-    while outer.parent().is_some_and(|p| p.kind() == SyntaxKind::PAREN_EXPR) {
+    while outer
+        .parent()
+        .is_some_and(|p| p.kind() == SyntaxKind::PAREN_EXPR)
+    {
         outer = outer.parent().unwrap();
     }
     if let Some(p) = outer.parent().filter(|p| p.kind() == SyntaxKind::NOT_EXPR) {
-        return Some(Intention { title: format!("Simplify 'not {}' to '{replacement}'", normalize(slice(text, c.text_range()))), edits: vec![(p.text_range(), replacement)] });
+        return Some(Intention {
+            title: format!(
+                "Simplify 'not {}' to '{replacement}'",
+                normalize(slice(text, c.text_range()))
+            ),
+            edits: vec![(p.text_range(), replacement)],
+        });
     }
-    Some(Intention { title: format!("Change '{op}' to '{neg}'"), edits: vec![(c.text_range(), replacement)] })
+    Some(Intention {
+        title: format!("Change '{op}' to '{neg}'"),
+        edits: vec![(c.text_range(), replacement)],
+    })
 }
 
 /// Removes parentheses that do not change the meaning.
@@ -328,11 +424,34 @@ pub fn remove_redundant_parens(file: &Arc<FileInfo>, offset: TextSize) -> Option
     }
     let parent = p.syntax().parent()?;
     let is_number = matches!(&inner, ast::Expr::Literal(l) if matches!(l.kind(), Some(SyntaxKind::INT_NUMBER | SyntaxKind::FLOAT_NUMBER | SyntaxKind::COMPLEX_NUMBER)));
-    let special = matches!(inner, ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) | ast::Expr::Named(_) | ast::Expr::Star(_));
+    let special = matches!(
+        inner,
+        ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) | ast::Expr::Named(_) | ast::Expr::Star(_)
+    );
     let first_child = parent.children().next().map(|c| c.text_range()) == Some(p.text_range());
     let redundant = match parent.kind() {
-        SyntaxKind::ASSIGN_STMT | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::AUG_ASSIGN_STMT | SyntaxKind::RETURN_STMT | SyntaxKind::EXPR_STMT | SyntaxKind::ARG | SyntaxKind::KEYWORD_ARG | SyntaxKind::IF_STMT | SyntaxKind::ELIF_CLAUSE | SyntaxKind::WHILE_STMT | SyntaxKind::ASSERT_STMT | SyntaxKind::PAREN_EXPR | SyntaxKind::DICT_ITEM | SyntaxKind::LIST_EXPR | SyntaxKind::SET_EXPR | SyntaxKind::DEFAULT_VALUE | SyntaxKind::WITH_ITEM | SyntaxKind::DEL_STMT | SyntaxKind::YIELD_EXPR => !special,
-        SyntaxKind::FOR_STMT | SyntaxKind::COMP_FOR => !special && !is_assignment_target(p.syntax()),
+        SyntaxKind::ASSIGN_STMT
+        | SyntaxKind::ANN_ASSIGN_STMT
+        | SyntaxKind::AUG_ASSIGN_STMT
+        | SyntaxKind::RETURN_STMT
+        | SyntaxKind::EXPR_STMT
+        | SyntaxKind::ARG
+        | SyntaxKind::KEYWORD_ARG
+        | SyntaxKind::IF_STMT
+        | SyntaxKind::ELIF_CLAUSE
+        | SyntaxKind::WHILE_STMT
+        | SyntaxKind::ASSERT_STMT
+        | SyntaxKind::PAREN_EXPR
+        | SyntaxKind::DICT_ITEM
+        | SyntaxKind::LIST_EXPR
+        | SyntaxKind::SET_EXPR
+        | SyntaxKind::DEFAULT_VALUE
+        | SyntaxKind::WITH_ITEM
+        | SyntaxKind::DEL_STMT
+        | SyntaxKind::YIELD_EXPR => !special,
+        SyntaxKind::FOR_STMT | SyntaxKind::COMP_FOR => {
+            !special && !is_assignment_target(p.syntax())
+        }
         SyntaxKind::SUBSCRIPT_EXPR => !first_child || (is_atom(&inner) && !is_number),
         SyntaxKind::ATTRIBUTE_EXPR | SyntaxKind::CALL_EXPR => is_atom(&inner) && !is_number,
         _ => is_atom(&inner),
@@ -340,7 +459,10 @@ pub fn remove_redundant_parens(file: &Arc<FileInfo>, offset: TextSize) -> Option
     if !redundant {
         return None;
     }
-    Some(Intention { title: "Remove redundant parentheses".into(), edits: vec![(p.text_range(), src)] })
+    Some(Intention {
+        title: "Remove redundant parentheses".into(),
+        edits: vec![(p.text_range(), src)],
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -385,8 +507,15 @@ pub fn convert_quotes(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intentio
         }
         out
     };
-    let title = if nq == '"' { "Convert to double quotes" } else { "Convert to single quotes" };
-    Some(Intention { title: title.into(), edits: vec![(s.text_range(), format!("{prefix}{nq}{new_content}{nq}"))] })
+    let title = if nq == '"' {
+        "Convert to double quotes"
+    } else {
+        "Convert to single quotes"
+    };
+    Some(Intention {
+        title: title.into(),
+        edits: vec![(s.text_range(), format!("{prefix}{nq}{new_content}{nq}"))],
+    })
 }
 
 fn fstring_expr_ok(expr: &str, q: char) -> bool {
@@ -402,14 +531,22 @@ fn percent_to_fstring(text: &str, bin: &ast::BinaryExpr) -> Option<String> {
     if bin.op()?.kind() != SyntaxKind::PERCENT {
         return None;
     }
-    let ast::Expr::String(s) = bin.lhs()? else { return None };
+    let ast::Expr::String(s) = bin.lhs()? else {
+        return None;
+    };
     let (prefix, q, content, triple) = string_parts(&s.raw_text())?;
     if !(prefix.is_empty() || prefix.eq_ignore_ascii_case("u")) || triple {
         return None;
     }
     let rhs = bin.rhs()?;
     let args: Vec<String> = match &rhs {
-        ast::Expr::Tuple(t) if t.syntax().first_token().is_some_and(|t| t.kind() == SyntaxKind::L_PAREN) => t.elements().map(|e| expr_text(text, &e)).collect(),
+        ast::Expr::Tuple(t)
+            if t.syntax()
+                .first_token()
+                .is_some_and(|t| t.kind() == SyntaxKind::L_PAREN) =>
+        {
+            t.elements().map(|e| expr_text(text, &e)).collect()
+        }
         ast::Expr::Paren(p) => vec![expr_text(text, &p.inner()?)],
         other => vec![expr_text(text, other)],
     };
@@ -490,10 +627,18 @@ fn percent_to_fstring(text: &str, bin: &ast::BinaryExpr) -> Option<String> {
             'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'x' | 'X' | 'o' | 'c' => ("", &content[0..0]),
             _ => return None,
         };
-        let ty = if conv == 'd' || conv == 'i' || conv == 'u' { "d".to_string() } else if ty.is_empty() && conv != 's' && conv != 'r' && conv != 'a' { conv.to_string() } else { String::new() };
+        let ty = if conv == 'd' || conv == 'i' || conv == 'u' {
+            "d".to_string()
+        } else if ty.is_empty() && conv != 's' && conv != 'r' && conv != 'a' {
+            conv.to_string()
+        } else {
+            String::new()
+        };
         let plain_int = ty == "d" && flags.is_empty() && width.is_empty() && precision.is_empty();
         let mut spec = String::new();
-        if !plain_int && (!flags.is_empty() || !width.is_empty() || !precision.is_empty() || !ty.is_empty()) {
+        if !plain_int
+            && (!flags.is_empty() || !width.is_empty() || !precision.is_empty() || !ty.is_empty())
+        {
             let left = flags.contains('-');
             if left {
                 spec.push('<');
@@ -530,11 +675,15 @@ fn percent_to_fstring(text: &str, bin: &ast::BinaryExpr) -> Option<String> {
 
 /// Converts `"...".format(...)` into an f-string.
 fn format_call_to_fstring(text: &str, call: &ast::CallExpr) -> Option<String> {
-    let ast::Expr::Attribute(a) = call.callee()? else { return None };
+    let ast::Expr::Attribute(a) = call.callee()? else {
+        return None;
+    };
     if a.attr_text() != "format" {
         return None;
     }
-    let ast::Expr::String(s) = a.object()? else { return None };
+    let ast::Expr::String(s) = a.object()? else {
+        return None;
+    };
     let (prefix, q, content, triple) = string_parts(&s.raw_text())?;
     if !(prefix.is_empty() || prefix.eq_ignore_ascii_case("u")) || triple {
         return None;
@@ -548,7 +697,11 @@ fn format_call_to_fstring(text: &str, call: &ast::CallExpr) -> Option<String> {
             _ => return None,
         }
     }
-    if positional.iter().chain(keywords.iter().map(|(_, v)| v)).any(|e| !fstring_expr_ok(e, q)) {
+    if positional
+        .iter()
+        .chain(keywords.iter().map(|(_, v)| v))
+        .any(|e| !fstring_expr_ok(e, q))
+    {
         return None;
     }
     let mut out = String::new();
@@ -585,7 +738,11 @@ fn format_call_to_fstring(text: &str, call: &ast::CallExpr) -> Option<String> {
                 } else {
                     keywords.iter().find(|(k, _)| k == head)?.1.clone()
                 };
-                let expr = if suffix.is_empty() || is_simple_name(&expr) { format!("{expr}{suffix}") } else { format!("({expr}){suffix}") };
+                let expr = if suffix.is_empty() || is_simple_name(&expr) {
+                    format!("{expr}{suffix}")
+                } else {
+                    format!("({expr}){suffix}")
+                };
                 out.push_str(&format!("{{{expr}{rest}}}"));
             }
             '}' => {
@@ -603,7 +760,8 @@ fn format_call_to_fstring(text: &str, call: &ast::CallExpr) -> Option<String> {
 }
 
 fn is_simple_name(expr: &str) -> bool {
-    expr.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+    expr.chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
 }
 
 /// Convert `%` formatting or `str.format` to an f-string.
@@ -614,12 +772,18 @@ pub fn convert_to_fstring(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
     for n in tok.parent_ancestors() {
         if let Some(bin) = ast::BinaryExpr::cast(n.clone()) {
             if let Some(f) = percent_to_fstring(text, &bin) {
-                return Some(Intention { title: "Convert to f-string".into(), edits: vec![(bin.text_range(), f)] });
+                return Some(Intention {
+                    title: "Convert to f-string".into(),
+                    edits: vec![(bin.text_range(), f)],
+                });
             }
         }
         if let Some(call) = ast::CallExpr::cast(n.clone()) {
             if let Some(f) = format_call_to_fstring(text, &call) {
-                return Some(Intention { title: "Convert to f-string".into(), edits: vec![(call.text_range(), f)] });
+                return Some(Intention {
+                    title: "Convert to f-string".into(),
+                    edits: vec![(call.text_range(), f)],
+                });
             }
         }
         if ast::Stmt::can_cast(n.kind()) {
@@ -640,13 +804,19 @@ pub fn convert_triple_quoted(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
         if content.contains('\n') || content.contains(q) || content.ends_with('\\') {
             return None;
         }
-        Some(Intention { title: "Convert to single-quoted string".into(), edits: vec![(s.text_range(), format!("{prefix}{q}{content}{q}"))] })
+        Some(Intention {
+            title: "Convert to single-quoted string".into(),
+            edits: vec![(s.text_range(), format!("{prefix}{q}{content}{q}"))],
+        })
     } else {
         if content.ends_with(q) || content.contains(&qs.repeat(3)) {
             return None;
         }
         let t = qs.repeat(3);
-        Some(Intention { title: "Convert to triple-quoted string".into(), edits: vec![(s.text_range(), format!("{prefix}{t}{content}{t}"))] })
+        Some(Intention {
+            title: "Convert to triple-quoted string".into(),
+            edits: vec![(s.text_range(), format!("{prefix}{t}{content}{t}"))],
+        })
     }
 }
 
@@ -669,7 +839,13 @@ pub fn split_string(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention>
     }
     let c1 = slice(text, TextRange::new(cr.start(), offset));
     let c2 = slice(text, TextRange::new(offset, cr.end()));
-    Some(Intention { title: "Split string at caret".into(), edits: vec![(s.text_range(), format!("{prefix}{q}{c1}{q} {prefix}{q}{c2}{q}"))] })
+    Some(Intention {
+        title: "Split string at caret".into(),
+        edits: vec![(
+            s.text_range(),
+            format!("{prefix}{q}{c1}{q} {prefix}{q}{c2}{q}"),
+        )],
+    })
 }
 
 /// Joins implicitly concatenated string literals into one.
@@ -691,7 +867,10 @@ pub fn join_string(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> 
         return None;
     }
     let joined: String = parts.iter().map(|(_, _, c)| c.as_str()).collect();
-    Some(Intention { title: "Join string literals".into(), edits: vec![(c.text_range(), format!("{prefix}{q}{joined}{q}"))] })
+    Some(Intention {
+        title: "Join string literals".into(),
+        edits: vec![(c.text_range(), format!("{prefix}{q}{joined}{q}"))],
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -702,17 +881,27 @@ pub fn join_string(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> 
 pub fn dict_call_to_literal(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
     let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
-    let call = token_at(&root, offset)?.parent_ancestors().filter_map(ast::CallExpr::cast).find(|c| matches!(c.callee(), Some(ast::Expr::Name(n)) if n.name_text() == "dict"))?;
+    let call = token_at(&root, offset)?
+        .parent_ancestors()
+        .filter_map(ast::CallExpr::cast)
+        .find(|c| matches!(c.callee(), Some(ast::Expr::Name(n)) if n.name_text() == "dict"))?;
     let mut items: Vec<String> = Vec::new();
     if let Some(args) = call.arg_list() {
         for a in args.args() {
             match a {
-                ast::AnyArg::Keyword(k) => items.push(format!("\"{}\": {}", k.name_text(), expr_text(text, &k.value()?))),
+                ast::AnyArg::Keyword(k) => items.push(format!(
+                    "\"{}\": {}",
+                    k.name_text(),
+                    expr_text(text, &k.value()?)
+                )),
                 _ => return None,
             }
         }
     }
-    Some(Intention { title: "Replace dict() call with dict literal".into(), edits: vec![(call.text_range(), format!("{{{}}}", items.join(", ")))] })
+    Some(Intention {
+        title: "Replace dict() call with dict literal".into(),
+        edits: vec![(call.text_range(), format!("{{{}}}", items.join(", ")))],
+    })
 }
 
 enum CompKind {
@@ -761,30 +950,55 @@ pub fn loop_to_comprehension(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
     }
     let (target_name, kind, elem) = match &inner {
         ast::Stmt::Expr(e) => {
-            let ast::Expr::Call(call) = e.expr()? else { return None };
-            let ast::Expr::Attribute(a) = call.callee()? else { return None };
-            let ast::Expr::Name(obj) = a.object()? else { return None };
+            let ast::Expr::Call(call) = e.expr()? else {
+                return None;
+            };
+            let ast::Expr::Attribute(a) = call.callee()? else {
+                return None;
+            };
+            let ast::Expr::Name(obj) = a.object()? else {
+                return None;
+            };
             let kind = match a.attr_text().as_str() {
                 "append" => CompKind::List,
                 "add" => CompKind::Set,
                 _ => return None,
             };
             let args: Vec<ast::AnyArg> = call.arg_list()?.args().collect();
-            let [ast::AnyArg::Positional(arg)] = args.as_slice() else { return None };
+            let [ast::AnyArg::Positional(arg)] = args.as_slice() else {
+                return None;
+            };
             (obj.name_text(), kind, expr_text(text, &arg.expr()?))
         }
         ast::Stmt::Assign(a) => {
             let targets = a.targets();
-            let [ast::Expr::Subscript(sub)] = targets.as_slice() else { return None };
-            let ast::Expr::Name(obj) = sub.object()? else { return None };
+            let [ast::Expr::Subscript(sub)] = targets.as_slice() else {
+                return None;
+            };
+            let ast::Expr::Name(obj) = sub.object()? else {
+                return None;
+            };
             let key = sub.index_expr()?;
-            (obj.name_text(), CompKind::Dict, format!("{}: {}", expr_text(text, &key), expr_text(text, &a.value()?)))
+            (
+                obj.name_text(),
+                CompKind::Dict,
+                format!(
+                    "{}: {}",
+                    expr_text(text, &key),
+                    expr_text(text, &a.value()?)
+                ),
+            )
         }
         _ => return None,
     };
-    let prev = for_.syntax().prev_sibling().and_then(ast::AssignStmt::cast)?;
+    let prev = for_
+        .syntax()
+        .prev_sibling()
+        .and_then(ast::AssignStmt::cast)?;
     let prev_targets = prev.targets();
-    let [ast::Expr::Name(pt)] = prev_targets.as_slice() else { return None };
+    let [ast::Expr::Name(pt)] = prev_targets.as_slice() else {
+        return None;
+    };
     if pt.name_text() != target_name || !is_empty_collection(text, &prev.value()?, &kind) {
         return None;
     }
@@ -793,11 +1007,19 @@ pub fn loop_to_comprehension(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
     let cond_text = cond.map(|c| format!(" if {c}")).unwrap_or_default();
     let comp = match kind {
         CompKind::List => format!("[{elem} for {loop_target} in {iter}{cond_text}]"),
-        CompKind::Set | CompKind::Dict => format!("{{{elem} for {loop_target} in {iter}{cond_text}}}"),
+        CompKind::Set | CompKind::Dict => {
+            format!("{{{elem} for {loop_target} in {iter}{cond_text}}}")
+        }
     };
     let indent = indent_at(text, prev.text_range().start().into());
-    let range = TextRange::new(stmt_lines(text, prev.text_range()).start(), stmt_lines(text, for_.text_range()).end());
-    Some(Intention { title: format!("Replace loop with {} comprehension", kind.name()), edits: vec![(range, format!("{indent}{target_name} = {comp}\n"))] })
+    let range = TextRange::new(
+        stmt_lines(text, prev.text_range()).start(),
+        stmt_lines(text, for_.text_range()).end(),
+    );
+    Some(Intention {
+        title: format!("Replace loop with {} comprehension", kind.name()),
+        edits: vec![(range, format!("{indent}{target_name} = {comp}\n"))],
+    })
 }
 
 /// `result = [e for x in it if c]` → explicit loop.
@@ -806,15 +1028,33 @@ pub fn comprehension_to_loop(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
     let (root, text) = root_and_text(file);
     let a = ancestor_at::<ast::AssignStmt>(&root, offset)?;
     let targets = a.targets();
-    let [ast::Expr::Name(t)] = targets.as_slice() else { return None };
+    let [ast::Expr::Name(t)] = targets.as_slice() else {
+        return None;
+    };
     let name = t.name_text();
     let value = a.value()?.unparen();
     let (kind, elem, clauses): (CompKind, String, Vec<ast::CompFor>) = match &value {
-        ast::Expr::ListComp(c) => (CompKind::List, expr_text(text, &c.element()?), c.clauses().collect()),
-        ast::Expr::SetComp(c) => (CompKind::Set, expr_text(text, &c.element()?), c.clauses().collect()),
+        ast::Expr::ListComp(c) => (
+            CompKind::List,
+            expr_text(text, &c.element()?),
+            c.clauses().collect(),
+        ),
+        ast::Expr::SetComp(c) => (
+            CompKind::Set,
+            expr_text(text, &c.element()?),
+            c.clauses().collect(),
+        ),
         ast::Expr::DictComp(c) => {
             let item = c.item()?;
-            (CompKind::Dict, format!("[{}] = {}", expr_text(text, &item.key()?), expr_text(text, &item.value()?)), c.clauses().collect())
+            (
+                CompKind::Dict,
+                format!(
+                    "[{}] = {}",
+                    expr_text(text, &item.key()?),
+                    expr_text(text, &item.value()?)
+                ),
+                c.clauses().collect(),
+            )
         }
         _ => return None,
     };
@@ -830,7 +1070,11 @@ pub fn comprehension_to_loop(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
     let mut out = format!("{indent}{name} = {init}\n");
     let mut cur = indent.clone();
     for c in &clauses {
-        out.push_str(&format!("{cur}for {} in {}:\n", expr_text(text, &c.target()?), expr_text(text, &c.iter()?)));
+        out.push_str(&format!(
+            "{cur}for {} in {}:\n",
+            expr_text(text, &c.target()?),
+            expr_text(text, &c.iter()?)
+        ));
         cur.push_str("    ");
         for cond in c.conditions() {
             out.push_str(&format!("{cur}if {}:\n", expr_text(text, &cond)));
@@ -843,7 +1087,10 @@ pub fn comprehension_to_loop(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
         CompKind::Dict => format!("{name}{elem}"),
     };
     out.push_str(&format!("{cur}{stmt}\n"));
-    Some(Intention { title: format!("Convert {} comprehension to for loop", kind.name()), edits: vec![(stmt_lines(text, a.text_range()), out)] })
+    Some(Intention {
+        title: format!("Convert {} comprehension to for loop", kind.name()),
+        edits: vec![(stmt_lines(text, a.text_range()), out)],
+    })
 }
 
 /// `f = lambda x: x + 1` → `def f(x): return x + 1`.
@@ -852,13 +1099,23 @@ pub fn lambda_to_function(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
     let (root, text) = root_and_text(file);
     let a = ancestor_at::<ast::AssignStmt>(&root, offset)?;
     let targets = a.targets();
-    let [ast::Expr::Name(t)] = targets.as_slice() else { return None };
-    let ast::Expr::Lambda(l) = a.value()?.unparen() else { return None };
+    let [ast::Expr::Name(t)] = targets.as_slice() else {
+        return None;
+    };
+    let ast::Expr::Lambda(l) = a.value()?.unparen() else {
+        return None;
+    };
     let params = l.params().map(|p| normalize(&p.text())).unwrap_or_default();
     let body = expr_text(text, &l.body()?);
     let indent = indent_at(text, a.text_range().start().into());
-    let out = format!("{indent}def {}({params}):\n{indent}    return {body}\n", t.name_text());
-    Some(Intention { title: "Convert lambda to function".into(), edits: vec![(stmt_lines(text, a.text_range()), out)] })
+    let out = format!(
+        "{indent}def {}({params}):\n{indent}    return {body}\n",
+        t.name_text()
+    );
+    Some(Intention {
+        title: "Convert lambda to function".into(),
+        edits: vec![(stmt_lines(text, a.text_range()), out)],
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -874,7 +1131,10 @@ fn first_param_name(f: &ast::FuncDef) -> Option<String> {
 }
 
 fn def_line_start(text: &str, f: &ast::FuncDef) -> usize {
-    let def = f.def_token().map(|t| t.text_range().start()).unwrap_or(f.text_range().start());
+    let def = f
+        .def_token()
+        .map(|t| t.text_range().start())
+        .unwrap_or(f.text_range().start());
     line_start(text, def.into())
 }
 
@@ -890,12 +1150,20 @@ pub fn method_to_property(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
     if params.len() != 1 || first_param_name(&f).as_deref() != Some("self") {
         return None;
     }
-    if f.body()?.syntax().descendants().any(|n| matches!(n.kind(), SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR)) {
+    if f.body()?.syntax().descendants().any(|n| {
+        matches!(
+            n.kind(),
+            SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR
+        )
+    }) {
         return None;
     }
     let at = def_line_start(text, &f);
     let indent = indent_at(text, at);
-    Some(Intention { title: "Convert method to property".into(), edits: vec![(rng(at, at), format!("{indent}@property\n"))] })
+    Some(Intention {
+        title: "Convert method to property".into(),
+        edits: vec![(rng(at, at), format!("{indent}@property\n"))],
+    })
 }
 
 /// Removes a sole `@property` decorator.
@@ -907,7 +1175,10 @@ pub fn property_to_method(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
     if decos.len() != 1 || decos[0].name_text().as_deref() != Some("property") {
         return None;
     }
-    Some(Intention { title: "Convert property to method".into(), edits: vec![(stmt_lines(text, decos[0].text_range()), String::new())] })
+    Some(Intention {
+        title: "Convert property to method".into(),
+        edits: vec![(stmt_lines(text, decos[0].text_range()), String::new())],
+    })
 }
 
 /// Inserts a missing `self` parameter.
@@ -919,18 +1190,31 @@ pub fn add_self(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
         return None;
     }
     let decos = decorator_names(&f);
-    if decos.iter().any(|d| d == "staticmethod" || d == "classmethod") {
+    if decos
+        .iter()
+        .any(|d| d == "staticmethod" || d == "classmethod")
+    {
         return None;
     }
     if matches!(first_param_name(&f).as_deref(), Some("self") | Some("cls")) {
         return None;
     }
     let params = f.params()?;
-    let open = params.syntax().first_token().filter(|t| t.kind() == SyntaxKind::L_PAREN)?;
+    let open = params
+        .syntax()
+        .first_token()
+        .filter(|t| t.kind() == SyntaxKind::L_PAREN)?;
     let at: usize = open.text_range().end().into();
-    let sep = if params.params().next().is_some() { ", " } else { "" };
+    let sep = if params.params().next().is_some() {
+        ", "
+    } else {
+        ""
+    };
     let _ = text;
-    Some(Intention { title: "Add 'self' parameter".into(), edits: vec![(rng(at, at), format!("self{sep}"))] })
+    Some(Intention {
+        title: "Add 'self' parameter".into(),
+        edits: vec![(rng(at, at), format!("self{sep}"))],
+    })
 }
 
 /// `@staticmethod` for a method that never uses `self`.
@@ -946,13 +1230,23 @@ pub fn make_static(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> 
         return None;
     }
     let body = f.body()?;
-    if body.syntax().descendants().any(|n| n.kind() == SyntaxKind::NAME_EXPR && n.text().to_string() == first) {
+    if body
+        .syntax()
+        .descendants()
+        .any(|n| n.kind() == SyntaxKind::NAME_EXPR && n.text().to_string() == first)
+    {
         return None;
     }
     let param = f.params()?.plain_params().next()?;
     let at = def_line_start(text, &f);
     let indent = indent_at(text, at);
-    Some(Intention { title: "Make method static".into(), edits: vec![(rng(at, at), format!("{indent}@staticmethod\n")), (element_with_comma(text, param.syntax()), String::new())] })
+    Some(Intention {
+        title: "Make method static".into(),
+        edits: vec![
+            (rng(at, at), format!("{indent}@staticmethod\n")),
+            (element_with_comma(text, param.syntax()), String::new()),
+        ],
+    })
 }
 
 /// Moves a `@staticmethod` out of its class as a module-level function and
@@ -962,10 +1256,15 @@ pub fn static_to_function(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
     let (root, text) = root_and_text(file);
     let f = func_at(&root, offset)?;
     let decos: Vec<ast::Decorator> = f.decorators().collect();
-    if !f.is_method() || decos.len() != 1 || decos[0].name_text().as_deref() != Some("staticmethod") {
+    if !f.is_method() || decos.len() != 1 || decos[0].name_text().as_deref() != Some("staticmethod")
+    {
         return None;
     }
-    let class = f.syntax().parent()?.parent().and_then(ast::ClassDef::cast)?;
+    let class = f
+        .syntax()
+        .parent()?
+        .parent()
+        .and_then(ast::ClassDef::cast)?;
     let class_name = class.name_text();
     let name = f.name_text();
     let func_range = f.text_range();
@@ -976,7 +1275,10 @@ pub fn static_to_function(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
         if attr.attr_text() != name {
             continue;
         }
-        let obj = attr.object().map(|o| normalize(&expr_text(text, &o))).unwrap_or_default();
+        let obj = attr
+            .object()
+            .map(|o| normalize(&expr_text(text, &o)))
+            .unwrap_or_default();
         if obj != class_name && obj != "self" && obj != "cls" {
             continue;
         }
@@ -994,22 +1296,40 @@ pub fn static_to_function(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
     let mut moved = apply_edits(func_text, &inside);
     let deco_line_len = {
         let d: usize = (decos[0].text_range().start() - lines.start()).into();
-        func_text[d..].find('\n').map(|i| d + i + 1).unwrap_or(func_text.len())
+        func_text[d..]
+            .find('\n')
+            .map(|i| d + i + 1)
+            .unwrap_or(func_text.len())
     };
     moved.replace_range(0..deco_line_len, "");
     let indent = indent_at(text, func_range.start().into());
     let moved = reindent(&moved, &indent, "");
     let mut edits = outside;
-    let siblings = f.syntax().parent().map(|p| p.children().filter(|c| ast::Stmt::can_cast(c.kind())).count()).unwrap_or(2);
+    let siblings = f
+        .syntax()
+        .parent()
+        .map(|p| {
+            p.children()
+                .filter(|c| ast::Stmt::can_cast(c.kind()))
+                .count()
+        })
+        .unwrap_or(2);
     if siblings <= 1 {
         edits.push((lines, format!("{indent}pass\n")));
     } else {
         edits.push((deletion_range(text, func_range), String::new()));
     }
     let at = after_last_line(text, class.text_range().end().into());
-    let nl = if at == text.len() && !text.ends_with('\n') { "\n" } else { "" };
+    let nl = if at == text.len() && !text.ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
     edits.push((rng(at, at), format!("{nl}\n\n{moved}")));
-    Some(Intention { title: "Convert static method to function".into(), edits })
+    Some(Intention {
+        title: "Convert static method to function".into(),
+        edits,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1017,8 +1337,12 @@ pub fn static_to_function(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
 // ---------------------------------------------------------------------------
 
 fn return_bool(stmt: &ast::Stmt) -> Option<bool> {
-    let ast::Stmt::Return(r) = stmt else { return None };
-    let ast::Expr::Literal(l) = r.value()? else { return None };
+    let ast::Stmt::Return(r) = stmt else {
+        return None;
+    };
+    let ast::Expr::Literal(l) = r.value()? else {
+        return None;
+    };
     match l.kind()? {
         SyntaxKind::TRUE_KW => Some(true),
         SyntaxKind::FALSE_KW => Some(false),
@@ -1037,10 +1361,16 @@ pub fn simplify_bool_return(file: &Arc<FileInfo>, offset: TextSize) -> Option<In
     let cond = if_.condition()?;
     let then = return_bool(&single_stmt(&if_.body()?)?)?;
     let (end, other) = match if_.else_clause() {
-        Some(e) => (stmt_lines(text, if_.text_range()).end(), return_bool(&single_stmt(&e.body()?)?)?),
+        Some(e) => (
+            stmt_lines(text, if_.text_range()).end(),
+            return_bool(&single_stmt(&e.body()?)?)?,
+        ),
         None => {
             let next = if_.syntax().next_sibling().and_then(ast::Stmt::cast)?;
-            (stmt_lines(text, next.text_range()).end(), return_bool(&next)?)
+            (
+                stmt_lines(text, next.text_range()).end(),
+                return_bool(&next)?,
+            )
         }
     };
     if then == other {
@@ -1048,8 +1378,15 @@ pub fn simplify_bool_return(file: &Arc<FileInfo>, offset: TextSize) -> Option<In
     }
     let value = if then {
         match &cond {
-            ast::Expr::Compare(_) | ast::Expr::Not(_) | ast::Expr::Literal(_) => expr_text(text, &cond),
-            ast::Expr::BoolOp(b) if b.operands().all(|o| matches!(o, ast::Expr::Compare(_) | ast::Expr::Not(_))) => expr_text(text, &cond),
+            ast::Expr::Compare(_) | ast::Expr::Not(_) | ast::Expr::Literal(_) => {
+                expr_text(text, &cond)
+            }
+            ast::Expr::BoolOp(b)
+                if b.operands()
+                    .all(|o| matches!(o, ast::Expr::Compare(_) | ast::Expr::Not(_))) =>
+            {
+                expr_text(text, &cond)
+            }
             _ => format!("bool({})", expr_text(text, &cond)),
         }
     } else {
@@ -1057,14 +1394,19 @@ pub fn simplify_bool_return(file: &Arc<FileInfo>, offset: TextSize) -> Option<In
     };
     let indent = indent_at(text, if_.text_range().start().into());
     let range = TextRange::new(stmt_lines(text, if_.text_range()).start(), end);
-    Some(Intention { title: format!("Simplify to 'return {value}'"), edits: vec![(range, format!("{indent}return {value}\n"))] })
+    Some(Intention {
+        title: format!("Simplify to 'return {value}'"),
+        edits: vec![(range, format!("{indent}return {value}\n"))],
+    })
 }
 
 /// `x = a if c else b` → `if c: x = a else: x = b` (also for `return`).
 pub fn ternary_to_if(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
     let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
-    let stmt = token_at(&root, offset)?.parent_ancestors().find_map(ast::Stmt::cast)?;
+    let stmt = token_at(&root, offset)?
+        .parent_ancestors()
+        .find_map(ast::Stmt::cast)?;
     let (prefix, value) = match &stmt {
         ast::Stmt::Assign(a) => {
             let targets = a.targets();
@@ -1074,7 +1416,9 @@ pub fn ternary_to_if(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention
         ast::Stmt::Return(r) => ("return ".to_string(), r.value()?),
         _ => return None,
     };
-    let ast::Expr::Conditional(c) = value.unparen() else { return None };
+    let ast::Expr::Conditional(c) = value.unparen() else {
+        return None;
+    };
     let indent = indent_at(text, stmt.text_range().start().into());
     let out = format!(
         "{indent}if {}:\n{indent}    {prefix}{}\n{indent}else:\n{indent}    {prefix}{}\n",
@@ -1082,7 +1426,10 @@ pub fn ternary_to_if(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention
         expr_text(text, &c.true_expr()?),
         expr_text(text, &c.false_expr()?)
     );
-    Some(Intention { title: "Convert ternary to if/else statement".into(), edits: vec![(stmt_lines(text, stmt.text_range()), out)] })
+    Some(Intention {
+        title: "Convert ternary to if/else statement".into(),
+        edits: vec![(stmt_lines(text, stmt.text_range()), out)],
+    })
 }
 
 /// `if c: x = a else: x = b` → `x = a if c else b` (also for `return`).
@@ -1099,17 +1446,34 @@ pub fn if_to_ternary(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention
     let out = match (&then, &other) {
         (ast::Stmt::Assign(a), ast::Stmt::Assign(b)) => {
             let (ta, tb) = (a.targets(), b.targets());
-            let ([t1], [t2]) = (ta.as_slice(), tb.as_slice()) else { return None };
+            let ([t1], [t2]) = (ta.as_slice(), tb.as_slice()) else {
+                return None;
+            };
             if normalize(&expr_text(text, t1)) != normalize(&expr_text(text, t2)) {
                 return None;
             }
-            format!("{} = {} if {cond} else {}", expr_text(text, t1), expr_text(text, &a.value()?), expr_text(text, &b.value()?))
+            format!(
+                "{} = {} if {cond} else {}",
+                expr_text(text, t1),
+                expr_text(text, &a.value()?),
+                expr_text(text, &b.value()?)
+            )
         }
-        (ast::Stmt::Return(a), ast::Stmt::Return(b)) => format!("return {} if {cond} else {}", expr_text(text, &a.value()?), expr_text(text, &b.value()?)),
+        (ast::Stmt::Return(a), ast::Stmt::Return(b)) => format!(
+            "return {} if {cond} else {}",
+            expr_text(text, &a.value()?),
+            expr_text(text, &b.value()?)
+        ),
         _ => return None,
     };
     let indent = indent_at(text, if_.text_range().start().into());
-    Some(Intention { title: "Convert if/else to ternary".into(), edits: vec![(stmt_lines(text, if_.text_range()), format!("{indent}{out}\n"))] })
+    Some(Intention {
+        title: "Convert if/else to ternary".into(),
+        edits: vec![(
+            stmt_lines(text, if_.text_range()),
+            format!("{indent}{out}\n"),
+        )],
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1117,8 +1481,18 @@ pub fn if_to_ternary(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention
 // ---------------------------------------------------------------------------
 
 /// Binding id of an import alias node.
-fn alias_binding(file: &FileInfo, alias: &ast::ImportAlias) -> Option<rustpy_semantic::scope::BindingId> {
-    file.scopes.bindings.iter().enumerate().find(|(_, b)| matches!(b.kind, BindingKind::Import(_)) && alias.text_range().contains_range(b.range)).map(|(i, _)| rustpy_semantic::scope::BindingId(i as u32))
+fn alias_binding(
+    file: &FileInfo,
+    alias: &ast::ImportAlias,
+) -> Option<rustpy_semantic::scope::BindingId> {
+    file.scopes
+        .bindings
+        .iter()
+        .enumerate()
+        .find(|(_, b)| {
+            matches!(b.kind, BindingKind::Import(_)) && alias.text_range().contains_range(b.range)
+        })
+        .map(|(i, _)| rustpy_semantic::scope::BindingId(i as u32))
 }
 
 /// `from a.b import c` → `import a.b` + `a.b.c` at usages.
@@ -1140,7 +1514,10 @@ pub fn from_import_to_import(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
     }
     let _ = text;
     edits.push((imp.text_range(), format!("import {module}")));
-    Some(Intention { title: format!("Convert to 'import {module}'"), edits })
+    Some(Intention {
+        title: format!("Convert to 'import {module}'"),
+        edits,
+    })
 }
 
 /// `import a.b` with usages `a.b.c` → `from a.b import c`.
@@ -1149,7 +1526,9 @@ pub fn import_to_from_import(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
     let (root, text) = root_and_text(file);
     let imp = ancestor_at::<ast::ImportStmt>(&root, offset)?;
     let aliases: Vec<ast::ImportAlias> = imp.aliases().collect();
-    let [alias] = aliases.as_slice() else { return None };
+    let [alias] = aliases.as_slice() else {
+        return None;
+    };
     if alias.alias().is_some() {
         return None;
     }
@@ -1169,13 +1548,17 @@ pub fn import_to_from_import(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
         }
         while normalize(&cur.text().to_string()) != module {
             let parent = cur.parent()?;
-            if parent.kind() != SyntaxKind::ATTRIBUTE_EXPR || parent.children().next().as_ref() != Some(&cur) {
+            if parent.kind() != SyntaxKind::ATTRIBUTE_EXPR
+                || parent.children().next().as_ref() != Some(&cur)
+            {
                 return None;
             }
             cur = parent;
         }
         let parent = cur.parent()?;
-        if parent.kind() != SyntaxKind::ATTRIBUTE_EXPR || parent.children().next().as_ref() != Some(&cur) {
+        if parent.kind() != SyntaxKind::ATTRIBUTE_EXPR
+            || parent.children().next().as_ref() != Some(&cur)
+        {
             return None;
         }
         let attr = ast::AttributeExpr::cast(parent.clone())?.attr_text();
@@ -1186,22 +1569,42 @@ pub fn import_to_from_import(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
     }
     names.sort();
     let _ = text;
-    edits.push((imp.text_range(), format!("from {module} import {}", names.join(", "))));
-    Some(Intention { title: format!("Convert to 'from {module} import …'"), edits })
+    edits.push((
+        imp.text_range(),
+        format!("from {module} import {}", names.join(", ")),
+    ));
+    Some(Intention {
+        title: format!("Convert to 'from {module} import …'"),
+        edits,
+    })
 }
 
 /// Moves an import statement to the top-level import block.
 pub fn move_import_to_top(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
     let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
-    let stmt = token_at(&root, offset)?.parent_ancestors().find(|n| matches!(n.kind(), SyntaxKind::IMPORT_STMT | SyntaxKind::IMPORT_FROM_STMT))?;
+    let stmt = token_at(&root, offset)?.parent_ancestors().find(|n| {
+        matches!(
+            n.kind(),
+            SyntaxKind::IMPORT_STMT | SyntaxKind::IMPORT_FROM_STMT
+        )
+    })?;
     let insert_at: usize = rustpy_semantic::import_placement::import_insert_offset(file).into();
     let start: usize = stmt.text_range().start().into();
-    let at_top = stmt.parent().is_some_and(|p| p.kind() == SyntaxKind::MODULE);
+    let at_top = stmt
+        .parent()
+        .is_some_and(|p| p.kind() == SyntaxKind::MODULE);
     if at_top && start < insert_at {
         return None;
     }
-    let siblings = stmt.parent().map(|p| p.children().filter(|c| ast::Stmt::can_cast(c.kind())).count()).unwrap_or(2);
+    let siblings = stmt
+        .parent()
+        .map(|p| {
+            p.children()
+                .filter(|c| ast::Stmt::can_cast(c.kind()))
+                .count()
+        })
+        .unwrap_or(2);
     if siblings <= 1 && !at_top {
         return None;
     }
@@ -1209,7 +1612,13 @@ pub fn move_import_to_top(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
         return None;
     }
     let import_text = normalize(&stmt.text().to_string());
-    Some(Intention { title: "Move import to top of file".into(), edits: vec![(rng(insert_at, insert_at), format!("{import_text}\n")), (stmt_lines(text, stmt.text_range()), String::new())] })
+    Some(Intention {
+        title: "Move import to top of file".into(),
+        edits: vec![
+            (rng(insert_at, insert_at), format!("{import_text}\n")),
+            (stmt_lines(text, stmt.text_range()), String::new()),
+        ],
+    })
 }
 
 #[cfg(test)]
@@ -1230,7 +1639,8 @@ mod tests {
 
     fn run(f: IntentionFn, src: &str, needle: &str) -> String {
         let (_, file) = setup(src);
-        let i = f(&file, at(src, needle)).unwrap_or_else(|| panic!("intention not available at {needle:?}"));
+        let i = f(&file, at(src, needle))
+            .unwrap_or_else(|| panic!("intention not available at {needle:?}"));
         apply_edits(src, &i.edits)
     }
 
@@ -1239,12 +1649,21 @@ mod tests {
         let src = "def f(a, b):\n    if a > 1 and b:\n        x = 1\n    else:\n        x = 2\n    return x\n";
         assert_eq!(run(invert_if, src, "if a"), "def f(a, b):\n    if not (a > 1 and b):\n        x = 2\n    else:\n        x = 1\n    return x\n");
         let src2 = "def f(a):\n    if a == 1:\n        print(a)\n    return a\n";
-        assert_eq!(run(invert_if, src2, "if a"), "def f(a):\n    if a != 1:\n        pass\n    else:\n        print(a)\n    return a\n");
+        assert_eq!(
+            run(invert_if, src2, "if a"),
+            "def f(a):\n    if a != 1:\n        pass\n    else:\n        print(a)\n    return a\n"
+        );
         let split = run(split_if, src2.replace("a == 1", "a and b").as_str(), "if a");
-        assert_eq!(split, "def f(a):\n    if a:\n        if b:\n            print(a)\n    return a\n");
+        assert_eq!(
+            split,
+            "def f(a):\n    if a:\n        if b:\n            print(a)\n    return a\n"
+        );
         let (_, file) = setup(&split);
         let merged = apply_edits(&split, &merge_ifs(&file, at(&split, "if a")).unwrap().edits);
-        assert_eq!(merged, "def f(a):\n    if a and b:\n        print(a)\n    return a\n");
+        assert_eq!(
+            merged,
+            "def f(a):\n    if a and b:\n        print(a)\n    return a\n"
+        );
         let (_, file) = setup(src2);
         assert!(merge_ifs(&file, at(src2, "if a")).is_none());
         assert!(invert_if(&file, at(src2, "print")).is_none());
@@ -1258,11 +1677,17 @@ mod tests {
         let src = "if not a == b:\n    pass\n";
         assert_eq!(run(negate_comparison, src, "=="), "if a != b:\n    pass\n");
         let src = "x = (a + b)\ny = (a + b) * 2\nz = -(1)\nw = (1).real\n";
-        assert_eq!(run(remove_redundant_parens, src, "(a + b)"), "x = a + b\ny = (a + b) * 2\nz = -(1)\nw = (1).real\n");
+        assert_eq!(
+            run(remove_redundant_parens, src, "(a + b)"),
+            "x = a + b\ny = (a + b) * 2\nz = -(1)\nw = (1).real\n"
+        );
         let (_, file) = setup(src);
         assert!(remove_redundant_parens(&file, at(src, "(a + b) * 2")).is_none());
         assert!(remove_redundant_parens(&file, at(src, "(1).real")).is_none());
-        assert_eq!(run(remove_redundant_parens, src, "(1)\n"), "x = (a + b)\ny = (a + b) * 2\nz = -1\nw = (1).real\n");
+        assert_eq!(
+            run(remove_redundant_parens, src, "(1)\n"),
+            "x = (a + b)\ny = (a + b) * 2\nz = -1\nw = (1).real\n"
+        );
     }
 
     #[test]
@@ -1270,16 +1695,34 @@ mod tests {
         let src = "s = 'it\\'s \"ok\"'\n";
         assert_eq!(run(convert_quotes, src, "'it"), "s = \"it's \\\"ok\\\"\"\n");
         let src = "s = \"abc\"\n";
-        assert_eq!(run(convert_triple_quoted, src, "\"abc"), "s = \"\"\"abc\"\"\"\n");
-        assert_eq!(run(convert_triple_quoted, "s = \"\"\"abc\"\"\"\n", "abc"), "s = \"abc\"\n");
+        assert_eq!(
+            run(convert_triple_quoted, src, "\"abc"),
+            "s = \"\"\"abc\"\"\"\n"
+        );
+        assert_eq!(
+            run(convert_triple_quoted, "s = \"\"\"abc\"\"\"\n", "abc"),
+            "s = \"abc\"\n"
+        );
         assert_eq!(run(split_string, src, "bc"), "s = \"a\" \"bc\"\n");
-        assert_eq!(run(join_string, "s = \"a\" \"bc\"\n", "bc"), "s = \"abc\"\n");
+        assert_eq!(
+            run(join_string, "s = \"a\" \"bc\"\n", "bc"),
+            "s = \"abc\"\n"
+        );
         let src = "s = \"%s has %d items (%.2f%%) %r\" % (name, n, pct, obj)\n";
-        assert_eq!(run(convert_to_fstring, src, "%s"), "s = f\"{name} has {n} items ({pct:.2f}%) {obj!r}\"\n");
+        assert_eq!(
+            run(convert_to_fstring, src, "%s"),
+            "s = f\"{name} has {n} items ({pct:.2f}%) {obj!r}\"\n"
+        );
         let src = "s = \"%5s|%-4d|%05.1f\" % (a, b, c)\n";
-        assert_eq!(run(convert_to_fstring, src, "%5s"), "s = f\"{a:>5}|{b:<4d}|{c:05.1f}\"\n");
+        assert_eq!(
+            run(convert_to_fstring, src, "%5s"),
+            "s = f\"{a:>5}|{b:<4d}|{c:05.1f}\"\n"
+        );
         let src = "s = \"{} and {name}: {0:>4} {{x}}\".format(a, name=b)\n";
-        assert_eq!(run(convert_to_fstring, src, "{}"), "s = f\"{a} and {b}: {a:>4} {{x}}\"\n");
+        assert_eq!(
+            run(convert_to_fstring, src, "{}"),
+            "s = f\"{a} and {b}: {a:>4} {{x}}\"\n"
+        );
         let (_, file) = setup("s = \"%(k)s\" % d\n");
         assert!(convert_to_fstring(&file, at("s = \"%(k)s\" % d\n", "%(")).is_none());
     }
@@ -1287,24 +1730,45 @@ mod tests {
     #[test]
     fn collections_loops_lambdas() {
         let src = "d = dict(a=1, b=x)\n";
-        assert_eq!(run(dict_call_to_literal, src, "dict"), "d = {\"a\": 1, \"b\": x}\n");
+        assert_eq!(
+            run(dict_call_to_literal, src, "dict"),
+            "d = {\"a\": 1, \"b\": x}\n"
+        );
         let src = "def f(xs):\n    out = []\n    for x in xs:\n        if x > 0:\n            out.append(x * 2)\n    return out\n";
         let comp = run(loop_to_comprehension, src, "for x");
-        assert_eq!(comp, "def f(xs):\n    out = [x * 2 for x in xs if x > 0]\n    return out\n");
+        assert_eq!(
+            comp,
+            "def f(xs):\n    out = [x * 2 for x in xs if x > 0]\n    return out\n"
+        );
         assert_eq!(run(comprehension_to_loop, &comp, "out = ["), src);
         let src = "m = {k: v for k, v in pairs}\n";
-        assert_eq!(run(comprehension_to_loop, src, "m ="), "m = {}\nfor k, v in pairs:\n    m[k] = v\n");
-        let back = run(loop_to_comprehension, "m = {}\nfor k, v in pairs:\n    m[k] = v\n", "for k");
+        assert_eq!(
+            run(comprehension_to_loop, src, "m ="),
+            "m = {}\nfor k, v in pairs:\n    m[k] = v\n"
+        );
+        let back = run(
+            loop_to_comprehension,
+            "m = {}\nfor k, v in pairs:\n    m[k] = v\n",
+            "for k",
+        );
         assert_eq!(back, src);
         let src = "add = lambda x, y=1: x + y\n";
-        assert_eq!(run(lambda_to_function, src, "lambda"), "def add(x, y=1):\n    return x + y\n");
+        assert_eq!(
+            run(lambda_to_function, src, "lambda"),
+            "def add(x, y=1):\n    return x + y\n"
+        );
     }
 
     #[test]
     fn method_conversions() {
         let src = "class C:\n    def size(self):\n        return 1\n\n    def helper(self, x):\n        return x\n\n    def broken(x):\n        return x\n\n    @staticmethod\n    def util(x):\n        return x\n\n    def use(self):\n        return self.util(1) + C.util(2)\n\nC.util(3)\n";
-        assert_eq!(run(method_to_property, src, "def size").lines().nth(1), Some("    @property"));
-        assert!(run(make_static, src, "def helper").contains("    @staticmethod\n    def helper(x):"));
+        assert_eq!(
+            run(method_to_property, src, "def size").lines().nth(1),
+            Some("    @property")
+        );
+        assert!(
+            run(make_static, src, "def helper").contains("    @staticmethod\n    def helper(x):")
+        );
         assert!(run(add_self, src, "def broken").contains("def broken(self, x):"));
         let (_, file) = setup(src);
         assert!(make_static(&file, at(src, "def use")).is_none());
@@ -1315,29 +1779,65 @@ mod tests {
         assert!(out.ends_with("util(3)\n"), "{out}");
         assert!(!out.contains("@staticmethod"), "{out}");
         let prop = "class C:\n    @property\n    def size(self):\n        return 1\n";
-        assert_eq!(run(property_to_method, prop, "def size"), "class C:\n    def size(self):\n        return 1\n");
+        assert_eq!(
+            run(property_to_method, prop, "def size"),
+            "class C:\n    def size(self):\n        return 1\n"
+        );
     }
 
     #[test]
     fn returns_and_ternaries() {
-        let src = "def f(a):\n    if a > 1:\n        return True\n    else:\n        return False\n";
-        assert_eq!(run(simplify_bool_return, src, "if a"), "def f(a):\n    return a > 1\n");
+        let src =
+            "def f(a):\n    if a > 1:\n        return True\n    else:\n        return False\n";
+        assert_eq!(
+            run(simplify_bool_return, src, "if a"),
+            "def f(a):\n    return a > 1\n"
+        );
         let src = "def f(a):\n    if a:\n        return False\n    return True\n";
-        assert_eq!(run(simplify_bool_return, src, "if a"), "def f(a):\n    return not a\n");
+        assert_eq!(
+            run(simplify_bool_return, src, "if a"),
+            "def f(a):\n    return not a\n"
+        );
         let src = "x = a if c else b\n";
-        assert_eq!(run(ternary_to_if, src, "x ="), "if c:\n    x = a\nelse:\n    x = b\n");
-        assert_eq!(run(if_to_ternary, "if c:\n    x = a\nelse:\n    x = b\n", "if c"), src);
-        assert_eq!(run(if_to_ternary, "def f():\n    if c:\n        return 1\n    else:\n        return 2\n", "if c"), "def f():\n    return 1 if c else 2\n");
+        assert_eq!(
+            run(ternary_to_if, src, "x ="),
+            "if c:\n    x = a\nelse:\n    x = b\n"
+        );
+        assert_eq!(
+            run(
+                if_to_ternary,
+                "if c:\n    x = a\nelse:\n    x = b\n",
+                "if c"
+            ),
+            src
+        );
+        assert_eq!(
+            run(
+                if_to_ternary,
+                "def f():\n    if c:\n        return 1\n    else:\n        return 2\n",
+                "if c"
+            ),
+            "def f():\n    return 1 if c else 2\n"
+        );
     }
 
     #[test]
     fn import_conversions() {
         let src = "from os import path, sep\n\nprint(path.join(sep))\n";
-        assert_eq!(run(from_import_to_import, src, "from os"), "import os\n\nprint(os.path.join(os.sep))\n");
+        assert_eq!(
+            run(from_import_to_import, src, "from os"),
+            "import os\n\nprint(os.path.join(os.sep))\n"
+        );
         let src = "import os.path\n\nprint(os.path.join(os.path.sep))\n";
-        assert_eq!(run(import_to_from_import, src, "import os"), "from os.path import join, sep\n\nprint(join(sep))\n");
+        assert_eq!(
+            run(import_to_from_import, src, "import os"),
+            "from os.path import join, sep\n\nprint(join(sep))\n"
+        );
         let src = "import os\n\ndef f():\n    import sys\n    return sys.argv\n";
-        assert_eq!(run(move_import_to_top, src, "import sys"), "import os\nimport sys\n\ndef f():\n    return sys.argv\n");
+        assert_eq!(
+            run(move_import_to_top, src, "import sys"),
+            "import os\nimport sys\n\ndef f():\n    return sys.argv\n"
+        );
         let (_, file) = setup(src);
         assert!(move_import_to_top(&file, at(src, "import os")).is_none());
     }
@@ -1346,9 +1846,18 @@ mod tests {
     fn aggregator_lists_applicable_intentions() {
         let src = "if a < b:\n    return True\nelse:\n    return False\n";
         let (db, file) = setup(src);
-        let titles: Vec<String> = intentions_at(&db, &file, at(src, "<")).into_iter().map(|i| i.title).collect();
-        assert!(titles.contains(&"Invert 'if' condition".to_string()), "{titles:?}");
+        let titles: Vec<String> = intentions_at(&db, &file, at(src, "<"))
+            .into_iter()
+            .map(|i| i.title)
+            .collect();
+        assert!(
+            titles.contains(&"Invert 'if' condition".to_string()),
+            "{titles:?}"
+        );
         assert!(titles.contains(&"Flip '<'".to_string()), "{titles:?}");
-        assert!(titles.iter().any(|t| t.starts_with("Simplify to 'return")), "{titles:?}");
+        assert!(
+            titles.iter().any(|t| t.starts_with("Simplify to 'return")),
+            "{titles:?}"
+        );
     }
 }

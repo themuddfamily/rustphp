@@ -28,13 +28,20 @@ const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(3600)
 
 /// Removes `*.rpidx.tmp-*` files in `dir` older than `age`.
 fn remove_stale_temp_files(dir: &Path, age: std::time::Duration) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     let marker = format!(".{EXTENSION}.tmp-");
     for e in rd.flatten() {
         if !e.file_name().to_string_lossy().contains(&marker) {
             continue;
         }
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d >= age);
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|d| d >= age);
         if old {
             let _ = std::fs::remove_file(e.path());
         }
@@ -95,7 +102,9 @@ pub struct StagedIndex {
 impl StagedIndex {
     /// Puts the index in place (an atomic rename); returns its size.
     pub fn finish(mut self) -> Result<u64, IndexError> {
-        let Some(tmp) = self.tmp.take() else { return Ok(self.size) };
+        let Some(tmp) = self.tmp.take() else {
+            return Ok(self.size);
+        };
         if let Err(e) = std::fs::rename(&tmp, &self.path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.into());
@@ -141,7 +150,10 @@ pub struct IndexStore {
 
 impl IndexStore {
     pub fn new(dir: impl Into<PathBuf>) -> IndexStore {
-        IndexStore { dir: dir.into(), builtin_dirs: Vec::new() }
+        IndexStore {
+            dir: dir.into(),
+            builtin_dirs: Vec::new(),
+        }
     }
 
     /// Also offers the bundles found in `dirs` (for example a `shared-indexes`
@@ -157,12 +169,18 @@ impl IndexStore {
 
     /// Where the library index of the interpreter at `interpreter` lives.
     pub fn library_path(&self, interpreter: &Path) -> PathBuf {
-        self.dir.join("libraries").join(format!("{}.{EXTENSION}", short_hex(&interpreter.to_string_lossy())))
+        self.dir.join("libraries").join(format!(
+            "{}.{EXTENSION}",
+            short_hex(&interpreter.to_string_lossy())
+        ))
     }
 
     /// Where the index of the project at `root` lives.
     pub fn project_path(&self, root: &Path) -> PathBuf {
-        self.dir.join("projects").join(format!("{}.{EXTENSION}", short_hex(&root.to_string_lossy())))
+        self.dir.join("projects").join(format!(
+            "{}.{EXTENSION}",
+            short_hex(&root.to_string_lossy())
+        ))
     }
 
     pub fn shared_dir(&self) -> PathBuf {
@@ -218,7 +236,11 @@ impl IndexStore {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.into());
         }
-        Ok(StagedIndex { tmp: Some(tmp), path: path.to_path_buf(), size: bytes.len() as u64 })
+        Ok(StagedIndex {
+            tmp: Some(tmp),
+            path: path.to_path_buf(),
+            size: bytes.len() as u64,
+        })
     }
 
     /// Reads the header of an index file.
@@ -228,8 +250,14 @@ impl IndexStore {
     }
 
     fn list_dir(dir: &Path, builtin: bool, out: &mut Vec<StoredIndex>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some(EXTENSION) && p.is_file()).collect();
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(EXTENSION) && p.is_file())
+            .collect();
         paths.sort();
         for path in paths {
             let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -237,7 +265,13 @@ impl IndexStore {
                 Ok(m) => (m, None),
                 Err(e) => (IndexMeta::default(), Some(e.to_string())),
             };
-            out.push(StoredIndex { path, size, meta, error, builtin });
+            out.push(StoredIndex {
+                path,
+                size,
+                meta,
+                error,
+                builtin,
+            });
         }
     }
 
@@ -256,14 +290,26 @@ impl IndexStore {
 
     /// Total bytes of all index files (built-in bundles excluded).
     pub fn disk_usage(&self) -> u64 {
-        self.list().iter().filter(|s| !s.builtin).map(|s| s.size).sum()
+        self.list()
+            .iter()
+            .filter(|s| !s.builtin)
+            .map(|s| s.size)
+            .sum()
     }
 
     /// Deletes an index file. Only files inside the index directory are deleted.
     pub fn delete(&self, path: &Path) -> std::io::Result<()> {
-        let escapes = path.components().any(|c| matches!(c, std::path::Component::ParentDir));
-        if !path.starts_with(&self.dir) || escapes || path.extension().and_then(|e| e.to_str()) != Some(EXTENSION) {
-            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "not an index in the index directory"));
+        let escapes = path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
+        if !path.starts_with(&self.dir)
+            || escapes
+            || path.extension().and_then(|e| e.to_str()) != Some(EXTENSION)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "not an index in the index directory",
+            ));
         }
         std::fs::remove_file(path)
     }
@@ -280,7 +326,9 @@ impl IndexStore {
             for s in listed {
                 match Self::load(&s.path) {
                     Ok(idx) => out.push(Arc::new(idx)),
-                    Err(e) => log::warn!("index: cannot use shared index {}: {e}", s.path.display()),
+                    Err(e) => {
+                        log::warn!("index: cannot use shared index {}: {e}", s.path.display())
+                    }
                 }
             }
         }
@@ -292,10 +340,25 @@ impl IndexStore {
     pub fn import_bundle(&self, src: &Path) -> Result<StoredIndex, IndexError> {
         let idx = Self::load(src)?;
         if idx.file_count() == 0 {
-            return Err(IndexError::Format(FormatError::Damaged("the bundle has no files".into())));
+            return Err(IndexError::Format(FormatError::Damaged(
+                "the bundle has no files".into(),
+            )));
         }
-        let name = src.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("bundle");
-        let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' }).collect();
+        let name = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("bundle");
+        let safe: String = name
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
         let dest = self.shared_dir().join(format!("{safe}.{EXTENSION}"));
         // Saved again rather than copied: the result is always in this version's format.
         let mut meta = idx.meta().clone();
@@ -303,7 +366,13 @@ impl IndexStore {
         let mut idx = idx;
         idx.set_meta(meta);
         let size = Self::save(&dest, &idx)?;
-        Ok(StoredIndex { path: dest, size, meta: idx.meta().clone(), error: None, builtin: false })
+        Ok(StoredIndex {
+            path: dest,
+            size,
+            meta: idx.meta().clone(),
+            error: None,
+            builtin: false,
+        })
     }
 
     /// Writes `bundle` (see [`SymbolIndex::to_bundle`]) to `dest`.
@@ -325,40 +394,79 @@ mod tests {
         let lib = store.library_path(Path::new("/usr/bin/python3"));
         assert!(lib.starts_with(dir.path().join("index/libraries")));
         assert_ne!(lib, store.library_path(Path::new("/proj/.venv/bin/python")));
-        assert_eq!(lib, store.library_path(Path::new("/usr/bin/python3")), "stable names");
+        assert_eq!(
+            lib,
+            store.library_path(Path::new("/usr/bin/python3")),
+            "stable names"
+        );
         let mut idx = index_of(&[RootKind::Stdlib], &[(0, "os.py", "def getcwd(): pass\n")]);
-        idx.set_meta(IndexMeta { label: "Python 3.12".into(), ..Default::default() });
+        idx.set_meta(IndexMeta {
+            label: "Python 3.12".into(),
+            ..Default::default()
+        });
         let size = IndexStore::save(&lib, &idx).unwrap();
         assert!(size > 20);
         let back = IndexStore::load(&lib).unwrap();
         assert!(back.same_content(&idx));
         let proj = store.project_path(Path::new("/proj"));
-        let mut p = index_of(&[RootKind::Project], &[(0, "main.py", "def main(): pass\n")]);
-        p.set_meta(IndexMeta { kind: IndexKind::Project, label: "proj".into(), ..Default::default() });
+        let mut p = index_of(
+            &[RootKind::Project],
+            &[(0, "main.py", "def main(): pass\n")],
+        );
+        p.set_meta(IndexMeta {
+            kind: IndexKind::Project,
+            label: "proj".into(),
+            ..Default::default()
+        });
         IndexStore::save(&proj, &p).unwrap();
         std::fs::write(store.dir().join("libraries/garbage.rpidx"), b"not an index").unwrap();
         let listed = store.list();
         assert_eq!(listed.len(), 3);
         let good: Vec<&StoredIndex> = listed.iter().filter(|s| s.error.is_none()).collect();
-        assert_eq!(good.iter().map(|s| s.meta.label.as_str()).collect::<Vec<_>>(), vec!["Python 3.12", "proj"]);
+        assert_eq!(
+            good.iter()
+                .map(|s| s.meta.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Python 3.12", "proj"]
+        );
         assert!(listed.iter().any(|s| s.error.is_some()));
-        assert_eq!(store.disk_usage(), listed.iter().map(|s| s.size).sum::<u64>());
+        assert_eq!(
+            store.disk_usage(),
+            listed.iter().map(|s| s.size).sum::<u64>()
+        );
         // No temporary files are left behind, and those of an interrupted save are cleaned up.
-        assert!(std::fs::read_dir(store.dir().join("libraries")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".tmp-")));
+        assert!(std::fs::read_dir(store.dir().join("libraries"))
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().contains(".tmp-")));
         let stale = store.dir().join("libraries/x.rpidx.tmp-1-0");
         std::fs::write(&stale, b"half").unwrap();
-        remove_stale_temp_files(&store.dir().join("libraries"), std::time::Duration::from_secs(3600));
+        remove_stale_temp_files(
+            &store.dir().join("libraries"),
+            std::time::Duration::from_secs(3600),
+        );
         assert!(stale.exists(), "a recent one may still be written");
         remove_stale_temp_files(&store.dir().join("libraries"), std::time::Duration::ZERO);
         assert!(!stale.exists());
         store.delete(&lib).unwrap();
         assert!(!lib.exists());
-        assert!(store.delete(Path::new("/etc/passwd")).is_err(), "only index files are deleted");
+        assert!(
+            store.delete(Path::new("/etc/passwd")).is_err(),
+            "only index files are deleted"
+        );
         let outside = dir.path().join("outside.rpidx");
         std::fs::write(&outside, b"x").unwrap();
-        assert!(store.delete(&store.dir().join("../outside.rpidx")).is_err(), "no way out of the index directory");
+        assert!(
+            store.delete(&store.dir().join("../outside.rpidx")).is_err(),
+            "no way out of the index directory"
+        );
         std::fs::write(store.dir().join("libraries/notes.txt"), b"x").unwrap();
-        assert!(store.delete(&store.dir().join("libraries/notes.txt")).is_err(), "index files only");
+        assert!(
+            store
+                .delete(&store.dir().join("libraries/notes.txt"))
+                .is_err(),
+            "index files only"
+        );
         assert!(outside.exists());
     }
 
@@ -366,12 +474,28 @@ mod tests {
     fn bundles_import_and_load() {
         let dir = tempfile::tempdir().unwrap();
         let store = IndexStore::new(dir.path().join("index"));
-        let idx = index_of(&[RootKind::Stdlib, RootKind::Site], &[(0, "os.py", "def getcwd(): pass\n"), (1, "pkg.py", "X = 1\n")]);
-        let bundle = idx.to_bundle(&[RootKind::Stdlib], IndexMeta { label: "Python 3.12 stdlib".into(), python_version: "3.12.3".into(), ..Default::default() });
+        let idx = index_of(
+            &[RootKind::Stdlib, RootKind::Site],
+            &[
+                (0, "os.py", "def getcwd(): pass\n"),
+                (1, "pkg.py", "X = 1\n"),
+            ],
+        );
+        let bundle = idx.to_bundle(
+            &[RootKind::Stdlib],
+            IndexMeta {
+                label: "Python 3.12 stdlib".into(),
+                python_version: "3.12.3".into(),
+                ..Default::default()
+            },
+        );
         let exported = dir.path().join("python 3.12 stdlib.rpidx");
         IndexStore::export_bundle(&bundle, &exported).unwrap();
         let imported = store.import_bundle(&exported).unwrap();
-        assert_eq!(imported.path, store.shared_dir().join("python-3.12-stdlib.rpidx"));
+        assert_eq!(
+            imported.path,
+            store.shared_dir().join("python-3.12-stdlib.rpidx")
+        );
         assert_eq!(imported.meta.kind, IndexKind::Bundle);
         assert_eq!(imported.meta.files, 1);
         let loaded = store.load_bundles();

@@ -62,7 +62,12 @@ pub(super) struct BackgroundFeatures {
 impl BackgroundFeatures {
     pub fn of(settings: &Settings) -> Self {
         let on = !settings.power_save_mode;
-        Self { code_analysis: on, completion_popup: on && settings.completion.show_as_you_type, semantic_highlighting: on && settings.semantic_highlighting, usage_highlighting: on && settings.editor.highlight_usages_on_caret_move }
+        Self {
+            code_analysis: on,
+            completion_popup: on && settings.completion.show_as_you_type,
+            semantic_highlighting: on && settings.semantic_highlighting,
+            usage_highlighting: on && settings.editor.highlight_usages_on_caret_move,
+        }
     }
 }
 
@@ -90,12 +95,25 @@ impl GitOp {
 
     /// The status bar message for a finished operation.
     pub fn message(self, result: &TaskResult<String>) -> String {
-        let last_line = |s: &str| s.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+        let last_line = |s: &str| {
+            s.lines()
+                .rfind(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
         match (self, result) {
             (_, Err(TaskError::Cancelled)) => format!("{} cancelled", self.title()),
             (GitOp::Fetch, Ok(_)) => "Fetched".into(),
-            (GitOp::Pull, Ok(o)) => format!("Pulled: {}", Some(last_line(o)).filter(|l| !l.is_empty()).unwrap_or_else(|| "done".into())),
-            (op, Err(TaskError::Failed(text))) => format!("{} failed: {}", op.title(), last_line(text)),
+            (GitOp::Pull, Ok(o)) => format!(
+                "Pulled: {}",
+                Some(last_line(o))
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or_else(|| "done".into())
+            ),
+            (op, Err(TaskError::Failed(text))) => {
+                format!("{} failed: {}", op.title(), last_line(text))
+            }
         }
     }
 }
@@ -233,7 +251,10 @@ impl Default for BackgroundState {
             encoding_preparations: HashMap::new(),
             intentions_after_analysis: None,
             problems: ProjectProblems::default(),
-            freeze: FreezeDetector::new(FreezeDetector::DEFAULT_THRESHOLD, FreezeDetector::STARTUP_GRACE),
+            freeze: FreezeDetector::new(
+                FreezeDetector::DEFAULT_THRESHOLD,
+                FreezeDetector::STARTUP_GRACE,
+            ),
             freeze_notice: None,
             waker_installed: false,
         }
@@ -241,14 +262,21 @@ impl Default for BackgroundState {
 }
 
 /// `(name, module)` for each symbol whose file has a module name in `db`.
-fn module_symbols(db: &Analysis, symbols: &[Symbol], progress: &ProgressReporter) -> Result<Vec<(String, String)>, rustpy_core::Cancelled> {
+fn module_symbols(
+    db: &Analysis,
+    symbols: &[Symbol],
+    progress: &ProgressReporter,
+) -> Result<Vec<(String, String)>, rustpy_core::Cancelled> {
     let mut modules: HashMap<&Path, Option<String>> = HashMap::new();
     let mut out = Vec::with_capacity(symbols.len());
     for (k, (name, _, path, _)) in symbols.iter().enumerate() {
         if k % 4096 == 0 {
             progress.check()?;
         }
-        if let Some(m) = modules.entry(path.as_path()).or_insert_with(|| db.resolver.module_name_of(path)) {
+        if let Some(m) = modules
+            .entry(path.as_path())
+            .or_insert_with(|| db.resolver.module_name_of(path))
+        {
             out.push((name.clone(), m.clone()));
         }
     }
@@ -294,7 +322,6 @@ pub(super) fn format_size(bytes: u64) -> String {
     }
 }
 
-
 impl IdeApp {
     /// Picks up the results of background work (once per frame, early).
     pub(super) fn poll_background(&mut self, ctx: &egui::Context) {
@@ -320,7 +347,13 @@ impl IdeApp {
         self.poll_reloads();
         self.poll_project_problems();
         self.git_panel.busy = self.git_busy();
-        if self.bg.index.is_some() || self.bg.usages.is_some() || !self.bg.git.is_empty() || self.bg.analysis.has_job() || !self.bg.reloads.is_empty() || !self.bg.encoding_preparations.is_empty() {
+        if self.bg.index.is_some()
+            || self.bg.usages.is_some()
+            || !self.bg.git.is_empty()
+            || self.bg.analysis.has_job()
+            || !self.bg.reloads.is_empty()
+            || !self.bg.encoding_preparations.is_empty()
+        {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
@@ -329,25 +362,44 @@ impl IdeApp {
     /// the freeze notice (after the main panels).
     pub(super) fn background_ui(&mut self, ctx: &egui::Context) {
         let theme = self.theme.clone();
-        crate::progress_ui::tasks_popup(ctx, &theme, TaskManager::global(), &mut self.bg.tasks_popup);
+        crate::progress_ui::tasks_popup(
+            ctx,
+            &theme,
+            TaskManager::global(),
+            &mut self.bg.tasks_popup,
+        );
         let now = ctx.input(|i| i.time);
         if let Some(f) = self.bg.freeze.take_freeze() {
             self.bg.freeze_notice = Some((f, now));
         }
-        let Some((freeze, since)) = self.bg.freeze_notice.clone() else { return };
+        let Some((freeze, since)) = self.bg.freeze_notice.clone() else {
+            return;
+        };
         if now - since > FREEZE_NOTICE_SECS {
             self.bg.freeze_notice = None;
             return;
         }
         let (mut dismiss, mut show_log) = (false, false);
-        egui::Window::new("UI Freeze").id(egui::Id::new("freeze_notice")).collapsible(false).resizable(false).default_width(360.0).anchor(Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -36.0)).show(ctx, |ui| {
-            ui.label(egui::RichText::new(crate::freeze::notice_text(&freeze)).color(theme.text));
-            ui.label(egui::RichText::new("What the IDE was doing was written to the log.").color(theme.text_dim).small());
-            ui.horizontal(|ui| {
-                show_log = ui.button("Show Log").clicked();
-                dismiss = ui.button("Dismiss").clicked();
+        egui::Window::new("UI Freeze")
+            .id(egui::Id::new("freeze_notice"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -36.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(crate::freeze::notice_text(&freeze)).color(theme.text),
+                );
+                ui.label(
+                    egui::RichText::new("What the IDE was doing was written to the log.")
+                        .color(theme.text_dim)
+                        .small(),
+                );
+                ui.horizontal(|ui| {
+                    show_log = ui.button("Show Log").clicked();
+                    dismiss = ui.button("Dismiss").clicked();
+                });
             });
-        });
         ctx.request_repaint_after(Duration::from_secs(1));
         if show_log {
             self.pending_action = Some(Action::ShowLogInFiles);
@@ -407,21 +459,28 @@ impl IdeApp {
     /// status bar); a build already running for this project is kept.
     pub(super) fn start_indexing(&mut self) {
         let Some(p) = &self.project else { return };
-        if self.bg.index.as_ref().is_some_and(|j| j.root == p.root && Weak::ptr_eq(&j.db, &Arc::downgrade(&p.analysis)) && !j.handle.is_cancelled()) {
+        if self.bg.index.as_ref().is_some_and(|j| {
+            j.root == p.root
+                && Weak::ptr_eq(&j.db, &Arc::downgrade(&p.analysis))
+                && !j.handle.is_cancelled()
+        }) {
             return;
         }
         let (root, analysis) = (p.root.clone(), p.analysis.clone());
         let db = Arc::downgrade(&analysis);
         let scan_root = root.clone();
-        let handle = TaskManager::global().task("Indexing").exclusive(INDEX_TASK).spawn(move |progress| {
-            progress.set_text("Indexing project files");
-            let symbols = crate::search_ui::scan_symbols_with_progress(&scan_root, progress);
-            progress.check()?;
-            progress.set_indeterminate();
-            progress.set_details("Resolving module names…");
-            let modules = module_symbols(&analysis, &symbols, progress)?;
-            Ok((Arc::new(symbols), modules))
-        });
+        let handle = TaskManager::global()
+            .task("Indexing")
+            .exclusive(INDEX_TASK)
+            .spawn(move |progress| {
+                progress.set_text("Indexing project files");
+                let symbols = crate::search_ui::scan_symbols_with_progress(&scan_root, progress);
+                progress.check()?;
+                progress.set_indeterminate();
+                progress.set_details("Resolving module names…");
+                let modules = module_symbols(&analysis, &symbols, progress)?;
+                Ok((Arc::new(symbols), modules))
+            });
         self.bg.index = Some(IndexJob { root, db, handle });
     }
 
@@ -430,7 +489,9 @@ impl IdeApp {
         if let Some(job) = self.bg.index.take() {
             job.handle.cancel();
         }
-        if let Some(job) = self.bg.remap.take() { job.handle.cancel(); }
+        if let Some(job) = self.bg.remap.take() {
+            job.handle.cancel();
+        }
         self.bg.project_symbols = Arc::default();
         self.bg.index_symbols = Arc::default();
         self.bg.symbols_db = Weak::new();
@@ -439,7 +500,10 @@ impl IdeApp {
 
     /// Folders marked *Excluded* in the Project view: project-wide searches skip them.
     pub(super) fn excluded_dirs(&self) -> Vec<PathBuf> {
-        self.project.as_ref().map(|p| p.tree.excluded.iter().cloned().collect()).unwrap_or_default()
+        self.project
+            .as_ref()
+            .map(|p| p.tree.excluded.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Picks up a finished index; true when the symbols changed.
@@ -448,21 +512,37 @@ impl IdeApp {
         if let Some(result) = self.bg.index.as_mut().and_then(|j| j.handle.try_result()) {
             let job = self.bg.index.take().expect("polled job");
             match result {
-                Ok((symbols, modules)) if self.project.as_ref().is_some_and(|p| p.root == job.root && Weak::ptr_eq(&job.db, &Arc::downgrade(&p.analysis))) => {
-                    log::info!("project index: {} symbols in {} ms", symbols.len(), job.handle.elapsed().as_millis());
+                Ok((symbols, modules))
+                    if self.project.as_ref().is_some_and(|p| {
+                        p.root == job.root && Weak::ptr_eq(&job.db, &Arc::downgrade(&p.analysis))
+                    }) =>
+                {
+                    log::info!(
+                        "project index: {} symbols in {} ms",
+                        symbols.len(),
+                        job.handle.elapsed().as_millis()
+                    );
                     self.bg.index_symbols = symbols;
                     self.bg.project_symbols = Arc::new(modules);
                     self.bg.symbols_db = job.db;
                     updated = true;
                 }
                 Ok(_) | Err(TaskError::Cancelled) => {}
-                Err(TaskError::Failed(e)) if self.project.as_ref().is_some_and(|p| p.root == job.root && Weak::ptr_eq(&job.db, &Arc::downgrade(&p.analysis))) => self.set_status(format!("Indexing failed: {e}")),
-                Err(TaskError::Failed(_)) => {},
+                Err(TaskError::Failed(e))
+                    if self.project.as_ref().is_some_and(|p| {
+                        p.root == job.root && Weak::ptr_eq(&job.db, &Arc::downgrade(&p.analysis))
+                    }) =>
+                {
+                    self.set_status(format!("Indexing failed: {e}"))
+                }
+                Err(TaskError::Failed(_)) => {}
             }
         }
         if let Some(result) = self.bg.remap.as_mut().and_then(|j| j.handle.try_result()) {
             let job = self.bg.remap.take().expect("polled job");
-            if self.project.as_ref().is_some_and(|p| p.root == job.root && Weak::ptr_eq(&job.db, &Arc::downgrade(&p.analysis))) {
+            if self.project.as_ref().is_some_and(|p| {
+                p.root == job.root && Weak::ptr_eq(&job.db, &Arc::downgrade(&p.analysis))
+            }) {
                 if let Ok(modules) = result {
                     self.bg.project_symbols = Arc::new(modules);
                     self.bg.symbols_db = job.db;
@@ -472,20 +552,40 @@ impl IdeApp {
         }
         // Another analysis database (interpreter or source roots changed):
         // module names may differ, recompute them from the index.
-        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return updated };
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
+            return updated;
+        };
         let current = Arc::downgrade(&analysis);
-        if self.bg.index.is_none() && self.bg.remap.is_none() && !self.bg.index_symbols.is_empty() && !Weak::ptr_eq(&self.bg.symbols_db, &current) {
+        if self.bg.index.is_none()
+            && self.bg.remap.is_none()
+            && !self.bg.index_symbols.is_empty()
+            && !Weak::ptr_eq(&self.bg.symbols_db, &current)
+        {
             let symbols = self.bg.index_symbols.clone();
-            let handle = TaskManager::global().task("Updating symbol index").hidden().spawn(move |progress| Ok(module_symbols(&analysis, &symbols, progress)?));
+            let handle = TaskManager::global()
+                .task("Updating symbol index")
+                .hidden()
+                .spawn(move |progress| Ok(module_symbols(&analysis, &symbols, progress)?));
             let root = self.project.as_ref().unwrap().root.clone();
-            self.bg.remap = Some(RemapJob { root, db: current, handle });
+            self.bg.remap = Some(RemapJob {
+                root,
+                db: current,
+                handle,
+            });
         }
         updated
     }
 
     /// Stops the work that belongs to the open project (closing it).
     pub(super) fn cancel_project_tasks(&mut self) {
-        for job in [self.bg.index.take().map(|j| j.handle.token().clone()), self.bg.remap.take().map(|j| j.handle.token().clone()), self.bg.usages.take().map(|j| j.handle.token().clone())].into_iter().flatten() {
+        for job in [
+            self.bg.index.take().map(|j| j.handle.token().clone()),
+            self.bg.remap.take().map(|j| j.handle.token().clone()),
+            self.bg.usages.take().map(|j| j.handle.token().clone()),
+        ]
+        .into_iter()
+        .flatten()
+        {
             job.cancel();
         }
         self.bg.analysis.cancel();
@@ -497,7 +597,9 @@ impl IdeApp {
         for (_, r) in self.bg.reloads.drain() {
             r.handle.cancel();
         }
-        for (_, preparation) in self.bg.encoding_preparations.drain() { preparation.handle.cancel(); }
+        for (_, preparation) in self.bg.encoding_preparations.drain() {
+            preparation.handle.cancel();
+        }
         self.bg.intentions_after_analysis = None;
         self.bg.problems.clear();
         self.bg.project_symbols = Arc::default();
@@ -511,17 +613,39 @@ impl IdeApp {
     /// project's files are listed (and searched in parallel) on the task's
     /// thread, local symbols skip that.
     fn spawn_usage_search(&mut self, i: usize, name: String, purpose: UsagesPurpose) -> bool {
-        let Some((analysis, file)) = self.analysis_file(i) else { return false };
+        let Some((analysis, file)) = self.analysis_file(i) else {
+            return false;
+        };
         let caret = self.tabs[i].state.primary().head();
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
         let excluded = self.excluded_dirs();
-        let title = format!("Finding usages of '{}'", crate::progress_ui::ellipsize(&name, 40));
-        let handle = TaskManager::global().task(title).exclusive(USAGES_TASK).spawn(move |progress| {
-            progress.set_text("Searching for usages");
-            let files = if usages::searches_project(&analysis, &file, caret) { rustpy_search::project_files_with_progress(&root, &excluded, progress) } else { Vec::new() };
-            Ok(rustpy_search::usages::find_usages_with_progress(&analysis, &file, caret, &files, progress)?)
+        let title = format!(
+            "Finding usages of '{}'",
+            crate::progress_ui::ellipsize(&name, 40)
+        );
+        let handle = TaskManager::global()
+            .task(title)
+            .exclusive(USAGES_TASK)
+            .spawn(move |progress| {
+                progress.set_text("Searching for usages");
+                let files = if usages::searches_project(&analysis, &file, caret) {
+                    rustpy_search::project_files_with_progress(&root, &excluded, progress)
+                } else {
+                    Vec::new()
+                };
+                Ok(rustpy_search::usages::find_usages_with_progress(
+                    &analysis, &file, caret, &files, progress,
+                )?)
+            });
+        self.bg.usages = Some(UsagesJob {
+            name,
+            purpose,
+            handle,
         });
-        self.bg.usages = Some(UsagesJob { name, purpose, handle });
         true
     }
 
@@ -530,14 +654,21 @@ impl IdeApp {
         self.sync_open_tabs_now();
         let Some(i) = self.active else { return };
         let caret = self.tabs[i].state.primary().head();
-        let name = self.tabs[i].state.doc.word_range_at(caret).map(|r| self.tabs[i].state.doc.slice(r)).unwrap_or_default();
+        let name = self.tabs[i]
+            .state
+            .doc
+            .word_range_at(caret)
+            .map(|r| self.tabs[i].state.doc.slice(r))
+            .unwrap_or_default();
         if self.spawn_usage_search(i, name.clone(), UsagesPurpose::List) {
             self.set_status(format!("Finding usages of '{name}'…"));
         }
     }
 
     fn poll_usages(&mut self) {
-        let Some(result) = self.bg.usages.as_mut().and_then(|j| j.handle.try_result()) else { return };
+        let Some(result) = self.bg.usages.as_mut().and_then(|j| j.handle.try_result()) else {
+            return;
+        };
         let job = self.bg.usages.take().expect("polled job");
         let name = job.name;
         let found = match result {
@@ -565,13 +696,16 @@ impl IdeApp {
         }
     }
 
-
     // ----- Git -------------------------------------------------------------
 
     /// The running background Git operation ("Pulling…"), if any: one runs
     /// at a time, and the Git tool window and the Branches popup wait for it.
     pub(super) fn git_busy(&self) -> Option<&'static str> {
-        self.project.as_ref().and_then(|p| p.git.as_ref()).and_then(|g| g.running_operation()).map(|_| "Git operation is running…")
+        self.project
+            .as_ref()
+            .and_then(|p| p.git.as_ref())
+            .and_then(|g| g.running_operation())
+            .map(|_| "Git operation is running…")
     }
 
     /// `git push` (setting the upstream on a first push), `fetch` or `pull`
@@ -580,15 +714,27 @@ impl IdeApp {
     /// lock files (`index.lock`, "cannot lock ref"), and a pull rewrites the
     /// working tree other operations read.
     pub(super) fn git_in_background(&mut self, op: GitOp) {
-        let Some(git_root) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| g.root().to_path_buf())) else {
+        let Some(git_root) = self
+            .project
+            .as_ref()
+            .and_then(|p| p.git.as_ref().map(|g| g.root().to_path_buf()))
+        else {
             self.set_status("Not a Git repository");
             return;
         };
-        if let Some(running) = self.bg.git.iter().find(|j| j.root == git_root).map(|j| j.op) {
+        if let Some(running) = self
+            .bg
+            .git
+            .iter()
+            .find(|j| j.root == git_root)
+            .map(|j| j.op)
+        {
             self.set_status(git_refusal(op, running));
             return;
         }
-        let Some(operation) = self.reserve_git_operation(op.title()) else { return };
+        let Some(operation) = self.reserve_git_operation(op.title()) else {
+            return;
+        };
         if op == GitOp::Pull {
             operation.run(|| self.save_for_vcs());
             if let Some(p) = &self.project {
@@ -602,10 +748,14 @@ impl IdeApp {
             GitOp::Pull => ["pull", "--ff-only"].map(String::from).to_vec(),
         };
         let root = git_root.clone();
-        let handle = TaskManager::global().task(op.title()).spawn(move |progress| {
-            progress.set_text(format!("git {}", args.join(" ")));
-            operation.run(|| rustpy_vcs::GitRepo::run_git_cancellable(&git_root, &args, progress.token()))
-        });
+        let handle = TaskManager::global()
+            .task(op.title())
+            .spawn(move |progress| {
+                progress.set_text(format!("git {}", args.join(" ")));
+                operation.run(|| {
+                    rustpy_vcs::GitRepo::run_git_cancellable(&git_root, &args, progress.token())
+                })
+            });
         self.bg.git.push(GitJob { op, root, handle });
         self.set_status(op.running_text());
     }
@@ -638,13 +788,31 @@ impl IdeApp {
     /// false for smaller files and binary files (the hex view reads only the
     /// part it shows).
     pub(super) fn open_large_file(&mut self, path: &Path) -> bool {
-        if std::fs::metadata(path).map_or(true, |m| !m.is_file() || m.len() <= LARGE_FILE_GATE_BYTES) {
+        if std::fs::metadata(path)
+            .map_or(true, |m| !m.is_file() || m.len() <= LARGE_FILE_GATE_BYTES)
+        {
             return false;
         }
-        let Some((head, size)) = read_head(path, 8192) else { return false };
-        let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
-        let selected = match self.encoding_override(path) { Ok(selected) => selected, Err(error) => { self.set_status(error); return true; } };
-        if size <= LARGE_FILE_GATE_BYTES || (selected.is_none() && head.contains(&0) && !matches!(ext.as_str(), "py" | "txt" | "md")) {
+        let Some((head, size)) = read_head(path, 8192) else {
+            return false;
+        };
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        let selected = match self.encoding_override(path) {
+            Ok(selected) => selected,
+            Err(error) => {
+                self.set_status(error);
+                return true;
+            }
+        };
+        if size <= LARGE_FILE_GATE_BYTES
+            || (selected.is_none()
+                && head.contains(&0)
+                && !matches!(ext.as_str(), "py" | "txt" | "md"))
+        {
             return false;
         }
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -657,44 +825,79 @@ impl IdeApp {
         let mut state = EditorState::new(Document::new(""), Some(path.clone()));
         state.doc.set_read_only(true);
         self.push_tab(state);
-        self.bg.large_files.insert(path, LargeFile { size, load: None, tab_id: self.tabs.last().unwrap().view.id, session: self.file_session, version: self.tabs.last().unwrap().state.doc.version(), generation: self.encoding_generation, document: self.tabs.last().unwrap().state.doc.identity() });
+        self.bg.large_files.insert(
+            path,
+            LargeFile {
+                size,
+                load: None,
+                tab_id: self.tabs.last().unwrap().view.id,
+                session: self.file_session,
+                version: self.tabs.last().unwrap().state.doc.version(),
+                generation: self.encoding_generation,
+                document: self.tabs.last().unwrap().state.doc.identity(),
+            },
+        );
         true
     }
 
     /// The banner of a large-file tab not loaded yet; true when tab `i` is one.
     pub(super) fn large_file_banner(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
-        let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else { return false };
-        let Some(lf) = self.bg.large_files.get(&path) else { return false };
+        let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else {
+            return false;
+        };
+        let Some(lf) = self.bg.large_files.get(&path) else {
+            return false;
+        };
         let (size, loading) = (lf.size, lf.load.as_ref().map(|h| h.progress().2));
         let theme = self.theme.clone();
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let (mut open, mut cancel, mut close) = (false, false, false);
         let rect = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
-        egui::Frame::new().fill(theme.panel_bg).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(format!("⚠ {name} is {}", format_size(size))).strong().color(theme.warning));
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(large_file_explanation(size)).color(theme.text));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| match loading {
-                Some(fraction) => {
-                    ui.add(egui::Spinner::new().size(14.0));
-                    let pct = fraction.map(|f| format!(" {:.0}%", f * 100.0)).unwrap_or_default();
-                    ui.label(egui::RichText::new(format!("Loading…{pct}")).color(theme.text_dim));
-                    cancel = ui.button("Cancel").clicked();
-                }
-                None => {
-                    open = ui.button("Open in Large-File Mode").clicked();
-                    close = ui.button("Close Tab").clicked();
-                }
+        ui.painter()
+            .rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
+        egui::Frame::new()
+            .fill(theme.panel_bg)
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new(format!("⚠ {name} is {}", format_size(size)))
+                        .strong()
+                        .color(theme.warning),
+                );
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(large_file_explanation(size)).color(theme.text));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| match loading {
+                    Some(fraction) => {
+                        ui.add(egui::Spinner::new().size(14.0));
+                        let pct = fraction
+                            .map(|f| format!(" {:.0}%", f * 100.0))
+                            .unwrap_or_default();
+                        ui.label(
+                            egui::RichText::new(format!("Loading…{pct}")).color(theme.text_dim),
+                        );
+                        cancel = ui.button("Cancel").clicked();
+                    }
+                    None => {
+                        open = ui.button("Open in Large-File Mode").clicked();
+                        close = ui.button("Close Tab").clicked();
+                    }
+                });
             });
-        });
         if open {
             self.load_large_file(&path, size);
         }
         if cancel {
-            if let Some(h) = self.bg.large_files.get_mut(&path).and_then(|lf| lf.load.take()) {
+            if let Some(h) = self
+                .bg
+                .large_files
+                .get_mut(&path)
+                .and_then(|lf| lf.load.take())
+            {
                 h.cancel();
             }
         }
@@ -705,19 +908,42 @@ impl IdeApp {
     }
 
     fn load_large_file(&mut self, path: &Path, _size: u64) {
-        let selected = match self.encoding_override(path) { Ok(selected) => selected, Err(error) => { self.set_status(error); return; } };
+        let selected = match self.encoding_override(path) {
+            Ok(selected) => selected,
+            Err(error) => {
+                self.set_status(error);
+                return;
+            }
+        };
         let file = path.to_path_buf();
-        let title = format!("Loading {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let title = format!(
+            "Loading {}",
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        );
         let vfs = self.file_vfs();
         let limits = self.editor_read_limits();
-        let handle = TaskManager::global().task(title).spawn(move |progress| {
-            read_document_snapshot(&vfs, &file, limits, progress, selected)
-        });
+        let handle = TaskManager::global()
+            .task(title)
+            .spawn(move |progress| read_document_snapshot(&vfs, &file, limits, progress, selected));
         if let Some(lf) = self.bg.large_files.get_mut(path) {
             lf.load = Some(handle);
             lf.generation = self.encoding_generation;
-            lf.document = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(path)).unwrap().state.doc.identity();
-            lf.version = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(path)).map(|t| t.state.doc.version()).unwrap_or(0);
+            lf.document = self
+                .tabs
+                .iter()
+                .find(|t| t.state.path.as_deref() == Some(path))
+                .unwrap()
+                .state
+                .doc
+                .identity();
+            lf.version = self
+                .tabs
+                .iter()
+                .find(|t| t.state.path.as_deref() == Some(path))
+                .map(|t| t.state.doc.version())
+                .unwrap_or(0);
         }
     }
 
@@ -726,7 +952,11 @@ impl IdeApp {
             return;
         }
         // Tabs closed meanwhile: forget them (and stop their loads).
-        let tabs: std::collections::HashSet<PathBuf> = self.tabs.iter().filter_map(|t| t.state.path.clone()).collect();
+        let tabs: std::collections::HashSet<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|t| t.state.path.clone())
+            .collect();
         self.bg.large_files.retain(|p, lf| {
             let keep = tabs.contains(p);
             if let (false, Some(h)) = (keep, &lf.load) {
@@ -738,17 +968,44 @@ impl IdeApp {
         for (path, lf) in &mut self.bg.large_files {
             if let Some(result) = lf.load.as_mut().and_then(|h| h.try_result()) {
                 lf.load = None;
-                loaded.push((path.clone(), lf.size, lf.tab_id, lf.session, lf.version, lf.generation, lf.document, result));
+                loaded.push((
+                    path.clone(),
+                    lf.size,
+                    lf.tab_id,
+                    lf.session,
+                    lf.version,
+                    lf.generation,
+                    lf.document,
+                    result,
+                ));
             }
         }
-        for (path, _advertised_size, tab_id, session, version, generation, document, result) in loaded {
-            let Some(i) = self.tab_of(&path) else { continue };
-            if session != self.file_session || self.tabs[i].view.id != tab_id || self.tabs[i].state.doc.version() != version || self.tabs[i].state.doc.identity() != document || self.encoding_generation != generation { continue; }
+        for (path, _advertised_size, tab_id, session, version, generation, document, result) in
+            loaded
+        {
+            let Some(i) = self.tab_of(&path) else {
+                continue;
+            };
+            if session != self.file_session
+                || self.tabs[i].view.id != tab_id
+                || self.tabs[i].state.doc.version() != version
+                || self.tabs[i].state.doc.identity() != document
+                || self.encoding_generation != generation
+            {
+                continue;
+            }
             match result {
                 Ok((doc, snapshot)) => {
                     self.bg.large_files.remove(&path);
-                    let Some(i) = self.tab_of(&path) else { continue };
-                    if session != self.file_session || self.tabs[i].view.id != tab_id || self.tabs[i].state.doc.version() != version { continue; }
+                    let Some(i) = self.tab_of(&path) else {
+                        continue;
+                    };
+                    if session != self.file_session
+                        || self.tabs[i].view.id != tab_id
+                        || self.tabs[i].state.doc.version() != version
+                    {
+                        continue;
+                    }
                     let mut state = EditorState::new(doc, Some(path.clone()));
                     let (size, read_only) = loaded_file_state(snapshot.bytes.len(), false);
                     state.doc.set_read_only(read_only);
@@ -756,19 +1013,32 @@ impl IdeApp {
                     tab.state = state;
                     tab.view.complete_session_load(&mut tab.state);
                     // Later changes on disk are told apart from this version.
-                    self.disk_revisions.insert(path.clone(), Some(snapshot.revision));
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.set_status(format!("{name} ({}) opened in large-file mode{}", format_size(size), if read_only { ", read-only" } else { "" }));
+                    self.disk_revisions
+                        .insert(path.clone(), Some(snapshot.revision));
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.set_status(format!(
+                        "{name} ({}) opened in large-file mode{}",
+                        format_size(size),
+                        if read_only { ", read-only" } else { "" }
+                    ));
                 }
                 Err(TaskError::Cancelled) => {}
-                Err(TaskError::Failed(e)) => self.set_status(format!("Cannot open {}: {e}", path.display())),
+                Err(TaskError::Failed(e)) => {
+                    self.set_status(format!("Cannot open {}: {e}", path.display()))
+                }
             }
         }
     }
 
     /// Whether tab `i` shows a large-file placeholder (the banner; nothing loaded).
     pub(super) fn is_large_file_placeholder(&self, i: usize) -> bool {
-        self.tabs.get(i).and_then(|t| t.state.path.as_ref()).is_some_and(|p| self.bg.large_files.contains_key(p))
+        self.tabs
+            .get(i)
+            .and_then(|t| t.state.path.as_ref())
+            .is_some_and(|p| self.bg.large_files.contains_key(p))
     }
 
     /// Reloading tab `i` after its file changed on disk, when the tab is in
@@ -779,109 +1049,252 @@ impl IdeApp {
     /// in when it ends, unless the editor changed meanwhile; with unsaved
     /// changes, `if_modified` decides.
     pub(super) fn reload_large_file(&mut self, i: usize, if_modified: IfModified) -> bool {
-        let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else { return false };
+        let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else {
+            return false;
+        };
         if self.bg.large_files.contains_key(&path) {
             return true;
         }
-        let Ok(meta) = std::fs::metadata(&path) else { return false };
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return false;
+        };
         let doc = &self.tabs[i].state.doc;
         if meta.len().max(u64::from(u32::from(doc.len()))) <= LARGE_FILE_GATE_BYTES {
             return false;
         }
-        if doc.is_modified() && if_modified == IfModified::Keep { return true; }
+        if doc.is_modified() && if_modified == IfModified::Keep {
+            return true;
+        }
         let version = doc.version();
         let document = doc.identity();
-        let selected = match self.encoding_override(&path) { Ok(selected) => selected, Err(error) => { self.set_status(error); return true; } };
-        let context = ReloadContext { generation: self.encoding_generation, document, selected, request: None };
+        let selected = match self.encoding_override(&path) {
+            Ok(selected) => selected,
+            Err(error) => {
+                self.set_status(error);
+                return true;
+            }
+        };
+        let context = ReloadContext {
+            generation: self.encoding_generation,
+            document,
+            selected,
+            request: None,
+        };
         let file = path.clone();
-        let title = format!("Reloading {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let title = format!(
+            "Reloading {}",
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        );
         let vfs = self.file_vfs();
         let limits = self.editor_read_limits();
-        let handle = TaskManager::global().task(title).spawn(move |progress| {
-            read_document_snapshot(&vfs, &file, limits, progress, selected)
-        });
+        let handle = TaskManager::global()
+            .task(title)
+            .spawn(move |progress| read_document_snapshot(&vfs, &file, limits, progress, selected));
         let tab_id = self.tabs[i].view.id;
         let session = self.file_session;
-        if let Some(old) = self.bg.reloads.insert(path, Reload { version, handle, tab_id, session, if_modified, context }) { old.handle.cancel(); }
+        if let Some(old) = self.bg.reloads.insert(
+            path,
+            Reload {
+                version,
+                handle,
+                tab_id,
+                session,
+                if_modified,
+                context,
+            },
+        ) {
+            old.handle.cancel();
+        }
         true
     }
 
-    pub(super) fn prepare_large_encoding_reload(&mut self, request: super::encoding_ui::EncodingReloadRequest) {
+    pub(super) fn prepare_large_encoding_reload(
+        &mut self,
+        request: super::encoding_ui::EncodingReloadRequest,
+    ) {
         let path = request.path.clone();
         let file = path.clone();
         let vfs = self.file_vfs();
         let limits = self.editor_read_limits();
-        let handle = TaskManager::global().task(format!("Preparing encoding reload of {}", path.display())).spawn(move |progress| {
-            let read = || vfs.read_with(&file, limits, || progress.check().map_err(|_| std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"))).map_err(|error| if progress.is_cancelled() { TaskError::Cancelled } else { error.into() });
-            let snapshot = read()?;
-            progress.check()?;
-            if read()?.revision != snapshot.revision { return Err(TaskError::Failed("file changed while preparing encoding reload; choose again".into())); }
-            Ok(snapshot.revision)
-        });
-        if let Some(old) = self.bg.encoding_preparations.insert(path, EncodingPreparation { request, handle }) { old.handle.cancel(); }
+        let handle = TaskManager::global()
+            .task(format!("Preparing encoding reload of {}", path.display()))
+            .spawn(move |progress| {
+                let read = || {
+                    vfs.read_with(&file, limits, || {
+                        progress.check().map_err(|_| {
+                            std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled")
+                        })
+                    })
+                    .map_err(|error| {
+                        if progress.is_cancelled() {
+                            TaskError::Cancelled
+                        } else {
+                            error.into()
+                        }
+                    })
+                };
+                let snapshot = read()?;
+                progress.check()?;
+                if read()?.revision != snapshot.revision {
+                    return Err(TaskError::Failed(
+                        "file changed while preparing encoding reload; choose again".into(),
+                    ));
+                }
+                Ok(snapshot.revision)
+            });
+        if let Some(old) = self
+            .bg
+            .encoding_preparations
+            .insert(path, EncodingPreparation { request, handle })
+        {
+            old.handle.cancel();
+        }
     }
     fn poll_encoding_preparations(&mut self) {
-        let live: std::collections::HashSet<_> = self.tabs.iter().map(|tab| (tab.view.id, tab.state.doc.identity(), tab.state.doc.version())).collect();
+        let live: std::collections::HashSet<_> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                (
+                    tab.view.id,
+                    tab.state.doc.identity(),
+                    tab.state.doc.version(),
+                )
+            })
+            .collect();
         let session = self.file_session;
         let generation = self.encoding_generation;
         let mut done = Vec::new();
         self.bg.encoding_preparations.retain(|_, preparation| {
             let request = &preparation.request;
-            if request.session != session || request.generation != generation || !live.contains(&(request.tab_id, request.document, request.version)) { preparation.handle.cancel(); return false; }
+            if request.session != session
+                || request.generation != generation
+                || !live.contains(&(request.tab_id, request.document, request.version))
+            {
+                preparation.handle.cancel();
+                return false;
+            }
             match preparation.handle.try_result() {
-                Some(result) => { done.push((preparation.request.clone(), result)); false }
+                Some(result) => {
+                    done.push((preparation.request.clone(), result));
+                    false
+                }
                 None => true,
             }
         });
         for (mut request, result) in done {
-            if self.encoding_request_index(&request).is_none() { continue; }
+            if self.encoding_request_index(&request).is_none() {
+                continue;
+            }
             match result {
-                Ok(revision) => { request.revision = Some(revision); self.finish_encoding_reload_request(request); }
+                Ok(revision) => {
+                    request.revision = Some(revision);
+                    self.finish_encoding_reload_request(request);
+                }
                 Err(TaskError::Cancelled) => {}
-                Err(TaskError::Failed(error)) => self.set_status(format!("Cannot prepare encoding reload: {error}")),
+                Err(TaskError::Failed(error)) => {
+                    self.set_status(format!("Cannot prepare encoding reload: {error}"))
+                }
             }
         }
     }
 
-    pub(super) fn start_encoding_reload(&mut self, request: super::encoding_ui::EncodingReloadRequest) {
+    pub(super) fn start_encoding_reload(
+        &mut self,
+        request: super::encoding_ui::EncodingReloadRequest,
+    ) {
         let path = request.path.clone();
         let file = path.clone();
         let selected = Some(request.encoding);
-        let Some(expected) = request.revision else { self.set_status("Cannot reload encoding before its disk snapshot is prepared"); return; };
+        let Some(expected) = request.revision else {
+            self.set_status("Cannot reload encoding before its disk snapshot is prepared");
+            return;
+        };
         let vfs = self.file_vfs();
         let limits = self.editor_read_limits();
-        let handle = TaskManager::global().task(format!("Reloading {} as {}", path.display(), request.encoding.label())).spawn(move |progress| {
-            let result = read_document_snapshot(&vfs, &file, limits, progress, selected)?;
-            if result.1.revision != expected { return Err(TaskError::Failed("file changed after reload was requested; choose again".into())); }
-            Ok(result)
-        });
-        let context = ReloadContext { generation: request.generation, document: request.document, selected, request: Some(request.clone()) };
-        if let Some(old) = self.bg.reloads.insert(path, Reload { version: request.version, handle, tab_id: request.tab_id, session: request.session, if_modified: IfModified::Discard, context }) { old.handle.cancel(); }
+        let handle = TaskManager::global()
+            .task(format!(
+                "Reloading {} as {}",
+                path.display(),
+                request.encoding.label()
+            ))
+            .spawn(move |progress| {
+                let result = read_document_snapshot(&vfs, &file, limits, progress, selected)?;
+                if result.1.revision != expected {
+                    return Err(TaskError::Failed(
+                        "file changed after reload was requested; choose again".into(),
+                    ));
+                }
+                Ok(result)
+            });
+        let context = ReloadContext {
+            generation: request.generation,
+            document: request.document,
+            selected,
+            request: Some(request.clone()),
+        };
+        if let Some(old) = self.bg.reloads.insert(
+            path,
+            Reload {
+                version: request.version,
+                handle,
+                tab_id: request.tab_id,
+                session: request.session,
+                if_modified: IfModified::Discard,
+                context,
+            },
+        ) {
+            old.handle.cancel();
+        }
     }
-    pub(super) fn apply_encoding_reload(&mut self, request: super::encoding_ui::EncodingReloadRequest, result: TaskResult<(Document, rustpy_core::vfs::Snapshot)>) {
-        let Some(index) = self.encoding_request_index(&request) else { return };
+    pub(super) fn apply_encoding_reload(
+        &mut self,
+        request: super::encoding_ui::EncodingReloadRequest,
+        result: TaskResult<(Document, rustpy_core::vfs::Snapshot)>,
+    ) {
+        let Some(index) = self.encoding_request_index(&request) else {
+            return;
+        };
         match result {
             Ok((document, snapshot)) => {
-                if Some(snapshot.revision) != request.revision { self.set_status("Encoding reload cancelled: the file changed on disk"); return; }
+                if Some(snapshot.revision) != request.revision {
+                    self.set_status("Encoding reload cancelled: the file changed on disk");
+                    return;
+                }
                 self.snapshot(index, "Before encoding reload");
                 let placeholder = self.is_large_file_placeholder(index);
                 let tab = &mut self.tabs[index];
                 let position = tab.view.session_position(&tab.state);
-                let (_, read_only) = loaded_file_state(snapshot.bytes.len(), !placeholder && tab.state.doc.is_read_only());
+                let (_, read_only) = loaded_file_state(
+                    snapshot.bytes.len(),
+                    !placeholder && tab.state.doc.is_read_only(),
+                );
                 tab.state.reload_from_document(document);
                 tab.state.doc.set_read_only(read_only);
                 let carets = tab.state.carets.clone();
-                tab.view.restore_session_position(&mut tab.state, position, true);
-                if !placeholder { tab.state.set_carets(carets); }
+                tab.view
+                    .restore_session_position(&mut tab.state, position, true);
+                if !placeholder {
+                    tab.state.set_carets(carets);
+                }
                 let encoding = tab.state.doc.encoding();
                 self.bg.large_files.remove(&request.path);
-                self.disk_revisions.insert(request.path.clone(), Some(snapshot.revision));
+                self.disk_revisions
+                    .insert(request.path.clone(), Some(snapshot.revision));
                 self.publish_encoding_override(&request.path, encoding);
                 self.save_workspace();
-                self.set_status(format!("Reloaded {} as {}", request.path.display(), encoding.label()));
+                self.set_status(format!(
+                    "Reloaded {} as {}",
+                    request.path.display(),
+                    encoding.label()
+                ));
             }
             Err(TaskError::Cancelled) => {}
-            Err(TaskError::Failed(error)) => self.set_status(format!("Cannot reload {}: {error}", request.path.display())),
+            Err(TaskError::Failed(error)) => {
+                self.set_status(format!("Cannot reload {}: {error}", request.path.display()))
+            }
         }
     }
 
@@ -890,7 +1303,11 @@ impl IdeApp {
         if self.bg.reloads.is_empty() {
             return;
         }
-        let tabs: std::collections::HashSet<PathBuf> = self.tabs.iter().filter_map(|t| t.state.path.clone()).collect();
+        let tabs: std::collections::HashSet<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|t| t.state.path.clone())
+            .collect();
         let mut done = Vec::new();
         self.bg.reloads.retain(|path, r| {
             if !tabs.contains(path) {
@@ -900,51 +1317,96 @@ impl IdeApp {
             }
             match r.handle.try_result() {
                 Some(result) => {
-                    done.push((path.clone(), r.version, r.tab_id, r.session, r.if_modified, r.context.clone(), result));
+                    done.push((
+                        path.clone(),
+                        r.version,
+                        r.tab_id,
+                        r.session,
+                        r.if_modified,
+                        r.context.clone(),
+                        result,
+                    ));
                     false
                 }
                 None => true,
             }
         });
         for (path, version, tab_id, session, if_modified, context, result) in done {
-            let Some(i) = self.tab_of(&path) else { continue };
-            if context.generation != self.encoding_generation || context.document != self.tabs[i].state.doc.identity() || self.encoding_override(&path).ok().flatten() != context.selected && context.request.is_none() { continue; }
+            let Some(i) = self.tab_of(&path) else {
+                continue;
+            };
+            if context.generation != self.encoding_generation
+                || context.document != self.tabs[i].state.doc.identity()
+                || self.encoding_override(&path).ok().flatten() != context.selected
+                    && context.request.is_none()
+            {
+                continue;
+            }
             if let Some(request) = context.request {
                 self.apply_encoding_reload(request, result);
-            } else { self.apply_disk_reload(path, version, tab_id, session, if_modified, result); }
+            } else {
+                self.apply_disk_reload(path, version, tab_id, session, if_modified, result);
+            }
         }
     }
     #[allow(clippy::too_many_arguments)]
-    fn apply_disk_reload(&mut self, path: PathBuf, version: u64, tab_id: egui::Id, session: u64, if_modified: IfModified, result: TaskResult<(Document, rustpy_core::vfs::Snapshot)>) {
-            let Some(i) = self.tab_of(&path) else { return };
-            if session != self.file_session || self.tabs[i].view.id != tab_id { return; }
-            if result.is_err() && self.tabs[i].state.doc.version() != version { return; }
-            match result {
-                Ok((doc, snapshot)) => {
-                    let revision = Some(snapshot.revision);
-                    if if_modified != IfModified::Discard && self.disk_revisions.get(&path) == Some(&revision) { return; }
-                    if self.tabs[i].state.doc.version() != version || (self.tabs[i].state.doc.is_modified() && if_modified != IfModified::Discard) {
-                        if matches!(self.dialog, Dialog::None) { self.observed_revisions.insert(path.clone(), revision); self.dialog = Dialog::ExternalChange(path); }
-                        else if !self.external_changes.contains(&path) { self.external_changes.push(path); }
-                    } else {
-                        let (_, read_only) = loaded_file_state(snapshot.bytes.len(), self.tabs[i].state.doc.is_read_only());
-                        let position = self.tabs[i].view.session_position(&self.tabs[i].state);
-                        self.tabs[i].state.reload_from_document(doc);
-                        let tab = &mut self.tabs[i];
-                        let carets = tab.state.carets.clone();
-                        tab.view.restore_session_position(&mut tab.state, position, true);
-                        tab.state.set_carets(carets);
-                        self.tabs[i].state.doc.set_read_only(read_only);
-                        self.refresh_notebook_from_document(i);
-                        self.disk_revisions.insert(path.clone(), revision);
-                        self.set_status(format!("Reloaded {} (changed on disk)", path.display()));
-                    }
+    fn apply_disk_reload(
+        &mut self,
+        path: PathBuf,
+        version: u64,
+        tab_id: egui::Id,
+        session: u64,
+        if_modified: IfModified,
+        result: TaskResult<(Document, rustpy_core::vfs::Snapshot)>,
+    ) {
+        let Some(i) = self.tab_of(&path) else { return };
+        if session != self.file_session || self.tabs[i].view.id != tab_id {
+            return;
+        }
+        if result.is_err() && self.tabs[i].state.doc.version() != version {
+            return;
+        }
+        match result {
+            Ok((doc, snapshot)) => {
+                let revision = Some(snapshot.revision);
+                if if_modified != IfModified::Discard
+                    && self.disk_revisions.get(&path) == Some(&revision)
+                {
+                    return;
                 }
-                Err(TaskError::Cancelled) => {}
-                Err(TaskError::Failed(e)) => self.set_status(format!("Cannot reload {}: {e}", path.display())),
+                if self.tabs[i].state.doc.version() != version
+                    || (self.tabs[i].state.doc.is_modified() && if_modified != IfModified::Discard)
+                {
+                    if matches!(self.dialog, Dialog::None) {
+                        self.observed_revisions.insert(path.clone(), revision);
+                        self.dialog = Dialog::ExternalChange(path);
+                    } else if !self.external_changes.contains(&path) {
+                        self.external_changes.push(path);
+                    }
+                } else {
+                    let (_, read_only) = loaded_file_state(
+                        snapshot.bytes.len(),
+                        self.tabs[i].state.doc.is_read_only(),
+                    );
+                    let position = self.tabs[i].view.session_position(&self.tabs[i].state);
+                    self.tabs[i].state.reload_from_document(doc);
+                    let tab = &mut self.tabs[i];
+                    let carets = tab.state.carets.clone();
+                    tab.view
+                        .restore_session_position(&mut tab.state, position, true);
+                    tab.state.set_carets(carets);
+                    self.tabs[i].state.doc.set_read_only(read_only);
+                    self.refresh_notebook_from_document(i);
+                    self.disk_revisions.insert(path.clone(), revision);
+                    self.set_status(format!("Reloaded {} (changed on disk)", path.display()));
+                }
             }
+            Err(TaskError::Cancelled) => {}
+            Err(TaskError::Failed(e)) => {
+                self.set_status(format!("Cannot reload {}: {e}", path.display()))
+            }
+        }
     }
-
 }
 
 /// Classify the bytes actually read, rather than a pre-read metadata size.
@@ -958,19 +1420,49 @@ fn loaded_file_state(actual_bytes: usize, was_read_only: bool) -> (u64, bool) {
 /// The revision belongs to the bytes decoded, with a second bounded read after
 /// decoding to reject changes while the worker ran. Application also guards
 /// project session, tab identity and document version.
-fn read_document_snapshot(vfs: &rustpy_core::vfs::Vfs, path: &Path, limits: rustpy_core::vfs::ReadLimits, progress: &ProgressReporter, selected: Option<rustpy_text::Encoding>) -> TaskResult<(Document, rustpy_core::vfs::Snapshot)> {
-    decode_verified_snapshot(vfs, path, limits, progress, |bytes| Document::from_bytes_with_policy(bytes, rustpy_text::SourcePolicy::for_path(path), selected))
+fn read_document_snapshot(
+    vfs: &rustpy_core::vfs::Vfs,
+    path: &Path,
+    limits: rustpy_core::vfs::ReadLimits,
+    progress: &ProgressReporter,
+    selected: Option<rustpy_text::Encoding>,
+) -> TaskResult<(Document, rustpy_core::vfs::Snapshot)> {
+    decode_verified_snapshot(vfs, path, limits, progress, |bytes| {
+        Document::from_bytes_with_policy(bytes, rustpy_text::SourcePolicy::for_path(path), selected)
+    })
 }
-fn decode_verified_snapshot(vfs: &rustpy_core::vfs::Vfs, path: &Path, limits: rustpy_core::vfs::ReadLimits, progress: &ProgressReporter, decode: impl FnOnce(&[u8]) -> Result<Document, rustpy_text::EncodingError>) -> TaskResult<(Document, rustpy_core::vfs::Snapshot)> {
+fn decode_verified_snapshot(
+    vfs: &rustpy_core::vfs::Vfs,
+    path: &Path,
+    limits: rustpy_core::vfs::ReadLimits,
+    progress: &ProgressReporter,
+    decode: impl FnOnce(&[u8]) -> Result<Document, rustpy_text::EncodingError>,
+) -> TaskResult<(Document, rustpy_core::vfs::Snapshot)> {
     progress.check()?;
-    let checkpoint = || progress.check().map_err(|_| std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
-    let read = || vfs.read_with(path, limits, checkpoint).map_err(|error| if progress.is_cancelled() { TaskError::Cancelled } else { error.into() });
+    let checkpoint = || {
+        progress
+            .check()
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"))
+    };
+    let read = || {
+        vfs.read_with(path, limits, checkpoint).map_err(|error| {
+            if progress.is_cancelled() {
+                TaskError::Cancelled
+            } else {
+                error.into()
+            }
+        })
+    };
     let snapshot = read()?;
     progress.set_details("Decoding…");
     let document = decode(&snapshot.bytes).map_err(|error| TaskError::Failed(error.to_string()))?;
     progress.check()?;
     let verified = read()?;
-    if verified.revision != snapshot.revision { return Err(TaskError::Failed("file changed while being read; refresh again".into())); }
+    if verified.revision != snapshot.revision {
+        return Err(TaskError::Failed(
+            "file changed while being read; refresh again".into(),
+        ));
+    }
     Ok((document, snapshot))
 }
 
@@ -979,7 +1471,11 @@ fn git_refusal(op: GitOp, running: GitOp) -> String {
     if op == running {
         format!("{} is already running", op.title())
     } else {
-        format!("{} is running: wait for it to finish before {}", running.title(), op.running_text().trim_end_matches('…').to_lowercase())
+        format!(
+            "{} is running: wait for it to finish before {}",
+            running.title(),
+            op.running_text().trim_end_matches('…').to_lowercase()
+        )
     }
 }
 
@@ -988,7 +1484,10 @@ pub(super) fn large_file_explanation(size: u64) -> String {
     let limit = format_size(LARGE_FILE_GATE_BYTES);
     let base = format!("Files larger than {limit} are not opened automatically. In large-file mode syntax highlighting, folding and code insight are off");
     if size > READ_ONLY_FILE_BYTES {
-        format!("{base}, and files larger than {} are read-only.", format_size(READ_ONLY_FILE_BYTES))
+        format!(
+            "{base}, and files larger than {} are read-only.",
+            format_size(READ_ONLY_FILE_BYTES)
+        )
     } else {
         format!("{base}.")
     }
@@ -1005,89 +1504,248 @@ mod tests {
         assert!(!loaded_file_state(advertised, false).1);
         assert_eq!(loaded_file_state(actual, false), (actual as u64, true));
         assert!(!loaded_file_state(READ_ONLY_FILE_BYTES as usize, false).1);
-        assert!(loaded_file_state(actual, false).1, "a formerly writable buffer becomes protected when disk bytes grow");
-        assert!(loaded_file_state(1, true).1, "reload and shrink preserve existing manual/library protection");
+        assert!(
+            loaded_file_state(actual, false).1,
+            "a formerly writable buffer becomes protected when disk bytes grow"
+        );
+        assert!(
+            loaded_file_state(1, true).1,
+            "reload and shrink preserve existing manual/library protection"
+        );
     }
 
     fn wait_for_finished<T>(manager: &TaskManager, handle: &TaskHandle<T>) {
         let start = std::time::Instant::now();
         while !manager.finished().iter().any(|task| task.id == handle.id()) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(10)); std::thread::sleep(std::time::Duration::from_millis(1));
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
     #[test]
     fn reindex_drops_finished_legacy_jobs_and_cached_symbols() {
-        let manager = TaskManager::new(); let analysis = Arc::new(Analysis::for_project(Path::new("/old-project")));
+        let manager = TaskManager::new();
+        let analysis = Arc::new(Analysis::for_project(Path::new("/old-project")));
         let mut app = IdeApp::new(Settings::default(), None);
-        let remap = manager.task("old remap").spawn(|_| Ok(vec![("old".into(), "old_module".into())])); wait_for_finished(&manager, &remap);
-        let index = manager.task("old index").spawn(|_| Ok((Arc::new(vec![("old".into(), "detail".into(), PathBuf::from("/old-project/m.py"), 1)]), vec![("old".into(), "old_module".into())]))); wait_for_finished(&manager, &index);
-        let remap_token = remap.token().clone(); let index_token = index.token().clone();
-        app.bg.remap = Some(RemapJob { root: PathBuf::from("/old-project"), db: Arc::downgrade(&analysis), handle: remap });
-        app.bg.index = Some(IndexJob { root: PathBuf::from("/old-project"), db: Arc::downgrade(&analysis), handle: index });
-        app.bg.index_symbols = Arc::new(vec![("old".into(), "detail".into(), PathBuf::from("/old-project/m.py"), 1)]);
-        app.bg.project_symbols = Arc::new(vec![("old".into(), "old_module".into())]); app.bg.symbols_db = Arc::downgrade(&analysis);
-        app.reindex(); assert!(remap_token.is_cancelled() && index_token.is_cancelled());
-        assert!(!app.poll_index()); assert!(app.bg.index_symbols.is_empty() && app.bg.project_symbols.is_empty()); assert!(app.bg.symbols_db.upgrade().is_none());
+        let remap = manager
+            .task("old remap")
+            .spawn(|_| Ok(vec![("old".into(), "old_module".into())]));
+        wait_for_finished(&manager, &remap);
+        let index = manager.task("old index").spawn(|_| {
+            Ok((
+                Arc::new(vec![(
+                    "old".into(),
+                    "detail".into(),
+                    PathBuf::from("/old-project/m.py"),
+                    1,
+                )]),
+                vec![("old".into(), "old_module".into())],
+            ))
+        });
+        wait_for_finished(&manager, &index);
+        let remap_token = remap.token().clone();
+        let index_token = index.token().clone();
+        app.bg.remap = Some(RemapJob {
+            root: PathBuf::from("/old-project"),
+            db: Arc::downgrade(&analysis),
+            handle: remap,
+        });
+        app.bg.index = Some(IndexJob {
+            root: PathBuf::from("/old-project"),
+            db: Arc::downgrade(&analysis),
+            handle: index,
+        });
+        app.bg.index_symbols = Arc::new(vec![(
+            "old".into(),
+            "detail".into(),
+            PathBuf::from("/old-project/m.py"),
+            1,
+        )]);
+        app.bg.project_symbols = Arc::new(vec![("old".into(), "old_module".into())]);
+        app.bg.symbols_db = Arc::downgrade(&analysis);
+        app.reindex();
+        assert!(remap_token.is_cancelled() && index_token.is_cancelled());
+        assert!(!app.poll_index());
+        assert!(app.bg.index_symbols.is_empty() && app.bg.project_symbols.is_empty());
+        assert!(app.bg.symbols_db.upgrade().is_none());
     }
     #[test]
     fn legacy_index_and_remap_reject_results_from_replaced_analysis_same_root() {
-        let dir = tempfile::tempdir().unwrap(); let root = dir.path().canonicalize().unwrap(); let manager = TaskManager::new();
-        let old = Arc::new(Analysis::for_project(&root)); let current = Arc::new(Analysis::for_project(&root));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let manager = TaskManager::new();
+        let old = Arc::new(Analysis::for_project(&root));
+        let current = Arc::new(Analysis::for_project(&root));
         let mut app = IdeApp::new(Settings::default(), None);
-        app.project = Some(Project { root: root.clone(), tree: ProjectTree::new(root.clone()), analysis: current, run_configs: RunConfigStore::load(&root), interpreters: Vec::new(), interpreter: None, interpreter_rx: None, git: None, git_refreshed: -100.0, git_branch: None });
-        let remap = manager.task("obsolete remap").spawn(|_| Ok(vec![("obsolete".into(), "old_module".into())])); wait_for_finished(&manager, &remap);
-        let index = manager.task("obsolete index").spawn(|_| Ok((Arc::new(vec![("obsolete".into(), "detail".into(), PathBuf::from("/old/m.py"), 1)]), vec![("obsolete".into(), "old_module".into())]))); wait_for_finished(&manager, &index);
-        app.bg.remap = Some(RemapJob { root: root.clone(), db: Arc::downgrade(&old), handle: remap });
-        app.bg.index = Some(IndexJob { root, db: Arc::downgrade(&old), handle: index });
-        assert!(!app.poll_index()); assert!(app.bg.index_symbols.is_empty() && app.bg.project_symbols.is_empty()); assert!(app.bg.symbols_db.upgrade().is_none());
+        app.project = Some(Project {
+            root: root.clone(),
+            tree: ProjectTree::new(root.clone()),
+            analysis: current,
+            run_configs: RunConfigStore::load(&root),
+            interpreters: Vec::new(),
+            interpreter: None,
+            interpreter_rx: None,
+            git: None,
+            git_refreshed: -100.0,
+            git_branch: None,
+        });
+        let remap = manager
+            .task("obsolete remap")
+            .spawn(|_| Ok(vec![("obsolete".into(), "old_module".into())]));
+        wait_for_finished(&manager, &remap);
+        let index = manager.task("obsolete index").spawn(|_| {
+            Ok((
+                Arc::new(vec![(
+                    "obsolete".into(),
+                    "detail".into(),
+                    PathBuf::from("/old/m.py"),
+                    1,
+                )]),
+                vec![("obsolete".into(), "old_module".into())],
+            ))
+        });
+        wait_for_finished(&manager, &index);
+        app.bg.remap = Some(RemapJob {
+            root: root.clone(),
+            db: Arc::downgrade(&old),
+            handle: remap,
+        });
+        app.bg.index = Some(IndexJob {
+            root,
+            db: Arc::downgrade(&old),
+            handle: index,
+        });
+        assert!(!app.poll_index());
+        assert!(app.bg.index_symbols.is_empty() && app.bg.project_symbols.is_empty());
+        assert!(app.bg.symbols_db.upgrade().is_none());
     }
 
     #[test]
     fn reload_results_guard_session_tab_and_document_incarnation() {
-        let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("m.py"); std::fs::write(&path, b"old=1\n").unwrap();
-        let mut app = IdeApp::new(Settings::default(), None); app.open_file(&path);
-        let id = app.tabs[0].view.id; let version = app.tabs[0].state.doc.version(); let session = app.file_session;
-        std::fs::write(&path, b"new=2\n").unwrap(); let snapshot = app.file_vfs().read(&path, app.editor_read_limits()).unwrap();
-        let result = || Ok((Document::from_bytes(&snapshot.bytes).unwrap(), snapshot.clone()));
-        app.apply_disk_reload(path.clone(), version, id, session.wrapping_add(1), IfModified::Ask, result()); assert_eq!(app.tabs[0].state.doc.text(), "old=1\n");
-        app.close_tab(0); std::fs::write(&path, b"open=3\n").unwrap(); app.open_file(&path);
-        app.apply_disk_reload(path.clone(), version, id, session, IfModified::Ask, result()); assert_eq!(app.tabs[0].state.doc.text(), "open=3\n");
-        let id = app.tabs[0].view.id; let version = app.tabs[0].state.doc.version();
-        app.tabs[0].state.apply_text_edits(vec![(rustpy_core::TextRange::empty(rustpy_core::TextSize::new(0)), "# dirty\n".into())], "edit");
-        let edited = app.tabs[0].state.doc.text(); app.apply_disk_reload(path, version, id, session, IfModified::Discard, result());
-        assert_eq!(app.tabs[0].state.doc.text(), edited); assert!(matches!(app.dialog, Dialog::ExternalChange(_)));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.py");
+        std::fs::write(&path, b"old=1\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_file(&path);
+        let id = app.tabs[0].view.id;
+        let version = app.tabs[0].state.doc.version();
+        let session = app.file_session;
+        std::fs::write(&path, b"new=2\n").unwrap();
+        let snapshot = app
+            .file_vfs()
+            .read(&path, app.editor_read_limits())
+            .unwrap();
+        let result = || {
+            Ok((
+                Document::from_bytes(&snapshot.bytes).unwrap(),
+                snapshot.clone(),
+            ))
+        };
+        app.apply_disk_reload(
+            path.clone(),
+            version,
+            id,
+            session.wrapping_add(1),
+            IfModified::Ask,
+            result(),
+        );
+        assert_eq!(app.tabs[0].state.doc.text(), "old=1\n");
+        app.close_tab(0);
+        std::fs::write(&path, b"open=3\n").unwrap();
+        app.open_file(&path);
+        app.apply_disk_reload(
+            path.clone(),
+            version,
+            id,
+            session,
+            IfModified::Ask,
+            result(),
+        );
+        assert_eq!(app.tabs[0].state.doc.text(), "open=3\n");
+        let id = app.tabs[0].view.id;
+        let version = app.tabs[0].state.doc.version();
+        app.tabs[0].state.apply_text_edits(
+            vec![(
+                rustpy_core::TextRange::empty(rustpy_core::TextSize::new(0)),
+                "# dirty\n".into(),
+            )],
+            "edit",
+        );
+        let edited = app.tabs[0].state.doc.text();
+        app.apply_disk_reload(path, version, id, session, IfModified::Discard, result());
+        assert_eq!(app.tabs[0].state.doc.text(), edited);
+        assert!(matches!(app.dialog, Dialog::ExternalChange(_)));
     }
     #[test]
     fn encoding_preparation_cancels_when_its_editor_changes() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("m.txt"); std::fs::write(&path, b"owned disk").unwrap();
-        let mut settings = Settings::default(); settings.trust_project(directory.path());
+        let path = directory.path().join("m.txt");
+        std::fs::write(&path, b"owned disk").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(directory.path());
         let mut app = IdeApp::new(settings, Some(directory.path().to_path_buf()));
-        assert_eq!(app.project.as_ref().unwrap().root, directory.path()); app.open_file(&path);
+        assert_eq!(app.project.as_ref().unwrap().root, directory.path());
+        app.open_file(&path);
         let tab = &app.tabs[0];
-        let request = super::super::encoding_ui::EncodingReloadRequest { path: path.clone(), encoding: rustpy_text::Encoding::Latin1, tab_id: tab.view.id, document: tab.state.doc.identity(), version: tab.state.doc.version(), session: app.file_session, generation: app.encoding_generation, revision: None, convert: false };
+        let request = super::super::encoding_ui::EncodingReloadRequest {
+            path: path.clone(),
+            encoding: rustpy_text::Encoding::Latin1,
+            tab_id: tab.view.id,
+            document: tab.state.doc.identity(),
+            version: tab.state.doc.version(),
+            session: app.file_session,
+            generation: app.encoding_generation,
+            revision: None,
+            convert: false,
+        };
         app.prepare_large_encoding_reload(request);
-        app.tabs[0].state.apply_text_edits(vec![(rustpy_core::TextRange::empty(rustpy_core::TextSize::new(0)), "current edit".into())], "Changed during preparation");
+        app.tabs[0].state.apply_text_edits(
+            vec![(
+                rustpy_core::TextRange::empty(rustpy_core::TextSize::new(0)),
+                "current edit".into(),
+            )],
+            "Changed during preparation",
+        );
         app.poll_encoding_preparations();
-        assert!(app.bg.encoding_preparations.is_empty()); assert!(matches!(app.dialog, Dialog::None));
+        assert!(app.bg.encoding_preparations.is_empty());
+        assert!(matches!(app.dialog, Dialog::None));
         assert_eq!(app.tabs[0].state.doc.text(), "current editowned disk");
-        assert!(app.encoding_overrides.is_empty()); assert_eq!(std::fs::read(&path).unwrap(), b"owned disk");
+        assert!(app.encoding_overrides.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"owned disk");
     }
 
     #[test]
     fn worker_rejects_same_metadata_rewrite_during_decode() {
-        let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("m.py"); std::fs::write(&path, b"x=1\n").unwrap();
-        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap(); let file = path.clone();
-        let result = TaskManager::global().task("test raced disk decode").spawn(move |progress| {
-            let vfs = rustpy_core::vfs::Vfs::new();
-            decode_verified_snapshot(&vfs, &file, rustpy_core::vfs::ReadLimits::default(), progress, |bytes| {
-                let doc = Document::from_bytes(bytes).unwrap();
-                std::fs::write(&file, b"x=2\n").unwrap();
-                std::fs::File::options().write(true).open(&file).unwrap().set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();
-                Ok(doc)
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.py");
+        std::fs::write(&path, b"x=1\n").unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let file = path.clone();
+        let result = TaskManager::global()
+            .task("test raced disk decode")
+            .spawn(move |progress| {
+                let vfs = rustpy_core::vfs::Vfs::new();
+                decode_verified_snapshot(
+                    &vfs,
+                    &file,
+                    rustpy_core::vfs::ReadLimits::default(),
+                    progress,
+                    |bytes| {
+                        let doc = Document::from_bytes(bytes).unwrap();
+                        std::fs::write(&file, b"x=2\n").unwrap();
+                        std::fs::File::options()
+                            .write(true)
+                            .open(&file)
+                            .unwrap()
+                            .set_times(std::fs::FileTimes::new().set_modified(mtime))
+                            .unwrap();
+                        Ok(doc)
+                    },
+                )
             })
-        }).wait();
-        assert!(matches!(result, Err(TaskError::Failed(ref message)) if message.contains("changed while being read")));
+            .wait();
+        assert!(
+            matches!(result, Err(TaskError::Failed(ref message)) if message.contains("changed while being read"))
+        );
         assert_eq!(std::fs::read(path).unwrap(), b"x=2\n");
     }
 
@@ -1097,32 +1755,70 @@ mod tests {
         s.completion.show_as_you_type = true;
         s.semantic_highlighting = true;
         s.editor.highlight_usages_on_caret_move = true;
-        assert_eq!(BackgroundFeatures::of(&s), BackgroundFeatures { code_analysis: true, completion_popup: true, semantic_highlighting: true, usage_highlighting: true });
+        assert_eq!(
+            BackgroundFeatures::of(&s),
+            BackgroundFeatures {
+                code_analysis: true,
+                completion_popup: true,
+                semantic_highlighting: true,
+                usage_highlighting: true
+            }
+        );
         // Each feature still follows its own setting.
         s.semantic_highlighting = false;
         s.completion.show_as_you_type = false;
         let f = BackgroundFeatures::of(&s);
-        assert!(f.code_analysis && f.usage_highlighting && !f.semantic_highlighting && !f.completion_popup);
+        assert!(
+            f.code_analysis
+                && f.usage_highlighting
+                && !f.semantic_highlighting
+                && !f.completion_popup
+        );
         // Power Save Mode wins over every setting.
         s.semantic_highlighting = true;
         s.completion.show_as_you_type = true;
         s.power_save_mode = true;
-        assert_eq!(BackgroundFeatures::of(&s), BackgroundFeatures { code_analysis: false, completion_popup: false, semantic_highlighting: false, usage_highlighting: false });
+        assert_eq!(
+            BackgroundFeatures::of(&s),
+            BackgroundFeatures {
+                code_analysis: false,
+                completion_popup: false,
+                semantic_highlighting: false,
+                usage_highlighting: false
+            }
+        );
     }
 
     #[test]
     fn git_messages_name_the_outcome() {
         let ok = |s: &str| -> TaskResult<String> { Ok(s.to_string()) };
         assert_eq!(GitOp::Fetch.message(&ok("")), "Fetched");
-        assert_eq!(GitOp::Pull.message(&ok("Updating 1..2\nFast-forward\n")), "Pulled: Fast-forward");
-        assert_eq!(GitOp::Pull.message(&Err(TaskError::Cancelled)), "Pull cancelled");
-        assert_eq!(GitOp::Fetch.message(&Err(TaskError::Failed("git fetch failed:\nfatal: no remote\n".into()))), "Fetch failed: fatal: no remote");
+        assert_eq!(
+            GitOp::Pull.message(&ok("Updating 1..2\nFast-forward\n")),
+            "Pulled: Fast-forward"
+        );
+        assert_eq!(
+            GitOp::Pull.message(&Err(TaskError::Cancelled)),
+            "Pull cancelled"
+        );
+        assert_eq!(
+            GitOp::Fetch.message(&Err(TaskError::Failed(
+                "git fetch failed:\nfatal: no remote\n".into()
+            ))),
+            "Fetch failed: fatal: no remote"
+        );
     }
 
     #[test]
     fn git_operations_wait_for_the_running_one() {
-        assert_eq!(git_refusal(GitOp::Pull, GitOp::Fetch), "Fetch is running: wait for it to finish before pulling");
-        assert_eq!(git_refusal(GitOp::Fetch, GitOp::Pull), "Pull is running: wait for it to finish before fetching");
+        assert_eq!(
+            git_refusal(GitOp::Pull, GitOp::Fetch),
+            "Fetch is running: wait for it to finish before pulling"
+        );
+        assert_eq!(
+            git_refusal(GitOp::Fetch, GitOp::Pull),
+            "Pull is running: wait for it to finish before fetching"
+        );
     }
 
     #[test]
@@ -1142,19 +1838,50 @@ mod tests {
         assert!(large_file_explanation(200 << 20).contains("read-only"));
         // A cancelled read stops.
         let progress = ProgressReporter::new();
-        assert_eq!(read_with_progress(&p, size, &progress).unwrap().len(), 10_000);
+        assert_eq!(
+            read_with_progress(&p, size, &progress).unwrap().len(),
+            10_000
+        );
         assert_eq!(progress.progress().2, Some(1.0));
         progress.token().cancel();
-        assert_eq!(read_with_progress(&p, size, &progress), Err(TaskError::Cancelled));
+        assert_eq!(
+            read_with_progress(&p, size, &progress),
+            Err(TaskError::Cancelled)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn module_symbols_follow_the_database() {
         let db = Analysis::for_project(Path::new("/proj"));
-        let symbols: Vec<Symbol> = vec![("Foo".into(), String::new(), PathBuf::from("/proj/pkg/mod.py"), 0), ("bar".into(), "()".into(), PathBuf::from("/proj/pkg/__init__.py"), 3), ("out".into(), String::new(), PathBuf::from("/elsewhere/x.py"), 0)];
+        let symbols: Vec<Symbol> = vec![
+            (
+                "Foo".into(),
+                String::new(),
+                PathBuf::from("/proj/pkg/mod.py"),
+                0,
+            ),
+            (
+                "bar".into(),
+                "()".into(),
+                PathBuf::from("/proj/pkg/__init__.py"),
+                3,
+            ),
+            (
+                "out".into(),
+                String::new(),
+                PathBuf::from("/elsewhere/x.py"),
+                0,
+            ),
+        ];
         let progress = ProgressReporter::new();
-        assert_eq!(module_symbols(&db, &symbols, &progress).unwrap(), vec![("Foo".to_string(), "pkg.mod".to_string()), ("bar".to_string(), "pkg".to_string())]);
+        assert_eq!(
+            module_symbols(&db, &symbols, &progress).unwrap(),
+            vec![
+                ("Foo".to_string(), "pkg.mod".to_string()),
+                ("bar".to_string(), "pkg".to_string())
+            ]
+        );
         progress.token().cancel();
         assert!(module_symbols(&db, &symbols, &progress).is_err());
     }

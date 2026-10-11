@@ -44,14 +44,17 @@ impl StubDir {
     /// Normalize existing ancestors and missing suffixes so aliases and deleted
     /// files match, while parent escapes and similarly named siblings do not.
     pub fn contains_generated_path(&self, path: &Path) -> bool {
-        rustpy_core::vfs::normalize_path(path).starts_with(rustpy_core::vfs::normalize_path(&self.root))
+        rustpy_core::vfs::normalize_path(path)
+            .starts_with(rustpy_core::vfs::normalize_path(&self.root))
     }
 
     /// The default location: `rustpy/typeshed` in the user's cache directory
     /// (inside `RUSTPY_CONFIG_DIR` when that is set).
     pub fn default_location() -> PathBuf {
         if std::env::var_os("RUSTPY_CONFIG_DIR").is_some() {
-            return rustpy_settings::Settings::config_dir().join("cache").join("typeshed");
+            return rustpy_settings::Settings::config_dir()
+                .join("cache")
+                .join("typeshed");
         }
         match user_cache_dir() {
             Some(dir) => dir.join("rustpy").join("typeshed"),
@@ -63,7 +66,10 @@ impl StubDir {
     /// written (or refreshed) on demand.
     pub fn materialize(&self, virtual_path: &Path, text: &str) -> Option<PathBuf> {
         let rel = virtual_path.strip_prefix(TYPESHED).ok()?;
-        if rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        if rel
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
             return None;
         }
         let real = self.root.join(rel);
@@ -109,7 +115,10 @@ fn user_cache_dir() -> Option<PathBuf> {
     } else if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
-        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
     }
 }
 
@@ -133,12 +142,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let stubs = StubDir::new(dir.path().join("typeshed"));
         let virt = Path::new("<typeshed>/os/path.pyi");
-        let real = stubs.materialize(virt, "def join(a: str) -> str: ...\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&real).unwrap(), "def join(a: str) -> str: ...\n");
+        let real = stubs
+            .materialize(virt, "def join(a: str) -> str: ...\n")
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&real).unwrap(),
+            "def join(a: str) -> str: ...\n"
+        );
         assert_eq!(stubs.virtual_path(&real).unwrap(), virt);
         assert_eq!(stub_module_name(virt).as_deref(), Some("os.path"));
-        assert_eq!(stub_module_name(Path::new("<typeshed>/os.pyi")).as_deref(), Some("os"));
-        assert!(stubs.materialize(Path::new("<typeshed>/../evil.pyi"), "").is_none());
+        assert_eq!(
+            stub_module_name(Path::new("<typeshed>/os.pyi")).as_deref(),
+            Some("os")
+        );
+        assert!(stubs
+            .materialize(Path::new("<typeshed>/../evil.pyi"), "")
+            .is_none());
         assert!(stubs.virtual_path(Path::new("/elsewhere/x.pyi")).is_none());
     }
 
@@ -177,5 +196,4 @@ mod tests {
         assert!(!stubs.contains_generated_path(&cache.join("linked.pyi")));
         assert!(!stubs.contains_generated_path(&alias.join("../user.pyi")));
     }
-
 }

@@ -351,7 +351,8 @@ fn run_stream(
     let last = parser.finish().and_then(|sse| decoder.handle(&sse));
     for mut event in last.into_iter().chain(decoder.finish()) {
         if let (AiEvent::Error(message), Some(err)) = (&mut event, &read_error) {
-            *message = format!("The connection was interrupted before the reply was complete ({err}).");
+            *message =
+                format!("The connection was interrupted before the reply was complete ({err}).");
         }
         if !emit(event) {
             return;

@@ -5,9 +5,162 @@ use rustpy_core::{TextRange, TextSize};
 use crate::Connection;
 
 const KEYWORDS: &[&str] = &[
-    "ABORT", "ACTION", "ADD", "AFTER", "ALL", "ALTER", "ANALYZE", "AND", "AS", "ASC", "ATTACH", "AUTOINCREMENT", "BEFORE", "BEGIN", "BETWEEN", "BY", "CASCADE", "CASE", "CAST", "CHECK", "COLLATE", "COLUMN", "COMMIT", "CONFLICT", "CONSTRAINT", "CREATE", "CROSS", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "DATABASE", "DEFAULT", "DEFERRABLE", "DEFERRED", "DELETE", "DESC", "DETACH", "DISTINCT", "DROP", "EACH", "ELSE", "END", "ESCAPE", "EXCEPT", "EXCLUSIVE", "EXISTS", "EXPLAIN", "FAIL", "FILTER", "FOR", "FOREIGN", "FROM", "FULL", "GLOB", "GROUP", "HAVING", "IF", "IGNORE", "IMMEDIATE", "IN", "INDEX", "INDEXED", "INITIALLY", "INNER", "INSERT", "INSTEAD", "INTERSECT", "INTO", "IS", "ISNULL", "JOIN", "KEY", "LEFT", "LIKE", "LIMIT", "MATCH", "NATURAL", "NO", "NOT", "NOTNULL", "NULL", "OF", "OFFSET", "ON", "OR", "ORDER", "OUTER", "OVER", "PARTITION", "PLAN", "PRAGMA", "PRIMARY", "QUERY", "RAISE", "RECURSIVE", "REFERENCES", "REGEXP", "REINDEX", "RELEASE", "RENAME", "REPLACE", "RESTRICT", "RETURNING", "RIGHT", "ROLLBACK", "ROW", "ROWS", "SAVEPOINT", "SELECT", "SET", "TABLE", "TEMP", "TEMPORARY", "THEN", "TO", "TRANSACTION", "TRIGGER", "UNION", "UNIQUE", "UPDATE", "USING", "VACUUM", "VALUES", "VIEW", "VIRTUAL", "WHEN", "WHERE", "WINDOW", "WITH", "WITHOUT",
+    "ABORT",
+    "ACTION",
+    "ADD",
+    "AFTER",
+    "ALL",
+    "ALTER",
+    "ANALYZE",
+    "AND",
+    "AS",
+    "ASC",
+    "ATTACH",
+    "AUTOINCREMENT",
+    "BEFORE",
+    "BEGIN",
+    "BETWEEN",
+    "BY",
+    "CASCADE",
+    "CASE",
+    "CAST",
+    "CHECK",
+    "COLLATE",
+    "COLUMN",
+    "COMMIT",
+    "CONFLICT",
+    "CONSTRAINT",
+    "CREATE",
+    "CROSS",
+    "CURRENT_DATE",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "DATABASE",
+    "DEFAULT",
+    "DEFERRABLE",
+    "DEFERRED",
+    "DELETE",
+    "DESC",
+    "DETACH",
+    "DISTINCT",
+    "DROP",
+    "EACH",
+    "ELSE",
+    "END",
+    "ESCAPE",
+    "EXCEPT",
+    "EXCLUSIVE",
+    "EXISTS",
+    "EXPLAIN",
+    "FAIL",
+    "FILTER",
+    "FOR",
+    "FOREIGN",
+    "FROM",
+    "FULL",
+    "GLOB",
+    "GROUP",
+    "HAVING",
+    "IF",
+    "IGNORE",
+    "IMMEDIATE",
+    "IN",
+    "INDEX",
+    "INDEXED",
+    "INITIALLY",
+    "INNER",
+    "INSERT",
+    "INSTEAD",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "ISNULL",
+    "JOIN",
+    "KEY",
+    "LEFT",
+    "LIKE",
+    "LIMIT",
+    "MATCH",
+    "NATURAL",
+    "NO",
+    "NOT",
+    "NOTNULL",
+    "NULL",
+    "OF",
+    "OFFSET",
+    "ON",
+    "OR",
+    "ORDER",
+    "OUTER",
+    "OVER",
+    "PARTITION",
+    "PLAN",
+    "PRAGMA",
+    "PRIMARY",
+    "QUERY",
+    "RAISE",
+    "RECURSIVE",
+    "REFERENCES",
+    "REGEXP",
+    "REINDEX",
+    "RELEASE",
+    "RENAME",
+    "REPLACE",
+    "RESTRICT",
+    "RETURNING",
+    "RIGHT",
+    "ROLLBACK",
+    "ROW",
+    "ROWS",
+    "SAVEPOINT",
+    "SELECT",
+    "SET",
+    "TABLE",
+    "TEMP",
+    "TEMPORARY",
+    "THEN",
+    "TO",
+    "TRANSACTION",
+    "TRIGGER",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "USING",
+    "VACUUM",
+    "VALUES",
+    "VIEW",
+    "VIRTUAL",
+    "WHEN",
+    "WHERE",
+    "WINDOW",
+    "WITH",
+    "WITHOUT",
     // Common functions / types
-    "COUNT", "SUM", "AVG", "MIN", "MAX", "LENGTH", "LOWER", "UPPER", "SUBSTR", "COALESCE", "IFNULL", "ROUND", "ABS", "RANDOM", "DATE", "TIME", "DATETIME", "STRFTIME", "INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC", "BOOLEAN", "VARCHAR",
+    "COUNT",
+    "SUM",
+    "AVG",
+    "MIN",
+    "MAX",
+    "LENGTH",
+    "LOWER",
+    "UPPER",
+    "SUBSTR",
+    "COALESCE",
+    "IFNULL",
+    "ROUND",
+    "ABS",
+    "RANDOM",
+    "DATE",
+    "TIME",
+    "DATETIME",
+    "STRFTIME",
+    "INTEGER",
+    "TEXT",
+    "REAL",
+    "BLOB",
+    "NUMERIC",
+    "BOOLEAN",
+    "VARCHAR",
 ];
 
 /// SQL keywords (upper case), SQLite dialect.
@@ -32,7 +185,10 @@ pub fn split_statements(sql: &str) -> Vec<(TextRange, String)> {
         let lead = raw.len() - raw.trim_start().len();
         let s = a + lead;
         let e = s + trimmed.len();
-        out.push((TextRange::new(TextSize::new(s as u32), TextSize::new(e as u32)), trimmed.to_string()));
+        out.push((
+            TextRange::new(TextSize::new(s as u32), TextSize::new(e as u32)),
+            trimmed.to_string(),
+        ));
     };
     while i < bytes.len() {
         match bytes[i] {
@@ -110,7 +266,14 @@ pub fn sql_completions(conn: &Connection, prefix: &str) -> Vec<String> {
     let lowercase_kw = !p.is_empty() && p.chars().all(|c| !c.is_ascii_uppercase());
     for kw in KEYWORDS {
         if kw.to_ascii_lowercase().starts_with(&lower) {
-            push(if lowercase_kw { kw.to_ascii_lowercase() } else { kw.to_string() }, &mut out);
+            push(
+                if lowercase_kw {
+                    kw.to_ascii_lowercase()
+                } else {
+                    kw.to_string()
+                },
+                &mut out,
+            );
         }
     }
     out
@@ -125,9 +288,19 @@ mod tests {
         let sql = "SELECT 'a;b' AS x; -- comment; with semicolon\nINSERT INTO t VALUES (\"q;\"); /* block; */ UPDATE t SET a = 1;\n\n  ";
         let parts = split_statements(sql);
         let texts: Vec<&str> = parts.iter().map(|(_, s)| s.as_str()).collect();
-        assert_eq!(texts, vec!["SELECT 'a;b' AS x", "-- comment; with semicolon\nINSERT INTO t VALUES (\"q;\")", "/* block; */ UPDATE t SET a = 1"]);
+        assert_eq!(
+            texts,
+            vec![
+                "SELECT 'a;b' AS x",
+                "-- comment; with semicolon\nINSERT INTO t VALUES (\"q;\")",
+                "/* block; */ UPDATE t SET a = 1"
+            ]
+        );
         for (range, text) in &parts {
-            assert_eq!(&sql[usize::from(range.start())..usize::from(range.end())], text);
+            assert_eq!(
+                &sql[usize::from(range.start())..usize::from(range.end())],
+                text
+            );
         }
         assert!(split_statements("  ;;  ").is_empty());
         assert_eq!(split_statements("SELECT 1").len(), 1);

@@ -40,7 +40,9 @@ use ureq::rustls;
 pub use certs::{AcceptedCertificate, CertStore};
 pub use proxy::{ProxyChoice, ProxyServer, SocksVersion};
 pub use rustpy_settings::{CertificateSettings, ProxyKind, ProxyMode, ProxySettings};
-pub use verifier::{answer_prompt, clear_prompt_handler, pending_prompts, set_prompt_handler, CertificatePrompt};
+pub use verifier::{
+    answer_prompt, clear_prompt_handler, pending_prompts, set_prompt_handler, CertificatePrompt,
+};
 pub use x509::CertificateInfo;
 
 /// User agent for requests that have no better one.
@@ -81,7 +83,11 @@ pub fn configure(cfg: NetConfig) {
 /// The current configuration (environment proxies and default trust until
 /// [`configure`] is called).
 pub fn config() -> Arc<NetConfig> {
-    CONFIG.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+    CONFIG
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
 }
 
 /// The proxy a request to `url` would use under the current configuration.
@@ -106,7 +112,12 @@ struct TlsKey {
 /// The rustls client configuration for `cfg` (cached until trust inputs change).
 pub fn tls_config(cfg: &NetConfig) -> Arc<rustls::ClientConfig> {
     static CACHE: Mutex<Option<(TlsKey, Arc<rustls::ClientConfig>)>> = Mutex::new(None);
-    let key = TlsKey { generation: GENERATION.load(Ordering::SeqCst), use_system_store: cfg.certificates.use_system_store, accept_automatically: cfg.certificates.accept_automatically, certs_dir: cfg.certs_dir.clone() };
+    let key = TlsKey {
+        generation: GENERATION.load(Ordering::SeqCst),
+        use_system_store: cfg.certificates.use_system_store,
+        accept_automatically: cfg.certificates.accept_automatically,
+        certs_dir: cfg.certs_dir.clone(),
+    };
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((k, c)) = cache.as_ref() {
         if *k == key {
@@ -121,27 +132,50 @@ pub fn tls_config(cfg: &NetConfig) -> Arc<rustls::ClientConfig> {
 fn build_tls_config(cfg: &NetConfig) -> Arc<rustls::ClientConfig> {
     let started = Instant::now();
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    let mut roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
     let mut extra = 0usize;
     if cfg.certificates.use_system_store {
-        let (added, _) = roots.add_parsable_certificates(certs::system_certificates().iter().map(|d| rustls::pki_types::CertificateDer::from(d.as_slice())));
+        let (added, _) = roots.add_parsable_certificates(
+            certs::system_certificates()
+                .iter()
+                .map(|d| rustls::pki_types::CertificateDer::from(d.as_slice())),
+        );
         extra += added;
     }
     // Imported certificates are trust anchors, so an imported (corporate) CA
     // covers every server certificate it issues. Certificates accepted from a
     // prompt are not: they are pinned to their host (see `certs`).
     let store = cfg.cert_store();
-    let (added, _) = roots.add_parsable_certificates(store.anchors().into_iter().map(rustls::pki_types::CertificateDer::from));
+    let (added, _) = roots.add_parsable_certificates(
+        store
+            .anchors()
+            .into_iter()
+            .map(rustls::pki_types::CertificateDer::from),
+    );
     extra += added;
-    let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build().expect("the bundled root store is not empty");
-    let verifier = verifier::ConfirmingVerifier { inner, store, accept_automatically: cfg.certificates.accept_automatically };
+    let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(roots),
+        provider.clone(),
+    )
+    .build()
+    .expect("the bundled root store is not empty");
+    let verifier = verifier::ConfirmingVerifier {
+        inner,
+        store,
+        accept_automatically: cfg.certificates.accept_automatically,
+    };
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
         .expect("the ring provider supports TLS 1.2 and 1.3")
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
-    log::debug!("TLS configuration with {extra} system/accepted certificates built in {:?}", started.elapsed());
+    log::debug!(
+        "TLS configuration with {extra} system/accepted certificates built in {:?}",
+        started.elapsed()
+    );
     Arc::new(config)
 }
 
@@ -159,7 +193,8 @@ pub fn agent_builder_with(cfg: &NetConfig, url: &str) -> ureq::AgentBuilder {
         ProxyChoice::Http(server) => {
             // ureq sends proxy credentials only with CONNECT: plain-HTTP requests
             // through an authenticating proxy go through the bridge.
-            let plain_http = proxy::url_target(url).is_some_and(|(scheme, _, _)| scheme == "http" || scheme == "ws");
+            let plain_http = proxy::url_target(url)
+                .is_some_and(|(scheme, _, _)| scheme == "http" || scheme == "ws");
             if plain_http && server.user.as_deref().is_some_and(|u| !u.is_empty()) {
                 return builder.resolver(http_bridge::HttpProxyResolver::new(server));
             }
@@ -172,7 +207,9 @@ pub fn agent_builder_with(cfg: &NetConfig, url: &str) -> ureq::AgentBuilder {
                 }
             }
         }
-        ProxyChoice::Socks(server, version) => builder.resolver(socks::SocksResolver::new(server, version)),
+        ProxyChoice::Socks(server, version) => {
+            builder.resolver(socks::SocksResolver::new(server, version))
+        }
     }
 }
 
@@ -209,7 +246,12 @@ fn proxy_auth_problem(cfg: &NetConfig, url: Option<&str>) -> String {
         // No credentials were sent (see `ProxySettings::credentials`).
         return format!("The proxy requires authentication (HTTP 407), but {NO_PASSWORD}");
     }
-    let sent = url.is_some_and(|u| matches!(proxy::choose(&cfg.proxy, u, &proxy::process_env), ProxyChoice::Http(ProxyServer { user: Some(_), .. })));
+    let sent = url.is_some_and(|u| {
+        matches!(
+            proxy::choose(&cfg.proxy, u, &proxy::process_env),
+            ProxyChoice::Http(ProxyServer { user: Some(_), .. })
+        )
+    });
     if sent {
         "The proxy rejected the credentials (HTTP 407 Proxy Authentication Required)".into()
     } else {
@@ -221,19 +263,43 @@ fn proxy_auth_problem(cfg: &NetConfig, url: Option<&str>) -> String {
 /// answered (any HTTP status but 407).
 pub fn check_connection(cfg: &NetConfig, url: &str) -> Result<String, String> {
     let url = url.trim();
-    let url = if url.contains("://") { url.to_string() } else { format!("https://{url}") };
+    let url = if url.contains("://") {
+        url.to_string()
+    } else {
+        format!("https://{url}")
+    };
     if proxy::url_target(&url).is_none() {
         return Err(format!("Invalid URL: {url}"));
     }
     let route = proxy::choose(&cfg.proxy, &url, &proxy::process_env).describe();
-    let agent = agent_builder_with(cfg, &url).timeout_connect(Duration::from_secs(10)).timeout(Duration::from_secs(30)).redirects(0).user_agent(USER_AGENT).build();
+    let agent = agent_builder_with(cfg, &url)
+        .timeout_connect(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .redirects(0)
+        .user_agent(USER_AGENT)
+        .build();
     let started = Instant::now();
     let ms = || started.elapsed().as_millis();
     match agent.get(&url).call() {
-        Ok(resp) => Ok(format!("Connection successful via {route}: HTTP {} {} in {} ms", resp.status(), resp.status_text(), ms())),
-        Err(ureq::Error::Status(407, _)) => Err(format!("{} — via {route}", proxy_auth_problem(cfg, Some(&url)))),
-        Err(ureq::Error::Status(code, resp)) => Ok(format!("Connection successful via {route}: the server answered HTTP {code} {} in {} ms", resp.status_text(), ms())),
-        Err(ureq::Error::Transport(t)) => Err(format!("{} — via {route}", describe_transport_error_with(cfg, &t))),
+        Ok(resp) => Ok(format!(
+            "Connection successful via {route}: HTTP {} {} in {} ms",
+            resp.status(),
+            resp.status_text(),
+            ms()
+        )),
+        Err(ureq::Error::Status(407, _)) => Err(format!(
+            "{} — via {route}",
+            proxy_auth_problem(cfg, Some(&url))
+        )),
+        Err(ureq::Error::Status(code, resp)) => Ok(format!(
+            "Connection successful via {route}: the server answered HTTP {code} {} in {} ms",
+            resp.status_text(),
+            ms()
+        )),
+        Err(ureq::Error::Transport(t)) => Err(format!(
+            "{} — via {route}",
+            describe_transport_error_with(cfg, &t)
+        )),
     }
 }
 

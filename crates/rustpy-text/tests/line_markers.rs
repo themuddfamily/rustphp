@@ -1,14 +1,33 @@
 //! Original line identity through real accepted Document edit sequences.
-use rustpy_text::{Document, Edit, EditGroup, MarkerError, MarkerId, MarkerPosition, TextRange, TextSize};
-fn ts(n: usize) -> TextSize { TextSize::new(n as u32) }
-fn doc(text: &str) -> Document { Document::from_bytes(text.as_bytes()).unwrap() }
+use rustpy_text::{
+    Document, Edit, EditGroup, MarkerError, MarkerId, MarkerPosition, TextRange, TextSize,
+};
+fn ts(n: usize) -> TextSize {
+    TextSize::new(n as u32)
+}
+fn doc(text: &str) -> Document {
+    Document::from_bytes(text.as_bytes()).unwrap()
+}
 fn edit(d: &mut Document, start: usize, end: usize, text: &str) {
-    d.edit(vec![Edit::replace(TextRange::new(ts(start), ts(end)), text)], &[], &[], EditGroup::Separate, None).unwrap();
+    d.edit(
+        vec![Edit::replace(TextRange::new(ts(start), ts(end)), text)],
+        &[],
+        &[],
+        EditGroup::Separate,
+        None,
+    )
+    .unwrap();
 }
 fn point(d: &Document, id: MarkerId) -> Option<TextSize> {
-    match d.marker(id).unwrap() { Some(MarkerPosition::Point(at)) => Some(at), None => None, _ => panic!("line marker must project a point") }
+    match d.marker(id).unwrap() {
+        Some(MarkerPosition::Point(at)) => Some(at),
+        None => None,
+        _ => panic!("line marker must project a point"),
+    }
 }
-fn line(d: &Document, id: MarkerId) -> Option<usize> { point(d, id).map(|at| d.line_of(at)) }
+fn line(d: &Document, id: MarkerId) -> Option<usize> {
+    point(d, id).map(|at| d.line_of(at))
+}
 
 #[test]
 fn joined_original_line_then_full_body_rename_survives_and_undo_restores_row() {
@@ -23,7 +42,8 @@ fn joined_original_line_then_full_body_rename_survives_and_undo_restores_row() {
     d.undo().unwrap();
     assert_eq!(point(&d, mark), Some(ts(5)));
     assert_eq!(line(&d, mark), Some(1));
-    d.redo().unwrap(); d.redo().unwrap();
+    d.redo().unwrap();
+    d.redo().unwrap();
     assert_eq!(point(&d, mark), Some(ts(4)));
 }
 
@@ -34,11 +54,17 @@ fn inactive_cumulative_joins_replacements_and_expired_journal_keep_owner() {
     edit(&mut d, 1, 2, "");
     edit(&mut d, 2, 3, "");
     edit(&mut d, 2, 10, "replacement");
-    for _ in 0..70 { edit(&mut d, 0, 0, "# π\r\n"); }
-    for _ in 0..70 { edit(&mut d, 0, "# π\n".len(), ""); }
+    for _ in 0..70 {
+        edit(&mut d, 0, 0, "# π\r\n");
+    }
+    for _ in 0..70 {
+        edit(&mut d, 0, "# π\n".len(), "");
+    }
     assert_eq!(point(&d, mark), Some(ts(2)));
     assert_eq!(line(&d, mark), Some(0));
-    for _ in 0..143 { d.undo().unwrap(); }
+    for _ in 0..143 {
+        d.undo().unwrap();
+    }
     assert_eq!(d.text(), "a\nb\noriginal\ntail\n");
     assert_eq!(point(&d, mark), Some(ts(4)));
 }
@@ -52,7 +78,8 @@ fn body_only_deletion_leaves_blank_owner_and_refilling_keeps_original_row() {
     assert_eq!(line(&d, mark), Some(1));
     edit(&mut d, 5, 5, "新 body");
     assert_eq!(point(&d, mark), Some(ts(5)));
-    d.undo().unwrap(); d.undo().unwrap();
+    d.undo().unwrap();
+    d.undo().unwrap();
     assert_eq!(line(&d, mark), Some(1));
 }
 
@@ -70,7 +97,11 @@ fn actual_whole_middle_final_and_blank_line_deletions_retire_only_owner() {
         edit(&mut d, start, end, "");
         assert_eq!(point(&d, mark), None, "{source:?}");
         d.undo().unwrap();
-        assert_eq!(point(&d, mark), None, "ordinary Undo cannot revive a deleted owner");
+        assert_eq!(
+            point(&d, mark),
+            None,
+            "ordinary Undo cannot revive a deleted owner"
+        );
     }
 }
 
@@ -89,11 +120,31 @@ fn original_joined_content_pure_deletion_retires_owner_not_neighbor() {
 fn simultaneous_pure_deletion_union_and_nonempty_replacement_are_distinct() {
     let mut d = doc("head\nαβ\ntail\n");
     let mark = d.line_marker(1).unwrap();
-    d.edit(vec![Edit::delete(TextRange::new(ts(5), ts(7))), Edit::delete(TextRange::new(ts(7), ts(10)))], &[], &[], EditGroup::Separate, None).unwrap();
+    d.edit(
+        vec![
+            Edit::delete(TextRange::new(ts(5), ts(7))),
+            Edit::delete(TextRange::new(ts(7), ts(10))),
+        ],
+        &[],
+        &[],
+        EditGroup::Separate,
+        None,
+    )
+    .unwrap();
     assert_eq!(point(&d, mark), None);
     let mut d = doc("head\nαβ\ntail\n");
     let mark = d.line_marker(1).unwrap();
-    d.edit(vec![Edit::replace(TextRange::new(ts(5), ts(9)), "new"), Edit::delete(TextRange::new(ts(9), ts(10)))], &[], &[], EditGroup::Separate, None).unwrap();
+    d.edit(
+        vec![
+            Edit::replace(TextRange::new(ts(5), ts(9)), "new"),
+            Edit::delete(TextRange::new(ts(9), ts(10))),
+        ],
+        &[],
+        &[],
+        EditGroup::Separate,
+        None,
+    )
+    .unwrap();
     assert_eq!(d.text(), "head\nnewtail\n");
     assert_eq!(point(&d, mark), Some(ts(5)));
 }
@@ -102,7 +153,18 @@ fn simultaneous_pure_deletion_union_and_nonempty_replacement_are_distinct() {
 fn same_offset_unicode_prefixes_and_tail_typing_map_real_normalized_batch() {
     let mut d = doc("body\ntail\n");
     let mark = d.line_marker(0).unwrap();
-    d.edit(vec![Edit::insert(ts(0), "π\r\n"), Edit::insert(ts(0), "新\n"), Edit::insert(ts(4), " appended")], &[], &[], EditGroup::Separate, None).unwrap();
+    d.edit(
+        vec![
+            Edit::insert(ts(0), "π\r\n"),
+            Edit::insert(ts(0), "新\n"),
+            Edit::insert(ts(4), " appended"),
+        ],
+        &[],
+        &[],
+        EditGroup::Separate,
+        None,
+    )
+    .unwrap();
     assert_eq!(d.text(), "π\n新\nbody appended\ntail\n");
     assert_eq!(point(&d, mark), Some(ts("π\n新\n".len())));
     assert_eq!(line(&d, mark), Some(2));
@@ -182,8 +244,17 @@ fn readonly_noops_empty_document_and_reset_have_explicit_identity_rules() {
 #[test]
 fn single_replacement_preserves_owner_but_separate_delete_insert_creates_new_line() {
     for (edits, survives) in [
-        (vec![Edit::replace(TextRange::new(ts(5), ts(10)), "new\n")], true),
-        (vec![Edit::delete(TextRange::new(ts(5), ts(10))), Edit::insert(ts(5), "new\n")], false),
+        (
+            vec![Edit::replace(TextRange::new(ts(5), ts(10)), "new\n")],
+            true,
+        ),
+        (
+            vec![
+                Edit::delete(TextRange::new(ts(5), ts(10))),
+                Edit::insert(ts(5), "new\n"),
+            ],
+            false,
+        ),
     ] {
         let mut d = doc("head\nbody\ntail");
         let mark = d.line_marker(1).unwrap();
@@ -199,7 +270,17 @@ fn neighboring_replacement_does_not_hide_deleted_original_line_in_same_batch() {
         let mut d = doc(source);
         let mark = d.line_marker(1).unwrap();
         let removed_end = if source.contains("body") { 10 } else { 6 };
-        d.edit(vec![Edit::replace(TextRange::new(ts(0), ts(5)), "newhead\n"), Edit::delete(TextRange::new(ts(5), ts(removed_end)))], &[], &[], EditGroup::Separate, None).unwrap();
+        d.edit(
+            vec![
+                Edit::replace(TextRange::new(ts(0), ts(5)), "newhead\n"),
+                Edit::delete(TextRange::new(ts(5), ts(removed_end))),
+            ],
+            &[],
+            &[],
+            EditGroup::Separate,
+            None,
+        )
+        .unwrap();
         assert_eq!(point(&d, mark), None);
     }
 }

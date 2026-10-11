@@ -5,7 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use egui::{Color32, Sense, Vec2};
-use rustpy_test::{discover_file_in, discover_project, parse_failure_location, Framework, Outcome, Summary, TestEvent, TestItem, TestKind, TestResult, TestRun, TestRunOptions};
+use rustpy_test::{
+    discover_file_in, discover_project, parse_failure_location, Framework, Outcome, Summary,
+    TestEvent, TestItem, TestKind, TestResult, TestRun, TestRunOptions,
+};
 
 use crate::diff_view::SideBySide;
 use crate::theme::UiTheme;
@@ -29,7 +32,14 @@ struct Node {
 
 impl Node {
     fn from_item(it: &TestItem) -> Self {
-        Node { id: it.id.clone(), name: it.name.clone(), kind: it.kind, path: Some(it.path.clone()), line: Some(it.line), children: it.children.iter().map(Node::from_item).collect() }
+        Node {
+            id: it.id.clone(),
+            name: it.name.clone(),
+            kind: it.kind,
+            path: Some(it.path.clone()),
+            line: Some(it.line),
+            children: it.children.iter().map(Node::from_item).collect(),
+        }
     }
 }
 
@@ -71,7 +81,11 @@ pub struct TestPanel {
 /// for pytest, the marker expression `-m EXPR` / `-mEXPR` (such a filter
 /// could deselect explicitly chosen tests; behave's `-m` is a flag).
 fn without_selection_filters(args: &[String], framework: Framework) -> Vec<String> {
-    let options: &[&str] = if framework == Framework::Pytest { &["-k", "-m"] } else { &["-k"] };
+    let options: &[&str] = if framework == Framework::Pytest {
+        &["-k", "-m"]
+    } else {
+        &["-k"]
+    };
     let mut out = Vec::new();
     let mut skip = false;
     for a in args {
@@ -101,20 +115,51 @@ impl TestPanel {
     }
 
     /// Starts a test run for `targets` (node ids / paths; empty = whole project).
-    pub fn start(&mut self, framework: Framework, interpreter: &Path, root: &Path, targets: Vec<String>, extra_args: Vec<String>) -> Result<(), String> {
-        self.start_with(framework, interpreter, root, targets, extra_args, TestRunOptions::default())
+    pub fn start(
+        &mut self,
+        framework: Framework,
+        interpreter: &Path,
+        root: &Path,
+        targets: Vec<String>,
+        extra_args: Vec<String>,
+    ) -> Result<(), String> {
+        self.start_with(
+            framework,
+            interpreter,
+            root,
+            targets,
+            extra_args,
+            TestRunOptions::default(),
+        )
     }
 
     /// Runs the given node ids again with the last run's framework, interpreter, options and arguments (minus `-k` / pytest's `-m`).
     pub fn run_nodes(&mut self, ids: Vec<String>) -> Result<(), String> {
-        let Some(last) = self.last.clone() else { return Err("No previous test run".into()) };
+        let Some(last) = self.last.clone() else {
+            return Err("No previous test run".into());
+        };
         let args = without_selection_filters(&last.args, last.framework);
-        self.start_with(last.framework, &last.interpreter, &last.root, ids, args, last.options)
+        self.start_with(
+            last.framework,
+            &last.interpreter,
+            &last.root,
+            ids,
+            args,
+            last.options,
+        )
     }
 
     /// [`TestPanel::start`] with the environment, working directory and
     /// interpreter options of a run configuration; Rerun and Rerun Failed keep them.
-    pub fn start_with(&mut self, framework: Framework, interpreter: &Path, root: &Path, targets: Vec<String>, extra_args: Vec<String>, options: TestRunOptions) -> Result<(), String> {
+    pub fn start_with(
+        &mut self,
+        framework: Framework,
+        interpreter: &Path,
+        root: &Path,
+        targets: Vec<String>,
+        extra_args: Vec<String>,
+        options: TestRunOptions,
+    ) -> Result<(), String> {
         if let Some(r) = &mut self.run {
             r.stop();
         }
@@ -136,11 +181,26 @@ impl TestPanel {
         self.total_planned = self.tree.iter().map(count_leaves).sum();
         self.next_id += 1;
         self.diff = None;
-        match TestRun::start_with(self.next_id, framework, interpreter, root, &targets, &extra_args, &options) {
+        match TestRun::start_with(
+            self.next_id,
+            framework,
+            interpreter,
+            root,
+            &targets,
+            &extra_args,
+            &options,
+        ) {
             Ok(run) => {
                 self.output.push((format!("$ {}", run.command_line), false));
                 self.run = Some(run);
-                self.last = Some(LastRun { framework, interpreter: interpreter.to_path_buf(), root: root.to_path_buf(), targets, args: extra_args, options });
+                self.last = Some(LastRun {
+                    framework,
+                    interpreter: interpreter.to_path_buf(),
+                    root: root.to_path_buf(),
+                    targets,
+                    args: extra_args,
+                    options,
+                });
                 Ok(())
             }
             Err(e) => {
@@ -151,17 +211,44 @@ impl TestPanel {
     }
 
     pub fn rerun(&mut self) -> Result<(), String> {
-        let Some(last) = self.last.clone() else { return Err("No previous test run".into()) };
-        self.start_with(last.framework, &last.interpreter, &last.root, last.targets, last.args, last.options)
+        let Some(last) = self.last.clone() else {
+            return Err("No previous test run".into());
+        };
+        self.start_with(
+            last.framework,
+            &last.interpreter,
+            &last.root,
+            last.targets,
+            last.args,
+            last.options,
+        )
     }
 
     pub fn rerun_failed(&mut self) -> Result<(), String> {
-        let Some(last) = self.last.clone() else { return Err("No previous test run".into()) };
-        let failed: Vec<String> = self.results.values().filter(|r| r.outcome.is_problem()).map(|r| r.id.clone()).filter(|id| id.contains("::")).map(|id| id.split('[').next().unwrap_or(&id).to_string()).collect::<HashSet<_>>().into_iter().collect();
+        let Some(last) = self.last.clone() else {
+            return Err("No previous test run".into());
+        };
+        let failed: Vec<String> = self
+            .results
+            .values()
+            .filter(|r| r.outcome.is_problem())
+            .map(|r| r.id.clone())
+            .filter(|id| id.contains("::"))
+            .map(|id| id.split('[').next().unwrap_or(&id).to_string())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
         if failed.is_empty() {
             return Err("No failed tests to rerun".into());
         }
-        self.start_with(last.framework, &last.interpreter, &last.root, failed, last.args, last.options)
+        self.start_with(
+            last.framework,
+            &last.interpreter,
+            &last.root,
+            failed,
+            last.args,
+            last.options,
+        )
     }
 
     pub fn stop(&mut self) {
@@ -172,7 +259,9 @@ impl TestPanel {
 
     /// Drains runner events; returns true when something changed.
     pub fn poll(&mut self) -> bool {
-        let Some(run) = &mut self.run else { return false };
+        let Some(run) = &mut self.run else {
+            return false;
+        };
         let events = run.poll();
         self.apply(events)
     }
@@ -184,7 +273,12 @@ impl TestPanel {
         }
         for ev in events {
             match ev {
-                TestEvent::Collected { id, name, path, line } => {
+                TestEvent::Collected {
+                    id,
+                    name,
+                    path,
+                    line,
+                } => {
                     if find_node(&self.tree, &id).is_none() {
                         self.insert_collected(id, name, path, line);
                     }
@@ -194,7 +288,12 @@ impl TestPanel {
                 }
                 TestEvent::Result(r) => {
                     if find_node(&self.tree, &r.id).is_none() {
-                        self.insert_collected(r.id.clone(), r.id.rsplit("::").next().unwrap_or(&r.id).to_string(), None, None);
+                        self.insert_collected(
+                            r.id.clone(),
+                            r.id.rsplit("::").next().unwrap_or(&r.id).to_string(),
+                            None,
+                            None,
+                        );
                     }
                     // Keep the worst outcome for duplicated ids (teardown errors).
                     let replace = match self.results.get(&r.id) {
@@ -223,11 +322,28 @@ impl TestPanel {
         true
     }
 
-    fn insert_collected(&mut self, id: String, name: String, path: Option<PathBuf>, line: Option<usize>) {
+    fn insert_collected(
+        &mut self,
+        id: String,
+        name: String,
+        path: Option<PathBuf>,
+        line: Option<usize>,
+    ) {
         // Attach parametrized ids / unknown tests under the closest parent by prefix.
         let base = id.split('[').next().unwrap_or(&id).to_string();
-        let parent_id = if base != id { Some(base.clone()) } else { base.rsplit_once("::").map(|(p, _)| p.to_string()) };
-        let node = Node { id: id.clone(), name, kind: TestKind::Function, path, line, children: Vec::new() };
+        let parent_id = if base != id {
+            Some(base.clone())
+        } else {
+            base.rsplit_once("::").map(|(p, _)| p.to_string())
+        };
+        let node = Node {
+            id: id.clone(),
+            name,
+            kind: TestKind::Function,
+            path,
+            line,
+            children: Vec::new(),
+        };
         if let Some(pid) = parent_id {
             if let Some(parent) = find_node_mut(&mut self.tree, &pid) {
                 parent.children.push(node);
@@ -238,7 +354,14 @@ impl TestPanel {
         if let Some(parent) = find_node_mut(&mut self.tree, &file) {
             parent.children.push(node);
         } else {
-            self.tree.push(Node { id: file.clone(), name: file, kind: TestKind::Module, path: None, line: None, children: vec![node] });
+            self.tree.push(Node {
+                id: file.clone(),
+                name: file,
+                kind: TestKind::Module,
+                path: None,
+                line: None,
+                children: vec![node],
+            });
         }
     }
 
@@ -275,21 +398,45 @@ impl TestPanel {
         st
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mono: egui::FontId) -> Vec<TestPanelEvent> {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        mono: egui::FontId,
+    ) -> Vec<TestPanelEvent> {
         let mut events = Vec::new();
         let running = self.is_running();
         ui.horizontal(|ui| {
-            if ui.add_enabled(!running && self.last.is_some(), egui::Button::new("▶ Rerun")).on_hover_text("Rerun all tests of the last run").clicked() {
+            if ui
+                .add_enabled(
+                    !running && self.last.is_some(),
+                    egui::Button::new("▶ Rerun"),
+                )
+                .on_hover_text("Rerun all tests of the last run")
+                .clicked()
+            {
                 if let Err(e) = self.rerun() {
                     events.push(TestPanelEvent::Status(e));
                 }
             }
-            if ui.add_enabled(!running && self.results.values().any(|r| r.outcome.is_problem()), egui::Button::new("↻ Rerun Failed")).clicked() {
+            if ui
+                .add_enabled(
+                    !running && self.results.values().any(|r| r.outcome.is_problem()),
+                    egui::Button::new("↻ Rerun Failed"),
+                )
+                .clicked()
+            {
                 if let Err(e) = self.rerun_failed() {
                     events.push(TestPanelEvent::Status(e));
                 }
             }
-            if ui.add_enabled(running, egui::Button::new(egui::RichText::new("■ Stop").color(theme.error))).clicked() {
+            if ui
+                .add_enabled(
+                    running,
+                    egui::Button::new(egui::RichText::new("■ Stop").color(theme.error)),
+                )
+                .clicked()
+            {
                 self.stop();
             }
             ui.separator();
@@ -299,121 +446,266 @@ impl TestPanel {
                 let (text, color) = self.summary_text(theme);
                 ui.label(egui::RichText::new(text).color(color).strong());
                 if let Some(run) = &self.run {
-                    ui.label(egui::RichText::new(format!("{} · {:.1}s", run.framework.label(), run.elapsed().as_secs_f32())).color(theme.text_dim));
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} · {:.1}s",
+                            run.framework.label(),
+                            run.elapsed().as_secs_f32()
+                        ))
+                        .color(theme.text_dim),
+                    );
                 }
             });
         });
         // Progress bar.
         let done = self.results.len();
         let planned = self.total_planned.max(done).max(1);
-        let frac = if self.summary.is_some() { 1.0 } else { done as f32 / planned as f32 };
-        let bar_color = if self.has_problems() { theme.error } else { theme.success };
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
+        let frac = if self.summary.is_some() {
+            1.0
+        } else {
+            done as f32 / planned as f32
+        };
+        let bar_color = if self.has_problems() {
+            theme.error
+        } else {
+            theme.success
+        };
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, theme.hover_bg);
-        ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, 4.0)), 0.0, bar_color);
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, 4.0)),
+            0.0,
+            bar_color,
+        );
         if let Some(e) = &self.error {
             ui.label(egui::RichText::new(e).color(theme.error));
         }
         ui.separator();
         if self.show_output {
-            egui::Panel::bottom("tests_output").resizable(true).default_size(140.0).show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("tests_output_scroll").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-                    for (line, err) in &self.output {
-                        ui.label(egui::RichText::new(line).font(mono.clone()).color(if *err { theme.error } else { theme.text }));
-                    }
-                });
-            });
-        }
-        egui::Panel::left("tests_tree").resizable(true).default_size(380.0).min_size(200.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("tests_tree_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                let tree = self.tree.clone();
-                if tree.is_empty() {
-                    ui.label(egui::RichText::new(if running { "Collecting tests…" } else { "No tests. Right-click a test file or use Run → Run All Tests." }).color(theme.text_dim));
-                }
-                for n in &tree {
-                    self.node_ui(ui, theme, n, 0, &mut events);
-                }
-            });
-        });
-        // Details of the selected test.
-        egui::ScrollArea::vertical().id_salt("tests_details").auto_shrink([false, false]).show(ui, |ui| {
-            let Some(id) = self.selected.clone() else {
-                ui.label(egui::RichText::new("Select a test to see its output").color(theme.text_dim));
-                return;
-            };
-            ui.label(egui::RichText::new(&id).color(theme.text).strong());
-            match self.results.get(&id).cloned() {
-                Some(r) => {
-                    let (label, color) = outcome_style(r.outcome, theme);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(label).color(color).strong());
-                        ui.label(egui::RichText::new(format!("{:.3}s", r.duration)).color(theme.text_dim));
-                        if r.xfail {
-                            ui.label(egui::RichText::new("xfail").color(theme.text_dim));
-                        }
-                        let root = self.last.as_ref().map(|l| l.root.clone()).unwrap_or_default();
-                        if let Some((p, l)) = parse_failure_location(&r.traceback, &root) {
-                            if ui.small_button("Jump to failure").clicked() {
-                                events.push(TestPanelEvent::Navigate(p, l));
+            egui::Panel::bottom("tests_output")
+                .resizable(true)
+                .default_size(140.0)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("tests_output_scroll")
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for (line, err) in &self.output {
+                                ui.label(
+                                    egui::RichText::new(line).font(mono.clone()).color(if *err {
+                                        theme.error
+                                    } else {
+                                        theme.text
+                                    }),
+                                );
                             }
+                        });
+                });
+        }
+        egui::Panel::left("tests_tree")
+            .resizable(true)
+            .default_size(380.0)
+            .min_size(200.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("tests_tree_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let tree = self.tree.clone();
+                        if tree.is_empty() {
+                            ui.label(
+                                egui::RichText::new(if running {
+                                    "Collecting tests…"
+                                } else {
+                                    "No tests. Right-click a test file or use Run → Run All Tests."
+                                })
+                                .color(theme.text_dim),
+                            );
+                        }
+                        for n in &tree {
+                            self.node_ui(ui, theme, n, 0, &mut events);
                         }
                     });
-                    if !r.message.is_empty() {
-                        ui.label(egui::RichText::new(&r.message).font(mono.clone()).color(if r.outcome.is_problem() { theme.error } else { theme.text }));
-                    }
-                    if let Some((expected, actual)) = r.comparison() {
-                        let link = egui::RichText::new("<Click to see difference>").color(theme.accent).underline();
-                        if ui.add(egui::Label::new(link).sense(Sense::click())).on_hover_text("Compare the expected and actual values side by side").clicked() {
-                            self.diff = Some((id.clone(), expected.to_string(), actual.to_string(), SideBySide::new(expected, actual)));
-                        }
-                    }
-                    if !r.traceback.is_empty() {
-                        ui.separator();
-                        let root = self.last.as_ref().map(|l| l.root.clone()).unwrap_or_default();
-                        for line in r.traceback.lines() {
-                            let trimmed = line.trim();
-                            let link = trimmed.strip_prefix("File \"").and_then(|rest| rest.split_once("\", line ")).and_then(|(f, rest)| rest.split(',').next().and_then(|n| n.trim().parse::<usize>().ok()).map(|n| (f.to_string(), n)))
-                                .or_else(|| trimmed.rsplit_once(':').and_then(|(f, n)| n.trim().parse::<usize>().ok().filter(|_| f.ends_with(".py")).map(|n| (f.to_string(), n))));
-                            match link {
-                                Some((f, n)) => {
-                                    let text = egui::RichText::new(line).font(mono.clone()).color(theme.accent).underline();
-                                    if ui.add(egui::Label::new(text).sense(Sense::click())).clicked() {
-                                        let p = if Path::new(&f).is_absolute() { PathBuf::from(&f) } else { root.join(&f) };
-                                        events.push(TestPanelEvent::Navigate(p, n));
-                                    }
+            });
+        // Details of the selected test.
+        egui::ScrollArea::vertical()
+            .id_salt("tests_details")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let Some(id) = self.selected.clone() else {
+                    ui.label(
+                        egui::RichText::new("Select a test to see its output")
+                            .color(theme.text_dim),
+                    );
+                    return;
+                };
+                ui.label(egui::RichText::new(&id).color(theme.text).strong());
+                match self.results.get(&id).cloned() {
+                    Some(r) => {
+                        let (label, color) = outcome_style(r.outcome, theme);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(label).color(color).strong());
+                            ui.label(
+                                egui::RichText::new(format!("{:.3}s", r.duration))
+                                    .color(theme.text_dim),
+                            );
+                            if r.xfail {
+                                ui.label(egui::RichText::new("xfail").color(theme.text_dim));
+                            }
+                            let root = self
+                                .last
+                                .as_ref()
+                                .map(|l| l.root.clone())
+                                .unwrap_or_default();
+                            if let Some((p, l)) = parse_failure_location(&r.traceback, &root) {
+                                if ui.small_button("Jump to failure").clicked() {
+                                    events.push(TestPanelEvent::Navigate(p, l));
                                 }
-                                None => {
-                                    ui.label(egui::RichText::new(line).font(mono.clone()).color(theme.text));
+                            }
+                        });
+                        if !r.message.is_empty() {
+                            ui.label(egui::RichText::new(&r.message).font(mono.clone()).color(
+                                if r.outcome.is_problem() {
+                                    theme.error
+                                } else {
+                                    theme.text
+                                },
+                            ));
+                        }
+                        if let Some((expected, actual)) = r.comparison() {
+                            let link = egui::RichText::new("<Click to see difference>")
+                                .color(theme.accent)
+                                .underline();
+                            if ui
+                                .add(egui::Label::new(link).sense(Sense::click()))
+                                .on_hover_text(
+                                    "Compare the expected and actual values side by side",
+                                )
+                                .clicked()
+                            {
+                                self.diff = Some((
+                                    id.clone(),
+                                    expected.to_string(),
+                                    actual.to_string(),
+                                    SideBySide::new(expected, actual),
+                                ));
+                            }
+                        }
+                        if !r.traceback.is_empty() {
+                            ui.separator();
+                            let root = self
+                                .last
+                                .as_ref()
+                                .map(|l| l.root.clone())
+                                .unwrap_or_default();
+                            for line in r.traceback.lines() {
+                                let trimmed = line.trim();
+                                let link = trimmed
+                                    .strip_prefix("File \"")
+                                    .and_then(|rest| rest.split_once("\", line "))
+                                    .and_then(|(f, rest)| {
+                                        rest.split(',')
+                                            .next()
+                                            .and_then(|n| n.trim().parse::<usize>().ok())
+                                            .map(|n| (f.to_string(), n))
+                                    })
+                                    .or_else(|| {
+                                        trimmed.rsplit_once(':').and_then(|(f, n)| {
+                                            n.trim()
+                                                .parse::<usize>()
+                                                .ok()
+                                                .filter(|_| f.ends_with(".py"))
+                                                .map(|n| (f.to_string(), n))
+                                        })
+                                    });
+                                match link {
+                                    Some((f, n)) => {
+                                        let text = egui::RichText::new(line)
+                                            .font(mono.clone())
+                                            .color(theme.accent)
+                                            .underline();
+                                        if ui
+                                            .add(egui::Label::new(text).sense(Sense::click()))
+                                            .clicked()
+                                        {
+                                            let p = if Path::new(&f).is_absolute() {
+                                                PathBuf::from(&f)
+                                            } else {
+                                                root.join(&f)
+                                            };
+                                            events.push(TestPanelEvent::Navigate(p, n));
+                                        }
+                                    }
+                                    None => {
+                                        ui.label(
+                                            egui::RichText::new(line)
+                                                .font(mono.clone())
+                                                .color(theme.text),
+                                        );
+                                    }
                                 }
                             }
                         }
+                        if !r.stdout.is_empty() {
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new("Captured stdout")
+                                    .color(theme.text_dim)
+                                    .small(),
+                            );
+                            ui.label(
+                                egui::RichText::new(r.stdout.trim_end())
+                                    .font(mono.clone())
+                                    .color(theme.text),
+                            );
+                        }
+                        if !r.stderr.is_empty() {
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new("Captured stderr")
+                                    .color(theme.text_dim)
+                                    .small(),
+                            );
+                            ui.label(
+                                egui::RichText::new(r.stderr.trim_end())
+                                    .font(mono.clone())
+                                    .color(theme.error),
+                            );
+                        }
                     }
-                    if !r.stdout.is_empty() {
-                        ui.separator();
-                        ui.label(egui::RichText::new("Captured stdout").color(theme.text_dim).small());
-                        ui.label(egui::RichText::new(r.stdout.trim_end()).font(mono.clone()).color(theme.text));
-                    }
-                    if !r.stderr.is_empty() {
-                        ui.separator();
-                        ui.label(egui::RichText::new("Captured stderr").color(theme.text_dim).small());
-                        ui.label(egui::RichText::new(r.stderr.trim_end()).font(mono.clone()).color(theme.error));
+                    None => {
+                        ui.label(
+                            egui::RichText::new(if running { "Running…" } else { "Not run" })
+                                .color(theme.text_dim),
+                        );
                     }
                 }
-                None => {
-                    ui.label(egui::RichText::new(if running { "Running…" } else { "Not run" }).color(theme.text_dim));
-                }
-            }
-        });
+            });
         self.diff_window(ui.ctx(), theme, mono);
         events
     }
 
     /// The "Comparison Failure" window opened from "<Click to see difference>".
     fn diff_window(&mut self, ctx: &egui::Context, theme: &UiTheme, mono: egui::FontId) {
-        let Some((id, expected, actual, diff)) = &self.diff else { return };
+        let Some((id, expected, actual, diff)) = &self.diff else {
+            return;
+        };
         let mut open = true;
         let mut close = false;
-        egui::Window::new(format!("Comparison Failure: {}", id.rsplit("::").next().unwrap_or(id))).id(egui::Id::new("test_comparison_failure")).collapsible(false).resizable(true).default_size([860.0, 480.0]).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).open(&mut open).show(ctx, |ui| {
+        egui::Window::new(format!(
+            "Comparison Failure: {}",
+            id.rsplit("::").next().unwrap_or(id)
+        ))
+        .id(egui::Id::new("test_comparison_failure"))
+        .collapsible(false)
+        .resizable(true)
+        .default_size([860.0, 480.0])
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center())
+        .open(&mut open)
+        .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(id).color(theme.text_dim).small());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -427,7 +719,15 @@ impl TestPanel {
                         ui.ctx().copy_text(expected.clone());
                     }
                     let n = diff.changes;
-                    ui.label(egui::RichText::new(if n == 0 { "No textual difference (the values differ in type or identity)".to_string() } else { format!("{n} changed line{}", if n == 1 { "" } else { "s" }) }).color(theme.text_dim));
+                    ui.label(
+                        egui::RichText::new(if n == 0 {
+                            "No textual difference (the values differ in type or identity)"
+                                .to_string()
+                        } else {
+                            format!("{n} changed line{}", if n == 1 { "" } else { "s" })
+                        })
+                        .color(theme.text_dim),
+                    );
                 });
             });
             ui.separator();
@@ -438,14 +738,22 @@ impl TestPanel {
         }
     }
 
-    fn node_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, node: &Node, depth: usize, events: &mut Vec<TestPanelEvent>) {
+    fn node_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        node: &Node,
+        depth: usize,
+        events: &mut Vec<TestPanelEvent>,
+    ) {
         let status = self.status_of(node);
         if self.hide_passed && status == Status::Passed {
             return;
         }
         let (icon, color) = status.style(theme);
         let collapsed = self.collapsed.contains(&node.id);
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
+        let (rect, resp) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
         let selected = self.selected.as_deref() == Some(node.id.as_str());
         if selected {
             ui.painter().rect_filled(rect, 2.0, theme.selection_bg);
@@ -455,22 +763,64 @@ impl TestPanel {
         let x = rect.left() + 6.0 + depth as f32 * 16.0;
         let y = rect.center().y;
         if !node.children.is_empty() {
-            ui.painter().text(egui::Pos2::new(x, y), egui::Align2::LEFT_CENTER, if collapsed { "▶" } else { "▼" }, egui::FontId::proportional(9.0), theme.text_dim);
+            ui.painter().text(
+                egui::Pos2::new(x, y),
+                egui::Align2::LEFT_CENTER,
+                if collapsed { "▶" } else { "▼" },
+                egui::FontId::proportional(9.0),
+                theme.text_dim,
+            );
         }
-        ui.painter().text(egui::Pos2::new(x + 14.0, y), egui::Align2::LEFT_CENTER, icon, egui::FontId::proportional(13.0), color);
-        let name_color = if selected { Color32::WHITE } else if node.kind == TestKind::Module { theme.text_dim } else { theme.text };
-        let galley = ui.fonts_mut(|f| f.layout_no_wrap(node.name.clone(), egui::FontId::proportional(13.0), name_color));
-        ui.painter().galley(egui::Pos2::new(x + 32.0, y - galley.size().y / 2.0), galley.clone(), name_color);
+        ui.painter().text(
+            egui::Pos2::new(x + 14.0, y),
+            egui::Align2::LEFT_CENTER,
+            icon,
+            egui::FontId::proportional(13.0),
+            color,
+        );
+        let name_color = if selected {
+            Color32::WHITE
+        } else if node.kind == TestKind::Module {
+            theme.text_dim
+        } else {
+            theme.text
+        };
+        let galley = ui.fonts_mut(|f| {
+            f.layout_no_wrap(
+                node.name.clone(),
+                egui::FontId::proportional(13.0),
+                name_color,
+            )
+        });
+        ui.painter().galley(
+            egui::Pos2::new(x + 32.0, y - galley.size().y / 2.0),
+            galley.clone(),
+            name_color,
+        );
         if node.children.is_empty() {
             if let Some(r) = self.results.get(&node.id) {
-                ui.painter().text(egui::Pos2::new(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, format!("{} ms", (r.duration * 1000.0).round() as u64), egui::FontId::proportional(11.0), theme.text_dim);
+                ui.painter().text(
+                    egui::Pos2::new(rect.right() - 8.0, y),
+                    egui::Align2::RIGHT_CENTER,
+                    format!("{} ms", (r.duration * 1000.0).round() as u64),
+                    egui::FontId::proportional(11.0),
+                    theme.text_dim,
+                );
             }
         } else {
             let (p, total) = (count_status(self, node, Status::Passed), count_leaves(node));
-            ui.painter().text(egui::Pos2::new(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, format!("{p}/{total}"), egui::FontId::proportional(11.0), theme.text_dim);
+            ui.painter().text(
+                egui::Pos2::new(rect.right() - 8.0, y),
+                egui::Align2::RIGHT_CENTER,
+                format!("{p}/{total}"),
+                egui::FontId::proportional(11.0),
+                theme.text_dim,
+            );
         }
         if resp.clicked() {
-            if !node.children.is_empty() && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| p.x < x + 14.0)) {
+            if !node.children.is_empty()
+                && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| p.x < x + 14.0))
+            {
                 if collapsed {
                     self.collapsed.remove(&node.id);
                 } else {
@@ -484,8 +834,14 @@ impl TestPanel {
             if let (Some(p), Some(l)) = (&node.path, node.line) {
                 return Some((p.clone(), l));
             }
-            let root = self.last.as_ref().map(|l| l.root.clone()).unwrap_or_default();
-            self.results.get(&node.id).and_then(|r| parse_failure_location(&r.traceback, &root))
+            let root = self
+                .last
+                .as_ref()
+                .map(|l| l.root.clone())
+                .unwrap_or_default();
+            self.results
+                .get(&node.id)
+                .and_then(|r| parse_failure_location(&r.traceback, &root))
         };
         let source = source();
         if resp.double_clicked() {
@@ -496,17 +852,33 @@ impl TestPanel {
         let mut run_node = false;
         resp.context_menu(|ui| {
             let has_run = self.last.is_some();
-            let debuggable = self.last.as_ref().is_some_and(|l| matches!(l.framework, Framework::Pytest | Framework::Unittest));
-            if ui.add_enabled(has_run, egui::Button::new(format!("▶ Run '{}'", node.name))).clicked() {
+            let debuggable = self
+                .last
+                .as_ref()
+                .is_some_and(|l| matches!(l.framework, Framework::Pytest | Framework::Unittest));
+            if ui
+                .add_enabled(has_run, egui::Button::new(format!("▶ Run '{}'", node.name)))
+                .clicked()
+            {
                 run_node = true;
                 ui.close();
             }
-            if ui.add_enabled(debuggable, egui::Button::new(format!("🐞 Debug '{}'", node.name))).on_disabled_hover_text("Debugging is available for pytest and unittest runs").clicked() {
+            if ui
+                .add_enabled(
+                    debuggable,
+                    egui::Button::new(format!("🐞 Debug '{}'", node.name)),
+                )
+                .on_disabled_hover_text("Debugging is available for pytest and unittest runs")
+                .clicked()
+            {
                 events.push(TestPanelEvent::Debug(node.id.clone()));
                 ui.close();
             }
             ui.separator();
-            if ui.add_enabled(source.is_some(), egui::Button::new("Jump to Source")).clicked() {
+            if ui
+                .add_enabled(source.is_some(), egui::Button::new("Jump to Source"))
+                .clicked()
+            {
                 if let Some((p, l)) = source.clone() {
                     events.push(TestPanelEvent::Navigate(p, l));
                 }
@@ -529,18 +901,35 @@ impl TestPanel {
     /// Whether the run so far failed: a failed test, a runner error, or a
     /// finished run that was not a success (one that ran no test included).
     fn has_problems(&self) -> bool {
-        self.results.values().any(|r| r.outcome.is_problem()) || self.error.is_some() || self.summary.as_ref().is_some_and(|s| !s.is_success())
+        self.results.values().any(|r| r.outcome.is_problem())
+            || self.error.is_some()
+            || self.summary.as_ref().is_some_and(|s| !s.is_success())
     }
 
     fn summary_text(&self, theme: &UiTheme) -> (String, Color32) {
         if let Some(s) = &self.summary {
-            let color = if s.is_success() { theme.success } else { theme.error };
+            let color = if s.is_success() {
+                theme.success
+            } else {
+                theme.error
+            };
             return (s.label(), color);
         }
         if self.is_running() {
-            let failed = self.results.values().filter(|r| r.outcome.is_problem()).count();
-            let passed = self.results.values().filter(|r| r.outcome == Outcome::Passed).count();
-            return (format!("Running… {passed} passed, {failed} failed"), if failed > 0 { theme.error } else { theme.text });
+            let failed = self
+                .results
+                .values()
+                .filter(|r| r.outcome.is_problem())
+                .count();
+            let passed = self
+                .results
+                .values()
+                .filter(|r| r.outcome == Outcome::Passed)
+                .count();
+            return (
+                format!("Running… {passed} passed, {failed} failed"),
+                if failed > 0 { theme.error } else { theme.text },
+            );
         }
         if self.error.is_some() {
             return ("Test run failed".into(), theme.error);
@@ -622,8 +1011,15 @@ fn planned_nodes(root: &Path, target: &str) -> Vec<Node> {
         Some((f, r)) => (f, Some(r)),
         None => (target, None),
     };
-    let path = if Path::new(file_part).is_absolute() { PathBuf::from(file_part) } else { root.join(file_part) };
-    let rel = path.strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| file_part.to_string());
+    let path = if Path::new(file_part).is_absolute() {
+        PathBuf::from(file_part)
+    } else {
+        root.join(file_part)
+    };
+    let rel = path
+        .strip_prefix(root)
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| file_part.to_string());
     if path.is_dir() {
         return discover_project(&path)
             .iter()
@@ -636,8 +1032,13 @@ fn planned_nodes(root: &Path, target: &str) -> Vec<Node> {
             })
             .collect();
     }
-    let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
-    let items: Vec<Node> = discover_file_in(root, &path, &text).iter().map(Node::from_item).collect();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let items: Vec<Node> = discover_file_in(root, &path, &text)
+        .iter()
+        .map(Node::from_item)
+        .collect();
     match rest {
         Some(rest) => narrow(items, &format!("{rel}::{rest}")),
         None => items,
@@ -657,7 +1058,9 @@ fn narrow(nodes: Vec<Node>, target: &str) -> Vec<Node> {
     nodes
         .into_iter()
         .filter_map(|mut n| {
-            let below_or_same = n.id == target || n.id.starts_with(&format!("{target}::")) || n.id.starts_with(&format!("{target}["));
+            let below_or_same = n.id == target
+                || n.id.starts_with(&format!("{target}::"))
+                || n.id.starts_with(&format!("{target}["));
             if below_or_same || target.starts_with(&format!("{}[", n.id)) {
                 Some(n)
             } else if target.starts_with(&format!("{}::", n.id)) {
@@ -714,13 +1117,31 @@ mod run_status_tests {
     fn a_run_that_found_no_test_is_red_and_shows_why() {
         let theme = UiTheme::dark();
         let mut panel = TestPanel::default();
-        panel.apply(vec![TestEvent::Output("ERROR: not found: tests/test_main.py::test_passes".into(), true), TestEvent::Done(Summary { duration: 0.02, exit_code: Some(4), ..Default::default() }), TestEvent::Exited(4)]);
+        panel.apply(vec![
+            TestEvent::Output(
+                "ERROR: not found: tests/test_main.py::test_passes".into(),
+                true,
+            ),
+            TestEvent::Done(Summary {
+                duration: 0.02,
+                exit_code: Some(4),
+                ..Default::default()
+            }),
+            TestEvent::Exited(4),
+        ]);
         assert!(panel.has_problems());
-        assert_eq!(panel.summary_text(&theme), ("no tests ran in 0.02s".to_string(), theme.error));
+        assert_eq!(
+            panel.summary_text(&theme),
+            ("no tests ran in 0.02s".to_string(), theme.error)
+        );
         assert!(panel.show_output, "the output with pytest's error is shown");
         // A passing run stays green and keeps the output as it was.
         let mut panel = TestPanel::default();
-        panel.apply(vec![TestEvent::Done(Summary { passed: 1, exit_code: Some(0), ..Default::default() })]);
+        panel.apply(vec![TestEvent::Done(Summary {
+            passed: 1,
+            exit_code: Some(0),
+            ..Default::default()
+        })]);
         assert!(!panel.has_problems());
         assert_eq!(panel.summary_text(&theme).1, theme.success);
         assert!(!panel.show_output);
@@ -733,7 +1154,10 @@ mod tests {
     use crate::run_context::tests::ScratchDir;
 
     fn python() -> Option<PathBuf> {
-        let ok = std::process::Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success());
+        let ok = std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
         ok.then(|| PathBuf::from("python3"))
     }
 
@@ -763,17 +1187,49 @@ mod tests {
         std::fs::write(root.join("tests/unit/test_a.py"), "def test_one():\n    pass\n\n\ndef test_two():\n    pass\n\n\nclass TestK:\n    def test_x(self):\n        pass\n\n    def test_xy(self):\n        pass\n").unwrap();
         let f = "tests/unit/test_a.py";
         // A directory target: the modules below it, ids relative to the project root.
-        assert_eq!(ids(&planned_nodes(root, "tests")), vec![f.to_string(), format!("{f}::test_one"), format!("{f}::test_two"), format!("{f}::TestK"), format!("{f}::TestK::test_x"), format!("{f}::TestK::test_xy")]);
+        assert_eq!(
+            ids(&planned_nodes(root, "tests")),
+            vec![
+                f.to_string(),
+                format!("{f}::test_one"),
+                format!("{f}::test_two"),
+                format!("{f}::TestK"),
+                format!("{f}::TestK::test_x"),
+                format!("{f}::TestK::test_xy")
+            ]
+        );
         // A method target keeps only the way down to it (not `test_xy`, not the functions).
-        assert_eq!(ids(&planned_nodes(root, &format!("{f}::TestK::test_x"))), vec![format!("{f}::TestK"), format!("{f}::TestK::test_x")]);
+        assert_eq!(
+            ids(&planned_nodes(root, &format!("{f}::TestK::test_x"))),
+            vec![format!("{f}::TestK"), format!("{f}::TestK::test_x")]
+        );
         let abs = format!("{}::test_two", root.join(f).display());
-        assert_eq!(ids(&planned_nodes(root, &abs)), vec![format!("{f}::test_two")]);
-        assert_eq!(ids(&planned_nodes(root, &format!("{f}::test_one[1-2]"))), vec![format!("{f}::test_one")]);
+        assert_eq!(
+            ids(&planned_nodes(root, &abs)),
+            vec![format!("{f}::test_two")]
+        );
+        assert_eq!(
+            ids(&planned_nodes(root, &format!("{f}::test_one[1-2]"))),
+            vec![format!("{f}::test_one")]
+        );
         // Several targets in one file share their class node.
         let mut tree = Vec::new();
-        merge_nodes(&mut tree, planned_nodes(root, &format!("{f}::TestK::test_x")));
-        merge_nodes(&mut tree, planned_nodes(root, &format!("{f}::TestK::test_xy")));
-        assert_eq!(ids(&tree), vec![format!("{f}::TestK"), format!("{f}::TestK::test_x"), format!("{f}::TestK::test_xy")]);
+        merge_nodes(
+            &mut tree,
+            planned_nodes(root, &format!("{f}::TestK::test_x")),
+        );
+        merge_nodes(
+            &mut tree,
+            planned_nodes(root, &format!("{f}::TestK::test_xy")),
+        );
+        assert_eq!(
+            ids(&tree),
+            vec![
+                format!("{f}::TestK"),
+                format!("{f}::TestK::test_x"),
+                format!("{f}::TestK::test_xy")
+            ]
+        );
     }
 
     /// Running a test of a pytest run made with `-m "not slow"` (a slow test
@@ -787,24 +1243,83 @@ mod tests {
         }
         let dir = ScratchDir::new("marker");
         let root = dir.0.clone();
-        std::fs::write(root.join("pytest.ini"), "[pytest]\nmarkers =\n    slow: slow tests\n").unwrap();
+        std::fs::write(
+            root.join("pytest.ini"),
+            "[pytest]\nmarkers =\n    slow: slow tests\n",
+        )
+        .unwrap();
         std::fs::write(root.join("test_m.py"), "import pytest\n\n\n@pytest.mark.slow\ndef test_slow():\n    pass\n\n\ndef test_fast():\n    pass\n").unwrap();
         let mut panel = TestPanel::default();
-        panel.start_with(Framework::Pytest, &py, &root, Vec::new(), vec!["-p".into(), "no:cacheprovider".into(), "-m".into(), "not slow".into()], TestRunOptions::default()).unwrap();
+        panel
+            .start_with(
+                Framework::Pytest,
+                &py,
+                &root,
+                Vec::new(),
+                vec![
+                    "-p".into(),
+                    "no:cacheprovider".into(),
+                    "-m".into(),
+                    "not slow".into(),
+                ],
+                TestRunOptions::default(),
+            )
+            .unwrap();
         wait(&mut panel);
-        assert_eq!(panel.results.get("test_m.py::test_fast").map(|r| r.outcome), Some(Outcome::Passed));
+        assert_eq!(
+            panel.results.get("test_m.py::test_fast").map(|r| r.outcome),
+            Some(Outcome::Passed)
+        );
         assert!(!panel.results.contains_key("test_m.py::test_slow"));
-        panel.run_nodes(vec!["test_m.py::test_slow".into()]).unwrap();
+        panel
+            .run_nodes(vec!["test_m.py::test_slow".into()])
+            .unwrap();
         wait(&mut panel);
-        assert_eq!(panel.results.get("test_m.py::test_slow").map(|r| r.outcome), Some(Outcome::Passed), "{:?} {:?}", panel.summary, panel.output);
+        assert_eq!(
+            panel.results.get("test_m.py::test_slow").map(|r| r.outcome),
+            Some(Outcome::Passed),
+            "{:?} {:?}",
+            panel.summary,
+            panel.output
+        );
     }
 
     #[test]
     fn keyword_filters_are_dropped_for_node_runs() {
-        let args: Vec<String> = ["-x", "-k", "slow", "-kfast", "--keep", "-v", "-m", "not slow", "-mdb", "--maxfail", "2"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(without_selection_filters(&args, Framework::Pytest), vec!["-x", "--keep", "-v", "--maxfail", "2"]);
+        let args: Vec<String> = [
+            "-x",
+            "-k",
+            "slow",
+            "-kfast",
+            "--keep",
+            "-v",
+            "-m",
+            "not slow",
+            "-mdb",
+            "--maxfail",
+            "2",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            without_selection_filters(&args, Framework::Pytest),
+            vec!["-x", "--keep", "-v", "--maxfail", "2"]
+        );
         // Only pytest's -m is a selection (behave's -m is --no-multiline).
-        assert_eq!(without_selection_filters(&args, Framework::Behave), vec!["-x", "--keep", "-v", "-m", "not slow", "-mdb", "--maxfail", "2"]);
+        assert_eq!(
+            without_selection_filters(&args, Framework::Behave),
+            vec![
+                "-x",
+                "--keep",
+                "-v",
+                "-m",
+                "not slow",
+                "-mdb",
+                "--maxfail",
+                "2"
+            ]
+        );
     }
 
     #[test]
@@ -813,24 +1328,58 @@ mod tests {
         let dir = ScratchDir::new("panel");
         let root = dir.0.clone();
         std::fs::write(root.join("test_env.py"), "import os, unittest\n\nclass Case(unittest.TestCase):\n    def test_env(self):\n        self.assertEqual(os.environ.get('RUSTPY_PANEL'), 'yes')\n\n    def test_values(self):\n        self.assertEqual([1, 2], [1, 3])\n").unwrap();
-        let options = TestRunOptions { env: vec![("RUSTPY_PANEL".into(), "yes".into())], ..Default::default() };
+        let options = TestRunOptions {
+            env: vec![("RUSTPY_PANEL".into(), "yes".into())],
+            ..Default::default()
+        };
         let mut panel = TestPanel::default();
-        panel.start_with(Framework::Unittest, &py, &root, Vec::new(), vec!["-k".into(), "test_".into()], options.clone()).unwrap();
+        panel
+            .start_with(
+                Framework::Unittest,
+                &py,
+                &root,
+                Vec::new(),
+                vec!["-k".into(), "test_".into()],
+                options.clone(),
+            )
+            .unwrap();
         wait(&mut panel);
         let id = "test_env.py::Case::test_env";
-        assert_eq!(panel.results.get(id).map(|r| r.outcome), Some(Outcome::Passed), "{:?}", panel.results);
-        let values = panel.results.get("test_env.py::Case::test_values").expect("test_values ran");
+        assert_eq!(
+            panel.results.get(id).map(|r| r.outcome),
+            Some(Outcome::Passed),
+            "{:?}",
+            panel.results
+        );
+        let values = panel
+            .results
+            .get("test_env.py::Case::test_values")
+            .expect("test_values ran");
         assert_eq!(values.comparison(), Some(("[1, 2]", "[1, 3]")));
-        for rerun in [TestPanel::rerun as fn(&mut TestPanel) -> Result<(), String>, TestPanel::rerun_failed] {
+        for rerun in [
+            TestPanel::rerun as fn(&mut TestPanel) -> Result<(), String>,
+            TestPanel::rerun_failed,
+        ] {
             rerun(&mut panel).unwrap();
             assert_eq!(panel.last_run().map(|l| &l.options), Some(&options));
             wait(&mut panel);
         }
-        assert_eq!(panel.last_run().map(|l| l.targets.clone()), Some(vec!["test_env.py::Case::test_values".to_string()]));
+        assert_eq!(
+            panel.last_run().map(|l| l.targets.clone()),
+            Some(vec!["test_env.py::Case::test_values".to_string()])
+        );
         // Running one node keeps the environment but not the keyword filter.
         panel.run_nodes(vec![id.to_string()]).unwrap();
-        assert_eq!(panel.last_run().map(|l| (l.args.clone(), l.options.clone())), Some((Vec::new(), options)));
+        assert_eq!(
+            panel
+                .last_run()
+                .map(|l| (l.args.clone(), l.options.clone())),
+            Some((Vec::new(), options))
+        );
         wait(&mut panel);
-        assert_eq!(panel.results.get(id).map(|r| r.outcome), Some(Outcome::Passed));
+        assert_eq!(
+            panel.results.get(id).map(|r| r.outcome),
+            Some(Outcome::Passed)
+        );
     }
 }

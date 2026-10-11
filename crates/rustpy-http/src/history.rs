@@ -36,7 +36,10 @@ pub fn append_history(dir: &Path, req: &HttpRequest, resp: &HttpResponse) -> any
         std::fs::create_dir_all(parent)?;
     }
     let entry = HistoryEntry {
-        time: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0),
+        time: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0),
         name: req.name.clone(),
         method: req.method.clone(),
         url: req.url.clone(),
@@ -45,15 +48,23 @@ pub fn append_history(dir: &Path, req: &HttpRequest, resp: &HttpResponse) -> any
         size: resp.size,
         error: resp.error.clone(),
     };
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)?;
     writeln!(file, "{}", serde_json::to_string(&entry)?)?;
     Ok(())
 }
 
 /// The newest `limit` entries, newest first.
 pub fn load_history(dir: &Path, limit: usize) -> Vec<HistoryEntry> {
-    let Ok(text) = std::fs::read_to_string(history_path(dir)) else { return Vec::new() };
-    let mut entries: Vec<HistoryEntry> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let Ok(text) = std::fs::read_to_string(history_path(dir)) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<HistoryEntry> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
     entries.reverse();
     entries.truncate(limit);
     entries
@@ -76,13 +87,36 @@ mod tests {
     #[test]
     fn history_round_trip() {
         let dir = tempfile::tempdir().unwrap();
-        let req = HttpRequest { name: Some("one".into()), method: "GET".into(), url: "https://a/b".into(), ..Default::default() };
-        let resp = HttpResponse { status: 200, status_text: "OK".into(), elapsed: Duration::from_millis(12), size: 5, ..Default::default() };
+        let req = HttpRequest {
+            name: Some("one".into()),
+            method: "GET".into(),
+            url: "https://a/b".into(),
+            ..Default::default()
+        };
+        let resp = HttpResponse {
+            status: 200,
+            status_text: "OK".into(),
+            elapsed: Duration::from_millis(12),
+            size: 5,
+            ..Default::default()
+        };
         append_history(dir.path(), &req, &resp).unwrap();
-        let req2 = HttpRequest { method: "POST".into(), url: "https://a/c".into(), ..Default::default() };
-        let resp2 = HttpResponse { error: Some("boom".into()), ..Default::default() };
+        let req2 = HttpRequest {
+            method: "POST".into(),
+            url: "https://a/c".into(),
+            ..Default::default()
+        };
+        let resp2 = HttpResponse {
+            error: Some("boom".into()),
+            ..Default::default()
+        };
         append_history(dir.path(), &req2, &resp2).unwrap();
-        let skipped = HttpRequest { method: "DELETE".into(), url: "https://a/d".into(), no_log: true, ..Default::default() };
+        let skipped = HttpRequest {
+            method: "DELETE".into(),
+            url: "https://a/d".into(),
+            no_log: true,
+            ..Default::default()
+        };
         append_history(dir.path(), &skipped, &resp).unwrap();
 
         let all = load_history(dir.path(), 10);

@@ -45,7 +45,16 @@ pub struct RunPanel {
 
 impl Default for RunPanel {
     fn default() -> Self {
-        Self { sessions: Vec::new(), active: None, scroll_to_end: true, soft_wrap: true, input: String::new(), console: ConsoleView::default(), focused: false, launcher: Default::default() }
+        Self {
+            sessions: Vec::new(),
+            active: None,
+            scroll_to_end: true,
+            soft_wrap: true,
+            input: String::new(),
+            console: ConsoleView::default(),
+            focused: false,
+            launcher: Default::default(),
+        }
     }
 }
 
@@ -53,7 +62,11 @@ impl RunPanel {
     pub fn add_session(&mut self, s: RunSession) {
         // A failed spawn must preserve previous output, including finished sessions.
         if !matches!(s.status, SessionStatus::Failed(_)) {
-            if let Some(i) = self.sessions.iter().position(|x| x.name == s.name && !x.is_running()) {
+            if let Some(i) = self
+                .sessions
+                .iter()
+                .position(|x| x.name == s.name && !x.is_running())
+            {
                 self.sessions.remove(i);
             }
         }
@@ -78,7 +91,9 @@ impl RunPanel {
     pub fn rerun_plan(&self, id: u64, store: &RunConfigStore) -> Option<RerunPlan> {
         let name = &self.sessions.iter().find(|s| s.id == id)?.name;
         if let Some(launched) = self.launcher.launched.get(&id) {
-            return store.config_for_rerun(name, Some(launched)).map(RerunPlan::Config);
+            return store
+                .config_for_rerun(name, Some(launched))
+                .map(RerunPlan::Config);
         }
         if let Some(spec) = self.launcher.commands.get(name) {
             return Some(RerunPlan::Command(name.clone(), spec.clone()));
@@ -89,7 +104,11 @@ impl RunPanel {
     /// Stops session `id` and closes its tab if it is still running (a
     /// rerun replaces it; a finished one is replaced by [`Self::add_session`]).
     pub fn replace_running(&mut self, id: u64) {
-        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id && s.is_running()) {
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id && s.is_running())
+        {
             s.stop();
             self.sessions.retain(|s| s.id != id);
         }
@@ -111,9 +130,24 @@ impl RunPanel {
 
     /// Error output of the most recent session that failed (for "Fix with AI").
     pub fn last_error_text(&self) -> Option<String> {
-        let s = self.sessions.iter().rev().find(|s| matches!(s.status, SessionStatus::Exited(c) if c != 0) || matches!(s.status, SessionStatus::Failed(_)))?;
-        let err: String = s.console.lines_from(0).filter(|(_, l)| l.kind == OutputKind::Stderr).map(|(_, l)| format!("{}\n", l.text)).collect();
-        let tail: String = err.chars().rev().take(6000).collect::<Vec<_>>().into_iter().rev().collect();
+        let s = self.sessions.iter().rev().find(|s| {
+            matches!(s.status, SessionStatus::Exited(c) if c != 0)
+                || matches!(s.status, SessionStatus::Failed(_))
+        })?;
+        let err: String = s
+            .console
+            .lines_from(0)
+            .filter(|(_, l)| l.kind == OutputKind::Stderr)
+            .map(|(_, l)| format!("{}\n", l.text))
+            .collect();
+        let tail: String = err
+            .chars()
+            .rev()
+            .take(6000)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
         if tail.trim().is_empty() {
             None
         } else {
@@ -125,10 +159,20 @@ impl RunPanel {
         self.sessions.iter().any(|s| s.is_running())
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mono: egui::FontId) -> Vec<RunPanelEvent> {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        mono: egui::FontId,
+    ) -> Vec<RunPanelEvent> {
         let mut events = Vec::new();
         if self.sessions.is_empty() {
-            ui.label(egui::RichText::new("Nothing has been run yet. Use Run ▶ (Shift+F10) or the gutter icons.").color(theme.text_dim));
+            ui.label(
+                egui::RichText::new(
+                    "Nothing has been run yet. Use Run ▶ (Shift+F10) or the gutter icons.",
+                )
+                .color(theme.text_dim),
+            );
             return events;
         }
         // Session tabs.
@@ -137,7 +181,14 @@ impl RunPanel {
             for s in &self.sessions {
                 let running = s.is_running();
                 let label = format!("{}{}", if running { "▶ " } else { "" }, s.name);
-                let resp = ui.selectable_label(self.active == Some(s.id), egui::RichText::new(label).color(if running { theme.success } else { theme.text }));
+                let resp = ui.selectable_label(
+                    self.active == Some(s.id),
+                    egui::RichText::new(label).color(if running {
+                        theme.success
+                    } else {
+                        theme.text
+                    }),
+                );
                 if resp.clicked() {
                     self.active = Some(s.id);
                 }
@@ -150,16 +201,31 @@ impl RunPanel {
             }
         });
         let Some(id) = self.active else { return events };
-        let Some(idx) = self.sessions.iter().position(|s| s.id == id) else { return events };
+        let Some(idx) = self.sessions.iter().position(|s| s.id == id) else {
+            return events;
+        };
         let (running, status, elapsed, name) = {
             let s = &self.sessions[idx];
-            (s.is_running(), s.status.clone(), s.elapsed(), s.name.clone())
+            (
+                s.is_running(),
+                s.status.clone(),
+                s.elapsed(),
+                s.name.clone(),
+            )
         };
         ui.horizontal(|ui| {
-            if ui.button("↻ Rerun").on_hover_text("Rerun (Ctrl+F5)").clicked() {
+            if ui
+                .button("↻ Rerun")
+                .on_hover_text("Rerun (Ctrl+F5)")
+                .clicked()
+            {
                 events.push(RunPanelEvent::Rerun(id));
             }
-            if ui.add_enabled(running, egui::Button::new("■ Stop")).on_hover_text("Stop (Ctrl+F2)").clicked() {
+            if ui
+                .add_enabled(running, egui::Button::new("■ Stop"))
+                .on_hover_text("Stop (Ctrl+F2)")
+                .clicked()
+            {
                 events.push(RunPanelEvent::Stop(id));
             }
             if ui.button("Clear").on_hover_text("Clear All").clicked() {
@@ -171,23 +237,42 @@ impl RunPanel {
                 events.push(RunPanelEvent::Close(id));
             }
             let status_text = match &status {
-                SessionStatus::Running => format!("{name}: running ({:.1}s)", elapsed.as_secs_f32()),
-                SessionStatus::Exited(c) => format!("{name}: exit code {c} ({:.1}s)", elapsed.as_secs_f32()),
+                SessionStatus::Running => {
+                    format!("{name}: running ({:.1}s)", elapsed.as_secs_f32())
+                }
+                SessionStatus::Exited(c) => {
+                    format!("{name}: exit code {c} ({:.1}s)", elapsed.as_secs_f32())
+                }
                 SessionStatus::Killed => format!("{name}: killed"),
                 SessionStatus::Failed(_) => format!("{name}: failed to start"),
             };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(status_text).color(theme.text_dim)).truncate());
+                ui.add(
+                    egui::Label::new(egui::RichText::new(status_text).color(theme.text_dim))
+                        .truncate(),
+                );
             });
         });
         ui.separator();
         // Console.
         let mut input_submit = None;
         let input_h = 28.0;
-        let actions = self.console.ui(ui, theme, mono, id, &self.sessions[idx].console, self.soft_wrap, self.scroll_to_end, input_h, self.focused);
+        let actions = self.console.ui(
+            ui,
+            theme,
+            mono,
+            id,
+            &self.sessions[idx].console,
+            self.soft_wrap,
+            self.scroll_to_end,
+            input_h,
+            self.focused,
+        );
         for action in actions {
             match action {
-                ConsoleAction::OpenFile(path, line) => events.push(RunPanelEvent::OpenFile(path, line)),
+                ConsoleAction::OpenFile(path, line) => {
+                    events.push(RunPanelEvent::OpenFile(path, line))
+                }
                 ConsoleAction::ClearAll => self.sessions[idx].clear_output(),
             }
         }
@@ -195,8 +280,16 @@ impl RunPanel {
         let input_focused = ui
             .horizontal(|ui| {
                 ui.label(egui::RichText::new("›").color(theme.text_dim));
-                let resp = ui.add_enabled(running, egui::TextEdit::singleline(&mut self.input).desired_width(f32::INFINITY).hint_text("Type input and press Enter to send to the process"));
-                if (resp.lost_focus() || resp.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) && running {
+                let resp = ui.add_enabled(
+                    running,
+                    egui::TextEdit::singleline(&mut self.input)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Type input and press Enter to send to the process"),
+                );
+                if (resp.lost_focus() || resp.has_focus())
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    && running
+                {
                     input_submit = Some(std::mem::take(&mut self.input));
                     resp.request_focus();
                 }
@@ -226,7 +319,14 @@ mod tests {
 
     #[cfg(unix)]
     fn long_running(id: u64, name: &str) -> RunSession {
-        RunSession::spawn_command(id, name, Path::new("sleep"), &["30".into()], Path::new("/"), &Default::default())
+        RunSession::spawn_command(
+            id,
+            name,
+            Path::new("sleep"),
+            &["30".into()],
+            Path::new("/"),
+            &Default::default(),
+        )
     }
 
     /// Rerun of a running session whose temporary configuration was evicted
@@ -245,18 +345,35 @@ mod tests {
         for n in 0..5 {
             store.upsert(RunConfig::for_script(Path::new(&format!("/proj/a{n}.py"))));
         }
-        assert!(!store.configs.iter().any(|c| c.name == server.name), "the temporary configuration was evicted");
-        assert_eq!(panel.rerun_plan(1, &store), Some(RerunPlan::Config(server.clone())));
+        assert!(
+            !store.configs.iter().any(|c| c.name == server.name),
+            "the temporary configuration was evicted"
+        );
+        assert_eq!(
+            panel.rerun_plan(1, &store),
+            Some(RerunPlan::Config(server.clone()))
+        );
         // The configuration as stored now wins (edits apply).
         let mut edited = server.clone();
         edited.parameters = "--port 81".into();
         store.upsert(edited.clone());
         assert_eq!(panel.rerun_plan(1, &store), Some(RerunPlan::Config(edited)));
         // A Run Anything session reruns its command.
-        let spec = CommandSpec { program: PathBuf::from("pip"), args: vec!["list".into()], cwd: PathBuf::from("/proj"), env: Vec::new() };
-        panel.launcher.commands.insert("pip list".into(), spec.clone());
+        let spec = CommandSpec {
+            program: PathBuf::from("pip"),
+            args: vec!["list".into()],
+            cwd: PathBuf::from("/proj"),
+            env: Vec::new(),
+        };
+        panel
+            .launcher
+            .commands
+            .insert("pip list".into(), spec.clone());
         panel.add_session(long_running(2, "pip list"));
-        assert_eq!(panel.rerun_plan(2, &store), Some(RerunPlan::Command("pip list".into(), spec)));
+        assert_eq!(
+            panel.rerun_plan(2, &store),
+            Some(RerunPlan::Command("pip list".into(), spec))
+        );
         // Nothing to rerun: no plan, so the app leaves the running session alone.
         panel.add_session(long_running(3, "orphan"));
         assert_eq!(panel.rerun_plan(3, &store), None);
@@ -269,7 +386,15 @@ mod tests {
         assert!(panel.sessions.iter().any(|s| s.id == 3 && s.is_running()));
         // Launch records are dropped with their sessions.
         panel.record_launch(3, server.clone());
-        assert_eq!(panel.launcher.launched.keys().copied().collect::<std::collections::BTreeSet<_>>(), [1, 3].into());
+        assert_eq!(
+            panel
+                .launcher
+                .launched
+                .keys()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>(),
+            [1, 3].into()
+        );
         for s in &mut panel.sessions {
             s.stop();
         }
@@ -293,25 +418,49 @@ mod tests {
         for n in 0..5 {
             store.upsert(RunConfig::for_script(Path::new(&format!("/proj/s{n}.py"))));
         }
-        let b = store.resolve_temporary(RunConfig::for_script(Path::new("/proj/b/main.py")), true, root);
+        let b = store.resolve_temporary(
+            RunConfig::for_script(Path::new("/proj/b/main.py")),
+            true,
+            root,
+        );
         assert_eq!(b.name, a.name, "the evicted name is free again");
         store.upsert(b.clone());
         let plan_a = panel.rerun_plan(1, &store);
-        let srv = RunConfig { name: "srv".into(), temporary: false, ..RunConfig::for_script(Path::new("/proj/srv.py")) };
+        let srv = RunConfig {
+            name: "srv".into(),
+            temporary: false,
+            ..RunConfig::for_script(Path::new("/proj/srv.py"))
+        };
         store.upsert(srv.clone());
         panel.add_session(long_running(2, "srv"));
         panel.record_launch(2, srv.clone());
         store.configs.retain(|c| c.name != "srv");
         let plan_srv = panel.rerun_plan(2, &store);
         // Edits of a permanent configuration apply, to its script too.
-        let moved = RunConfig { kind: rustpy_project::RunConfigKind::Python { script: PathBuf::from("/proj/v2/srv.py") }, ..srv.clone() };
+        let moved = RunConfig {
+            kind: rustpy_project::RunConfigKind::Python {
+                script: PathBuf::from("/proj/v2/srv.py"),
+            },
+            ..srv.clone()
+        };
         store.upsert(moved.clone());
         let plan_moved = panel.rerun_plan(2, &store);
         for s in &mut panel.sessions {
             s.stop();
         }
-        assert_eq!(plan_a, Some(RerunPlan::Config(a)), "reruns the session's own script");
-        assert_eq!(plan_srv, Some(RerunPlan::Config(RunConfig { temporary: true, ..srv })), "a deleted configuration reruns as a temporary one");
+        assert_eq!(
+            plan_a,
+            Some(RerunPlan::Config(a)),
+            "reruns the session's own script"
+        );
+        assert_eq!(
+            plan_srv,
+            Some(RerunPlan::Config(RunConfig {
+                temporary: true,
+                ..srv
+            })),
+            "a deleted configuration reruns as a temporary one"
+        );
         assert_eq!(plan_moved, Some(RerunPlan::Config(moved)));
     }
 }

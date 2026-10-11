@@ -42,7 +42,11 @@ pub enum Symbol {
     /// Keyword arguments at call sites resolve to the parameter they name.
     Name { def: Definition, name: String },
     /// An attribute/member of a class or module.
-    Member { owner: Type, name: String, decl: Option<(Arc<FileInfo>, TextRange)> },
+    Member {
+        owner: Type,
+        name: String,
+        decl: Option<(Arc<FileInfo>, TextRange)>,
+    },
     /// A keyword argument by name only. [`symbol_at`] never produces it: a
     /// keyword whose callee cannot be resolved has no symbol, since matching
     /// every same-named keyword in the project would hit unrelated calls.
@@ -52,7 +56,9 @@ pub enum Symbol {
 impl Symbol {
     pub fn name(&self) -> &str {
         match self {
-            Symbol::Name { name, .. } | Symbol::Member { name, .. } | Symbol::Keyword { name } => name,
+            Symbol::Name { name, .. } | Symbol::Member { name, .. } | Symbol::Keyword { name } => {
+                name
+            }
         }
     }
 
@@ -66,13 +72,23 @@ impl Symbol {
                     BindingKind::Function if in_class => "method",
                     BindingKind::Function => "function",
                     BindingKind::Class => "class",
-                    BindingKind::Param | BindingKind::StarParam | BindingKind::StarStarParam => "parameter",
+                    BindingKind::Param | BindingKind::StarParam | BindingKind::StarStarParam => {
+                        "parameter"
+                    }
                     BindingKind::Import(_) => "import",
                     _ if in_class => "class attribute",
                     _ => "variable",
                 }
             }
-            Symbol::Member { decl: Some((f, r)), .. } if f.scopes.binding_at(r.start()).is_some_and(|(_, b)| b.range == *r && matches!(b.kind, BindingKind::Function)) => "method",
+            Symbol::Member {
+                decl: Some((f, r)), ..
+            } if f
+                .scopes
+                .binding_at(r.start())
+                .is_some_and(|(_, b)| b.range == *r && matches!(b.kind, BindingKind::Function)) =>
+            {
+                "method"
+            }
             Symbol::Member { .. } => "attribute",
             Symbol::Keyword { .. } => "keyword argument",
         }
@@ -91,7 +107,11 @@ pub fn symbol_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
             let scope = file.scopes.scope_at(offset);
             let def = inf.resolve_name(file, scope, &name)?;
             // On a declaration (`size: float = 1.5`): that binding.
-            let at = file.scopes.binding_at(offset).map(|(_, b)| b.range).filter(|r| *r == tok.text_range());
+            let at = file
+                .scopes
+                .binding_at(offset)
+                .map(|(_, b)| b.range)
+                .filter(|r| *r == tok.text_range());
             Some(class_attribute(db, &inf, &def, &name, at).unwrap_or(Symbol::Name { def, name }))
         }
         SyntaxKind::ATTRIBUTE_EXPR => {
@@ -103,7 +123,10 @@ pub fn symbol_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
             // `module.name` is the module's own `name`: its other usages are
             // plain names in that module and `from module import name` elsewhere.
             if let Type::Module(fid) = &owner {
-                if let Some(def) = db.file(*fid).and_then(|m| inf.resolve_in_module(&m, &name, 0)) {
+                if let Some(def) = db
+                    .file(*fid)
+                    .and_then(|m| inf.resolve_in_module(&m, &name, 0))
+                {
                     return Some(Symbol::Name { def, name });
                 }
             }
@@ -115,16 +138,33 @@ pub fn symbol_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
             // `Point(x=1)` of a dataclass: the field `x`.
             _ => {
                 let (cls, decl) = generated_init_field(db, &inf, file, &parent, &name)?;
-                Some(Symbol::Member { owner: Type::Instance(cls, vec![]), name, decl: Some(decl) })
+                Some(Symbol::Member {
+                    owner: Type::Instance(cls, vec![]),
+                    name,
+                    decl: Some(decl),
+                })
             }
         },
-        SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::PARAM | SyntaxKind::STAR_PARAM | SyntaxKind::STAR_STAR_PARAM | SyntaxKind::IMPORT_ALIAS | SyntaxKind::GLOBAL_STMT | SyntaxKind::NONLOCAL_STMT | SyntaxKind::MATCH_CAPTURE_PATTERN | SyntaxKind::MATCH_AS_PATTERN | SyntaxKind::MATCH_STAR_PATTERN => {
+        SyntaxKind::FUNC_DEF
+        | SyntaxKind::CLASS_DEF
+        | SyntaxKind::PARAM
+        | SyntaxKind::STAR_PARAM
+        | SyntaxKind::STAR_STAR_PARAM
+        | SyntaxKind::IMPORT_ALIAS
+        | SyntaxKind::GLOBAL_STMT
+        | SyntaxKind::NONLOCAL_STMT
+        | SyntaxKind::MATCH_CAPTURE_PATTERN
+        | SyntaxKind::MATCH_AS_PATTERN
+        | SyntaxKind::MATCH_STAR_PATTERN => {
             // A definition site: the binding at this position.
             let (id, b) = file.scopes.binding_at(offset)?;
             if b.range != tok.text_range() {
                 return None;
             }
-            let def = Definition { file: file.clone(), binding: id };
+            let def = Definition {
+                file: file.clone(),
+                binding: id,
+            };
             // Methods and nested classes declared in a class body are members.
             if matches!(parent.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF) {
                 if let Some(sym) = class_attribute(db, &inf, &def, &name, Some(tok.text_range())) {
@@ -141,9 +181,22 @@ pub fn symbol_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
 /// dataclass field `x: float`, a method, a nested class): a member, so its
 /// usages include `self.size` and `Unit.size` besides the bare name inside
 /// the class body. `at` is the declaration under the caret, if any.
-fn class_attribute(db: &Analysis, inf: &Inferer<'_>, def: &Definition, name: &str, at: Option<TextRange>) -> Option<Symbol> {
+fn class_attribute(
+    db: &Analysis,
+    inf: &Inferer<'_>,
+    def: &Definition,
+    name: &str,
+    at: Option<TextRange>,
+) -> Option<Symbol> {
     let b = def.binding();
-    if matches!(b.kind, BindingKind::Import(_) | BindingKind::Global | BindingKind::Nonlocal | BindingKind::Del | BindingKind::TypeParam) {
+    if matches!(
+        b.kind,
+        BindingKind::Import(_)
+            | BindingKind::Global
+            | BindingKind::Nonlocal
+            | BindingKind::Del
+            | BindingKind::TypeParam
+    ) {
         return None;
     }
     let cls = enclosing_class_of_binding(&def.file, b.scope)?;
@@ -152,23 +205,50 @@ fn class_attribute(db: &Analysis, inf: &Inferer<'_>, def: &Definition, name: &st
         Some(r) => (def.file.clone(), r),
         None => member_decl(db, inf, &owner, name).unwrap_or_else(|| (def.file.clone(), b.range)),
     };
-    Some(Symbol::Member { owner, name: name.to_string(), decl: Some(decl) })
+    Some(Symbol::Member {
+        owner,
+        name: name.to_string(),
+        decl: Some(decl),
+    })
 }
 
 /// The keyword argument `kw` (named `name`) of a call constructing a
 /// dataclass-like class through its generated `__init__` (`Point(x=1)`): the
 /// class and the declaration of the field it sets.
-fn generated_init_field(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, kw: &SyntaxNode, name: &str) -> Option<(crate::types::ClassRef, (Arc<FileInfo>, TextRange))> {
-    let call = kw.parent().filter(|p| p.kind() == SyntaxKind::ARG_LIST).and_then(|l| l.parent()).and_then(ast::CallExpr::cast)?;
-    let Type::Class(cls, _) = inf.type_of_expr(file, &call.callee()?) else { return None };
+fn generated_init_field(
+    db: &Analysis,
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    kw: &SyntaxNode,
+    name: &str,
+) -> Option<(crate::types::ClassRef, (Arc<FileInfo>, TextRange))> {
+    let call = kw
+        .parent()
+        .filter(|p| p.kind() == SyntaxKind::ARG_LIST)
+        .and_then(|l| l.parent())
+        .and_then(ast::CallExpr::cast)?;
+    let Type::Class(cls, _) = inf.type_of_expr(file, &call.callee()?) else {
+        return None;
+    };
     let (sig, _) = inf.generated_constructor(&cls)?;
-    sig.params.iter().find(|p| p.name == name).filter(|p| !matches!(p.kind, crate::types::ParamKind::PositionalOnly | crate::types::ParamKind::VarArgs | crate::types::ParamKind::KwArgs))?;
+    sig.params.iter().find(|p| p.name == name).filter(|p| {
+        !matches!(
+            p.kind,
+            crate::types::ParamKind::PositionalOnly
+                | crate::types::ParamKind::VarArgs
+                | crate::types::ParamKind::KwArgs
+        )
+    })?;
     let decl = member_decl(db, inf, &Type::Instance(cls.clone(), vec![]), name)?;
     Some((cls, decl))
 }
 
 /// Whether `a` and `b` are the same class or one derives from the other.
-fn related_classes(inf: &Inferer<'_>, a: &crate::types::ClassRef, b: &crate::types::ClassRef) -> bool {
+fn related_classes(
+    inf: &Inferer<'_>,
+    a: &crate::types::ClassRef,
+    b: &crate::types::ClassRef,
+) -> bool {
     a == b || inf.mro(a).contains(b) || inf.mro(b).contains(a)
 }
 
@@ -176,7 +256,10 @@ fn related_classes(inf: &Inferer<'_>, a: &crate::types::ClassRef, b: &crate::typ
 /// unknown part) is a `Job`, whose member the attribute must be.
 fn member_owner(owner: Type) -> Type {
     if let Type::Union(parts) = &owner {
-        let known: Vec<&Type> = parts.iter().filter(|t| !matches!(t, Type::None | Type::Unknown | Type::Any)).collect();
+        let known: Vec<&Type> = parts
+            .iter()
+            .filter(|t| !matches!(t, Type::None | Type::Unknown | Type::Any))
+            .collect();
         if let [only] = known.as_slice() {
             return (*only).clone();
         }
@@ -184,19 +267,34 @@ fn member_owner(owner: Type) -> Type {
     owner
 }
 
-fn enclosing_class_of_binding(file: &FileInfo, scope: crate::scope::ScopeId) -> Option<crate::types::ClassRef> {
+fn enclosing_class_of_binding(
+    file: &FileInfo,
+    scope: crate::scope::ScopeId,
+) -> Option<crate::types::ClassRef> {
     let s = file.scopes.scope(scope);
     if s.kind == crate::scope::ScopeKind::Class {
-        return Some(crate::types::ClassRef { file: file.id, range: s.range, name: s.name.clone().unwrap_or_default() });
+        return Some(crate::types::ClassRef {
+            file: file.id,
+            range: s.range,
+            name: s.name.clone().unwrap_or_default(),
+        });
     }
     None
 }
 
-fn member_decl(db: &Analysis, inf: &Inferer<'_>, owner: &Type, name: &str) -> Option<(Arc<FileInfo>, TextRange)> {
+fn member_decl(
+    db: &Analysis,
+    inf: &Inferer<'_>,
+    owner: &Type,
+    name: &str,
+) -> Option<(Arc<FileInfo>, TextRange)> {
     match owner {
         Type::Super { after, receiver } => {
             let (classes, _) = inf.super_mro(after, receiver)?;
-            let m = classes.iter().find_map(|(cls, _)| inf.class_info(cls).and_then(|info| info.members.get(name).cloned()))?;
+            let m = classes.iter().find_map(|(cls, _)| {
+                inf.class_info(cls)
+                    .and_then(|info| info.members.get(name).cloned())
+            })?;
             Some((db.file(m.file)?, m.range))
         }
         Type::Instance(c, args) | Type::Class(c, args) => {
@@ -228,14 +326,31 @@ pub fn line_info(file: &FileInfo, range: TextRange) -> (usize, usize, String) {
     }
     let line = text[..start].matches('\n').count();
     let line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
-    let line_end = text[line_start..].find('\n').map(|i| line_start + i).unwrap_or(text.len());
-    (line, start - line_start, text[line_start..line_end].to_string())
+    let line_end = text[line_start..]
+        .find('\n')
+        .map(|i| line_start + i)
+        .unwrap_or(text.len());
+    (
+        line,
+        start - line_start,
+        text[line_start..line_end].to_string(),
+    )
 }
 
 /// A usage of `range` in `file`, with its line for display.
 pub fn usage_at(file: &FileInfo, range: TextRange, is_write: bool, is_definition: bool) -> Usage {
     let (line, column, line_text) = line_info(file, range);
-    Usage { path: file.path.clone(), range, line, column, line_text, is_write, is_definition, dynamic: false, non_code: false }
+    Usage {
+        path: file.path.clone(),
+        range,
+        line,
+        column,
+        line_text,
+        is_write,
+        is_definition,
+        dynamic: false,
+        non_code: false,
+    }
 }
 
 /// How an attribute access relates to a member being searched for.
@@ -253,7 +368,13 @@ enum MemberMatch {
 /// class is `owner_class`)? A union matches for certain through one of its
 /// parts only when no other part has a `name` of its own (`Job | None`):
 /// with `x: Job | Robot` and a `Robot.run`, `x.run()` may be either.
-fn member_match(inf: &Inferer<'_>, receiver: &Type, owner: &Type, owner_class: Option<&crate::types::ClassRef>, name: &str) -> MemberMatch {
+fn member_match(
+    inf: &Inferer<'_>,
+    receiver: &Type,
+    owner: &Type,
+    owner_class: Option<&crate::types::ClassRef>,
+    name: &str,
+) -> MemberMatch {
     match (receiver, owner) {
         (Type::Module(a), Type::Module(b)) => {
             if a == b {
@@ -263,9 +384,15 @@ fn member_match(inf: &Inferer<'_>, receiver: &Type, owner: &Type, owner_class: O
             }
         }
         (Type::Union(parts), _) => {
-            let matches: Vec<MemberMatch> = parts.iter().map(|p| member_match(inf, p, owner, owner_class, name)).collect();
+            let matches: Vec<MemberMatch> = parts
+                .iter()
+                .map(|p| member_match(inf, p, owner, owner_class, name))
+                .collect();
             if matches.contains(&MemberMatch::Static) {
-                let other_member = parts.iter().zip(&matches).any(|(p, m)| *m == MemberMatch::No && inf.lookup_member(p, name).is_some());
+                let other_member = parts
+                    .iter()
+                    .zip(&matches)
+                    .any(|(p, m)| *m == MemberMatch::No && inf.lookup_member(p, name).is_some());
                 if other_member {
                     MemberMatch::Dynamic
                 } else {
@@ -279,7 +406,8 @@ fn member_match(inf: &Inferer<'_>, receiver: &Type, owner: &Type, owner_class: O
         }
         _ => match (receiver.class_ref(), owner_class) {
             (Some(a), Some(b)) => {
-                if a == b || inf.mro(a).iter().any(|c| c == b) || inf.mro(b).iter().any(|c| c == a) {
+                if a == b || inf.mro(a).iter().any(|c| c == b) || inf.mro(b).iter().any(|c| c == a)
+                {
                     MemberMatch::Static
                 } else {
                     MemberMatch::No
@@ -322,7 +450,8 @@ fn keyword_param(def: &Definition) -> Option<KeywordParam> {
     if scope.kind != ScopeKind::Function {
         return None;
     }
-    let func = crate::edit_helpers::node_with_range(&def.file.parse.syntax_node(), scope.range).and_then(ast::FuncDef::cast)?;
+    let func = crate::edit_helpers::node_with_range(&def.file.parse.syntax_node(), scope.range)
+        .and_then(ast::FuncDef::cast)?;
     let params = func.params()?;
     let (mut found, mut first, mut slash_after) = (false, false, false);
     let mut plain_seen = 0;
@@ -345,14 +474,37 @@ fn keyword_param(def: &Definition) -> Option<KeywordParam> {
     let mut callee_names = vec![func.name_text()];
     let mut constructor = None;
     if matches!(func.name_text().as_str(), "__init__" | "__new__") {
-        if let Some(class_scope) = scope.parent.map(|p| scopes.scope(p)).filter(|s| s.kind == ScopeKind::Class) {
+        if let Some(class_scope) = scope
+            .parent
+            .map(|p| scopes.scope(p))
+            .filter(|s| s.kind == ScopeKind::Class)
+        {
             callee_names.extend(class_scope.name.as_ref().map(|n| n.to_string()));
-            constructor = crate::edit_helpers::node_with_range(&def.file.parse.syntax_node(), class_scope.range).and_then(ast::ClassDef::cast).map(|c| (c, func.clone()));
+            constructor = crate::edit_helpers::node_with_range(
+                &def.file.parse.syntax_node(),
+                class_scope.range,
+            )
+            .and_then(ast::ClassDef::cast)
+            .map(|c| (c, func.clone()));
         }
     }
     let method_name = func.is_method().then(|| func.name_text());
-    let owner = scope.parent.map(|p| scopes.scope(p)).filter(|s| s.kind == ScopeKind::Class).map(|s| crate::types::ClassRef { file: def.file.id, range: s.range, name: s.name.clone().unwrap_or_default() });
-    Some(KeywordParam { callee_names, func_range: func.syntax().text_range(), method_name, constructor, owner })
+    let owner = scope
+        .parent
+        .map(|p| scopes.scope(p))
+        .filter(|s| s.kind == ScopeKind::Class)
+        .map(|s| crate::types::ClassRef {
+            file: def.file.id,
+            range: s.range,
+            name: s.name.clone().unwrap_or_default(),
+        });
+    Some(KeywordParam {
+        callee_names,
+        func_range: func.syntax().text_range(),
+        method_name,
+        constructor,
+        owner,
+    })
 }
 
 /// Whether the keyword argument `kw` belongs to a call `obj.<method>(...)`
@@ -362,15 +514,38 @@ fn keyword_param(def: &Definition) -> Option<KeywordParam> {
 /// (dynamic); one whose class is related to `owner` through the MRO matches
 /// for certain (a mixin method calling `self.greet(name=...)` that a
 /// subclass defines), as method usages do.
-fn untyped_receiver_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, kw: &SyntaxNode, method: &str, owner: Option<&crate::types::ClassRef>) -> MemberMatch {
-    let Some(call) = kw.parent().filter(|p| p.kind() == SyntaxKind::ARG_LIST).and_then(|l| l.parent()).and_then(ast::CallExpr::cast) else { return MemberMatch::No };
-    let Some(ast::Expr::Attribute(a)) = call.callee() else { return MemberMatch::No };
+fn untyped_receiver_call(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    kw: &SyntaxNode,
+    method: &str,
+    owner: Option<&crate::types::ClassRef>,
+) -> MemberMatch {
+    let Some(call) = kw
+        .parent()
+        .filter(|p| p.kind() == SyntaxKind::ARG_LIST)
+        .and_then(|l| l.parent())
+        .and_then(ast::CallExpr::cast)
+    else {
+        return MemberMatch::No;
+    };
+    let Some(ast::Expr::Attribute(a)) = call.callee() else {
+        return MemberMatch::No;
+    };
     if a.attr_text() != method {
         return MemberMatch::No;
     }
-    let Some(receiver) = a.object().map(|o| inf.type_of_expr(file, &o)) else { return MemberMatch::No };
+    let Some(receiver) = a.object().map(|o| inf.type_of_expr(file, &o)) else {
+        return MemberMatch::No;
+    };
     match owner {
-        Some(o) => member_match(inf, &receiver, &Type::Instance(o.clone(), Vec::new()), Some(o), method),
+        Some(o) => member_match(
+            inf,
+            &receiver,
+            &Type::Instance(o.clone(), Vec::new()),
+            Some(o),
+            method,
+        ),
         None if matches!(receiver, Type::Unknown | Type::Any) => MemberMatch::Dynamic,
         None => MemberMatch::No,
     }
@@ -379,12 +554,24 @@ fn untyped_receiver_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, kw: &SyntaxNod
 /// Ranges of the parameter `name` in the docstring of the function at
 /// `func_range`: Sphinx `:param name:` / `:param type name:` / `:type
 /// name:`, Google `name (type):` / `name:` and NumPy `name : type` entries.
-pub fn docstring_param_ranges(file: &FileInfo, func_range: TextRange, name: &str) -> Vec<TextRange> {
-    let Some(func) = crate::edit_helpers::node_with_range(&file.parse.syntax_node(), func_range).and_then(ast::FuncDef::cast) else { return Vec::new() };
-    let Some(doc) = func.docstring() else { return Vec::new() };
+pub fn docstring_param_ranges(
+    file: &FileInfo,
+    func_range: TextRange,
+    name: &str,
+) -> Vec<TextRange> {
+    let Some(func) = crate::edit_helpers::node_with_range(&file.parse.syntax_node(), func_range)
+        .and_then(ast::FuncDef::cast)
+    else {
+        return Vec::new();
+    };
+    let Some(doc) = func.docstring() else {
+        return Vec::new();
+    };
     let r = doc.syntax().text_range();
     let start = usize::from(r.start());
-    let Some(text) = file.text.get(start..usize::from(r.end())) else { return Vec::new() };
+    let Some(text) = file.text.get(start..usize::from(r.end())) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     let mut pos = 0usize;
     for line in text.split_inclusive('\n') {
@@ -396,16 +583,28 @@ pub fn docstring_param_ranges(file: &FileInfo, func_range: TextRange, name: &str
                 let field = rest[..end].trim_end();
                 let mut words = field.split_whitespace();
                 let kind = words.next()?;
-                let is_param_field = matches!(kind, "param" | "parameter" | "arg" | "argument" | "key" | "keyword" | "type") && words.next().is_some();
-                (is_param_field && field.ends_with(name) && field[..field.len() - name.len()].ends_with(' ')).then(|| 1 + field.len() - name.len())
+                let is_param_field = matches!(
+                    kind,
+                    "param" | "parameter" | "arg" | "argument" | "key" | "keyword" | "type"
+                ) && words.next().is_some();
+                (is_param_field
+                    && field.ends_with(name)
+                    && field[..field.len() - name.len()].ends_with(' '))
+                .then(|| 1 + field.len() - name.len())
             })
         } else {
             let rest = trimmed.strip_prefix(name);
-            rest.filter(|rest| rest.starts_with(" (") || rest.starts_with(':') || rest.starts_with(" :")).map(|_| 0)
+            rest.filter(|rest| {
+                rest.starts_with(" (") || rest.starts_with(':') || rest.starts_with(" :")
+            })
+            .map(|_| 0)
         };
         if let Some(at) = name_at {
             let s = start + pos + lead + at;
-            out.push(TextRange::new(TextSize::new(s as u32), TextSize::new((s + name.len()) as u32)));
+            out.push(TextRange::new(
+                TextSize::new(s as u32),
+                TextSize::new((s + name.len()) as u32),
+            ));
         }
         pos += line.len();
     }
@@ -427,9 +626,13 @@ pub fn same_binding(a: &Definition, b: &Definition) -> bool {
 /// One step through a `from m import name` binding: the binding of `name`
 /// in `m` (which may be another import).
 fn import_hop(inf: &Inferer<'_>, d: &Definition) -> Option<Definition> {
-    let BindingKind::Import(info) = &d.binding().kind else { return None };
+    let BindingKind::Import(info) = &d.binding().kind else {
+        return None;
+    };
     let name = info.name.as_ref()?;
-    let module = inf.db.module_relative(&d.file, info.level, info.module.trim_start_matches('.'))?;
+    let module =
+        inf.db
+            .module_relative(&d.file, info.level, info.module.trim_start_matches('.'))?;
     inf.resolve_in_module(&module, name, 0)
 }
 
@@ -437,7 +640,10 @@ fn import_hop(inf: &Inferer<'_>, d: &Definition) -> Option<Definition> {
 /// import helper as h`, `import json as j`); `helper as helper` does not.
 pub fn is_renaming_alias(b: &crate::scope::Binding) -> bool {
     match &b.kind {
-        BindingKind::Import(info) => info.alias.is_some() && b.name.as_str() != info.name.as_deref().unwrap_or(info.module.as_str()),
+        BindingKind::Import(info) => {
+            info.alias.is_some()
+                && b.name.as_str() != info.name.as_deref().unwrap_or(info.module.as_str())
+        }
         _ => false,
     }
 }
@@ -450,7 +656,9 @@ pub fn name_origin(inf: &Inferer<'_>, def: &Definition) -> Definition {
     let mut cur = def.clone();
     for _ in 0..16 {
         let b = cur.binding();
-        let BindingKind::Import(info) = &b.kind else { break };
+        let BindingKind::Import(info) = &b.kind else {
+            break;
+        };
         if info.name.as_deref() != Some(b.name.as_str()) {
             break;
         }
@@ -472,7 +680,9 @@ fn reaches(inf: &Inferer<'_>, start: Definition, anchor: &Definition, name: &str
         if same_binding(&cur, anchor) {
             return true;
         }
-        let BindingKind::Import(info) = &cur.binding().kind else { return false };
+        let BindingKind::Import(info) = &cur.binding().kind else {
+            return false;
+        };
         if info.name.as_deref() != Some(name) {
             return false;
         }
@@ -488,29 +698,73 @@ fn reaches(inf: &Inferer<'_>, start: Definition, anchor: &Definition, name: &str
 /// resolve to it directly or through imports that keep the name,
 /// `module.name` of modules that define or re-export it, and the imports
 /// of it (the imported name, plus the alias of `name as name`).
-fn reaching_usages(inf: &Inferer<'_>, file: &Arc<FileInfo>, anchor: &Definition, name: &str) -> Vec<Usage> {
+fn reaching_usages(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    anchor: &Definition,
+    name: &str,
+) -> Vec<Usage> {
     let mut out = Vec::new();
     for r in &file.scopes.references {
-        if r.name.as_str() == name && inf.resolve_name(file, r.scope, name).is_some_and(|d| reaches(inf, d, anchor, name)) {
+        if r.name.as_str() == name
+            && inf
+                .resolve_name(file, r.scope, name)
+                .is_some_and(|d| reaches(inf, d, anchor, name))
+        {
             out.push(usage_at(file, r.range, r.is_write, false));
         }
     }
     if anchor.binding().scope == anchor.file.scopes.module_scope() {
-        for node in file.parse.syntax_node().descendants().filter(|n| n.kind() == SyntaxKind::ATTRIBUTE_EXPR) {
-            let Some(attr) = ast::AttributeExpr::cast(node.clone()) else { continue };
-            let Some(tok) = attr.attr().filter(|t| t.text() == name) else { continue };
+        for node in file
+            .parse
+            .syntax_node()
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::ATTRIBUTE_EXPR)
+        {
+            let Some(attr) = ast::AttributeExpr::cast(node.clone()) else {
+                continue;
+            };
+            let Some(tok) = attr.attr().filter(|t| t.text() == name) else {
+                continue;
+            };
             let Some(obj) = attr.object() else { continue };
-            let Type::Module(m) = inf.type_of_expr(file, &obj) else { continue };
-            let Some(module) = inf.db.file(m) else { continue };
-            if inf.resolve_in_module(&module, name, 0).is_some_and(|d| reaches(inf, d, anchor, name)) {
-                let is_write = node.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::ASSIGN_STMT | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::AUG_ASSIGN_STMT) && p.children().next().as_ref() == Some(&node));
+            let Type::Module(m) = inf.type_of_expr(file, &obj) else {
+                continue;
+            };
+            let Some(module) = inf.db.file(m) else {
+                continue;
+            };
+            if inf
+                .resolve_in_module(&module, name, 0)
+                .is_some_and(|d| reaches(inf, d, anchor, name))
+            {
+                let is_write = node.parent().is_some_and(|p| {
+                    matches!(
+                        p.kind(),
+                        SyntaxKind::ASSIGN_STMT
+                            | SyntaxKind::ANN_ASSIGN_STMT
+                            | SyntaxKind::AUG_ASSIGN_STMT
+                    ) && p.children().next().as_ref() == Some(&node)
+                });
                 out.push(usage_at(file, tok.text_range(), is_write, false));
             }
         }
     }
     for (i, b) in file.scopes.bindings.iter().enumerate() {
-        let BindingKind::Import(info) = &b.kind else { continue };
-        if info.name.as_deref() != Some(name) || !reaches(inf, Definition { file: file.clone(), binding: crate::scope::BindingId(i as u32) }, anchor, name) {
+        let BindingKind::Import(info) = &b.kind else {
+            continue;
+        };
+        if info.name.as_deref() != Some(name)
+            || !reaches(
+                inf,
+                Definition {
+                    file: file.clone(),
+                    binding: crate::scope::BindingId(i as u32),
+                },
+                anchor,
+                name,
+            )
+        {
             continue;
         }
         match import_alias_of(file, b) {
@@ -579,7 +833,9 @@ impl<'db> ReexportQuery<'db> {
 /// Usages of the symbol at `offset` within the same file (Highlight Usages).
 pub fn usages_in_file(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Usage> {
     let offset = crate::clamp_offset(file, offset);
-    let Some(sym) = symbol_at(db, file, offset) else { return Vec::new() };
+    let Some(sym) = symbol_at(db, file, offset) else {
+        return Vec::new();
+    };
     usages_of_in_file(db, &sym, file)
 }
 
@@ -607,23 +863,38 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
             out.extend(reaching_usages(&inf, file, &origin, name));
             // A parameter: keyword arguments naming it at call sites, and its docstring entries.
             if let Some(kp) = keyword_param(def) {
-                for node in file.parse.syntax_node().descendants().filter(|n| n.kind() == SyntaxKind::KEYWORD_ARG) {
-                    let Some(tok) = ast::token(&node, SyntaxKind::IDENT).filter(|t| t.text() == name) else { continue };
-                    let hit = match keyword_target(db, &inf, file, &tok) {
-                        KeywordTarget::Param(d) => same_binding(&d, def).then_some(false),
-                        // A method called on a receiver of unknown type
-                        // (`obj.method(key=1)`) matches by the method name, like
-                        // method usages, as a dynamic usage. A name that does not
-                        // resolve (`greet(name=1)` of a missing package) is another function.
-                        KeywordTarget::Unresolved => match kp.method_name.as_deref().map(|m| untyped_receiver_call(&inf, file, &node, m, kp.owner.as_ref())) {
-                            Some(MemberMatch::Static) => Some(false),
-                            Some(MemberMatch::Dynamic) => Some(true),
-                            _ => None,
-                        },
-                        KeywordTarget::NoParam => None,
+                for node in file
+                    .parse
+                    .syntax_node()
+                    .descendants()
+                    .filter(|n| n.kind() == SyntaxKind::KEYWORD_ARG)
+                {
+                    let Some(tok) =
+                        ast::token(&node, SyntaxKind::IDENT).filter(|t| t.text() == name)
+                    else {
+                        continue;
                     };
+                    let hit =
+                        match keyword_target(db, &inf, file, &tok) {
+                            KeywordTarget::Param(d) => same_binding(&d, def).then_some(false),
+                            // A method called on a receiver of unknown type
+                            // (`obj.method(key=1)`) matches by the method name, like
+                            // method usages, as a dynamic usage. A name that does not
+                            // resolve (`greet(name=1)` of a missing package) is another function.
+                            KeywordTarget::Unresolved => match kp.method_name.as_deref().map(|m| {
+                                untyped_receiver_call(&inf, file, &node, m, kp.owner.as_ref())
+                            }) {
+                                Some(MemberMatch::Static) => Some(false),
+                                Some(MemberMatch::Dynamic) => Some(true),
+                                _ => None,
+                            },
+                            KeywordTarget::NoParam => None,
+                        };
                     if let Some(dynamic) = hit {
-                        out.push(Usage { dynamic, ..usage_at(file, tok.text_range(), false, false) });
+                        out.push(Usage {
+                            dynamic,
+                            ..usage_at(file, tok.text_range(), false, false)
+                        });
                     }
                 }
                 if def.file.path == file.path {
@@ -641,8 +912,15 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
                 }
             }
             let owner_class = owner.class_ref().cloned();
-            for node in file.parse.syntax_node().descendants().filter(|n| n.kind() == SyntaxKind::ATTRIBUTE_EXPR) {
-                let Some(attr) = ast::AttributeExpr::cast(node.clone()) else { continue };
+            for node in file
+                .parse
+                .syntax_node()
+                .descendants()
+                .filter(|n| n.kind() == SyntaxKind::ATTRIBUTE_EXPR)
+            {
+                let Some(attr) = ast::AttributeExpr::cast(node.clone()) else {
+                    continue;
+                };
                 let Some(tok) = attr.attr() else { continue };
                 if tok.text() != name {
                     continue;
@@ -651,8 +929,18 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
                 let base = inf.type_of_expr(file, &obj);
                 let matched = member_match(&inf, &base, owner, owner_class.as_ref(), name);
                 if matched != MemberMatch::No {
-                    let is_write = node.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::ASSIGN_STMT | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::AUG_ASSIGN_STMT) && p.children().next().as_ref() == Some(&node));
-                    out.push(Usage { dynamic: matched == MemberMatch::Dynamic, ..usage_at(file, tok.text_range(), is_write, false) });
+                    let is_write = node.parent().is_some_and(|p| {
+                        matches!(
+                            p.kind(),
+                            SyntaxKind::ASSIGN_STMT
+                                | SyntaxKind::ANN_ASSIGN_STMT
+                                | SyntaxKind::AUG_ASSIGN_STMT
+                        ) && p.children().next().as_ref() == Some(&node)
+                    });
+                    out.push(Usage {
+                        dynamic: matched == MemberMatch::Dynamic,
+                        ..usage_at(file, tok.text_range(), is_write, false)
+                    });
                 }
             }
             if let Some(cls) = &owner_class {
@@ -661,11 +949,17 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
                 // and its setter) and its bare-name uses in that body
                 // (`@size.setter`, `double = size * 2`).
                 for (si, s) in file.scopes.scopes.iter().enumerate() {
-                    let ids = file.scopes.bindings_in(crate::scope::ScopeId(si as u32), name);
+                    let ids = file
+                        .scopes
+                        .bindings_in(crate::scope::ScopeId(si as u32), name);
                     if s.kind != ScopeKind::Class || ids.is_empty() {
                         continue;
                     }
-                    let this = crate::types::ClassRef { file: file.id, range: s.range, name: s.name.clone().unwrap_or_default() };
+                    let this = crate::types::ClassRef {
+                        file: file.id,
+                        range: s.range,
+                        name: s.name.clone().unwrap_or_default(),
+                    };
                     if !related_classes(&inf, &this, cls) {
                         continue;
                     }
@@ -675,14 +969,28 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
                             out.push(usage_at(file, b.range, true, true));
                         }
                     }
-                    for r in file.scopes.references.iter().filter(|r| r.resolved.is_some_and(|id| ids.contains(&id))) {
+                    for r in file
+                        .scopes
+                        .references
+                        .iter()
+                        .filter(|r| r.resolved.is_some_and(|id| ids.contains(&id)))
+                    {
                         out.push(usage_at(file, r.range, r.is_write, false));
                     }
                 }
                 // A dataclass field: the keyword arguments setting it through the
                 // generated `__init__` (`Point(x=1)`, also of subclasses).
-                for node in file.parse.syntax_node().descendants().filter(|n| n.kind() == SyntaxKind::KEYWORD_ARG) {
-                    let Some(tok) = ast::token(&node, SyntaxKind::IDENT).filter(|t| t.text() == name) else { continue };
+                for node in file
+                    .parse
+                    .syntax_node()
+                    .descendants()
+                    .filter(|n| n.kind() == SyntaxKind::KEYWORD_ARG)
+                {
+                    let Some(tok) =
+                        ast::token(&node, SyntaxKind::IDENT).filter(|t| t.text() == name)
+                    else {
+                        continue;
+                    };
                     if let Some((called, _)) = generated_init_field(db, &inf, file, &node, name) {
                         if related_classes(&inf, &called, cls) {
                             out.push(usage_at(file, tok.text_range(), false, false));
@@ -692,14 +1000,37 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
             }
             // Methods declared in subclasses/same class body with this name (overrides) are definitions.
             if let Some(cls) = owner_class {
-                for node in file.parse.syntax_node().descendants().filter(|n| n.kind() == SyntaxKind::FUNC_DEF) {
-                    let Some(f) = ast::FuncDef::cast(node.clone()) else { continue };
+                for node in file
+                    .parse
+                    .syntax_node()
+                    .descendants()
+                    .filter(|n| n.kind() == SyntaxKind::FUNC_DEF)
+                {
+                    let Some(f) = ast::FuncDef::cast(node.clone()) else {
+                        continue;
+                    };
                     if f.name_text() != *name || !f.is_method() {
                         continue;
                     }
-                    let Some(class_node) = node.parent().and_then(|b| b.parent()) else { continue };
-                    let this = crate::types::ClassRef { file: file.id, range: class_node.text_range(), name: Default::default() };
-                    let related = this.range == cls.range && file.id == cls.file || inf.mro(&crate::types::ClassRef { file: file.id, range: class_node.text_range(), name: ast::ClassDef::cast(class_node.clone()).map(|c| c.name_text().into()).unwrap_or_default() }).iter().any(|c| c.file == cls.file && c.range == cls.range);
+                    let Some(class_node) = node.parent().and_then(|b| b.parent()) else {
+                        continue;
+                    };
+                    let this = crate::types::ClassRef {
+                        file: file.id,
+                        range: class_node.text_range(),
+                        name: Default::default(),
+                    };
+                    let related = this.range == cls.range && file.id == cls.file
+                        || inf
+                            .mro(&crate::types::ClassRef {
+                                file: file.id,
+                                range: class_node.text_range(),
+                                name: ast::ClassDef::cast(class_node.clone())
+                                    .map(|c| c.name_text().into())
+                                    .unwrap_or_default(),
+                            })
+                            .iter()
+                            .any(|c| c.file == cls.file && c.range == cls.range);
                     if related {
                         if let Some(t) = f.name() {
                             if !out.iter().any(|u| u.range == t.text_range()) {
@@ -711,7 +1042,12 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
             }
         }
         Symbol::Keyword { name } => {
-            for node in file.parse.syntax_node().descendants().filter(|n| n.kind() == SyntaxKind::KEYWORD_ARG) {
+            for node in file
+                .parse
+                .syntax_node()
+                .descendants()
+                .filter(|n| n.kind() == SyntaxKind::KEYWORD_ARG)
+            {
                 if let Some(t) = ast::token(&node, SyntaxKind::IDENT) {
                     if t.text() == name {
                         out.push(usage_at(file, t.text_range(), false, false));
@@ -844,18 +1180,35 @@ pub fn is_library_file(db: &Analysis, f: &FileInfo) -> bool {
     if f.path.starts_with("<typeshed>") {
         return true;
     }
-    match db.resolver.roots.iter().filter(|r| f.path.starts_with(r)).max_by_key(|r| r.components().count()) {
+    match db
+        .resolver
+        .roots
+        .iter()
+        .filter(|r| f.path.starts_with(r))
+        .max_by_key(|r| r.components().count())
+    {
         Some(root) => in_environment(&f.path, root),
-        None => db.resolver.search_paths.iter().any(|p| f.path.starts_with(p)),
+        None => db
+            .resolver
+            .search_paths
+            .iter()
+            .any(|p| f.path.starts_with(p)),
     }
 }
 
 /// Whether `path` lies in an installed-packages directory or a virtual
 /// environment below the project root `root` (the root itself never counts).
 fn in_environment(path: &Path, root: &Path) -> bool {
-    path.ancestors().skip(1).take_while(|d| *d != root && d.starts_with(root)).any(|d| {
-        matches!(d.file_name().and_then(|n| n.to_str()), Some("site-packages" | "dist-packages")) || d.join("pyvenv.cfg").is_file() || d.join("conda-meta").is_dir()
-    })
+    path.ancestors()
+        .skip(1)
+        .take_while(|d| *d != root && d.starts_with(root))
+        .any(|d| {
+            matches!(
+                d.file_name().and_then(|n| n.to_str()),
+                Some("site-packages" | "dist-packages")
+            ) || d.join("pyvenv.cfg").is_file()
+                || d.join("conda-meta").is_dir()
+        })
 }
 
 /// Whole-word occurrences of `name` in the comments and string literals
@@ -867,7 +1220,13 @@ pub fn text_occurrences(file: &FileInfo, name: &str, within: Option<TextRange>) 
     }
     for el in file.parse.syntax_node().descendants_with_tokens() {
         let Some(tok) = el.as_token() else { continue };
-        if !matches!(tok.kind(), SyntaxKind::COMMENT | SyntaxKind::STRING | SyntaxKind::FSTRING_MIDDLE | SyntaxKind::TSTRING_MIDDLE) {
+        if !matches!(
+            tok.kind(),
+            SyntaxKind::COMMENT
+                | SyntaxKind::STRING
+                | SyntaxKind::FSTRING_MIDDLE
+                | SyntaxKind::TSTRING_MIDDLE
+        ) {
             continue;
         }
         let range = tok.text_range();
@@ -878,12 +1237,17 @@ pub fn text_occurrences(file: &FileInfo, name: &str, within: Option<TextRange>) 
         for (i, _) in text.match_indices(name) {
             let before = text[..i].chars().next_back();
             let after = text[i + name.len()..].chars().next();
-            if before.is_some_and(rustpy_core::is_ident_continue) || after.is_some_and(rustpy_core::is_ident_continue) {
+            if before.is_some_and(rustpy_core::is_ident_continue)
+                || after.is_some_and(rustpy_core::is_ident_continue)
+            {
                 continue;
             }
             let start = range.start() + TextSize::new(i as u32);
             let r = TextRange::new(start, start + TextSize::new(name.len() as u32));
-            out.push(Usage { non_code: true, ..usage_at(file, r, false, false) });
+            out.push(Usage {
+                non_code: true,
+                ..usage_at(file, r, false, false)
+            });
         }
     }
     out

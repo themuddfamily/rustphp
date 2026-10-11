@@ -46,7 +46,28 @@ impl TestItem {
     }
 }
 
-pub(crate) const SKIP_DIRS: &[&str] = &["__pycache__", "node_modules", ".git", ".hg", ".svn", "venv", ".venv", "env", ".env", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", "build", "dist", "target", ".idea", ".rustpy", "site-packages", ".eggs"];
+pub(crate) const SKIP_DIRS: &[&str] = &[
+    "__pycache__",
+    "node_modules",
+    ".git",
+    ".hg",
+    ".svn",
+    "venv",
+    ".venv",
+    "env",
+    ".env",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    "build",
+    "dist",
+    "target",
+    ".idea",
+    ".rustpy",
+    "site-packages",
+    ".eggs",
+];
 
 /// Whether a path (relative to the project root) looks like a test module:
 /// `test_*.py`, `*_test.py`, `tests.py`, or any `.py` file under a
@@ -59,7 +80,10 @@ pub fn is_test_file(rel: &Path) -> bool {
     if name.starts_with("test_") || name.ends_with("_test.py") || name == "tests.py" {
         return true;
     }
-    rel.components().rev().skip(1).any(|c| matches!(c.as_os_str().to_str(), Some("tests" | "test" | "testing")))
+    rel.components()
+        .rev()
+        .skip(1)
+        .any(|c| matches!(c.as_os_str().to_str(), Some("tests" | "test" | "testing")))
 }
 
 /// Discovers tests in a single file. The given `path` is used verbatim as the
@@ -77,7 +101,12 @@ pub fn discover_file_in(root: &Path, path: &Path, text: &str) -> Vec<TestItem> {
 
 /// [`discover_file_in`] for a file that is already parsed (`parse` is the
 /// parse of `text`), e.g. an open editor's syntax tree.
-pub fn discover_parsed_in(root: &Path, path: &Path, text: &str, parse: &rustpy_syntax::Parse) -> Vec<TestItem> {
+pub fn discover_parsed_in(
+    root: &Path,
+    path: &Path,
+    text: &str,
+    parse: &rustpy_syntax::Parse,
+) -> Vec<TestItem> {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let prefix = rel.to_string_lossy().replace('\\', "/");
     discover_tree(&prefix, path, text, parse)
@@ -87,11 +116,20 @@ fn discover_with_prefix(prefix: &str, path: &Path, text: &str) -> Vec<TestItem> 
     discover_tree(prefix, path, text, &rustpy_syntax::parse(text))
 }
 
-fn discover_tree(prefix: &str, path: &Path, text: &str, parse: &rustpy_syntax::Parse) -> Vec<TestItem> {
-    let Some(module) = ast::Module::cast(parse.syntax_node()) else { return Vec::new() };
+fn discover_tree(
+    prefix: &str,
+    path: &Path,
+    text: &str,
+    parse: &rustpy_syntax::Parse,
+) -> Vec<TestItem> {
+    let Some(module) = ast::Module::cast(parse.syntax_node()) else {
+        return Vec::new();
+    };
     // Line starts, for the line of each `def` / `class` (counting newlines
     // from the start for every test made discovery quadratic in file size).
-    let lines: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let lines: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
     let mut out = Vec::new();
     for stmt in module.statements() {
         collect_stmt(&stmt, prefix, path, &lines, &mut out);
@@ -100,7 +138,10 @@ fn discover_tree(prefix: &str, path: &Path, text: &str, parse: &rustpy_syntax::P
 }
 
 fn block_stmts(block: Option<ast::Block>) -> Vec<Stmt> {
-    block.into_iter().flat_map(|b| b.statements().collect::<Vec<_>>()).collect()
+    block
+        .into_iter()
+        .flat_map(|b| b.statements().collect::<Vec<_>>())
+        .collect()
 }
 
 fn collect_stmt(stmt: &Stmt, prefix: &str, path: &Path, lines: &[usize], out: &mut Vec<TestItem>) {
@@ -108,7 +149,14 @@ fn collect_stmt(stmt: &Stmt, prefix: &str, path: &Path, lines: &[usize], out: &m
         Stmt::FuncDef(f) => {
             let name = f.name_text();
             if is_test_name(&name) {
-                out.push(TestItem { id: format!("{prefix}::{name}"), name, kind: TestKind::Function, path: path.to_path_buf(), line: line_of_token(lines, f.def_token()), children: Vec::new() });
+                out.push(TestItem {
+                    id: format!("{prefix}::{name}"),
+                    name,
+                    kind: TestKind::Function,
+                    path: path.to_path_buf(),
+                    line: line_of_token(lines, f.def_token()),
+                    children: Vec::new(),
+                });
             }
         }
         Stmt::ClassDef(c) => {
@@ -136,7 +184,12 @@ fn collect_stmt(stmt: &Stmt, prefix: &str, path: &Path, lines: &[usize], out: &m
     }
 }
 
-fn collect_class(c: &ast::ClassDef, prefix: &str, path: &Path, lines: &[usize]) -> Option<TestItem> {
+fn collect_class(
+    c: &ast::ClassDef,
+    prefix: &str,
+    path: &Path,
+    lines: &[usize],
+) -> Option<TestItem> {
     if !is_test_class(c) {
         return None;
     }
@@ -148,7 +201,14 @@ fn collect_class(c: &ast::ClassDef, prefix: &str, path: &Path, lines: &[usize]) 
             Stmt::FuncDef(f) => {
                 let mname = f.name_text();
                 if is_test_name(&mname) {
-                    children.push(TestItem { id: format!("{id}::{mname}"), name: mname, kind: TestKind::Function, path: path.to_path_buf(), line: line_of_token(lines, f.def_token()), children: Vec::new() });
+                    children.push(TestItem {
+                        id: format!("{id}::{mname}"),
+                        name: mname,
+                        kind: TestKind::Function,
+                        path: path.to_path_buf(),
+                        line: line_of_token(lines, f.def_token()),
+                        children: Vec::new(),
+                    });
                 }
             }
             Stmt::ClassDef(inner) => {
@@ -159,7 +219,14 @@ fn collect_class(c: &ast::ClassDef, prefix: &str, path: &Path, lines: &[usize]) 
             _ => {}
         }
     }
-    Some(TestItem { id, name, kind: TestKind::Class, path: path.to_path_buf(), line: line_of_token(lines, c.class_token()), children })
+    Some(TestItem {
+        id,
+        name,
+        kind: TestKind::Class,
+        path: path.to_path_buf(),
+        line: line_of_token(lines, c.class_token()),
+        children,
+    })
 }
 
 /// pytest's default `python_functions = test*` / unittest's `testMethodPrefix = "test"`.
@@ -172,14 +239,21 @@ fn is_test_class(c: &ast::ClassDef) -> bool {
     if c.name_text().starts_with("Test") {
         return true;
     }
-    c.bases().iter().any(|b| base_name(b).is_some_and(|n| n.ends_with("TestCase")))
+    c.bases()
+        .iter()
+        .any(|b| base_name(b).is_some_and(|n| n.ends_with("TestCase")))
 }
 
 fn base_name(e: &Expr) -> Option<String> {
     match e {
         Expr::Name(n) => Some(n.name_text()),
         Expr::Attribute(a) => Some(a.attr_text()),
-        Expr::Subscript(s) => s.syntax().children().find_map(Expr::cast).as_ref().and_then(base_name),
+        Expr::Subscript(s) => s
+            .syntax()
+            .children()
+            .find_map(Expr::cast)
+            .as_ref()
+            .and_then(base_name),
         Expr::Paren(p) => p.inner().as_ref().and_then(base_name),
         _ => None,
     }
@@ -195,19 +269,52 @@ fn line_of_token(lines: &[usize], tok: Option<SyntaxToken>) -> usize {
 /// and discovers tests in every test file. Returns one [`TestKind::Module`]
 /// item per file that contains tests, sorted by path, with ids relative to `root`.
 pub fn discover_project(root: &Path) -> Vec<TestItem> {
-    let walker = ignore::WalkBuilder::new(root).hidden(true).git_ignore(true).git_exclude(true).follow_links(false).max_depth(Some(24)).filter_entry(|e| !e.path().file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n))).build();
-    let mut files: Vec<PathBuf> = walker.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).filter(|p| is_test_file(p.strip_prefix(root).unwrap_or(p))).collect();
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(true)
+        .git_ignore(true)
+        .git_exclude(true)
+        .follow_links(false)
+        .max_depth(Some(24))
+        .filter_entry(|e| {
+            !e.path()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| SKIP_DIRS.contains(&n))
+        })
+        .build();
+    let mut files: Vec<PathBuf> = walker
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .map(|e| e.into_path())
+        .filter(|p| is_test_file(p.strip_prefix(root).unwrap_or(p)))
+        .collect();
     files.sort();
     let mut out = Vec::new();
     for file in files {
-        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
         let children = discover_file_in(root, &file, &text);
         if children.is_empty() {
             continue;
         }
-        let rel = file.strip_prefix(root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| rel.clone());
-        out.push(TestItem { id: rel, name, kind: TestKind::Module, path: file.clone(), line: 1, children });
+        let rel = file
+            .strip_prefix(root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let name = file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| rel.clone());
+        out.push(TestItem {
+            id: rel,
+            name,
+            kind: TestKind::Module,
+            path: file.clone(),
+            line: 1,
+            children,
+        });
     }
     out
 }
@@ -224,7 +331,11 @@ pub fn node_id_to_unittest_name(root: &Path, id: &str) -> String {
     let looks_like_path = file_part.ends_with(".py") || file_part.contains('/');
     let module = if looks_like_path {
         let p = Path::new(&file_part);
-        let rel = p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/");
+        let rel = p
+            .strip_prefix(root)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/");
         let mut m = rel.strip_suffix(".py").unwrap_or(&rel).to_string();
         if let Some(stripped) = m.strip_suffix("/__init__") {
             m = stripped.to_string();
@@ -299,7 +410,11 @@ class AsyncCase(unittest.IsolatedAsyncioTestCase):
     #[test]
     fn discovers_functions_classes_and_unittest_cases() {
         let items = discover_file(Path::new("tests/test_sample.py"), SAMPLE);
-        let ids: Vec<&str> = items.iter().flat_map(|i| i.walk()).map(|i| i.id.as_str()).collect();
+        let ids: Vec<&str> = items
+            .iter()
+            .flat_map(|i| i.walk())
+            .map(|i| i.id.as_str())
+            .collect();
         assert_eq!(
             ids,
             vec![
@@ -331,7 +446,11 @@ class AsyncCase(unittest.IsolatedAsyncioTestCase):
     #[test]
     fn discover_file_in_uses_relative_ids() {
         let root = Path::new("/proj");
-        let items = discover_file_in(root, Path::new("/proj/tests/test_a.py"), "def test_x():\n    pass\n");
+        let items = discover_file_in(
+            root,
+            Path::new("/proj/tests/test_a.py"),
+            "def test_x():\n    pass\n",
+        );
         assert_eq!(items[0].id, "tests/test_a.py::test_x");
         assert_eq!(items[0].path, Path::new("/proj/tests/test_a.py"));
     }
@@ -344,8 +463,19 @@ class AsyncCase(unittest.IsolatedAsyncioTestCase):
         let text = "import os\r\n\r\nclass TestA:\r\n    def test_one(self):\r\n        pass\r\n\r\ndef test_two(): pass";
         let items = discover_parsed_in(root, path, text, &rustpy_syntax::parse(text));
         assert_eq!(items, discover_file_in(root, path, text));
-        let lines: Vec<(&str, usize)> = items.iter().flat_map(|i| i.walk()).map(|i| (i.id.as_str(), i.line)).collect();
-        assert_eq!(lines, vec![("test_crlf.py::TestA", 3), ("test_crlf.py::TestA::test_one", 4), ("test_crlf.py::test_two", 7)]);
+        let lines: Vec<(&str, usize)> = items
+            .iter()
+            .flat_map(|i| i.walk())
+            .map(|i| (i.id.as_str(), i.line))
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                ("test_crlf.py::TestA", 3),
+                ("test_crlf.py::TestA::test_one", 4),
+                ("test_crlf.py::test_two", 7)
+            ]
+        );
     }
 
     #[test]
@@ -377,15 +507,26 @@ class AsyncCase(unittest.IsolatedAsyncioTestCase):
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("tests/test_a.py"), "def test_a():\n    pass\n").unwrap();
         std::fs::write(root.join("tests/helpers.py"), "def helper():\n    pass\n").unwrap();
-        std::fs::write(root.join("foo_test.py"), "class TestFoo:\n    def test_b(self):\n        pass\n").unwrap();
+        std::fs::write(
+            root.join("foo_test.py"),
+            "class TestFoo:\n    def test_b(self):\n        pass\n",
+        )
+        .unwrap();
         std::fs::write(root.join("src/bar.py"), "def test_hidden():\n    pass\n").unwrap();
-        std::fs::write(root.join(".venv/lib/test_venv.py"), "def test_venv():\n    pass\n").unwrap();
+        std::fs::write(
+            root.join(".venv/lib/test_venv.py"),
+            "def test_venv():\n    pass\n",
+        )
+        .unwrap();
         let items = discover_project(root);
         let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, vec!["foo_test.py", "tests/test_a.py"]);
         assert_eq!(items[0].kind, TestKind::Module);
         assert_eq!(items[0].children[0].id, "foo_test.py::TestFoo");
-        assert_eq!(items[0].children[0].children[0].id, "foo_test.py::TestFoo::test_b");
+        assert_eq!(
+            items[0].children[0].children[0].id,
+            "foo_test.py::TestFoo::test_b"
+        );
         assert_eq!(items[1].path, root.join("tests/test_a.py"));
         assert_eq!(items.iter().map(TestItem::test_count).sum::<usize>(), 2);
     }
@@ -393,10 +534,25 @@ class AsyncCase(unittest.IsolatedAsyncioTestCase):
     #[test]
     fn unittest_names() {
         let root = Path::new("/proj");
-        assert_eq!(node_id_to_unittest_name(root, "tests/test_x.py::TestA::test_b"), "tests.test_x.TestA.test_b");
-        assert_eq!(node_id_to_unittest_name(root, "/proj/tests/test_x.py"), "tests.test_x");
-        assert_eq!(node_id_to_unittest_name(root, "pkg/__init__.py::TestP"), "pkg.TestP");
-        assert_eq!(node_id_to_unittest_name(root, "pkg.mod.Case.test"), "pkg.mod.Case.test");
-        assert_eq!(node_id_to_unittest_name(root, "tests/test_x.py::Outer::Inner::test_c"), "tests.test_x.Outer.Inner.test_c");
+        assert_eq!(
+            node_id_to_unittest_name(root, "tests/test_x.py::TestA::test_b"),
+            "tests.test_x.TestA.test_b"
+        );
+        assert_eq!(
+            node_id_to_unittest_name(root, "/proj/tests/test_x.py"),
+            "tests.test_x"
+        );
+        assert_eq!(
+            node_id_to_unittest_name(root, "pkg/__init__.py::TestP"),
+            "pkg.TestP"
+        );
+        assert_eq!(
+            node_id_to_unittest_name(root, "pkg.mod.Case.test"),
+            "pkg.mod.Case.test"
+        );
+        assert_eq!(
+            node_id_to_unittest_name(root, "tests/test_x.py::Outer::Inner::test_c"),
+            "tests.test_x.Outer.Inner.test_c"
+        );
     }
 }

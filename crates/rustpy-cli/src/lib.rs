@@ -29,7 +29,9 @@ fn absolute(p: &Path) -> PathBuf {
     if p.is_absolute() {
         p.to_path_buf()
     } else {
-        std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf())
+        std::env::current_dir()
+            .map(|d| d.join(p))
+            .unwrap_or_else(|_| p.to_path_buf())
     }
 }
 
@@ -38,7 +40,11 @@ fn absolute(p: &Path) -> PathBuf {
 /// whole IDE and the processes it starts (new windows) read. Call before any
 /// thread starts.
 pub fn apply_global_options(global: &GlobalOptions) {
-    for (var, dir) in [("RUSTPY_CONFIG_DIR", &global.config_dir), ("RUSTPY_SYSTEM_DIR", &global.system_dir), ("RUSTPY_LOG_DIR", &global.log_dir)] {
+    for (var, dir) in [
+        ("RUSTPY_CONFIG_DIR", &global.config_dir),
+        ("RUSTPY_SYSTEM_DIR", &global.system_dir),
+        ("RUSTPY_LOG_DIR", &global.log_dir),
+    ] {
         if let Some(d) = dir {
             std::env::set_var(var, absolute(d));
         }
@@ -78,12 +84,20 @@ pub fn report_arg_error(e: &ArgError, err: &mut dyn Write) -> i32 {
 
 /// Whether `command` opens a window (run by `rustpy_ui`).
 pub fn opens_window(command: &Command) -> bool {
-    matches!(command, Command::Open(_) | Command::Diff(_) | Command::Merge(_))
+    matches!(
+        command,
+        Command::Open(_) | Command::Diff(_) | Command::Merge(_)
+    )
 }
 
 /// Runs a printing/headless command and returns its exit status; `None`
 /// for windows and the stdio server, which the launcher runs directly.
-pub fn run_headless(command: &Command, _global: &GlobalOptions, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
+pub fn run_headless(
+    command: &Command,
+    _global: &GlobalOptions,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Option<i32> {
     let code = match command {
         Command::Open(_) | Command::Diff(_) | Command::Merge(_) | Command::Lsp => return None,
         Command::Help(topic) => {
@@ -108,20 +122,29 @@ pub fn run_headless(command: &Command, _global: &GlobalOptions, out: &mut dyn Wr
                 1
             }
         },
-        Command::Diagnostics(output) => match diagnostics::collect(&rustpy_settings::Settings::log_dir(), output.as_deref()) {
-            Ok(report) => {
-                let _ = writeln!(out, "Diagnostic data saved to {} ({} files)", report.path.display(), report.collected_files);
-                for issue in report.issues { let _ = writeln!(err, "rustpy diagnostics: {}: {}", issue.name, issue.reason); }
-                0
+        Command::Diagnostics(output) => {
+            match diagnostics::collect(&rustpy_settings::Settings::log_dir(), output.as_deref()) {
+                Ok(report) => {
+                    let _ = writeln!(
+                        out,
+                        "Diagnostic data saved to {} ({} files)",
+                        report.path.display(),
+                        report.collected_files
+                    );
+                    for issue in report.issues {
+                        let _ =
+                            writeln!(err, "rustpy diagnostics: {}: {}", issue.name, issue.reason);
+                    }
+                    0
+                }
+                Err(e) => {
+                    let _ = writeln!(err, "rustpy diagnostics: {e}");
+                    1
+                }
             }
-            Err(e) => { let _ = writeln!(err, "rustpy diagnostics: {e}"); 1 }
-        },
-        Command::Format(a) => {
-            format::run(a, rustpy_settings::Settings::load(), out, err)
         }
-        Command::Inspect(a) => {
-            inspect::run(a, &rustpy_settings::Settings::load(), out, err)
-        }
+        Command::Format(a) => format::run(a, rustpy_settings::Settings::load(), out, err),
+        Command::Inspect(a) => inspect::run(a, &rustpy_settings::Settings::load(), out, err),
     };
     Some(code)
 }
@@ -134,14 +157,21 @@ mod tests {
         let cli = parse(args.iter().copied()).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run_headless(&cli.command, &cli.global, &mut out, &mut err);
-        (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
     }
 
     #[test]
     fn help_version_and_completions_print() {
         let (code, out, _) = headless(&["--help"]);
         assert_eq!(code, Some(0));
-        assert!(out.contains("Usage:") && out.contains("rustpy inspect"), "{out}");
+        assert!(
+            out.contains("Usage:") && out.contains("rustpy inspect"),
+            "{out}"
+        );
         let (_, out, _) = headless(&["format", "-h"]);
         assert!(out.contains("-allowDefaults"), "{out}");
         let (_, out, _) = headless(&["--version"]);
@@ -158,7 +188,10 @@ mod tests {
         let mut err = Vec::new();
         assert_eq!(report_arg_error(&e, &mut err), 2);
         let text = String::from_utf8(err).unwrap();
-        assert!(text.starts_with("rustpy: format needs") && text.contains("rustpy format -h"), "{text}");
+        assert!(
+            text.starts_with("rustpy: format needs") && text.contains("rustpy format -h"),
+            "{text}"
+        );
     }
 
     #[test]

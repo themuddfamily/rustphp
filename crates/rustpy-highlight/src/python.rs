@@ -8,7 +8,156 @@ use rustpy_syntax::SyntaxKind::*;
 use crate::{HighlightTag, Span};
 
 static BUILTINS: &[&str] = &[
-    "abs", "aiter", "all", "anext", "any", "ascii", "bin", "bool", "breakpoint", "bytearray", "bytes", "callable", "chr", "classmethod", "compile", "complex", "copyright", "credits", "delattr", "dict", "dir", "divmod", "enumerate", "eval", "exec", "exit", "filter", "float", "format", "frozenset", "getattr", "globals", "hasattr", "hash", "help", "hex", "id", "input", "int", "isinstance", "issubclass", "iter", "len", "license", "list", "locals", "map", "max", "memoryview", "min", "next", "object", "oct", "open", "ord", "pow", "print", "property", "quit", "range", "repr", "reversed", "round", "set", "setattr", "slice", "sorted", "staticmethod", "str", "sum", "super", "tuple", "type", "vars", "zip", "__import__", "__build_class__", "__debug__", "NotImplemented", "Ellipsis", "BaseException", "BaseExceptionGroup", "Exception", "ExceptionGroup", "ArithmeticError", "AssertionError", "AttributeError", "BlockingIOError", "BrokenPipeError", "BufferError", "BytesWarning", "ChildProcessError", "ConnectionAbortedError", "ConnectionError", "ConnectionRefusedError", "ConnectionResetError", "DeprecationWarning", "EOFError", "EncodingWarning", "EnvironmentError", "FileExistsError", "FileNotFoundError", "FloatingPointError", "FutureWarning", "GeneratorExit", "IOError", "ImportError", "ImportWarning", "IndentationError", "IndexError", "InterruptedError", "IsADirectoryError", "KeyError", "KeyboardInterrupt", "LookupError", "MemoryError", "ModuleNotFoundError", "NameError", "NotADirectoryError", "NotImplementedError", "OSError", "OverflowError", "PendingDeprecationWarning", "PermissionError", "ProcessLookupError", "PythonFinalizationError", "RecursionError", "ReferenceError", "ResourceWarning", "RuntimeError", "RuntimeWarning", "StopAsyncIteration", "StopIteration", "SyntaxError", "SyntaxWarning", "SystemError", "SystemExit", "TabError", "TimeoutError", "TypeError", "UnboundLocalError", "UnicodeDecodeError", "UnicodeEncodeError", "UnicodeError", "UnicodeTranslateError", "UnicodeWarning", "UserWarning", "ValueError", "Warning", "ZeroDivisionError",
+    "abs",
+    "aiter",
+    "all",
+    "anext",
+    "any",
+    "ascii",
+    "bin",
+    "bool",
+    "breakpoint",
+    "bytearray",
+    "bytes",
+    "callable",
+    "chr",
+    "classmethod",
+    "compile",
+    "complex",
+    "copyright",
+    "credits",
+    "delattr",
+    "dict",
+    "dir",
+    "divmod",
+    "enumerate",
+    "eval",
+    "exec",
+    "exit",
+    "filter",
+    "float",
+    "format",
+    "frozenset",
+    "getattr",
+    "globals",
+    "hasattr",
+    "hash",
+    "help",
+    "hex",
+    "id",
+    "input",
+    "int",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "license",
+    "list",
+    "locals",
+    "map",
+    "max",
+    "memoryview",
+    "min",
+    "next",
+    "object",
+    "oct",
+    "open",
+    "ord",
+    "pow",
+    "print",
+    "property",
+    "quit",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "setattr",
+    "slice",
+    "sorted",
+    "staticmethod",
+    "str",
+    "sum",
+    "super",
+    "tuple",
+    "type",
+    "vars",
+    "zip",
+    "__import__",
+    "__build_class__",
+    "__debug__",
+    "NotImplemented",
+    "Ellipsis",
+    "BaseException",
+    "BaseExceptionGroup",
+    "Exception",
+    "ExceptionGroup",
+    "ArithmeticError",
+    "AssertionError",
+    "AttributeError",
+    "BlockingIOError",
+    "BrokenPipeError",
+    "BufferError",
+    "BytesWarning",
+    "ChildProcessError",
+    "ConnectionAbortedError",
+    "ConnectionError",
+    "ConnectionRefusedError",
+    "ConnectionResetError",
+    "DeprecationWarning",
+    "EOFError",
+    "EncodingWarning",
+    "EnvironmentError",
+    "FileExistsError",
+    "FileNotFoundError",
+    "FloatingPointError",
+    "FutureWarning",
+    "GeneratorExit",
+    "IOError",
+    "ImportError",
+    "ImportWarning",
+    "IndentationError",
+    "IndexError",
+    "InterruptedError",
+    "IsADirectoryError",
+    "KeyError",
+    "KeyboardInterrupt",
+    "LookupError",
+    "MemoryError",
+    "ModuleNotFoundError",
+    "NameError",
+    "NotADirectoryError",
+    "NotImplementedError",
+    "OSError",
+    "OverflowError",
+    "PendingDeprecationWarning",
+    "PermissionError",
+    "ProcessLookupError",
+    "PythonFinalizationError",
+    "RecursionError",
+    "ReferenceError",
+    "ResourceWarning",
+    "RuntimeError",
+    "RuntimeWarning",
+    "StopAsyncIteration",
+    "StopIteration",
+    "SyntaxError",
+    "SyntaxWarning",
+    "SystemError",
+    "SystemExit",
+    "TabError",
+    "TimeoutError",
+    "TypeError",
+    "UnboundLocalError",
+    "UnicodeDecodeError",
+    "UnicodeEncodeError",
+    "UnicodeError",
+    "UnicodeTranslateError",
+    "UnicodeWarning",
+    "UserWarning",
+    "ValueError",
+    "Warning",
+    "ZeroDivisionError",
 ];
 
 fn builtins() -> &'static FxHashSet<&'static str> {
@@ -27,7 +176,12 @@ pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
     let mut out = Vec::with_capacity(tokens.len());
     let text = |t: &Token| &src[t.range];
     // Significant (non-trivia) token indices for context lookups.
-    let sig: Vec<usize> = tokens.iter().enumerate().filter(|(_, t)| !t.kind.is_trivia()).map(|(i, _)| i).collect();
+    let sig: Vec<usize> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.kind.is_trivia())
+        .map(|(i, _)| i)
+        .collect();
     let mut nesting = 0usize;
     let mut line_start = true; // next significant token starts a logical line
     let mut after_def_colon_line = false; // previous logical line ended a def/class header
@@ -43,8 +197,15 @@ pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
         if kind.is_trivia() {
             if kind == COMMENT {
                 let t = text(tok);
-                let tag = if is_todo_comment(t) { HighlightTag::TodoComment } else { HighlightTag::Comment };
-                out.push(Span { range: tok.range, tag });
+                let tag = if is_todo_comment(t) {
+                    HighlightTag::TodoComment
+                } else {
+                    HighlightTag::Comment
+                };
+                out.push(Span {
+                    range: tok.range,
+                    tag,
+                });
             }
             continue;
         }
@@ -79,13 +240,23 @@ pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
                     HighlightTag::ClassDefinition
                 } else if in_decorator {
                     HighlightTag::Decorator
-                } else if starts_line && is_soft_keyword_use(t, next_sig, next2_sig, line_ends_with_colon(tokens, &sig, sig_pos)) {
+                } else if starts_line
+                    && is_soft_keyword_use(
+                        t,
+                        next_sig,
+                        next2_sig,
+                        line_ends_with_colon(tokens, &sig, sig_pos),
+                    )
+                {
                     HighlightTag::SoftKeyword
                 } else if !after_dot && (t == "self" || t == "cls") {
                     HighlightTag::SelfParameter
                 } else if t.len() > 4 && t.starts_with("__") && t.ends_with("__") {
                     HighlightTag::Dunder
-                } else if nesting > 0 && next_sig.is_some_and(|n| n.kind == EQ) && prev_sig.is_some_and(|p| matches!(p.kind, L_PAREN | COMMA)) {
+                } else if nesting > 0
+                    && next_sig.is_some_and(|n| n.kind == EQ)
+                    && prev_sig.is_some_and(|p| matches!(p.kind, L_PAREN | COMMA))
+                {
                     HighlightTag::KeywordArgument
                 } else if !after_dot && builtins().contains(t) {
                     HighlightTag::Builtin
@@ -98,10 +269,16 @@ pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
             INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER => HighlightTag::Number,
             STRING => {
                 let t = text(tok);
-                let is_bytes = t.bytes().take_while(|b| b.is_ascii_alphabetic()).any(|b| b == b'b' || b == b'B');
+                let is_bytes = t
+                    .bytes()
+                    .take_while(|b| b.is_ascii_alphabetic())
+                    .any(|b| b == b'b' || b == b'B');
                 if is_bytes {
                     HighlightTag::Bytes
-                } else if starts_line && (after_def_colon_line || sig_pos == 1 || starts_module_docstring(prev_sig)) && next_sig.is_some_and(|n| n.kind == NEWLINE) {
+                } else if starts_line
+                    && (after_def_colon_line || sig_pos == 1 || starts_module_docstring(prev_sig))
+                    && next_sig.is_some_and(|n| n.kind == NEWLINE)
+                {
                     HighlightTag::Docstring
                 } else {
                     push_string_with_escapes(&mut out, tok.range, t);
@@ -180,11 +357,17 @@ pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
             _ => HighlightTag::Operator,
         };
         if kind == DOT && in_decorator {
-            out.push(Span { range: tok.range, tag: HighlightTag::Decorator });
+            out.push(Span {
+                range: tok.range,
+                tag: HighlightTag::Decorator,
+            });
             continue;
         }
         let _ = i;
-        out.push(Span { range: tok.range, tag });
+        out.push(Span {
+            range: tok.range,
+            tag,
+        });
     }
     out
 }
@@ -219,19 +402,41 @@ fn is_todo_comment(text: &str) -> bool {
     crate::common::is_todo_comment(text)
 }
 
-fn is_soft_keyword_use(t: &str, next: Option<Token>, next2: Option<Token>, ends_with_colon: bool) -> bool {
+fn is_soft_keyword_use(
+    t: &str,
+    next: Option<Token>,
+    next2: Option<Token>,
+    ends_with_colon: bool,
+) -> bool {
     match t {
-        "match" | "case" => ends_with_colon && next.is_some_and(|n| !matches!(n.kind, EQ | DOT | NEWLINE | COMMA | COLON | PLUS_EQ | MINUS_EQ)),
-        "type" => next.is_some_and(|n| n.kind == IDENT) && next2.is_some_and(|n| matches!(n.kind, EQ | L_BRACK)),
+        "match" | "case" => {
+            ends_with_colon
+                && next.is_some_and(|n| {
+                    !matches!(
+                        n.kind,
+                        EQ | DOT | NEWLINE | COMMA | COLON | PLUS_EQ | MINUS_EQ
+                    )
+                })
+        }
+        "type" => {
+            next.is_some_and(|n| n.kind == IDENT)
+                && next2.is_some_and(|n| matches!(n.kind, EQ | L_BRACK))
+        }
         _ => false,
     }
 }
 
 fn push_string_with_escapes(out: &mut Vec<Span>, range: TextRange, text: &str) {
     let base = u32::from(range.start());
-    let raw = text.bytes().take_while(|b| b.is_ascii_alphabetic()).any(|b| b == b'r' || b == b'R');
+    let raw = text
+        .bytes()
+        .take_while(|b| b.is_ascii_alphabetic())
+        .any(|b| b == b'r' || b == b'R');
     if raw || !text.contains('\\') {
-        out.push(Span { range, tag: HighlightTag::String });
+        out.push(Span {
+            range,
+            tag: HighlightTag::String,
+        });
         return;
     }
     let bytes = text.as_bytes();
@@ -243,7 +448,11 @@ fn push_string_with_escapes(out: &mut Vec<Span>, range: TextRange, text: &str) {
                 b'x' => 4,
                 b'u' => 6,
                 b'U' => 10,
-                b'N' => bytes[i + 1..].iter().position(|&b| b == b'}').map(|p| p + 2).unwrap_or(2),
+                b'N' => bytes[i + 1..]
+                    .iter()
+                    .position(|&b| b == b'}')
+                    .map(|p| p + 2)
+                    .unwrap_or(2),
                 b'0'..=b'7' => {
                     let mut n = 2;
                     while n < 4 && i + n < bytes.len() && (b'0'..=b'7').contains(&bytes[i + n]) {
@@ -255,9 +464,21 @@ fn push_string_with_escapes(out: &mut Vec<Span>, range: TextRange, text: &str) {
             }
             .min(bytes.len() - i);
             if seg_start < i {
-                out.push(Span { range: TextRange::new(TextSize::new(base + seg_start as u32), TextSize::new(base + i as u32)), tag: HighlightTag::String });
+                out.push(Span {
+                    range: TextRange::new(
+                        TextSize::new(base + seg_start as u32),
+                        TextSize::new(base + i as u32),
+                    ),
+                    tag: HighlightTag::String,
+                });
             }
-            out.push(Span { range: TextRange::new(TextSize::new(base + i as u32), TextSize::new(base + (i + esc_len) as u32)), tag: HighlightTag::EscapeSequence });
+            out.push(Span {
+                range: TextRange::new(
+                    TextSize::new(base + i as u32),
+                    TextSize::new(base + (i + esc_len) as u32),
+                ),
+                tag: HighlightTag::EscapeSequence,
+            });
             i += esc_len;
             seg_start = i;
         } else {
@@ -265,13 +486,22 @@ fn push_string_with_escapes(out: &mut Vec<Span>, range: TextRange, text: &str) {
         }
     }
     if seg_start < bytes.len() {
-        out.push(Span { range: TextRange::new(TextSize::new(base + seg_start as u32), TextSize::new(base + bytes.len() as u32)), tag: HighlightTag::String });
+        out.push(Span {
+            range: TextRange::new(
+                TextSize::new(base + seg_start as u32),
+                TextSize::new(base + bytes.len() as u32),
+            ),
+            tag: HighlightTag::String,
+        });
     }
 }
 
 /// Convenience for tests and tools: the tag covering `offset`, if any.
 pub fn tag_at(spans: &[Span], offset: TextSize) -> Option<HighlightTag> {
-    spans.iter().find(|s| s.range.contains(offset)).map(|s| s.tag)
+    spans
+        .iter()
+        .find(|s| s.range.contains(offset))
+        .map(|s| s.tag)
 }
 
 #[cfg(test)]
@@ -279,12 +509,16 @@ mod tests {
     use super::*;
 
     fn tags(src: &str) -> Vec<(String, HighlightTag)> {
-        highlight_python(src).into_iter().map(|s| (src[s.range].to_string(), s.tag)).collect()
+        highlight_python(src)
+            .into_iter()
+            .map(|s| (src[s.range].to_string(), s.tag))
+            .collect()
     }
 
     #[test]
     fn basic_tags() {
-        let t = tags("@dec.o\ndef f(self, x=1):\n    \"\"\"doc\"\"\"\n    return len(x)  # TODO x\n");
+        let t =
+            tags("@dec.o\ndef f(self, x=1):\n    \"\"\"doc\"\"\"\n    return len(x)  # TODO x\n");
         assert!(t.contains(&("@".into(), HighlightTag::Decorator)));
         assert!(t.contains(&("dec".into(), HighlightTag::Decorator)));
         assert!(t.contains(&("f".into(), HighlightTag::FunctionDefinition)));
@@ -309,8 +543,16 @@ mod tests {
         assert!(t.contains(&("{".into(), HighlightTag::FStringBrace)));
         assert!(t.contains(&("\\n".into(), HighlightTag::EscapeSequence)));
         let t = tags("f'{ {1: 2}[1] }'\n");
-        assert_eq!(t.iter().filter(|(_, k)| *k == HighlightTag::FStringBrace).count(), 2);
-        assert_eq!(t.iter().filter(|(_, k)| *k == HighlightTag::Brace).count(), 2);
+        assert_eq!(
+            t.iter()
+                .filter(|(_, k)| *k == HighlightTag::FStringBrace)
+                .count(),
+            2
+        );
+        assert_eq!(
+            t.iter().filter(|(_, k)| *k == HighlightTag::Brace).count(),
+            2
+        );
     }
 
     #[test]
@@ -319,6 +561,11 @@ mod tests {
         assert!(t.contains(&("match".into(), HighlightTag::SoftKeyword)));
         assert!(t.contains(&("case".into(), HighlightTag::SoftKeyword)));
         assert!(t.contains(&("type".into(), HighlightTag::SoftKeyword)));
-        assert_eq!(t.iter().filter(|(s, k)| s == "match" && *k == HighlightTag::SoftKeyword).count(), 1);
+        assert_eq!(
+            t.iter()
+                .filter(|(s, k)| s == "match" && *k == HighlightTag::SoftKeyword)
+                .count(),
+            1
+        );
     }
 }

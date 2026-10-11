@@ -58,8 +58,11 @@ fn convert_one_fmt_off_pair(tree: &mut Tree, root: Id, leaves: &[Id], start: usi
         for comment in list_comments(&prefix, false) {
             let is_fmt_off = contains_directive(&comment.value, FMT_OFF);
             let is_fmt_skip = contains_directive(&comment.value, FMT_SKIP);
-            let should_process = (is_fmt_off || is_fmt_skip) && !(is_fmt_off && is_closing(tree.ty(leaf)));
-            if !should_process || !is_valid_standalone_fmt_comment(tree, &comment, leaf, is_fmt_off, is_fmt_skip) {
+            let should_process =
+                (is_fmt_off || is_fmt_skip) && !(is_fmt_off && is_closing(tree.ty(leaf)));
+            if !should_process
+                || !is_valid_standalone_fmt_comment(tree, &comment, leaf, is_fmt_off, is_fmt_skip)
+            {
                 previous_consumed = comment.consumed;
                 continue;
             }
@@ -73,14 +76,27 @@ fn convert_one_fmt_off_pair(tree: &mut Tree, root: Id, leaves: &[Id], start: usi
             if ignored.is_empty() {
                 continue;
             }
-            handle_regular_fmt_block(tree, &ignored, &comment, previous_consumed, is_fmt_skip, leaf);
+            handle_regular_fmt_block(
+                tree,
+                &ignored,
+                &comment,
+                previous_consumed,
+                is_fmt_skip,
+                leaf,
+            );
             return idx;
         }
     }
     leaves.len()
 }
 
-fn is_valid_standalone_fmt_comment(tree: &Tree, comment: &ProtoComment, leaf: Id, is_fmt_off: bool, is_fmt_skip: bool) -> bool {
+fn is_valid_standalone_fmt_comment(
+    tree: &Tree,
+    comment: &ProtoComment,
+    leaf: Id,
+    is_fmt_off: bool,
+    is_fmt_skip: bool,
+) -> bool {
     if comment.ty == STANDALONE_COMMENT {
         return true;
     }
@@ -118,7 +134,8 @@ fn handle_comment_only_fmt_block(tree: &mut Tree, leaf: Id, previous_consumed: u
     };
     let comment = &all[off_idx];
     let fmt_on = &all[on_idx];
-    let between = &original_prefix[comment.consumed.min(original_prefix.len())..fmt_on.consumed.min(original_prefix.len())];
+    let between = &original_prefix
+        [comment.consumed.min(original_prefix.len())..fmt_on.consumed.min(original_prefix.len())];
     let mut hidden = format!("{}\n{}", comment.value, between);
     if hidden.ends_with('\n') {
         hidden.pop();
@@ -133,7 +150,10 @@ fn handle_comment_only_fmt_block(tree: &mut Tree, leaf: Id, previous_consumed: u
         preceding = preceding.trim_start_matches(['\r', '\n']).to_string();
     }
     let mut standalone_prefix = preceding + &"\n".repeat(comment.newlines);
-    let mut fmt_off_prefix = original_prefix.split(comment.value.as_str()).next().unwrap_or("");
+    let mut fmt_off_prefix = original_prefix
+        .split(comment.value.as_str())
+        .next()
+        .unwrap_or("");
     if let Some(i) = fmt_off_prefix.rfind('\n') {
         fmt_off_prefix = &fmt_off_prefix[i + 1..];
     }
@@ -161,9 +181,11 @@ fn is_fmt_on(tree: &Tree, container: Id) -> bool {
 }
 
 fn children_contains_fmt_on(tree: &Tree, container: Id) -> bool {
-    tree.children(container)
-        .iter()
-        .any(|c| tree.first_leaf(*c).map(|l| is_fmt_on(tree, l)).unwrap_or(false))
+    tree.children(container).iter().any(|c| {
+        tree.first_leaf(*c)
+            .map(|l| is_fmt_on(tree, l))
+            .unwrap_or(false)
+    })
 }
 
 /// `container_of`: the topmost ancestor whose first leaf is `leaf`.
@@ -174,7 +196,11 @@ fn container_of(tree: &Tree, leaf: Id) -> Id {
         if tree.prefix(tree.child(parent, 0)) != same_prefix || tree.ty(parent) == FILE_INPUT {
             break;
         }
-        if tree.prev_sibling(parent).map(|s| is_bracket(tree.ty(s))).unwrap_or(false) {
+        if tree
+            .prev_sibling(parent)
+            .map(|s| is_bracket(tree.ty(s)))
+            .unwrap_or(false)
+        {
             break;
         }
         container = parent;
@@ -224,7 +250,9 @@ fn generate_ignored_nodes(tree: &mut Tree, leaf: Id, comment: &ProtoComment) -> 
     out
 }
 
-const COMPOUND_STATEMENTS: &[u16] = &[IF_STMT, WHILE_STMT, FOR_STMT, TRY_STMT, WITH_STMT, FUNCDEF, CLASSDEF, MATCH_STMT];
+const COMPOUND_STATEMENTS: &[u16] = &[
+    IF_STMT, WHILE_STMT, FOR_STMT, TRY_STMT, WITH_STMT, FUNCDEF, CLASSDEF, MATCH_STMT,
+];
 
 fn find_compound_statement_context(tree: &Tree, parent: Id) -> Option<Id> {
     if tree.ty(parent) != SIMPLE_STMT {
@@ -317,14 +345,24 @@ fn find_closest_previous_sibling(tree: &Tree, node: Id) -> Option<Id> {
 
 fn children_lead_ignored_nodes(tree: &Tree, node: Id, ignored: &[Id]) -> bool {
     let children = tree.children(node);
-    !children.is_empty() && ignored.len() >= children.len() && ignored.iter().zip(children).all(|(a, b)| a == b)
+    !children.is_empty()
+        && ignored.len() >= children.len()
+        && ignored.iter().zip(children).all(|(a, b)| a == b)
 }
 
-fn generate_ignored_nodes_from_fmt_skip(tree: &mut Tree, leaf: Id, comment: &ProtoComment) -> Vec<Id> {
+fn generate_ignored_nodes_from_fmt_skip(
+    tree: &mut Tree,
+    leaf: Id,
+    comment: &ProtoComment,
+) -> Vec<Id> {
     let mut prev_sibling = tree.prev_sibling(leaf);
     let parent = tree.parent(leaf);
     let comments = list_comments(tree.prefix(leaf), false);
-    if comments.first().map(|c| c.value != comment.value).unwrap_or(true) {
+    if comments
+        .first()
+        .map(|c| c.value != comment.value)
+        .unwrap_or(true)
+    {
         return Vec::new();
     }
     if prev_sibling.is_none() {
@@ -362,7 +400,10 @@ fn generate_ignored_nodes_from_fmt_skip(tree: &mut Tree, leaf: Id, comment: &Pro
         return Vec::new();
     };
     let mut current = ps;
-    if tree.is_leaf(current) && is_opening(tree.ty(current)) && tree.parent_ty(current) == Some(ATOM) {
+    if tree.is_leaf(current)
+        && is_opening(tree.ty(current))
+        && tree.parent_ty(current) == Some(ATOM)
+    {
         current = tree.parent(current).unwrap_or(current);
     }
     ignored.push(current);
@@ -518,7 +559,14 @@ fn stringify_node(tree: &Tree, n: Id, next: Option<Id>) -> String {
     out
 }
 
-fn handle_regular_fmt_block(tree: &mut Tree, ignored: &[Id], comment: &ProtoComment, previous_consumed: usize, is_fmt_skip: bool, leaf: Id) {
+fn handle_regular_fmt_block(
+    tree: &mut Tree,
+    ignored: &[Id],
+    comment: &ProtoComment,
+    previous_consumed: usize,
+    is_fmt_skip: bool,
+    leaf: Id,
+) {
     let first = ignored[0];
     let parent = tree.parent(first);
     let prefix = tree.prefix(first).to_string();
@@ -530,7 +578,11 @@ fn handle_regular_fmt_block(tree: &mut Tree, ignored: &[Id], comment: &ProtoComm
         tree.set_prefix(first, "");
         prefix.clone()
     } else {
-        format!("{}{}", prefix_upto(&prefix, previous_consumed), "\n".repeat(comment.newlines))
+        format!(
+            "{}{}",
+            prefix_upto(&prefix, previous_consumed),
+            "\n".repeat(comment.newlines)
+        )
     };
     let mut hidden = String::new();
     for (i, &node) in ignored.iter().enumerate() {
@@ -539,13 +591,21 @@ fn handle_regular_fmt_block(tree: &mut Tree, ignored: &[Id], comment: &ProtoComm
             let mut s = to_source(tree, node);
             let needs_nl = match next {
                 None => true,
-                Some(nx) => (tree.is_leaf(nx) && tree.ty(nx) == STANDALONE_COMMENT) || tree.prefix(nx).contains('\n'),
+                Some(nx) => {
+                    (tree.is_leaf(nx) && tree.ty(nx) == STANDALONE_COMMENT)
+                        || tree.prefix(nx).contains('\n')
+                }
             };
             if !s.ends_with('\n') && needs_nl {
                 s.push('\n');
             }
             hidden.push_str(&s);
-        } else if !tree.is_leaf(node) && tree.leaves(node).iter().any(|l| tree.ty(*l) == STANDALONE_COMMENT) {
+        } else if !tree.is_leaf(node)
+            && tree
+                .leaves(node)
+                .iter()
+                .any(|l| tree.ty(*l) == STANDALONE_COMMENT)
+        {
             hidden.push_str(&stringify_node(tree, node, None));
         } else {
             hidden.push_str(&to_source(tree, node));

@@ -18,7 +18,9 @@ mod width_table;
 
 pub use lines::Mode;
 pub use parser::ParseError;
-pub(crate) use strings::{normalize_numeric_literal, normalize_unicode_escape_sequences, py_splitlines, py_strip};
+pub(crate) use strings::{
+    normalize_numeric_literal, normalize_unicode_escape_sequences, py_splitlines, py_strip,
+};
 
 use linegen::{Feat, Fmt, LgFeat};
 use nodes::is_simple_decorator_expression;
@@ -58,7 +60,8 @@ fn version_features() -> Vec<u32> {
     use Feature::*;
     let py35 = TrailingCommaInCall as u32 | AsyncIdentifiers as u32;
     let py36 = py35 | FStrings as u32 | NumericUnderscores as u32 | TrailingCommaInDef as u32;
-    let py37 = (py36 & !(AsyncIdentifiers as u32)) | AsyncKeywords as u32 | FutureAnnotations as u32;
+    let py37 =
+        (py36 & !(AsyncIdentifiers as u32)) | AsyncKeywords as u32 | FutureAnnotations as u32;
     let py38 = py37
         | DebugFStrings as u32
         | AssignmentExpressions as u32
@@ -97,7 +100,10 @@ fn get_future_imports(tree: &Tree, root: Id) -> Vec<String> {
         }
         let first = tree.child(child, 0);
         if tree.is_leaf(first) {
-            if tree.nchildren(child) == 2 && tree.ty(first) == STRING && tree.ty(tree.child(child, 1)) == NEWLINE {
+            if tree.nchildren(child) == 2
+                && tree.ty(first) == STRING
+                && tree.ty(tree.child(child, 1)) == NEWLINE
+            {
                 continue;
             }
             break;
@@ -133,16 +139,25 @@ fn contains_asexpr(tree: &Tree, node: Id) -> bool {
         ASEXPR_TEST => true,
         ATOM => {
             let ch = tree.children(node);
-            ch.len() == 3 && tree.ty(ch[0]) == LPAR && tree.ty(ch[2]) == RPAR && contains_asexpr(tree, ch[1])
+            ch.len() == 3
+                && tree.ty(ch[0]) == LPAR
+                && tree.ty(ch[2]) == RPAR
+                && contains_asexpr(tree, ch[1])
         }
-        TESTLIST_GEXP => tree.children(node).iter().any(|c| contains_asexpr(tree, *c)),
+        TESTLIST_GEXP => tree
+            .children(node)
+            .iter()
+            .any(|c| contains_asexpr(tree, *c)),
         _ => false,
     }
 }
 
 fn get_features_used(tree: &Tree, root: Id, tf: parser::TokFeatures) -> u32 {
     let mut f = 0u32;
-    if get_future_imports(tree, root).iter().any(|s| s == "annotations") {
+    if get_future_imports(tree, root)
+        .iter()
+        .any(|s| s == "annotations")
+    {
         f |= Feature::FutureAnnotations as u32;
     }
     if tf.f_strings {
@@ -162,7 +177,10 @@ fn get_features_used(tree: &Tree, root: Id, tf: parser::TokFeatures) -> u32 {
                 f |= Feature::NumericUnderscores as u32;
             }
         } else if t == SLASH {
-            if matches!(tree.parent_ty(n), Some(TYPEDARGSLIST) | Some(ARGLIST) | Some(VARARGSLIST)) {
+            if matches!(
+                tree.parent_ty(n),
+                Some(TYPEDARGSLIST) | Some(ARGLIST) | Some(VARARGSLIST)
+            ) {
                 f |= Feature::PosOnlyArguments as u32;
             }
         } else if t == COLONEQUAL {
@@ -172,11 +190,15 @@ fn get_features_used(tree: &Tree, root: Id, tf: parser::TokFeatures) -> u32 {
                 f |= Feature::RelaxedDecorators as u32;
             }
         } else if matches!(t, LISTMAKER | TESTLIST_GEXP | DICTSETMAKER)
-            && ch.iter().any(|c| matches!(tree.ty(*c), COMP_FOR | OLD_COMP_FOR))
+            && ch
+                .iter()
+                .any(|c| matches!(tree.ty(*c), COMP_FOR | OLD_COMP_FOR))
             && matches!(tree.ty(ch[0]), STAR_EXPR | DOUBLESTAR)
         {
             f |= Feature::UnpackingInComprehensions as u32;
-        } else if matches!(t, TYPEDARGSLIST | ARGLIST) && ch.last().map(|c| tree.ty(*c)) == Some(COMMA) {
+        } else if matches!(t, TYPEDARGSLIST | ARGLIST)
+            && ch.last().map(|c| tree.ty(*c)) == Some(COMMA)
+        {
             let feature = if t == TYPEDARGSLIST {
                 Feature::TrailingCommaInDef
             } else {
@@ -186,41 +208,64 @@ fn get_features_used(tree: &Tree, root: Id, tf: parser::TokFeatures) -> u32 {
                 if matches!(tree.ty(c), STAR | DOUBLESTAR) {
                     f |= feature as u32;
                 }
-                if tree.ty(c) == ARGUMENT && tree.children(c).iter().any(|a| matches!(tree.ty(*a), STAR | DOUBLESTAR)) {
+                if tree.ty(c) == ARGUMENT
+                    && tree
+                        .children(c)
+                        .iter()
+                        .any(|a| matches!(tree.ty(*a), STAR | DOUBLESTAR))
+                {
                     f |= feature as u32;
                 }
             }
         } else if matches!(t, RETURN_STMT | YIELD_EXPR)
             && ch.len() >= 2
             && tree.ty(ch[1]) == TESTLIST_STAR_EXPR
-            && tree.children(ch[1]).iter().any(|c| tree.ty(*c) == STAR_EXPR)
+            && tree
+                .children(ch[1])
+                .iter()
+                .any(|c| tree.ty(*c) == STAR_EXPR)
         {
             f |= Feature::UnpackingOnFlow as u32;
         } else if t == ANNASSIGN && ch.len() >= 4 && tree.ty(ch[3]) == TESTLIST_STAR_EXPR {
             f |= Feature::AnnAssignExtendedRhs as u32;
         } else if t == WITH_STMT && ch.len() > 2 && tree.ty(ch[1]) == ATOM {
             let ac = tree.children(ch[1]);
-            if ac.len() == 3 && tree.ty(ac[0]) == LPAR && contains_asexpr(tree, ac[1]) && tree.ty(ac[2]) == RPAR {
+            if ac.len() == 3
+                && tree.ty(ac[0]) == LPAR
+                && contains_asexpr(tree, ac[1])
+                && tree.ty(ac[2]) == RPAR
+            {
                 f |= Feature::ParenthesizedContextManagers as u32;
             }
         } else if t == MATCH_STMT {
             f |= Feature::PatternMatching as u32;
-        } else if (matches!(t, SUBSCRIPTLIST | TRAILER) && ch.iter().any(|c| tree.ty(*c) == STAR_EXPR))
+        } else if (matches!(t, SUBSCRIPTLIST | TRAILER)
+            && ch.iter().any(|c| tree.ty(*c) == STAR_EXPR))
             || (t == TNAME_STAR && ch.len() == 3 && tree.ty(ch[2]) == STAR_EXPR)
         {
             f |= Feature::VariadicGenerics as u32;
         } else if matches!(t, TYPE_STMT | TYPEPARAMS) {
             f |= Feature::TypeParams as u32;
-        } else if matches!(t, TYPEVARTUPLE | PARAMSPEC | TYPEVAR) && ch.len() >= 2 && tree.ty(ch[ch.len() - 2]) == EQUAL {
+        } else if matches!(t, TYPEVARTUPLE | PARAMSPEC | TYPEVAR)
+            && ch.len() >= 2
+            && tree.ty(ch[ch.len() - 2]) == EQUAL
+        {
             f |= Feature::TypeParamDefaults as u32;
-        } else if t == EXCEPT_CLAUSE && ch.len() >= 2 && (tree.ty(ch[1]) == STAR || tree.ty(ch[1]) == TESTLIST) {
+        } else if t == EXCEPT_CLAUSE
+            && ch.len() >= 2
+            && (tree.ty(ch[1]) == STAR || tree.ty(ch[1]) == TESTLIST)
+        {
             let is_star = tree.ty(ch[1]) == STAR;
             if is_star {
                 f |= Feature::ExceptStar as u32;
             }
             let k = is_star as usize;
-            let has_as = ch.len() >= k + 3 && tree.ty(ch[k + 2]) == NAME && tree.value(ch[k + 2]) == "as";
-            if !has_as && ((is_star && ch.len() > 2 && tree.ty(ch[2]) == TESTLIST) || (!is_star && tree.ty(ch[1]) == TESTLIST)) {
+            let has_as =
+                ch.len() >= k + 3 && tree.ty(ch[k + 2]) == NAME && tree.value(ch[k + 2]) == "as";
+            if !has_as
+                && ((is_star && ch.len() > 2 && tree.ty(ch[2]) == TESTLIST)
+                    || (!is_star && tree.ty(ch[1]) == TESTLIST))
+            {
                 f |= Feature::UnparenthesizedExceptTypes as u32;
             }
         }
@@ -236,7 +281,10 @@ fn supports(features: u32, feature: Feature) -> bool {
 }
 
 fn is_py_space(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c' | '\x1c'..='\x1f' | '\u{85}') || (c as u32 > 127 && c.is_whitespace())
+    matches!(
+        c,
+        ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c' | '\x1c'..='\x1f' | '\u{85}'
+    ) || (c as u32 > 127 && c.is_whitespace())
 }
 
 fn format_once(src: &str, mode: &Mode) -> Result<String, ParseError> {
@@ -260,7 +308,11 @@ fn format_once(src: &str, mode: &Mode) -> Result<String, ParseError> {
     let mut fmt = Fmt::new(tree, *mode, lg, split);
     fmt.visit(root);
     if fmt.blocks.is_empty() {
-        return Ok(if src.contains('\n') { "\n".into() } else { String::new() });
+        return Ok(if src.contains('\n') {
+            "\n".into()
+        } else {
+            String::new()
+        });
     }
     if let Some(last) = fmt.blocks.last_mut() {
         last.after = 0;

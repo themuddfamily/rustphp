@@ -118,7 +118,10 @@ impl BracketTracker {
     }
 
     fn maybe_decrement_after_for_loop_variable(&mut self, tree: &Tree, leaf: Id) {
-        if self.for_loop_depths.last() == Some(&self.depth) && tree.ty(leaf) == NAME && tree.value(leaf) == "in" {
+        if self.for_loop_depths.last() == Some(&self.depth)
+            && tree.ty(leaf) == NAME
+            && tree.value(leaf) == "in"
+        {
             self.depth -= 1;
             self.for_loop_depths.pop();
         }
@@ -188,7 +191,9 @@ pub fn is_split_before_delimiter(tree: &Tree, leaf: Id, previous: Option<Id>) ->
     let v = tree.value(leaf);
     if (v == "for" && matches!(pt, Some(COMP_FOR) | Some(OLD_COMP_FOR))) || t == ASYNC {
         let prev_sib = tree.prev_sibling(leaf);
-        let prev_is_async = prev_sib.map(|p| tree.is_leaf(p) && tree.value(p) == "async").unwrap_or(false);
+        let prev_is_async = prev_sib
+            .map(|p| tree.is_leaf(p) && tree.value(p) == "async")
+            .unwrap_or(false);
         if !prev_is_async {
             return COMPREHENSION_PRIORITY;
         }
@@ -202,7 +207,11 @@ pub fn is_split_before_delimiter(tree: &Tree, leaf: Id, previous: Option<Id>) ->
     if v == "is" {
         return COMPARATOR_PRIORITY;
     }
-    let prev_is = |s: &str| previous.map(|p| tree.ty(p) == NAME && tree.value(p) == s).unwrap_or(false);
+    let prev_is = |s: &str| {
+        previous
+            .map(|p| tree.ty(p) == NAME && tree.value(p) == s)
+            .unwrap_or(false)
+    };
     if v == "in" && matches!(pt, Some(COMP_OP) | Some(COMPARISON)) && !prev_is("not") {
         return COMPARATOR_PRIORITY;
     }
@@ -226,7 +235,11 @@ fn top_level_leaves(tree: &Tree, children: &[Id], out: &mut Vec<Id>) {
             continue;
         }
         let (first, last) = (ch[0], ch[ch.len() - 1]);
-        if tree.is_leaf(first) && tree.is_leaf(last) && is_opening(tree.ty(first)) && is_closing(tree.ty(last)) {
+        if tree.is_leaf(first)
+            && tree.is_leaf(last)
+            && is_opening(tree.ty(first))
+            && is_closing(tree.ty(last))
+        {
             out.push(first);
             out.push(last);
         } else {

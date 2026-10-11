@@ -9,7 +9,10 @@ use std::collections::{HashMap, HashSet};
 use super::*;
 use crate::nav_history::{NavHistory, NavPoint};
 use crate::search_ui::FileEdits;
-use crate::switcher::{FileEntry, PlaceEntry, PopupOutcome, RecentFilesPopup, RecentLocationsPopup, SwitcherPopup, ToolEntry};
+use crate::switcher::{
+    FileEntry, PlaceEntry, PopupOutcome, RecentFilesPopup, RecentLocationsPopup, SwitcherPopup,
+    ToolEntry,
+};
 use rustpy_search::SearchMatch;
 use rustpy_test::related;
 
@@ -104,8 +107,12 @@ impl IdeApp {
     /// and keeps Recent Files in most-recently-used order (tab clicks,
     /// Alt+←/→, the Switcher, … all count).
     pub(super) fn observe_navigation(&mut self) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { return };
-        let Some(path) = tab.state.path.clone() else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
+            return;
+        };
+        let Some(path) = tab.state.path.clone() else {
+            return;
+        };
         let version = tab.state.doc.version();
         let pos = tab.state.primary_position();
         if self.nav.last_active.as_ref() != Some(&path) {
@@ -113,14 +120,24 @@ impl IdeApp {
             self.record_recent(&path);
             self.everywhere.note_recent(&path);
         }
-        self.nav.history.observe(NavPoint::new(path, pos.line as usize, pos.column as usize), version);
+        self.nav.history.observe(
+            NavPoint::new(path, pos.line as usize, pos.column as usize),
+            version,
+        );
     }
 
     /// Opens `path` with the caret at 0-based `line` and character `col`.
     fn open_at(&mut self, path: &Path, line: usize, col: usize) {
         self.open_file(path);
-        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)).filter(|t| t.state.path.as_deref().is_some_and(|p| same_file(p, path))) {
-            let off = tab.state.doc.position_to_offset(rustpy_core::Position::new(line as u32, col as u32));
+        if let Some(tab) = self
+            .active
+            .and_then(|i| self.tabs.get_mut(i))
+            .filter(|t| t.state.path.as_deref().is_some_and(|p| same_file(p, path)))
+        {
+            let off = tab
+                .state
+                .doc
+                .position_to_offset(rustpy_core::Position::new(line as u32, col as u32));
             tab.state.reveal_offset(off);
             tab.state.set_carets(vec![crate::editor::Caret::at(off)]);
             tab.state.last_op = crate::editor::state::LastOp::Other;
@@ -132,10 +149,18 @@ impl IdeApp {
     pub(super) fn nav_history_step(&mut self, back: bool) {
         let current = self.caret_point();
         let valid = |p: &NavPoint| p.path.starts_with("<typeshed>") || p.path.exists();
-        let target = if back { self.nav.history.back(current, valid) } else { self.nav.history.forward(current, valid) };
+        let target = if back {
+            self.nav.history.back(current, valid)
+        } else {
+            self.nav.history.forward(current, valid)
+        };
         match target {
             Some(p) => self.open_at(&p.path, p.line, p.col),
-            None => self.set_status(if back { "No previous location" } else { "No next location" }),
+            None => self.set_status(if back {
+                "No previous location"
+            } else {
+                "No next location"
+            }),
         }
     }
 
@@ -143,17 +168,32 @@ impl IdeApp {
 
     fn relative_dir(&self, path: &Path) -> String {
         let dir = path.parent().unwrap_or(path);
-        match self.project.as_ref().and_then(|p| dir.strip_prefix(&p.root).ok()) {
+        match self
+            .project
+            .as_ref()
+            .and_then(|p| dir.strip_prefix(&p.root).ok())
+        {
             Some(rel) => rel.display().to_string(),
             None => dir.display().to_string(),
         }
     }
 
-    fn file_entry(&self, path: &Path, current: Option<&Path>, edited: &HashSet<PathBuf>) -> FileEntry {
-        let modified = self.tabs.iter().any(|t| t.state.path.as_deref() == Some(path) && t.state.doc.is_modified());
+    fn file_entry(
+        &self,
+        path: &Path,
+        current: Option<&Path>,
+        edited: &HashSet<PathBuf>,
+    ) -> FileEntry {
+        let modified = self
+            .tabs
+            .iter()
+            .any(|t| t.state.path.as_deref() == Some(path) && t.state.doc.is_modified());
         FileEntry {
             path: path.to_path_buf(),
-            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             dir: self.relative_dir(path),
             edited: modified || edited.contains(path),
             modified,
@@ -162,21 +202,43 @@ impl IdeApp {
     }
 
     fn edited_files(&self) -> HashSet<PathBuf> {
-        self.nav.history.changed_places().into_iter().map(|p| p.path).collect()
+        self.nav
+            .history
+            .changed_places()
+            .into_iter()
+            .map(|p| p.path)
+            .collect()
     }
 
     fn tool_entries(&self) -> Vec<ToolEntry> {
-        TOOL_WINDOWS.iter().map(|(label, a)| ToolEntry { label: (*label).to_string(), shortcut: self.keymap.shortcut_text(*a) }).collect()
+        TOOL_WINDOWS
+            .iter()
+            .map(|(label, a)| ToolEntry {
+                label: (*label).to_string(),
+                shortcut: self.keymap.shortcut_text(*a),
+            })
+            .collect()
     }
 
     /// Recent files, most recently used first (the current file on top).
     fn recent_file_entries(&self) -> Vec<FileEntry> {
-        let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+        let current = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|t| t.state.path.clone());
         let edited = self.edited_files();
         let mut seen: HashSet<PathBuf> = HashSet::new();
         let mut out: Vec<FileEntry> = Vec::new();
-        let open: Vec<PathBuf> = self.tabs.iter().filter_map(|t| t.state.path.clone()).collect();
-        for p in current.iter().chain(self.recent_files.iter()).chain(open.iter()) {
+        let open: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|t| t.state.path.clone())
+            .collect();
+        for p in current
+            .iter()
+            .chain(self.recent_files.iter())
+            .chain(open.iter())
+        {
             if !seen.insert(p.clone()) || p.starts_with("<typeshed>") {
                 continue;
             }
@@ -205,7 +267,10 @@ impl IdeApp {
         if self.nav.switcher.visible {
             return;
         }
-        let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+        let current = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|t| t.state.path.clone());
         let edited = self.edited_files();
         let mut open: Vec<PathBuf> = Vec::new();
         for t in &self.tabs {
@@ -216,8 +281,21 @@ impl IdeApp {
             }
         }
         // MRU order; tabs never activated keep their tab order after the others.
-        open.sort_by_key(|p| if Some(p) == current.as_ref() { 0 } else { self.recent_files.iter().position(|r| r == p).map(|i| i + 1).unwrap_or(usize::MAX) });
-        let files: Vec<FileEntry> = open.iter().map(|p| self.file_entry(p, current.as_deref(), &edited)).collect();
+        open.sort_by_key(|p| {
+            if Some(p) == current.as_ref() {
+                0
+            } else {
+                self.recent_files
+                    .iter()
+                    .position(|r| r == p)
+                    .map(|i| i + 1)
+                    .unwrap_or(usize::MAX)
+            }
+        });
+        let files: Vec<FileEntry> = open
+            .iter()
+            .map(|p| self.file_entry(p, current.as_deref(), &edited))
+            .collect();
         let hold = ctx.input(|i| i.modifiers);
         let tools = self.tool_entries();
         self.nav.switcher.open(files, tools, hold);
@@ -228,27 +306,58 @@ impl IdeApp {
     /// an empty last line): the open editor, else the analysis copy (stubs),
     /// else the disk.
     fn file_lines(&self, path: &Path) -> Vec<String> {
-        let split = |t: &str| -> Vec<String> { t.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect() };
-        if let Some(t) = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(path)) {
+        let split = |t: &str| -> Vec<String> {
+            t.split('\n')
+                .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
+                .collect()
+        };
+        if let Some(t) = self
+            .tabs
+            .iter()
+            .find(|t| t.state.path.as_deref() == Some(path))
+        {
             return split(&t.state.doc.text());
         }
         if path.starts_with("<typeshed>") {
-            if let Some(f) = self.project.as_ref().and_then(|p| p.analysis.file_for_path(path)) {
+            if let Some(f) = self
+                .project
+                .as_ref()
+                .and_then(|p| p.analysis.file_for_path(path))
+            {
                 return split(&f.text);
             }
         }
-        std::fs::read_to_string(path).map(|t| split(&t)).unwrap_or_default()
+        std::fs::read_to_string(path)
+            .map(|t| split(&t))
+            .unwrap_or_default()
     }
 
-    fn place_entry(&self, p: &NavPoint, cache: &mut HashMap<PathBuf, Vec<String>>) -> Option<PlaceEntry> {
-        let lines = cache.entry(p.path.clone()).or_insert_with(|| self.file_lines(&p.path));
+    fn place_entry(
+        &self,
+        p: &NavPoint,
+        cache: &mut HashMap<PathBuf, Vec<String>>,
+    ) -> Option<PlaceEntry> {
+        let lines = cache
+            .entry(p.path.clone())
+            .or_insert_with(|| self.file_lines(&p.path));
         if lines.is_empty() {
             return None;
         }
         let line = p.line.min(lines.len() - 1);
-        let context = (line.saturating_sub(1)..=(line + 1).min(lines.len() - 1)).map(|l| (l, lines[l].clone())).collect();
-        let name = p.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        Some(PlaceEntry { point: NavPoint::new(p.path.clone(), line, p.col), title: format!("{name}:{}", line + 1), dir: self.relative_dir(&p.path), lines: context })
+        let context = (line.saturating_sub(1)..=(line + 1).min(lines.len() - 1))
+            .map(|l| (l, lines[l].clone()))
+            .collect();
+        let name = p
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Some(PlaceEntry {
+            point: NavPoint::new(p.path.clone(), line, p.col),
+            title: format!("{name}:{}", line + 1),
+            dir: self.relative_dir(&p.path),
+            lines: context,
+        })
     }
 
     /// Recent Locations (Ctrl+Shift+E): visited and changed places with code.
@@ -259,14 +368,31 @@ impl IdeApp {
         }
         let current = self.caret_point();
         let mut cache = HashMap::new();
-        let recent: Vec<PlaceEntry> = self.nav.history.recent_places().into_iter().filter(|p| !current.as_ref().is_some_and(|c| c.same_line(p))).take(40).filter_map(|p| self.place_entry(&p, &mut cache)).collect();
-        let changed: Vec<PlaceEntry> = self.nav.history.changed_places().into_iter().take(40).filter_map(|p| self.place_entry(&p, &mut cache)).collect();
+        let recent: Vec<PlaceEntry> = self
+            .nav
+            .history
+            .recent_places()
+            .into_iter()
+            .filter(|p| !current.as_ref().is_some_and(|c| c.same_line(p)))
+            .take(40)
+            .filter_map(|p| self.place_entry(&p, &mut cache))
+            .collect();
+        let changed: Vec<PlaceEntry> = self
+            .nav
+            .history
+            .changed_places()
+            .into_iter()
+            .take(40)
+            .filter_map(|p| self.place_entry(&p, &mut cache))
+            .collect();
         if recent.is_empty() && changed.is_empty() {
             self.set_status("No recent locations");
             return;
         }
         let changed_only = recent.is_empty();
-        self.nav.recent_locations.open(recent, changed, changed_only);
+        self.nav
+            .recent_locations
+            .open(recent, changed, changed_only);
         self.focus_editor = false;
     }
 
@@ -320,7 +446,11 @@ impl IdeApp {
         let mut outcomes: Vec<PopupOutcome> = Vec::new();
         outcomes.extend(self.nav.recent_files.ui(ctx, &theme, &recent_keys));
         outcomes.extend(self.nav.switcher.ui(ctx, &theme, &switch_keys));
-        outcomes.extend(self.nav.recent_locations.ui(ctx, &theme, &location_keys, mono));
+        outcomes.extend(
+            self.nav
+                .recent_locations
+                .ui(ctx, &theme, &location_keys, mono),
+        );
         for outcome in outcomes {
             match outcome {
                 PopupOutcome::Cancel => self.focus_editor = true,
@@ -343,17 +473,37 @@ impl IdeApp {
     /// 1-based line of `offset` in `path` (open editor, analysis copy — stubs
     /// included — or disk).
     pub(super) fn location_line(&self, path: &Path, offset: TextSize) -> usize {
-        if let Some(t) = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(path)) {
+        if let Some(t) = self
+            .tabs
+            .iter()
+            .find(|t| t.state.path.as_deref() == Some(path))
+        {
             return t.state.doc.line_of(offset) + 1;
         }
-        let text: Option<String> = self.project.as_ref().and_then(|p| p.analysis.file_for_path(path)).map(|f| f.text.to_string()).or_else(|| std::fs::read_to_string(path).ok());
+        let text: Option<String> = self
+            .project
+            .as_ref()
+            .and_then(|p| p.analysis.file_for_path(path))
+            .map(|f| f.text.to_string())
+            .or_else(|| std::fs::read_to_string(path).ok());
         // Counted in bytes: the offset need not be a char boundary of a text that changed on disk.
-        text.map(|t| t.as_bytes()[..usize::from(offset).min(t.len())].iter().filter(|&&b| b == b'\n').count() + 1).unwrap_or(1)
+        text.map(|t| {
+            t.as_bytes()[..usize::from(offset).min(t.len())]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count()
+                + 1
+        })
+        .unwrap_or(1)
     }
 
     /// `path` relative to the project root when it is inside it.
     pub(super) fn display_path(&self, path: &Path) -> String {
-        match self.project.as_ref().and_then(|p| path.strip_prefix(&p.root).ok()) {
+        match self
+            .project
+            .as_ref()
+            .and_then(|p| path.strip_prefix(&p.root).ok())
+        {
             Some(rel) => rel.display().to_string(),
             None => path.display().to_string(),
         }
@@ -365,8 +515,26 @@ impl IdeApp {
             0 => self.set_status(empty),
             1 => self.navigate_to(&locs[0].path.clone(), locs[0].range),
             _ => {
-                let items: Vec<(String, String)> = locs.iter().map(|l| (l.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("{}:{}", self.display_path(&l.path), self.location_line(&l.path, l.range.start())))).collect();
-                self.nav.choices = locs.into_iter().map(|l| NavChoice::Go(l.path, l.range)).collect();
+                let items: Vec<(String, String)> = locs
+                    .iter()
+                    .map(|l| {
+                        (
+                            l.path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            format!(
+                                "{}:{}",
+                                self.display_path(&l.path),
+                                self.location_line(&l.path, l.range.start())
+                            ),
+                        )
+                    })
+                    .collect();
+                self.nav.choices = locs
+                    .into_iter()
+                    .map(|l| NavChoice::Go(l.path, l.range))
+                    .collect();
                 self.choice = Some(ChoicePopup::new(ChoiceKind::Nav, title.to_string(), items));
             }
         }
@@ -374,7 +542,13 @@ impl IdeApp {
 
     /// Show Usages (Ctrl+Alt+F7) at the caret.
     pub(super) fn show_usages_popup(&mut self) {
-        let Some(off) = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.primary().head()) else { return };
+        let Some(off) = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .map(|t| t.state.primary().head())
+        else {
+            return;
+        };
         self.show_usages_at(off);
     }
 
@@ -388,7 +562,12 @@ impl IdeApp {
             self.set_status("Show Usages works on Python files in a project");
             return;
         };
-        let name = self.tabs[i].state.doc.word_range_at(offset).map(|r| self.tabs[i].state.doc.slice(r)).unwrap_or_default();
+        let name = self.tabs[i]
+            .state
+            .doc
+            .word_range_at(offset)
+            .map(|r| self.tabs[i].state.doc.slice(r))
+            .unwrap_or_default();
         let files = self.project_files();
         let all = rustpy_search::usages::find_usages(&analysis, &file, offset, &files);
         let found: Vec<Usage> = all.iter().filter(|u| !u.is_definition).cloned().collect();
@@ -401,13 +580,38 @@ impl IdeApp {
                 self.set_status(format!("The only usage of '{name}'"));
             }
             n => {
-                let mut items: Vec<(String, String)> = found.iter().map(|u| (format!("{}:{}", u.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), u.line + 1), u.line_text.trim().to_string())).collect();
-                let mut choices: Vec<NavChoice> = found.iter().map(|u| NavChoice::Go(u.path.clone(), u.range)).collect();
-                items.push(("Open in Find Window".into(), format!("all {} result(s) of '{name}'", all.len())));
+                let mut items: Vec<(String, String)> = found
+                    .iter()
+                    .map(|u| {
+                        (
+                            format!(
+                                "{}:{}",
+                                u.path
+                                    .file_name()
+                                    .map(|f| f.to_string_lossy().into_owned())
+                                    .unwrap_or_default(),
+                                u.line + 1
+                            ),
+                            u.line_text.trim().to_string(),
+                        )
+                    })
+                    .collect();
+                let mut choices: Vec<NavChoice> = found
+                    .iter()
+                    .map(|u| NavChoice::Go(u.path.clone(), u.range))
+                    .collect();
+                items.push((
+                    "Open in Find Window".into(),
+                    format!("all {} result(s) of '{name}'", all.len()),
+                ));
                 choices.push(NavChoice::UsagesInFindWindow);
                 self.nav.choices = choices;
                 self.nav.popup_usages = Some((format!("Usages of '{name}' ({})", all.len()), all));
-                self.choice = Some(ChoicePopup::new(ChoiceKind::Nav, format!("Usages of '{name}' ({n})"), items));
+                self.choice = Some(ChoicePopup::new(
+                    ChoiceKind::Nav,
+                    format!("Usages of '{name}' ({n})"),
+                    items,
+                ));
             }
         }
     }
@@ -445,30 +649,59 @@ impl IdeApp {
             return;
         };
         let locs = features::type_definition_at(&analysis, &file, caret);
-        self.choose_locations(locs, "Choose Type Declaration", "Cannot find type declaration");
+        self.choose_locations(
+            locs,
+            "Choose Type Declaration",
+            "Cannot find type declaration",
+        );
     }
 
     /// Go to Test (Ctrl+Shift+T): from a module to its tests, from a test to
     /// its subject; with no test, offers *Create New Test…*.
     pub(super) fn go_to_test(&mut self) {
         let Some(i) = self.active else { return };
-        let Some(path) = self.tabs[i].state.path.clone().filter(|p| p.extension().is_some_and(|e| e == "py") && !p.starts_with("<typeshed>")) else {
+        let Some(path) =
+            self.tabs[i].state.path.clone().filter(|p| {
+                p.extension().is_some_and(|e| e == "py") && !p.starts_with("<typeshed>")
+            })
+        else {
             self.set_status("Go to Test works on Python files");
             return;
         };
-        let root = self.project.as_ref().map(|p| p.root.clone()).or_else(|| path.parent().map(Path::to_path_buf)).unwrap_or_default();
-        let symbols: Vec<String> = self.tabs[i].state.breadcrumbs().into_iter().map(|(n, _)| n.trim_end_matches("()").to_string()).collect();
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .or_else(|| path.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
+        let symbols: Vec<String> = self.tabs[i]
+            .state
+            .breadcrumbs()
+            .into_iter()
+            .map(|(n, _)| n.trim_end_matches("()").to_string())
+            .collect();
         let syms: Vec<&str> = symbols.iter().map(String::as_str).collect();
         let is_test = related::is_test_module(&root, &path);
-        let targets = if is_test { related::subject_candidates(&root, &path, &syms) } else { related::test_candidates(&root, &path, &syms) };
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let targets = if is_test {
+            related::subject_candidates(&root, &path, &syms)
+        } else {
+            related::test_candidates(&root, &path, &syms)
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let new_test = related::new_test_path(&root, &path);
         match targets.len() {
             0 if is_test => self.set_status(format!("No test subject found for {name}")),
             0 => {
                 self.nav.create_test = Some((path.clone(), symbols.clone()));
                 self.nav.choices = vec![NavChoice::CreateTest];
-                self.choice = Some(ChoicePopup::new(ChoiceKind::Nav, format!("No tests found for {name}"), vec![("Create New Test…".into(), self.display_path(&new_test))]));
+                self.choice = Some(ChoicePopup::new(
+                    ChoiceKind::Nav,
+                    format!("No tests found for {name}"),
+                    vec![("Create New Test…".into(), self.display_path(&new_test))],
+                ));
             }
             1 => {
                 let t = &targets[0];
@@ -481,8 +714,16 @@ impl IdeApp {
                 let mut items: Vec<(String, String)> = Vec::new();
                 let mut choices: Vec<NavChoice> = Vec::new();
                 for t in &targets {
-                    let file = t.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let symbol = t.symbol.as_ref().map(|s| format!("  ·  {s}")).unwrap_or_default();
+                    let file = t
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let symbol = t
+                        .symbol
+                        .as_ref()
+                        .map(|s| format!("  ·  {s}"))
+                        .unwrap_or_default();
                     items.push((file, format!("{}{symbol}", self.display_path(&t.path))));
                     let (line, col) = t.position.unwrap_or((0, 0));
                     choices.push(NavChoice::GoLine(t.path.clone(), line, col));
@@ -493,7 +734,11 @@ impl IdeApp {
                     self.nav.create_test = Some((path.clone(), symbols.clone()));
                 }
                 self.nav.choices = choices;
-                let title = if is_test { format!("Choose Test Subject for {name}") } else { format!("Choose Test for {name}") };
+                let title = if is_test {
+                    format!("Choose Test Subject for {name}")
+                } else {
+                    format!("Choose Test for {name}")
+                };
                 self.choice = Some(ChoicePopup::new(ChoiceKind::Nav, title, items));
             }
         }
@@ -502,18 +747,31 @@ impl IdeApp {
     /// Create New Test…: writes `tests/test_<module>.py` (pytest or unittest,
     /// as the project uses) with a test for the symbol at the caret, and opens it.
     fn create_test(&mut self) {
-        let Some((src, symbols)) = self.nav.create_test.take() else { return };
-        let root = self.project.as_ref().map(|p| p.root.clone()).or_else(|| src.parent().map(Path::to_path_buf)).unwrap_or_default();
+        let Some((src, symbols)) = self.nav.create_test.take() else {
+            return;
+        };
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .or_else(|| src.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
         let target = related::new_test_path(&root, &src);
         if target.exists() {
             self.mark_nav_jump();
             self.open_file(&target);
             return;
         }
-        let interpreter = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone());
-        let pytest = rustpy_test::detect_framework(&root, interpreter.as_deref()) == rustpy_test::Framework::Pytest;
+        let interpreter = self
+            .project
+            .as_ref()
+            .and_then(|p| p.interpreter.as_ref())
+            .map(|i| i.path.clone());
+        let pytest = rustpy_test::detect_framework(&root, interpreter.as_deref())
+            == rustpy_test::Framework::Pytest;
         let syms: Vec<&str> = symbols.iter().map(String::as_str).collect();
-        let (text, line) = related::new_test_source(&related::import_path(&root, &src), &syms, pytest);
+        let (text, line) =
+            related::new_test_source(&related::import_path(&root, &src), &syms, pytest);
         if let Some(dir) = target.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -525,10 +783,18 @@ impl IdeApp {
             p.tree.invalidate_all();
             p.git_refreshed = -100.0;
         }
-        let col = text.lines().nth(line).map(|l| l.len() - l.trim_start().len()).unwrap_or(0);
+        let col = text
+            .lines()
+            .nth(line)
+            .map(|l| l.len() - l.trim_start().len())
+            .unwrap_or(0);
         self.mark_nav_jump();
         self.open_at(&target, line, col);
-        self.set_status(format!("Created {} ({})", self.display_path(&target), if pytest { "pytest" } else { "unittest" }));
+        self.set_status(format!(
+            "Created {} ({})",
+            self.display_path(&target),
+            if pytest { "pytest" } else { "unittest" }
+        ));
     }
 
     // ----- Find / Replace in Files ---------------------------------------------
@@ -545,7 +811,11 @@ impl IdeApp {
                 continue;
             }
             let n = file_edits.len();
-            if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+            if let Some(i) = self
+                .tabs
+                .iter()
+                .position(|t| t.state.path.as_deref() == Some(path.as_path()))
+            {
                 self.snapshot(i, &before);
                 if self.tabs[i].state.apply_text_edits(file_edits, label) {
                     count += n;
@@ -553,8 +823,13 @@ impl IdeApp {
                 }
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            let ranges: Vec<(std::ops::Range<usize>, String)> = file_edits.into_iter().map(|(r, s)| (usize::from(r.start())..usize::from(r.end()), s)).collect();
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let ranges: Vec<(std::ops::Range<usize>, String)> = file_edits
+                .into_iter()
+                .map(|(r, s)| (usize::from(r.start())..usize::from(r.end()), s))
+                .collect();
             let new_text = rustpy_search::apply_edits(&text, &ranges);
             if new_text == text {
                 continue;
@@ -573,8 +848,16 @@ impl IdeApp {
             p.git_refreshed = -100.0;
             p.tree.invalidate_all();
         }
-        let undo = if on_disk > 0 { format!("Undo (Ctrl+Z) reverts open editors, Local History the {on_disk} closed file(s)") } else { "Undo (Ctrl+Z) reverts it".to_string() };
-        self.set_status(format!("Replaced {count} occurrence(s) in {files} file(s); {undo}"));
+        let undo = if on_disk > 0 {
+            format!(
+                "Undo (Ctrl+Z) reverts open editors, Local History the {on_disk} closed file(s)"
+            )
+        } else {
+            "Undo (Ctrl+Z) reverts it".to_string()
+        };
+        self.set_status(format!(
+            "Replaced {count} occurrence(s) in {files} file(s); {undo}"
+        ));
     }
 
     /// Keeps Find in Files results in the Find tool window.
@@ -600,13 +883,24 @@ impl IdeApp {
             let title = title.clone();
             let mut close = false;
             ui.horizontal(|ui| {
-                if !self.usages.is_empty() && ui.selectable_label(self.nav.find_tab == FindTab::Usages, &self.usages_title).clicked() {
+                if !self.usages.is_empty()
+                    && ui
+                        .selectable_label(self.nav.find_tab == FindTab::Usages, &self.usages_title)
+                        .clicked()
+                {
                     self.nav.find_tab = FindTab::Usages;
                 }
-                if ui.selectable_label(self.nav.find_tab == FindTab::Text, &title).clicked() {
+                if ui
+                    .selectable_label(self.nav.find_tab == FindTab::Text, &title)
+                    .clicked()
+                {
                     self.nav.find_tab = FindTab::Text;
                 }
-                if ui.small_button("×").on_hover_text("Close these search results").clicked() {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Close these search results")
+                    .clicked()
+                {
                     close = true;
                 }
             });
@@ -623,47 +917,105 @@ impl IdeApp {
     }
 
     fn pinned_results_view(&mut self, ui: &mut egui::Ui) {
-        let Some((_, matches)) = &self.nav.pinned else { return };
+        let Some((_, matches)) = &self.nav.pinned else {
+            return;
+        };
         let theme = self.theme.clone();
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
         let mono = egui::FontId::monospace(12.5);
-        let hit = if theme.dark { Color32::from_rgb(0x32, 0x59, 0x3D) } else { Color32::from_rgb(0xE5, 0xF1, 0xE5) };
+        let hit = if theme.dark {
+            Color32::from_rgb(0x32, 0x59, 0x3D)
+        } else {
+            Color32::from_rgb(0xE5, 0xF1, 0xE5)
+        };
         let mut open: Option<(PathBuf, usize, usize)> = None;
-        egui::ScrollArea::vertical().id_salt("pinned_find_results").auto_shrink([false, false]).show(ui, |ui| {
-            let mut last: Option<&Path> = None;
-            for m in matches {
-                if last != Some(m.path.as_path()) {
-                    ui.label(egui::RichText::new(m.path.strip_prefix(&root).unwrap_or(&m.path).display().to_string()).strong().color(theme.text));
-                    last = Some(m.path.as_path());
+        egui::ScrollArea::vertical()
+            .id_salt("pinned_find_results")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut last: Option<&Path> = None;
+                for m in matches {
+                    if last != Some(m.path.as_path()) {
+                        ui.label(
+                            egui::RichText::new(
+                                m.path
+                                    .strip_prefix(&root)
+                                    .unwrap_or(&m.path)
+                                    .display()
+                                    .to_string(),
+                            )
+                            .strong()
+                            .color(theme.text),
+                        );
+                        last = Some(m.path.as_path());
+                    }
+                    let text = m.line_text.trim_start();
+                    let cut = m.line_text.len() - text.len();
+                    let (s, e) = (
+                        m.start.saturating_sub(cut).min(text.len()),
+                        m.end.saturating_sub(cut).min(text.len()),
+                    );
+                    let (s, e) = if text.is_char_boundary(s) && text.is_char_boundary(e) {
+                        (s, e)
+                    } else {
+                        (0, 0)
+                    };
+                    let mut job = egui::text::LayoutJob::default();
+                    let plain = egui::TextFormat {
+                        font_id: mono.clone(),
+                        color: theme.text,
+                        ..Default::default()
+                    };
+                    job.append(&text[..s], 0.0, plain.clone());
+                    job.append(
+                        &text[s..e],
+                        0.0,
+                        egui::TextFormat {
+                            background: hit,
+                            ..plain.clone()
+                        },
+                    );
+                    job.append(&text[e..], 0.0, plain);
+                    let resp = ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        ui.label(
+                            egui::RichText::new(format!("{:>4}", m.line + 1))
+                                .monospace()
+                                .color(theme.text_dim),
+                        );
+                        ui.add(egui::Label::new(job).sense(Sense::click()))
+                    });
+                    if resp.inner.clicked() {
+                        open = Some((m.path.clone(), m.line, m.start));
+                    }
                 }
-                let text = m.line_text.trim_start();
-                let cut = m.line_text.len() - text.len();
-                let (s, e) = (m.start.saturating_sub(cut).min(text.len()), m.end.saturating_sub(cut).min(text.len()));
-                let (s, e) = if text.is_char_boundary(s) && text.is_char_boundary(e) { (s, e) } else { (0, 0) };
-                let mut job = egui::text::LayoutJob::default();
-                let plain = egui::TextFormat { font_id: mono.clone(), color: theme.text, ..Default::default() };
-                job.append(&text[..s], 0.0, plain.clone());
-                job.append(&text[s..e], 0.0, egui::TextFormat { background: hit, ..plain.clone() });
-                job.append(&text[e..], 0.0, plain);
-                let resp = ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    ui.label(egui::RichText::new(format!("{:>4}", m.line + 1)).monospace().color(theme.text_dim));
-                    ui.add(egui::Label::new(job).sense(Sense::click()))
-                });
-                if resp.inner.clicked() {
-                    open = Some((m.path.clone(), m.line, m.start));
-                }
-            }
-        });
+            });
         if let Some((path, line, column)) = open {
             let ctx = ui.ctx().clone();
-            self.handle_nav_event(NavEvent::OpenFile { path, line: Some(line), column: Some(column) }, &ctx);
+            self.handle_nav_event(
+                NavEvent::OpenFile {
+                    path,
+                    line: Some(line),
+                    column: Some(column),
+                },
+                &ctx,
+            );
         }
     }
 
     /// Text of an open editor for Find/Replace in Files (unsaved changes
     /// included); `None` for files that are not open or not editable.
     pub(super) fn buffer_text(tabs: &[Tab], path: &Path) -> Option<String> {
-        tabs.iter().find(|t| t.state.path.as_deref() == Some(path) && t.image.is_none() && !t.state.doc.is_read_only()).map(|t| t.state.doc.text())
+        tabs.iter()
+            .find(|t| {
+                t.state.path.as_deref() == Some(path)
+                    && t.image.is_none()
+                    && !t.state.doc.is_read_only()
+            })
+            .map(|t| t.state.doc.text())
     }
 }

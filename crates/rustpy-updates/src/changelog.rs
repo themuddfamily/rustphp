@@ -9,7 +9,9 @@ use crate::version::Version;
 fn heading_label(line: &str) -> Option<&str> {
     let rest = line.strip_prefix("## ")?.trim_start();
     let rest = rest.strip_prefix('[').unwrap_or(rest);
-    let end = rest.find(|c: char| c == ']' || c.is_whitespace()).unwrap_or(rest.len());
+    let end = rest
+        .find(|c: char| c == ']' || c.is_whitespace())
+        .unwrap_or(rest.len());
     let label = &rest[..end];
     (!label.is_empty()).then_some(label)
 }
@@ -33,7 +35,10 @@ fn is_fence(line: &str) -> bool {
 /// A link reference definition such as `[0.2.0]: https://github.com/…/compare/v0.1.0...v0.2.0`.
 fn is_link_definition(line: &str) -> bool {
     let t = line.trim();
-    t.starts_with('[') && t.split_once("]:").is_some_and(|(label, url)| !label.contains(']') && !url.trim().is_empty() && !url.trim().contains(' '))
+    t.starts_with('[')
+        && t.split_once("]:").is_some_and(|(label, url)| {
+            !label.contains(']') && !url.trim().is_empty() && !url.trim().contains(' ')
+        })
 }
 
 /// The Markdown under the `## ` heading for `wanted` (a version, or `Unreleased`), up to
@@ -61,7 +66,10 @@ pub fn section(changelog: &str, wanted: &str) -> Option<String> {
         }
     }
     let mut lines = body?;
-    while lines.last().is_some_and(|l| l.trim().is_empty() || is_link_definition(l)) {
+    while lines
+        .last()
+        .is_some_and(|l| l.trim().is_empty() || is_link_definition(l))
+    {
         lines.pop();
     }
     let start = lines.iter().position(|l| !l.trim().is_empty())?;
@@ -77,7 +85,9 @@ pub fn notes_for(changelog: &str, version: &str) -> Option<(String, String)> {
         candidates.push(v.release().to_string());
     }
     candidates.push("Unreleased".into());
-    candidates.into_iter().find_map(|c| section(changelog, &c).map(|s| (c, s)))
+    candidates
+        .into_iter()
+        .find_map(|c| section(changelog, &c).map(|s| (c, s)))
 }
 
 #[cfg(test)]
@@ -88,10 +98,22 @@ mod tests {
 
     #[test]
     fn finds_sections_by_version_and_unreleased() {
-        assert_eq!(section(LOG, "Unreleased").as_deref(), Some("### Added\n- Updates page"));
-        assert_eq!(section(LOG, "unreleased").as_deref(), Some("### Added\n- Updates page"));
-        assert_eq!(section(LOG, "0.2.0").as_deref(), Some("### Added\n- Check for Updates\n\n```text\n## not a heading\n```"));
-        assert_eq!(section(LOG, "v0.2.0").as_deref(), Some("### Added\n- Check for Updates\n\n```text\n## not a heading\n```"));
+        assert_eq!(
+            section(LOG, "Unreleased").as_deref(),
+            Some("### Added\n- Updates page")
+        );
+        assert_eq!(
+            section(LOG, "unreleased").as_deref(),
+            Some("### Added\n- Updates page")
+        );
+        assert_eq!(
+            section(LOG, "0.2.0").as_deref(),
+            Some("### Added\n- Check for Updates\n\n```text\n## not a heading\n```")
+        );
+        assert_eq!(
+            section(LOG, "v0.2.0").as_deref(),
+            Some("### Added\n- Check for Updates\n\n```text\n## not a heading\n```")
+        );
         assert_eq!(section(LOG, "0.1.1").as_deref(), Some("- Fixes"));
         // The last section ends before the link definitions.
         assert_eq!(section(LOG, "0.1.0").as_deref(), Some("- First release"));
@@ -102,9 +124,18 @@ mod tests {
 
     #[test]
     fn falls_back_to_the_release_and_to_unreleased() {
-        assert_eq!(notes_for(LOG, "0.2.0").map(|(l, _)| l), Some("0.2.0".into()));
-        assert_eq!(notes_for(LOG, "0.2.0-eap.1").map(|(l, _)| l), Some("0.2.0".into()));
-        assert_eq!(notes_for(LOG, "0.4.0"), Some(("Unreleased".into(), "### Added\n- Updates page".into())));
+        assert_eq!(
+            notes_for(LOG, "0.2.0").map(|(l, _)| l),
+            Some("0.2.0".into())
+        );
+        assert_eq!(
+            notes_for(LOG, "0.2.0-eap.1").map(|(l, _)| l),
+            Some("0.2.0".into())
+        );
+        assert_eq!(
+            notes_for(LOG, "0.4.0"),
+            Some(("Unreleased".into(), "### Added\n- Updates page".into()))
+        );
         assert_eq!(notes_for("# Changelog\n", "0.1.0"), None);
     }
 
@@ -113,7 +144,10 @@ mod tests {
     #[test]
     fn repository_changelog_headings_are_versions() {
         let log = include_str!("../../../CHANGELOG.md");
-        assert!(log.starts_with("# Changelog"), "CHANGELOG.md starts with '# Changelog'");
+        assert!(
+            log.starts_with("# Changelog"),
+            "CHANGELOG.md starts with '# Changelog'"
+        );
         let mut in_fence = false;
         for line in log.lines() {
             if is_fence(line) {
@@ -123,7 +157,10 @@ mod tests {
                 continue;
             }
             let label = heading_label(line).unwrap_or_default();
-            assert!(label.eq_ignore_ascii_case("unreleased") || Version::parse(label).is_some(), "CHANGELOG.md heading {line:?} is neither [Unreleased] nor a version");
+            assert!(
+                label.eq_ignore_ascii_case("unreleased") || Version::parse(label).is_some(),
+                "CHANGELOG.md heading {line:?} is neither [Unreleased] nor a version"
+            );
         }
     }
 }

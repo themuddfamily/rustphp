@@ -56,11 +56,29 @@ pub(super) struct InplaceRename {
 impl InplaceRename {
     /// A session over `segments` of `doc`; the occurrence
     /// holding `at` (else the first) is the one the caret edits.
-    pub fn new(tab_id: egui::Id, kind: InplaceKind, mut segments: Vec<TextRange>, at: TextSize, doc: &Document, check: RenameCheck) -> Self {
+    pub fn new(
+        tab_id: egui::Id,
+        kind: InplaceKind,
+        mut segments: Vec<TextRange>,
+        at: TextSize,
+        doc: &Document,
+        check: RenameCheck,
+    ) -> Self {
         segments.sort_by_key(|r| (r.start(), r.end()));
         segments.dedup();
-        let primary = segments.iter().position(|r| r.contains_inclusive(at)).unwrap_or(0);
-        Self { tab_id, kind, segments, primary, version: doc.version(), check, original_content: doc.content_checkpoint() }
+        let primary = segments
+            .iter()
+            .position(|r| r.contains_inclusive(at))
+            .unwrap_or(0);
+        Self {
+            tab_id,
+            kind,
+            segments,
+            primary,
+            version: doc.version(),
+            check,
+            original_content: doc.content_checkpoint(),
+        }
     }
 
     pub fn old_name(&self) -> &str {
@@ -77,7 +95,9 @@ impl InplaceRename {
         if doc.version() == self.version {
             return true;
         }
-        let Some(changes) = doc.changes_since(self.version) else { return false };
+        let Some(changes) = doc.changes_since(self.version) else {
+            return false;
+        };
         for edits in changes {
             for r in &mut self.segments {
                 // Typing at either end of an occurrence extends it.
@@ -93,7 +113,9 @@ impl InplaceRename {
 
     /// The occurrence holding `offset` (its ends included).
     pub fn segment_at(&self, offset: TextSize) -> Option<usize> {
-        self.segments.iter().position(|r| r.contains_inclusive(offset))
+        self.segments
+            .iter()
+            .position(|r| r.contains_inclusive(offset))
     }
 
     /// The carets of the session: one per occurrence, placed in each as
@@ -103,8 +125,21 @@ impl InplaceRename {
         let seg = self.segments[k];
         let rel = |o: TextSize| o.clamp(seg.start(), seg.end()) - seg.start();
         let (anchor, head) = (rel(caret.sel.anchor), rel(caret.sel.head));
-        let place = |r: &TextRange| Caret::new(r.start() + anchor.min(r.len()), r.start() + head.min(r.len()));
-        std::iter::once(place(&seg)).chain(self.segments.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, r)| place(r))).collect()
+        let place = |r: &TextRange| {
+            Caret::new(
+                r.start() + anchor.min(r.len()),
+                r.start() + head.min(r.len()),
+            )
+        };
+        std::iter::once(place(&seg))
+            .chain(
+                self.segments
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != k)
+                    .map(|(_, r)| place(r)),
+            )
+            .collect()
     }
 
     /// Keeps a caret in every occurrence after the editor handled input (a
@@ -112,7 +147,9 @@ impl InplaceRename {
     /// caret has left the occurrences: the session is over.
     pub fn follow_carets(&mut self, state: &mut EditorState) -> bool {
         let primary = state.primary();
-        let Some(k) = self.segment_at(primary.head()) else { return false };
+        let Some(k) = self.segment_at(primary.head()) else {
+            return false;
+        };
         self.primary = k;
         let want = self.mirrored_carets(k, primary);
         if !same_carets(&state.carets, &want) {
@@ -135,10 +172,17 @@ impl InplaceRename {
         } else {
             match self.check.check(&typed) {
                 Ok(()) => Finish::Renamed(typed.clone()),
-                Err(reason) => Finish::Refused { typed: typed.clone(), reason },
+                Err(reason) => Finish::Refused {
+                    typed: typed.clone(),
+                    reason,
+                },
             }
         };
-        let name = if matches!(result, Finish::Refused { .. }) { old } else { typed };
+        let name = if matches!(result, Finish::Refused { .. }) {
+            old
+        } else {
+            typed
+        };
         self.set_all(state, &name, head, false);
         if !matches!(result, Finish::Renamed(_)) {
             state.doc.recognize_restored_content(&self.original_content);
@@ -163,15 +207,27 @@ impl InplaceRename {
     /// step) and leaves one caret: at `head` mapped through the edits, or
     /// after the name when `head` was in an edited occurrence (or `to_end`).
     fn set_all(&mut self, state: &mut EditorState, name: &str, head: TextSize, to_end: bool) {
-        let edits: Vec<Edit> = self.segments.iter().filter(|r| state.doc.slice(**r) != name).map(|r| Edit::replace(*r, name.to_string())).collect();
+        let edits: Vec<Edit> = self
+            .segments
+            .iter()
+            .filter(|r| state.doc.slice(**r) != name)
+            .map(|r| Edit::replace(*r, name.to_string()))
+            .collect();
         let caret = match self.segment_at(head) {
-            Some(k) if to_end || edits.iter().any(|e| e.range == self.segments[k]) => map_offset(&edits, self.segments[k].start(), false) + TextSize::of(name),
+            Some(k) if to_end || edits.iter().any(|e| e.range == self.segments[k]) => {
+                map_offset(&edits, self.segments[k].start(), false) + TextSize::of(name)
+            }
             _ => map_offset(&edits, head, false),
         };
         if edits.is_empty() {
             state.set_carets(vec![Caret::at(caret)]);
         } else {
-            state.apply(edits, vec![Caret::at(caret)], EditGroup::Separate, Some("Rename"));
+            state.apply(
+                edits,
+                vec![Caret::at(caret)],
+                EditGroup::Separate,
+                Some("Rename"),
+            );
             self.sync(&state.doc);
         }
         state.last_op = LastOp::Other;
@@ -181,7 +237,8 @@ impl InplaceRename {
 /// The same carets (the primary first), whatever the order of the others.
 fn same_carets(a: &[Caret], b: &[Caret]) -> bool {
     let sels = |c: &[Caret]| {
-        let mut v: Vec<(TextSize, TextSize)> = c.iter().map(|k| (k.sel.anchor, k.sel.head)).collect();
+        let mut v: Vec<(TextSize, TextSize)> =
+            c.iter().map(|k| (k.sel.anchor, k.sel.head)).collect();
         v.sort();
         v
     };
@@ -189,14 +246,29 @@ fn same_carets(a: &[Caret], b: &[Caret]) -> bool {
 }
 
 /// The status bar message for an in-place session that ended with `finish`.
-pub(super) fn finish_message(kind: &InplaceKind, old: &str, finish: &Finish, occurrences: usize) -> String {
+pub(super) fn finish_message(
+    kind: &InplaceKind,
+    old: &str,
+    finish: &Finish,
+    occurrences: usize,
+) -> String {
     match (kind, finish) {
-        (InplaceKind::Rename, Finish::Renamed(new)) => format!("Renamed '{old}' to '{new}' ({occurrences} occurrence(s))"),
-        (InplaceKind::Rename, Finish::Unchanged) => format!("Rename finished: '{old}' is unchanged"),
-        (InplaceKind::Rename, Finish::Refused { typed, reason }) => format!("Cannot rename '{old}' to '{typed}': {reason}"),
-        (InplaceKind::Introduced(title), Finish::Renamed(new)) => format!("{title}: renamed to '{new}'"),
+        (InplaceKind::Rename, Finish::Renamed(new)) => {
+            format!("Renamed '{old}' to '{new}' ({occurrences} occurrence(s))")
+        }
+        (InplaceKind::Rename, Finish::Unchanged) => {
+            format!("Rename finished: '{old}' is unchanged")
+        }
+        (InplaceKind::Rename, Finish::Refused { typed, reason }) => {
+            format!("Cannot rename '{old}' to '{typed}': {reason}")
+        }
+        (InplaceKind::Introduced(title), Finish::Renamed(new)) => {
+            format!("{title}: renamed to '{new}'")
+        }
         (InplaceKind::Introduced(title), Finish::Unchanged) => title.clone(),
-        (InplaceKind::Introduced(title), Finish::Refused { reason, .. }) => format!("{title}: {reason}, so the name stays '{old}'"),
+        (InplaceKind::Introduced(title), Finish::Refused { reason, .. }) => {
+            format!("{title}: {reason}, so the name stays '{old}'")
+        }
     }
 }
 
@@ -216,14 +288,30 @@ fn take_plain_key(ui: &mut egui::Ui, keys: &[egui::Key]) -> Option<egui::Key> {
 impl IdeApp {
     /// Whether an in-place rename is going on in the editor of tab `i`.
     pub(super) fn inplace_rename_in(&self, i: usize) -> bool {
-        self.inplace_rename.as_ref().is_some_and(|s| self.tabs.get(i).is_some_and(|t| t.view.id == s.tab_id))
+        self.inplace_rename
+            .as_ref()
+            .is_some_and(|s| self.tabs.get(i).is_some_and(|t| t.view.id == s.tab_id))
     }
 
     /// Starts an in-place rename of `ranges` (every occurrence, in the
     /// current text of tab `i`); the occurrence holding `at` gets the primary
     /// caret, and each caret selects its occurrence.
-    pub(super) fn start_inplace_rename(&mut self, i: usize, ranges: Vec<TextRange>, at: TextSize, kind: InplaceKind, check: RenameCheck) {
-        let mut sess = InplaceRename::new(self.tabs[i].view.id, kind, ranges, at, &self.tabs[i].state.doc, check);
+    pub(super) fn start_inplace_rename(
+        &mut self,
+        i: usize,
+        ranges: Vec<TextRange>,
+        at: TextSize,
+        kind: InplaceKind,
+        check: RenameCheck,
+    ) {
+        let mut sess = InplaceRename::new(
+            self.tabs[i].view.id,
+            kind,
+            ranges,
+            at,
+            &self.tabs[i].state.doc,
+            check,
+        );
         // A session going on ends first; putting its old name back moves the new occurrences.
         self.finish_inplace_rename();
         // Tab and Enter belong to the rename now; the lookup stays closed.
@@ -238,7 +326,8 @@ impl IdeApp {
         }
         sess.original_content = tab.state.doc.content_checkpoint();
         let seg = sess.segments[sess.primary];
-        tab.state.set_carets(sess.mirrored_carets(sess.primary, Caret::new(seg.start(), seg.end())));
+        tab.state
+            .set_carets(sess.mirrored_carets(sess.primary, Caret::new(seg.start(), seg.end())));
         tab.state.last_op = LastOp::Other;
         let msg = match &sess.kind {
             InplaceKind::Rename => format!("Rename '{}' in place ({} occurrence(s)): type the new name, Enter to finish, Shift+F6 for the dialog", sess.old_name(), sess.occurrences()),
@@ -252,8 +341,12 @@ impl IdeApp {
     /// Ends the in-place rename (in whichever editor holds it): checks the
     /// name, restores the old one when it is refused, and says how it went.
     pub(super) fn finish_inplace_rename(&mut self) {
-        let Some(mut sess) = self.inplace_rename.take() else { return };
-        let Some(tab) = self.tabs.iter_mut().find(|t| t.view.id == sess.tab_id) else { return };
+        let Some(mut sess) = self.inplace_rename.take() else {
+            return;
+        };
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.view.id == sess.tab_id) else {
+            return;
+        };
         if !sess.sync(&tab.state.doc) {
             self.set_status("In-place rename ended: its occurrences were edited");
             return;
@@ -267,11 +360,22 @@ impl IdeApp {
     /// rename finish it; an open lookup, intention list or parameter info
     /// takes its keys first. Returns whether a key was used.
     pub(super) fn inplace_rename_keys(&mut self, ui: &mut egui::Ui) -> bool {
-        let Some(i) = self.active.filter(|i| self.inplace_rename_in(*i)) else { return false };
-        if self.completion.visible || self.intentions.is_some() || self.choice.is_some() || !matches!(self.dialog, Dialog::None) || !ui.memory(|m| m.has_focus(self.tabs[i].view.id)) {
+        let Some(i) = self.active.filter(|i| self.inplace_rename_in(*i)) else {
+            return false;
+        };
+        if self.completion.visible
+            || self.intentions.is_some()
+            || self.choice.is_some()
+            || !matches!(self.dialog, Dialog::None)
+            || !ui.memory(|m| m.has_focus(self.tabs[i].view.id))
+        {
             return false;
         }
-        let keys: &[egui::Key] = if self.param_info.is_some() || self.quick_doc.is_some() { &[egui::Key::Enter, egui::Key::Tab] } else { &[egui::Key::Enter, egui::Key::Tab, egui::Key::Escape] };
+        let keys: &[egui::Key] = if self.param_info.is_some() || self.quick_doc.is_some() {
+            &[egui::Key::Enter, egui::Key::Tab]
+        } else {
+            &[egui::Key::Enter, egui::Key::Tab, egui::Key::Escape]
+        };
         if take_plain_key(ui, keys).is_none() {
             return false;
         }
@@ -294,7 +398,9 @@ impl IdeApp {
         if !self.inplace_rename_in(i) {
             return;
         }
-        let (Some(sess), Some(tab)) = (self.inplace_rename.as_mut(), self.tabs.get_mut(i)) else { return };
+        let (Some(sess), Some(tab)) = (self.inplace_rename.as_mut(), self.tabs.get_mut(i)) else {
+            return;
+        };
         if !sess.sync(&tab.state.doc) {
             self.inplace_rename = None;
             self.set_status("In-place rename ended: its occurrences were edited");
@@ -306,8 +412,12 @@ impl IdeApp {
     /// Shift+F6 during an in-place rename in the active editor: puts the old
     /// name back and opens the Rename dialog with the name typed so far.
     pub(super) fn inplace_rename_to_dialog(&mut self) -> bool {
-        let Some(i) = self.active.filter(|i| self.inplace_rename_in(*i)) else { return false };
-        let Some(mut sess) = self.inplace_rename.take() else { return false };
+        let Some(i) = self.active.filter(|i| self.inplace_rename_in(*i)) else {
+            return false;
+        };
+        let Some(mut sess) = self.inplace_rename.take() else {
+            return false;
+        };
         let tab = &mut self.tabs[i];
         if !sess.sync(&tab.state.doc) {
             return false;
@@ -340,20 +450,50 @@ mod tests {
 
     /// An editor over `text` with an in-place session on `ranges`; the one
     /// holding `at` gets the primary caret, each caret selecting its occurrence.
-    fn session_on(text: &str, ranges: Vec<TextRange>, at: TextSize, check: RenameCheck) -> (EditorState, InplaceRename) {
-        session_on_state(EditorState::from_text(text, Language::Python), ranges, at, check)
+    fn session_on(
+        text: &str,
+        ranges: Vec<TextRange>,
+        at: TextSize,
+        check: RenameCheck,
+    ) -> (EditorState, InplaceRename) {
+        session_on_state(
+            EditorState::from_text(text, Language::Python),
+            ranges,
+            at,
+            check,
+        )
     }
 
-    fn session_on_state(mut state: EditorState, ranges: Vec<TextRange>, at: TextSize, check: RenameCheck) -> (EditorState, InplaceRename) {
-        let sess = InplaceRename::new(egui::Id::new("t"), InplaceKind::Rename, ranges, at, &state.doc, check);
+    fn session_on_state(
+        mut state: EditorState,
+        ranges: Vec<TextRange>,
+        at: TextSize,
+        check: RenameCheck,
+    ) -> (EditorState, InplaceRename) {
+        let sess = InplaceRename::new(
+            egui::Id::new("t"),
+            InplaceKind::Rename,
+            ranges,
+            at,
+            &state.doc,
+            check,
+        );
         let seg = sess.segments[sess.primary];
         state.set_carets(sess.mirrored_carets(sess.primary, Caret::new(seg.start(), seg.end())));
         (state, sess)
     }
 
     /// [`session_on`] every `name` in `text`, the `nth` one primary.
-    fn session(text: &str, name: &str, nth: usize, check: RenameCheck) -> (EditorState, InplaceRename) {
-        let ranges: Vec<TextRange> = text.match_indices(name).map(|(i, _)| r(i as u32, (i + name.len()) as u32)).collect();
+    fn session(
+        text: &str,
+        name: &str,
+        nth: usize,
+        check: RenameCheck,
+    ) -> (EditorState, InplaceRename) {
+        let ranges: Vec<TextRange> = text
+            .match_indices(name)
+            .map(|(i, _)| r(i as u32, (i + name.len()) as u32))
+            .collect();
         let at = ranges[nth].end();
         session_on(text, ranges, at, check)
     }
@@ -368,12 +508,19 @@ mod tests {
 
     #[test]
     fn typing_renames_every_occurrence_and_enter_keeps_it() {
-        let (mut state, mut sess) = session(SRC, "message", 0, RenameCheck::identifier_only("message"));
+        let (mut state, mut sess) =
+            session(SRC, "message", 0, RenameCheck::identifier_only("message"));
         assert_eq!(state.carets.len(), 2);
         type_text(&mut state, &mut sess, "val");
-        assert_eq!(state.doc.text(), "def say(self, val):\n    print(self.prefix + val)\n");
+        assert_eq!(
+            state.doc.text(),
+            "def say(self, val):\n    print(self.prefix + val)\n"
+        );
         assert_eq!(sess.finish(&mut state), Finish::Renamed("val".into()));
-        assert_eq!(state.doc.text(), "def say(self, val):\n    print(self.prefix + val)\n");
+        assert_eq!(
+            state.doc.text(),
+            "def say(self, val):\n    print(self.prefix + val)\n"
+        );
         // One caret stays, after the name it was typed into.
         assert_eq!(state.carets.len(), 1);
         assert_eq!(state.primary().head(), TextSize::new(17));
@@ -426,11 +573,22 @@ mod tests {
     fn restoring_a_preexisting_dirty_identity_does_not_implicitly_save_it() {
         for refuse in [false, true] {
             let mut state = EditorState::from_text(SRC, Language::Python);
-            state.doc.set_text("temporary unrelated edit", &[], &[]).unwrap();
+            state
+                .doc
+                .set_text("temporary unrelated edit", &[], &[])
+                .unwrap();
             state.doc.set_text(SRC, &[], &[]).unwrap();
             assert!(state.doc.is_modified());
-            let ranges = SRC.match_indices("message").map(|(i, _)| r(i as u32, (i + 7) as u32)).collect();
-            let (mut state, mut sess) = session_on_state(state, ranges, TextSize::new(14), RenameCheck::identifier_only("message"));
+            let ranges = SRC
+                .match_indices("message")
+                .map(|(i, _)| r(i as u32, (i + 7) as u32))
+                .collect();
+            let (mut state, mut sess) = session_on_state(
+                state,
+                ranges,
+                TextSize::new(14),
+                RenameCheck::identifier_only("message"),
+            );
             type_text(&mut state, &mut sess, "for");
             if refuse {
                 assert!(matches!(sess.finish(&mut state), Finish::Refused { .. }));
@@ -438,7 +596,10 @@ mod tests {
                 sess.revert(&mut state);
             }
             assert_eq!(state.doc.text(), SRC);
-            assert!(state.doc.is_modified(), "the preexisting dirty identity was not saved");
+            assert!(
+                state.doc.is_modified(),
+                "the preexisting dirty identity was not saved"
+            );
             assert!(state.undo());
             assert!(state.redo());
             assert!(state.doc.is_modified());
@@ -471,7 +632,8 @@ mod tests {
 
     #[test]
     fn unchanged_after_undo_keeps_clean_state_through_redo_and_undo() {
-        let (mut state, mut sess) = session(SRC, "message", 0, RenameCheck::identifier_only("message"));
+        let (mut state, mut sess) =
+            session(SRC, "message", 0, RenameCheck::identifier_only("message"));
         for name in ["temporary", "message", "another"] {
             let seg = sess.segments[0];
             state.set_carets(sess.mirrored_carets(0, Caret::new(seg.start(), seg.end())));
@@ -505,12 +667,19 @@ mod tests {
 
     #[test]
     fn reverting_to_the_original_name_saved_during_the_session_is_clean() {
-        let (mut state, mut sess) = session(SRC, "message", 0, RenameCheck::identifier_only("message"));
+        let (mut state, mut sess) =
+            session(SRC, "message", 0, RenameCheck::identifier_only("message"));
         type_text(&mut state, &mut sess, "temporary");
-        state.set_carets(sess.mirrored_carets(0, Caret::new(sess.segments[0].start(), sess.segments[0].end())));
+        state.set_carets(sess.mirrored_carets(
+            0,
+            Caret::new(sess.segments[0].start(), sess.segments[0].end()),
+        ));
         type_text(&mut state, &mut sess, "message");
         state.doc.mark_saved();
-        state.set_carets(sess.mirrored_carets(0, Caret::new(sess.segments[0].start(), sess.segments[0].end())));
+        state.set_carets(sess.mirrored_carets(
+            0,
+            Caret::new(sess.segments[0].start(), sess.segments[0].end()),
+        ));
         type_text(&mut state, &mut sess, "for");
         assert!(matches!(sess.finish(&mut state), Finish::Refused { .. }));
         assert_eq!(state.doc.text(), SRC);
@@ -565,16 +734,23 @@ mod tests {
 
     #[test]
     fn a_click_inside_an_occurrence_keeps_a_caret_in_each() {
-        let (mut state, mut sess) = session(SRC, "message", 0, RenameCheck::identifier_only("message"));
+        let (mut state, mut sess) =
+            session(SRC, "message", 0, RenameCheck::identifier_only("message"));
         // A click in the second occurrence leaves one caret there.
         let second = SRC.rfind("message").unwrap() as u32;
         state.set_carets(vec![Caret::at(TextSize::new(second + 3))]);
         assert!(sess.follow_carets(&mut state));
         assert_eq!(state.carets.len(), 2);
         assert_eq!(state.primary().head(), TextSize::new(second + 3));
-        assert!(state.carets.iter().any(|c| c.head() == TextSize::new(14 + 3)));
+        assert!(state
+            .carets
+            .iter()
+            .any(|c| c.head() == TextSize::new(14 + 3)));
         type_text(&mut state, &mut sess, "X");
-        assert_eq!(state.doc.text(), "def say(self, mesXsage):\n    print(self.prefix + mesXsage)\n");
+        assert_eq!(
+            state.doc.text(),
+            "def say(self, mesXsage):\n    print(self.prefix + mesXsage)\n"
+        );
         // Moving away ends the session.
         state.set_carets(vec![Caret::at(TextSize::new(0))]);
         assert!(!sess.follow_carets(&mut state));
@@ -593,10 +769,16 @@ mod tests {
                 other => panic!("{bad}: {other:?}"),
             }
             assert_eq!(state.doc.text(), SRC, "{bad}");
-            assert!(!state.doc.is_modified(), "refusal must restore clean content: {bad}");
+            assert!(
+                !state.doc.is_modified(),
+                "refusal must restore clean content: {bad}"
+            );
             assert_eq!(state.carets.len(), 1);
             // The caret stays after the name in the occurrence it edited.
-            assert_eq!(state.primary().head(), TextSize::new((SRC.rfind("message").unwrap() + 7) as u32));
+            assert_eq!(
+                state.primary().head(),
+                TextSize::new((SRC.rfind("message").unwrap() + 7) as u32)
+            );
         }
         // Unchanged: nothing typed.
         let (mut state, mut sess) = session(SRC, "message", 0, check());
@@ -613,13 +795,23 @@ mod tests {
         let file = db.file_for_path(Path::new("/proj/rn4.py")).unwrap();
         let at = TextSize::new(src.find("excited").unwrap() as u32);
         let check = rustpy_refactor::rename::rename_check(&db, &file, at).unwrap();
-        let ranges: Vec<TextRange> = rustpy_search::usages::find_usages(&db, &file, at, &[PathBuf::from("/proj/rn4.py")]).iter().map(|u| u.range).collect();
+        let ranges: Vec<TextRange> =
+            rustpy_search::usages::find_usages(&db, &file, at, &[PathBuf::from("/proj/rn4.py")])
+                .iter()
+                .map(|u| u.range)
+                .collect();
         assert_eq!(ranges.len(), 3);
         let (mut state, mut sess) = session_on(src, ranges.clone(), at, check.clone());
         type_text(&mut state, &mut sess, "name");
         assert!(state.doc.text().starts_with("def greet(name, name=False):"));
         let finish = sess.finish(&mut state);
-        assert_eq!(finish, Finish::Refused { typed: "name".into(), reason: "'name' is already defined in the scope of 'excited'".into() });
+        assert_eq!(
+            finish,
+            Finish::Refused {
+                typed: "name".into(),
+                reason: "'name' is already defined in the scope of 'excited'".into()
+            }
+        );
         assert_eq!(state.doc.text(), src);
         assert_eq!(finish_message(&sess.kind, sess.old_name(), &finish, sess.occurrences()), "Cannot rename 'excited' to 'name': 'name' is already defined in the scope of 'excited'");
         // A free name goes through.
@@ -631,35 +823,45 @@ mod tests {
 
     #[test]
     fn occurrences_that_drifted_apart_take_the_edited_name() {
-        let (mut state, mut sess) = session(SRC, "message", 0, RenameCheck::identifier_only("message"));
+        let (mut state, mut sess) =
+            session(SRC, "message", 0, RenameCheck::identifier_only("message"));
         // Only the primary occurrence was edited (one caret).
         state.set_carets(vec![Caret::new(TextSize::new(14), TextSize::new(21))]);
         state.insert_text("val", &EditOptions::default());
         assert!(sess.sync(&state.doc));
         assert_eq!(sess.finish(&mut state), Finish::Renamed("val".into()));
-        assert_eq!(state.doc.text(), "def say(self, val):\n    print(self.prefix + val)\n");
+        assert_eq!(
+            state.doc.text(),
+            "def say(self, val):\n    print(self.prefix + val)\n"
+        );
     }
 
     #[test]
     fn revert_for_the_dialog_returns_the_typed_name() {
-        let (mut state, mut sess) = session(SRC, "message", 0, RenameCheck::identifier_only("message"));
+        let (mut state, mut sess) =
+            session(SRC, "message", 0, RenameCheck::identifier_only("message"));
         type_text(&mut state, &mut sess, "va");
         assert_eq!(sess.revert(&mut state), "va");
         assert_eq!(state.doc.text(), SRC);
-        assert!(!state.doc.is_modified(), "cancelling the dialog must leave the original clean");
+        assert!(
+            !state.doc.is_modified(),
+            "cancelling the dialog must leave the original clean"
+        );
         assert_eq!(state.carets.len(), 1);
         assert_eq!(state.primary().head(), TextSize::new(21));
     }
 
     #[test]
     fn edits_across_an_occurrence_end_the_session() {
-        let (mut state, mut sess) = session(SRC, "message", 0, RenameCheck::identifier_only("message"));
+        let (mut state, mut sess) =
+            session(SRC, "message", 0, RenameCheck::identifier_only("message"));
         // Deleting from inside the name to the line start.
         state.set_carets(vec![Caret::new(TextSize::new(0), TextSize::new(16))]);
         state.insert_text("x", &EditOptions::default());
         assert!(!sess.sync(&state.doc));
         // Undoing a rename typed in place restores the occurrences.
-        let (mut state, mut sess) = session(SRC, "message", 0, RenameCheck::identifier_only("message"));
+        let (mut state, mut sess) =
+            session(SRC, "message", 0, RenameCheck::identifier_only("message"));
         type_text(&mut state, &mut sess, "val");
         state.undo();
         assert!(sess.sync(&state.doc));
@@ -672,19 +874,34 @@ mod tests {
     fn a_single_occurrence_is_a_session_too() {
         // An unused parameter has one occurrence: one caret, still in the session.
         let src = "def greet(name, excited=False):\n    return name\n";
-        let (mut state, mut sess) = session(src, "excited", 0, RenameCheck::identifier_only("excited"));
+        let (mut state, mut sess) =
+            session(src, "excited", 0, RenameCheck::identifier_only("excited"));
         assert_eq!(state.carets.len(), 1);
         type_text(&mut state, &mut sess, "loud");
         assert!(sess.follow_carets(&mut state));
         assert_eq!(sess.finish(&mut state), Finish::Renamed("loud".into()));
-        assert_eq!(state.doc.text(), "def greet(name, loud=False):\n    return name\n");
+        assert_eq!(
+            state.doc.text(),
+            "def greet(name, loud=False):\n    return name\n"
+        );
     }
 
     #[test]
     fn messages() {
         let intro = InplaceKind::Introduced("Extract variable 'value'".into());
-        assert_eq!(finish_message(&intro, "value", &Finish::Renamed("zq".into()), 2), "Extract variable 'value': renamed to 'zq'");
+        assert_eq!(
+            finish_message(&intro, "value", &Finish::Renamed("zq".into()), 2),
+            "Extract variable 'value': renamed to 'zq'"
+        );
         assert_eq!(finish_message(&intro, "value", &Finish::Refused { typed: "1x".into(), reason: "'1x' is not a valid Python identifier".into() }, 2), "Extract variable 'value': '1x' is not a valid Python identifier, so the name stays 'value'");
-        assert_eq!(finish_message(&InplaceKind::Rename, "message", &Finish::Renamed("val".into()), 2), "Renamed 'message' to 'val' (2 occurrence(s))");
+        assert_eq!(
+            finish_message(
+                &InplaceKind::Rename,
+                "message",
+                &Finish::Renamed("val".into()),
+                2
+            ),
+            "Renamed 'message' to 'val' (2 occurrence(s))"
+        );
     }
 }

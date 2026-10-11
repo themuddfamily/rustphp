@@ -116,7 +116,10 @@ struct WriteGuard<'a> {
 
 /// `<database>.lock`.
 pub fn lock_path(database: &Path) -> PathBuf {
-    let mut name = database.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut name = database
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
     name.push(".lock");
     database.with_file_name(name)
 }
@@ -189,7 +192,9 @@ mod os_lock {
 #[cfg(windows)]
 mod os_lock {
     use std::os::windows::io::AsRawHandle as _;
-    use windows_sys::Win32::Storage::FileSystem::{LockFileEx, UnlockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY};
+    use windows_sys::Win32::Storage::FileSystem::{
+        LockFileEx, UnlockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+    };
     use windows_sys::Win32::System::IO::OVERLAPPED;
 
     /// `ERROR_LOCK_VIOLATION`: another handle holds the lock.
@@ -198,7 +203,16 @@ mod os_lock {
     pub fn try_lock(file: &std::fs::File) -> std::io::Result<bool> {
         // SAFETY: a zeroed OVERLAPPED locks from offset 0; the handle is owned by `file`.
         let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
-        let ok = unsafe { LockFileEx(file.as_raw_handle(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, u32::MAX, u32::MAX, &mut overlapped) };
+        let ok = unsafe {
+            LockFileEx(
+                file.as_raw_handle(),
+                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                0,
+                u32::MAX,
+                u32::MAX,
+                &mut overlapped,
+            )
+        };
         if ok != 0 {
             return Ok(true);
         }
@@ -224,7 +238,10 @@ mod os_lock {
 #[cfg(not(any(unix, windows)))]
 mod os_lock {
     pub fn try_lock(_file: &std::fs::File) -> std::io::Result<bool> {
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no file locks on this platform"))
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "no file locks on this platform",
+        ))
     }
 
     pub fn unlock(_file: &std::fs::File) {}
@@ -236,24 +253,39 @@ mod os_lock {
 
 impl std::fmt::Debug for EncryptedFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EncryptedFile").field("path", &self.path).field("key_file", &self.key_file).finish()
+        f.debug_struct("EncryptedFile")
+            .field("path", &self.path)
+            .field("key_file", &self.key_file)
+            .finish()
     }
 }
 
 fn aad(protection: Protection, salt: &str, iterations: u32) -> Vec<u8> {
-    format!("{FORMAT}:{VERSION}:{}:{salt}:{iterations}", protection.tag()).into_bytes()
+    format!(
+        "{FORMAT}:{VERSION}:{}:{salt}:{iterations}",
+        protection.tag()
+    )
+    .into_bytes()
 }
 
 fn derive(password: &str, salt: &[u8], iterations: u32) -> [u8; 32] {
     let mut key = [0u8; 32];
     let iterations = NonZeroU32::new(iterations.max(1)).unwrap_or(NonZeroU32::MIN);
-    ring::pbkdf2::derive(ring::pbkdf2::PBKDF2_HMAC_SHA256, iterations, salt, password.as_bytes(), &mut key);
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        iterations,
+        salt,
+        password.as_bytes(),
+        &mut key,
+    );
     key
 }
 
 fn random<const N: usize>() -> Result<[u8; N], SafeError> {
     let mut b = [0u8; N];
-    SystemRandom::new().fill(&mut b).map_err(|_| SafeError::Failed("no secure random numbers available".into()))?;
+    SystemRandom::new()
+        .fill(&mut b)
+        .map_err(|_| SafeError::Failed("no secure random numbers available".into()))?;
     Ok(b)
 }
 
@@ -265,8 +297,15 @@ fn io_err(what: &str, path: &Path, e: std::io::Error) -> SafeError {
 /// and instances of one process.
 fn temp_path(path: &Path) -> PathBuf {
     static WRITES: AtomicU64 = AtomicU64::new(0);
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)))
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        WRITES.fetch_add(1, Ordering::Relaxed)
+    ))
 }
 
 /// Options that create a new file (failing when it exists), readable by the
@@ -312,7 +351,13 @@ impl EncryptedFile {
 
     /// Like [`EncryptedFile::new`] with a custom PBKDF2 iteration count for new master passwords.
     pub fn with_iterations(path: PathBuf, key_file: PathBuf, iterations: u32) -> Self {
-        EncryptedFile { path, key_file, iterations, master: Mutex::new(None), writing: Mutex::new(()) }
+        EncryptedFile {
+            path,
+            key_file,
+            iterations,
+            master: Mutex::new(None),
+            writing: Mutex::new(()),
+        }
     }
 
     /// Exclusive access for a change: this instance's threads, then other
@@ -320,7 +365,10 @@ impl EncryptedFile {
     fn write_lock(&self) -> Result<WriteGuard<'_>, SafeError> {
         let threads = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         let processes = DatabaseLock::acquire(&self.path)?;
-        Ok(WriteGuard { _processes: processes, _threads: threads })
+        Ok(WriteGuard {
+            _processes: processes,
+            _threads: threads,
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -333,9 +381,17 @@ impl EncryptedFile {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io_err("read", &self.path, e)),
         };
-        let env: Envelope = serde_json::from_str(&text).map_err(|e| SafeError::Failed(format!("{} is not a password database: {e}", self.path.display())))?;
+        let env: Envelope = serde_json::from_str(&text).map_err(|e| {
+            SafeError::Failed(format!(
+                "{} is not a password database: {e}",
+                self.path.display()
+            ))
+        })?;
         if env.format != FORMAT || env.version != VERSION {
-            return Err(SafeError::Failed(format!("{} has an unsupported format", self.path.display())));
+            return Err(SafeError::Failed(format!(
+                "{} has an unsupported format",
+                self.path.display()
+            )));
         }
         Ok(Some(env))
     }
@@ -344,20 +400,26 @@ impl EncryptedFile {
         match env.protection.as_str() {
             "key-file" => Ok(Protection::KeyFile),
             "master-password" => Ok(Protection::MasterPassword),
-            other => Err(SafeError::Failed(format!("unknown password database protection '{other}'"))),
+            other => Err(SafeError::Failed(format!(
+                "unknown password database protection '{other}'"
+            ))),
         }
     }
 
     /// The protection of the existing database (None when there is no file yet).
     pub fn protection(&self) -> Result<Option<Protection>, SafeError> {
-        self.envelope()?.map(|e| Self::protection_of(&e)).transpose()
+        self.envelope()?
+            .map(|e| Self::protection_of(&e))
+            .transpose()
     }
 
     /// The database is protected by a master password that was not entered yet
     /// (or that another window has changed since).
     pub fn is_locked(&self) -> bool {
         match self.envelope() {
-            Ok(Some(env)) if Self::protection_of(&env) == Ok(Protection::MasterPassword) => self.master_for(&env).is_err(),
+            Ok(Some(env)) if Self::protection_of(&env) == Ok(Protection::MasterPassword) => {
+                self.master_for(&env).is_err()
+            }
             _ => false,
         }
     }
@@ -369,12 +431,17 @@ impl EncryptedFile {
     /// for, instead of every read failing as a wrong password.
     fn master_for(&self, env: &Envelope) -> Result<MasterKey, SafeError> {
         let mut master = self.master.lock().unwrap_or_else(|e| e.into_inner());
-        let current = master.as_ref().is_some_and(|m| m.iterations == env.iterations && B64.decode(&env.salt).is_ok_and(|salt| salt == m.salt));
+        let current = master.as_ref().is_some_and(|m| {
+            m.iterations == env.iterations && B64.decode(&env.salt).is_ok_and(|salt| salt == m.salt)
+        });
         if current {
             return master.clone().ok_or(SafeError::Locked);
         }
         if master.take().is_some() {
-            log::info!("the master password of {} was changed elsewhere; it is asked for again", self.path.display());
+            log::info!(
+                "the master password of {} was changed elsewhere; it is asked for again",
+                self.path.display()
+            );
         }
         Err(SafeError::Locked)
     }
@@ -383,16 +450,26 @@ impl EncryptedFile {
         // Other databases can share this key. When creating a database, lock
         // before reading too: a creator without hard-link support may have
         // created the key file but not written its bytes yet.
-        let _key_lock = if create { Some(DatabaseLock::acquire(&self.key_file)?) } else { None };
+        let _key_lock = if create {
+            Some(DatabaseLock::acquire(&self.key_file)?)
+        } else {
+            None
+        };
         match std::fs::read(&self.key_file) {
             Ok(b) if b.len() == 32 => {
                 let mut k = [0u8; 32];
                 k.copy_from_slice(&b);
                 Ok(k)
             }
-            Ok(_) => Err(SafeError::Failed(format!("the key file {} is damaged", self.key_file.display()))),
+            Ok(_) => Err(SafeError::Failed(format!(
+                "the key file {} is damaged",
+                self.key_file.display()
+            ))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => self.create_key_file(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(SafeError::Failed(format!("the key file {} is missing, so the password database cannot be decrypted", self.key_file.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(SafeError::Failed(format!(
+                "the key file {} is missing, so the password database cannot be decrypted",
+                self.key_file.display()
+            ))),
             Err(e) => Err(io_err("read", &self.key_file, e)),
         }
     }
@@ -419,7 +496,10 @@ impl EncryptedFile {
             Ok(()) => Ok(k),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => self.key_file_key(false),
             Err(e) => {
-                log::debug!("cannot link {} into place ({e}); writing it directly", self.key_file.display());
+                log::debug!(
+                    "cannot link {} into place ({e}); writing it directly",
+                    self.key_file.display()
+                );
                 self.create_key_file_in_place(k)
             }
         }
@@ -441,39 +521,83 @@ impl EncryptedFile {
         }
     }
 
-    fn decrypt(env: &Envelope, key: &[u8; 32], protection: Protection) -> Result<Contents, SafeError> {
-        let nonce: [u8; NONCE_LEN] = B64.decode(&env.nonce).ok().and_then(|n| n.try_into().ok()).ok_or_else(|| SafeError::Failed("damaged password database (nonce)".into()))?;
-        let mut data = B64.decode(&env.data).map_err(|_| SafeError::Failed("damaged password database (data)".into()))?;
-        let k = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(|_| SafeError::Failed("bad key".into()))?);
+    fn decrypt(
+        env: &Envelope,
+        key: &[u8; 32],
+        protection: Protection,
+    ) -> Result<Contents, SafeError> {
+        let nonce: [u8; NONCE_LEN] = B64
+            .decode(&env.nonce)
+            .ok()
+            .and_then(|n| n.try_into().ok())
+            .ok_or_else(|| SafeError::Failed("damaged password database (nonce)".into()))?;
+        let mut data = B64
+            .decode(&env.data)
+            .map_err(|_| SafeError::Failed("damaged password database (data)".into()))?;
+        let k = LessSafeKey::new(
+            UnboundKey::new(&AES_256_GCM, key).map_err(|_| SafeError::Failed("bad key".into()))?,
+        );
         let plain = k.open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(aad(protection, &env.salt, env.iterations)), &mut data).map_err(|_| match protection {
             Protection::MasterPassword => SafeError::WrongPassword,
             Protection::KeyFile => SafeError::Failed("the password database cannot be decrypted with the key file (was the key file replaced?)".into()),
         })?;
-        serde_json::from_slice(plain).map_err(|e| SafeError::Failed(format!("damaged password database: {e}")))
+        serde_json::from_slice(plain)
+            .map_err(|e| SafeError::Failed(format!("damaged password database: {e}")))
     }
 
-    fn encrypt(contents: &Contents, key: &[u8; 32], protection: Protection, salt: &[u8], iterations: u32) -> Result<Vec<u8>, SafeError> {
+    fn encrypt(
+        contents: &Contents,
+        key: &[u8; 32],
+        protection: Protection,
+        salt: &[u8],
+        iterations: u32,
+    ) -> Result<Vec<u8>, SafeError> {
         let salt = B64.encode(salt);
         let nonce: [u8; NONCE_LEN] = random()?;
-        let mut data = serde_json::to_vec(contents).map_err(|e| SafeError::Failed(e.to_string()))?;
-        let k = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(|_| SafeError::Failed("bad key".into()))?);
-        k.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad(protection, &salt, iterations)), &mut data).map_err(|_| SafeError::Failed("encryption failed".into()))?;
-        let env = Envelope { format: FORMAT.into(), version: VERSION, protection: protection.tag().into(), salt, iterations, nonce: B64.encode(nonce), data: B64.encode(&data) };
-        let mut text = serde_json::to_vec_pretty(&env).map_err(|e| SafeError::Failed(e.to_string()))?;
+        let mut data =
+            serde_json::to_vec(contents).map_err(|e| SafeError::Failed(e.to_string()))?;
+        let k = LessSafeKey::new(
+            UnboundKey::new(&AES_256_GCM, key).map_err(|_| SafeError::Failed("bad key".into()))?,
+        );
+        k.seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(aad(protection, &salt, iterations)),
+            &mut data,
+        )
+        .map_err(|_| SafeError::Failed("encryption failed".into()))?;
+        let env = Envelope {
+            format: FORMAT.into(),
+            version: VERSION,
+            protection: protection.tag().into(),
+            salt,
+            iterations,
+            nonce: B64.encode(nonce),
+            data: B64.encode(&data),
+        };
+        let mut text =
+            serde_json::to_vec_pretty(&env).map_err(|e| SafeError::Failed(e.to_string()))?;
         text.push(b'\n');
         Ok(text)
     }
 
     /// Unlocks a master-password database (checks the password by decrypting).
     pub fn unlock(&self, password: &str) -> Result<(), SafeError> {
-        let Some(env) = self.envelope()? else { return Ok(()) };
+        let Some(env) = self.envelope()? else {
+            return Ok(());
+        };
         if Self::protection_of(&env)? != Protection::MasterPassword {
             return Ok(());
         }
-        let salt = B64.decode(&env.salt).map_err(|_| SafeError::Failed("damaged password database (salt)".into()))?;
+        let salt = B64
+            .decode(&env.salt)
+            .map_err(|_| SafeError::Failed("damaged password database (salt)".into()))?;
         let key = derive(password, &salt, env.iterations);
         Self::decrypt(&env, &key, Protection::MasterPassword)?;
-        *self.master.lock().unwrap_or_else(|e| e.into_inner()) = Some(MasterKey { key, salt, iterations: env.iterations });
+        *self.master.lock().unwrap_or_else(|e| e.into_inner()) = Some(MasterKey {
+            key,
+            salt,
+            iterations: env.iterations,
+        });
         Ok(())
     }
 
@@ -483,7 +607,11 @@ impl EncryptedFile {
         if self.path != other.path {
             return;
         }
-        let key = other.master.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let key = other
+            .master
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let mut mine = self.master.lock().unwrap_or_else(|e| e.into_inner());
         if mine.is_none() {
             *mine = key;
@@ -496,10 +624,18 @@ impl EncryptedFile {
     }
 
     fn load(&self) -> Result<Contents, SafeError> {
-        let Some(env) = self.envelope()? else { return Ok(Contents::default()) };
+        let Some(env) = self.envelope()? else {
+            return Ok(Contents::default());
+        };
         match Self::protection_of(&env)? {
-            Protection::KeyFile => Self::decrypt(&env, &self.key_file_key(false)?, Protection::KeyFile),
-            Protection::MasterPassword => Self::decrypt(&env, &self.master_for(&env)?.key, Protection::MasterPassword),
+            Protection::KeyFile => {
+                Self::decrypt(&env, &self.key_file_key(false)?, Protection::KeyFile)
+            }
+            Protection::MasterPassword => Self::decrypt(
+                &env,
+                &self.master_for(&env)?.key,
+                Protection::MasterPassword,
+            ),
         }
     }
 
@@ -507,10 +643,27 @@ impl EncryptedFile {
     fn store(&self, contents: &Contents) -> Result<(), SafeError> {
         let protection = self.protection()?.unwrap_or(Protection::KeyFile);
         let bytes = match protection {
-            Protection::KeyFile => Self::encrypt(contents, &self.key_file_key(true)?, Protection::KeyFile, &[], 0)?,
+            Protection::KeyFile => Self::encrypt(
+                contents,
+                &self.key_file_key(true)?,
+                Protection::KeyFile,
+                &[],
+                0,
+            )?,
             Protection::MasterPassword => {
-                let m = self.master.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or(SafeError::Locked)?;
-                Self::encrypt(contents, &m.key, Protection::MasterPassword, &m.salt, m.iterations)?
+                let m = self
+                    .master
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .ok_or(SafeError::Locked)?;
+                Self::encrypt(
+                    contents,
+                    &m.key,
+                    Protection::MasterPassword,
+                    &m.salt,
+                    m.iterations,
+                )?
             }
         };
         write_private(&self.path, &bytes)
@@ -525,12 +678,28 @@ impl EncryptedFile {
             Some(pw) => {
                 let salt: [u8; SALT_LEN] = random()?;
                 let key = derive(pw, &salt, self.iterations);
-                let bytes = Self::encrypt(&contents, &key, Protection::MasterPassword, &salt, self.iterations)?;
-                *self.master.lock().unwrap_or_else(|e| e.into_inner()) = Some(MasterKey { key, salt: salt.to_vec(), iterations: self.iterations });
+                let bytes = Self::encrypt(
+                    &contents,
+                    &key,
+                    Protection::MasterPassword,
+                    &salt,
+                    self.iterations,
+                )?;
+                *self.master.lock().unwrap_or_else(|e| e.into_inner()) = Some(MasterKey {
+                    key,
+                    salt: salt.to_vec(),
+                    iterations: self.iterations,
+                });
                 bytes
             }
             None => {
-                let bytes = Self::encrypt(&contents, &self.key_file_key(true)?, Protection::KeyFile, &[], 0)?;
+                let bytes = Self::encrypt(
+                    &contents,
+                    &self.key_file_key(true)?,
+                    Protection::KeyFile,
+                    &[],
+                    0,
+                )?;
                 self.lock();
                 bytes
             }
@@ -543,7 +712,9 @@ impl EncryptedFile {
         let _w = self.write_lock()?;
         self.lock();
         match std::fs::remove_file(&self.path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_err("delete", &self.path, e)),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(io_err("delete", &self.path, e))
+            }
             _ => Ok(()),
         }
     }
@@ -600,29 +771,45 @@ mod tests {
         assert_eq!(f.get("a").unwrap(), None);
         assert_eq!(f.protection().unwrap(), None);
         f.delete("a").unwrap();
-        assert!(!f.path().exists(), "deleting from a missing database creates nothing");
+        assert!(
+            !f.path().exists(),
+            "deleting from a missing database creates nothing"
+        );
         f.set("ai", "sk-ant-secret").unwrap();
         f.set("ftp://u@h:21", "pä$$ wörd").unwrap();
         assert_eq!(f.protection().unwrap(), Some(Protection::KeyFile));
         let raw = std::fs::read_to_string(f.path()).unwrap();
-        assert!(!raw.contains("sk-ant") && !raw.contains("ftp://"), "keys and secrets are encrypted: {raw}");
+        assert!(
+            !raw.contains("sk-ant") && !raw.contains("ftp://"),
+            "keys and secrets are encrypted: {raw}"
+        );
         // A fresh instance (next session) reads it with the key file.
         let g = db(dir.path());
         assert_eq!(g.get("ai").unwrap().as_deref(), Some("sk-ant-secret"));
         assert_eq!(g.get("ftp://u@h:21").unwrap().as_deref(), Some("pä$$ wörd"));
-        assert_eq!(g.keys().unwrap(), vec!["ai".to_string(), "ftp://u@h:21".to_string()]);
+        assert_eq!(
+            g.keys().unwrap(),
+            vec!["ai".to_string(), "ftp://u@h:21".to_string()]
+        );
         g.delete("ai").unwrap();
         assert_eq!(f.get("ai").unwrap(), None);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
             for p in [f.path(), &dir.path().join("passwords.key")] {
-                assert_eq!(std::fs::metadata(p).unwrap().permissions().mode() & 0o777, 0o600, "{}", p.display());
+                assert_eq!(
+                    std::fs::metadata(p).unwrap().permissions().mode() & 0o777,
+                    0o600,
+                    "{}",
+                    p.display()
+                );
             }
         }
         // Without the key file the database cannot be read.
         std::fs::remove_file(dir.path().join("passwords.key")).unwrap();
-        assert!(matches!(db(dir.path()).get("ftp://u@h:21"), Err(SafeError::Failed(m)) if m.contains("key file")));
+        assert!(
+            matches!(db(dir.path()).get("ftp://u@h:21"), Err(SafeError::Failed(m)) if m.contains("key file"))
+        );
     }
 
     #[test]
@@ -632,7 +819,10 @@ mod tests {
         f.set("k", "v").unwrap();
         f.set_master_password(Some("correct horse")).unwrap();
         assert_eq!(f.protection().unwrap(), Some(Protection::MasterPassword));
-        assert!(!f.is_locked(), "setting the password keeps the session unlocked");
+        assert!(
+            !f.is_locked(),
+            "setting the password keeps the session unlocked"
+        );
         f.set("k2", "v2").unwrap();
         // Next session: locked until the password is entered.
         let g = db(dir.path());
@@ -697,7 +887,9 @@ mod tests {
             for t in threads {
                 t.join().unwrap();
             }
-            let keys = db(dir.path()).keys().unwrap_or_else(|e| panic!("trial {trial}: {e}"));
+            let keys = db(dir.path())
+                .keys()
+                .unwrap_or_else(|e| panic!("trial {trial}: {e}"));
             assert_eq!(keys, vec!["k0", "k1", "k2", "k3"], "trial {trial}");
         }
     }
@@ -706,7 +898,12 @@ mod tests {
     /// process, waits for the start file and stores one secret.
     #[test]
     fn child_writer() {
-        let (Ok(dir), Ok(key)) = (std::env::var("RUSTPY_SECRETS_TEST_DIR"), std::env::var("RUSTPY_SECRETS_TEST_KEY")) else { return };
+        let (Ok(dir), Ok(key)) = (
+            std::env::var("RUSTPY_SECRETS_TEST_DIR"),
+            std::env::var("RUSTPY_SECRETS_TEST_KEY"),
+        ) else {
+            return;
+        };
         let dir = PathBuf::from(dir);
         let f = db(&dir);
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -727,7 +924,12 @@ mod tests {
             let children: Vec<_> = (0..3)
                 .map(|i| {
                     std::process::Command::new(&exe)
-                        .args(["file::tests::child_writer", "--exact", "--nocapture", "--test-threads=1"])
+                        .args([
+                            "file::tests::child_writer",
+                            "--exact",
+                            "--nocapture",
+                            "--test-threads=1",
+                        ])
                         .env("RUSTPY_SECRETS_TEST_DIR", dir.path())
                         .env("RUSTPY_SECRETS_TEST_KEY", format!("window{i}"))
                         .stdout(std::process::Stdio::null())
@@ -739,16 +941,24 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             std::fs::write(dir.path().join("go"), "").unwrap();
             for mut child in children {
-                assert!(child.wait().unwrap().success(), "trial {trial}: a child failed");
+                assert!(
+                    child.wait().unwrap().success(),
+                    "trial {trial}: a child failed"
+                );
             }
-            let keys = db(dir.path()).keys().unwrap_or_else(|e| panic!("trial {trial}: {e}"));
+            let keys = db(dir.path())
+                .keys()
+                .unwrap_or_else(|e| panic!("trial {trial}: {e}"));
             assert_eq!(keys, vec!["window0", "window1", "window2"], "trial {trial}");
         }
     }
 
     #[test]
     fn lock_files_sit_next_to_the_database() {
-        assert_eq!(lock_path(Path::new("/c/passwords.db")), PathBuf::from("/c/passwords.db.lock"));
+        assert_eq!(
+            lock_path(Path::new("/c/passwords.db")),
+            PathBuf::from("/c/passwords.db.lock")
+        );
         let dir = tempfile::tempdir().unwrap();
         let f = db(dir.path());
         f.set("k", "v").unwrap();
@@ -765,10 +975,18 @@ mod tests {
         });
         std::thread::sleep(Duration::from_millis(200));
         drop(held);
-        assert!(other.join().unwrap() >= Duration::from_millis(150), "the change waited for the lock");
+        assert!(
+            other.join().unwrap() >= Duration::from_millis(150),
+            "the change waited for the lock"
+        );
         assert_eq!(f.keys().unwrap(), vec!["k".to_string(), "k2".to_string()]);
         // Temporary files of writes do not collide or stay behind.
-        let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
@@ -795,7 +1013,10 @@ mod tests {
         // Removed and set again elsewhere: the key from before is stale too.
         first.unlock("new").unwrap();
         first.set_master_password(None).unwrap();
-        assert!(!second.is_locked(), "a key-file database needs no master password");
+        assert!(
+            !second.is_locked(),
+            "a key-file database needs no master password"
+        );
         assert_eq!(second.get("k2").unwrap().as_deref(), Some("v2"));
         first.set_master_password(Some("third")).unwrap();
         assert_eq!(second.get("k"), Err(SafeError::Locked));
@@ -813,18 +1034,33 @@ mod tests {
                 .map(|i| {
                     let (dir, start) = (dir.path().to_path_buf(), start.clone());
                     std::thread::spawn(move || {
-                        let mine = EncryptedFile::with_iterations(dir.join(format!("db{i}/passwords.db")), dir.join("passwords.key"), 1000);
+                        let mine = EncryptedFile::with_iterations(
+                            dir.join(format!("db{i}/passwords.db")),
+                            dir.join("passwords.key"),
+                            1000,
+                        );
                         start.wait();
                         mine.set("k", &format!("v{i}"))
                     })
                 })
                 .collect();
             for (i, t) in threads.into_iter().enumerate() {
-                t.join().unwrap().unwrap_or_else(|e| panic!("trial {trial}, database {i}: {e}"));
+                t.join()
+                    .unwrap()
+                    .unwrap_or_else(|e| panic!("trial {trial}, database {i}: {e}"));
             }
             for i in 0..6 {
-                let reopened = EncryptedFile::with_iterations(dir.path().join(format!("db{i}/passwords.db")), dir.path().join("passwords.key"), 1000);
-                assert_eq!(reopened.get("k").unwrap_or_else(|e| panic!("trial {trial}, database {i}: {e}")), Some(format!("v{i}")));
+                let reopened = EncryptedFile::with_iterations(
+                    dir.path().join(format!("db{i}/passwords.db")),
+                    dir.path().join("passwords.key"),
+                    1000,
+                );
+                assert_eq!(
+                    reopened
+                        .get("k")
+                        .unwrap_or_else(|e| panic!("trial {trial}, database {i}: {e}")),
+                    Some(format!("v{i}"))
+                );
             }
         }
     }
@@ -841,7 +1077,10 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let path = dir.path().to_path_buf();
         let worker = std::thread::spawn(move || tx.send(db(&path).set("k", "v")).unwrap());
-        assert!(matches!(rx.recv_timeout(Duration::from_millis(100)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
         std::fs::write(&key_file, [7u8; 32]).unwrap();
         drop(held);
         rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
@@ -861,8 +1100,12 @@ mod tests {
         std::fs::write(f.path(), forged).unwrap();
         assert!(db(dir.path()).get("k").is_err());
         std::fs::write(f.path(), "{not json").unwrap();
-        assert!(matches!(db(dir.path()).get("k"), Err(SafeError::Failed(m)) if m.contains("not a password database")));
+        assert!(
+            matches!(db(dir.path()).get("k"), Err(SafeError::Failed(m)) if m.contains("not a password database"))
+        );
         std::fs::write(f.path(), text.replace("\"version\": 1", "\"version\": 9")).unwrap();
-        assert!(matches!(db(dir.path()).get("k"), Err(SafeError::Failed(m)) if m.contains("unsupported")));
+        assert!(
+            matches!(db(dir.path()).get("k"), Err(SafeError::Failed(m)) if m.contains("unsupported"))
+        );
     }
 }

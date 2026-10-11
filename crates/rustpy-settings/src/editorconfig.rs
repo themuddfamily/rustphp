@@ -28,7 +28,11 @@ struct File {
 }
 
 fn parse(text: &str, dir: &Path) -> File {
-    let mut file = File { root: false, sections: Vec::new(), dir: dir.to_path_buf() };
+    let mut file = File {
+        root: false,
+        sections: Vec::new(),
+        dir: dir.to_path_buf(),
+    };
     let mut current: Option<Section> = None;
     for raw in text.lines() {
         let line = raw.trim();
@@ -39,10 +43,15 @@ fn parse(text: &str, dir: &Path) -> File {
             if let Some(s) = current.take() {
                 file.sections.push(s);
             }
-            current = Some(Section { pattern: line[1..line.len() - 1].to_string(), props: BTreeMap::new() });
+            current = Some(Section {
+                pattern: line[1..line.len() - 1].to_string(),
+                props: BTreeMap::new(),
+            });
             continue;
         }
-        let Some((k, v)) = line.split_once('=') else { continue };
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
         let (k, v) = (k.trim().to_lowercase(), v.trim().to_string());
         match &mut current {
             Some(s) => {
@@ -69,7 +78,9 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
             let end = start + end;
             let prefix = &pattern[..start];
             let suffix = &pattern[end + 1..];
-            return pattern[start + 1..end].split(',').any(|alt| glob_match(&format!("{prefix}{alt}{suffix}"), path));
+            return pattern[start + 1..end]
+                .split(',')
+                .any(|alt| glob_match(&format!("{prefix}{alt}{suffix}"), path));
         }
     }
     let p: Vec<char> = pattern.chars().collect();
@@ -86,17 +97,25 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
                     (0..=s.len()).any(|i| rec(rest, &s[i..]))
                 } else {
                     let rest = &p[1..];
-                    (0..=s.len()).take_while(|i| *i == 0 || s[i - 1] != '/').any(|i| rec(rest, &s[i..]))
+                    (0..=s.len())
+                        .take_while(|i| *i == 0 || s[i - 1] != '/')
+                        .any(|i| rec(rest, &s[i..]))
                 }
             }
             '?' => !s.is_empty() && s[0] != '/' && rec(&p[1..], &s[1..]),
             '[' => {
-                let Some(close) = p.iter().position(|c| *c == ']') else { return false };
+                let Some(close) = p.iter().position(|c| *c == ']') else {
+                    return false;
+                };
                 if s.is_empty() {
                     return false;
                 }
                 let set = &p[1..close];
-                let (negate, set) = if set.first() == Some(&'!') { (true, &set[1..]) } else { (false, set) };
+                let (negate, set) = if set.first() == Some(&'!') {
+                    (true, &set[1..])
+                } else {
+                    (false, set)
+                };
                 let mut hit = false;
                 let mut i = 0;
                 while i < set.len() {
@@ -121,8 +140,15 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
 }
 
 fn section_matches(section_dir: &Path, pattern: &str, file: &Path) -> bool {
-    let rel = file.strip_prefix(section_dir).unwrap_or(file).to_string_lossy().replace('\\', "/");
-    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let rel = file
+        .strip_prefix(section_dir)
+        .unwrap_or(file)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     if pattern.contains('/') {
         let pat = pattern.trim_start_matches('/');
         glob_match(pat, &rel)
@@ -166,7 +192,10 @@ pub fn resolve(file: &Path) -> EditorConfigProps {
         _ => None,
     };
     let mut props = EditorConfigProps {
-        indent_style: merged.get("indent_style").filter(|v| v.eq_ignore_ascii_case("tab") || v.eq_ignore_ascii_case("space")).cloned(),
+        indent_style: merged
+            .get("indent_style")
+            .filter(|v| v.eq_ignore_ascii_case("tab") || v.eq_ignore_ascii_case("space"))
+            .cloned(),
         indent_size: get_usize("indent_size"),
         tab_width: get_usize("tab_width"),
         max_line_length: get_usize("max_line_length"),
@@ -187,7 +216,8 @@ pub fn resolve(file: &Path) -> EditorConfigProps {
 /// How long [`resolve_cached`] reuses a result before reading the files again.
 const CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
 
-type Cache = std::sync::Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, EditorConfigProps)>>;
+type Cache =
+    std::sync::Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, EditorConfigProps)>>;
 
 fn cache() -> &'static Cache {
     static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
@@ -199,7 +229,11 @@ fn cache() -> &'static Cache {
 /// (saving one in the IDE calls [`invalidate_cache`]).
 pub fn resolve_cached(file: &Path) -> EditorConfigProps {
     let now = std::time::Instant::now();
-    if let Some((_, props)) = cache().lock().ok().and_then(|map| map.get(file).filter(|(at, _)| now.duration_since(*at) < CACHE_TTL).cloned()) {
+    if let Some((_, props)) = cache().lock().ok().and_then(|map| {
+        map.get(file)
+            .filter(|(at, _)| now.duration_since(*at) < CACHE_TTL)
+            .cloned()
+    }) {
         return props;
     }
     let props = resolve(file);
@@ -256,20 +290,38 @@ mod tests {
         std::fs::write(dir.path().join(".editorconfig"), "root = true\n[*]\nindent_style = tab\ntrim_trailing_whitespace = true\ninsert_final_newline = true\n[*.py]\nindent_style = unset\ntrim_trailing_whitespace = unset\ninsert_final_newline = FALSE\n").unwrap();
         let py = resolve(&dir.path().join("a.py"));
         assert_eq!(py.indent_style, None, "unset is not 'spaces'");
-        assert_eq!(py.trim_trailing_whitespace, None, "unset is not 'false': the IDE setting applies");
+        assert_eq!(
+            py.trim_trailing_whitespace, None,
+            "unset is not 'false': the IDE setting applies"
+        );
         assert_eq!(py.insert_final_newline, Some(false));
         let txt = resolve(&dir.path().join("a.txt"));
-        assert_eq!((txt.indent_style.as_deref(), txt.trim_trailing_whitespace), (Some("tab"), Some(true)));
+        assert_eq!(
+            (txt.indent_style.as_deref(), txt.trim_trailing_whitespace),
+            (Some("tab"), Some(true))
+        );
     }
 
     #[test]
     fn cached_resolution_until_invalidated() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.py");
-        std::fs::write(dir.path().join(".editorconfig"), "root = true\n[*.py]\nindent_size = 2\n").unwrap();
+        std::fs::write(
+            dir.path().join(".editorconfig"),
+            "root = true\n[*.py]\nindent_size = 2\n",
+        )
+        .unwrap();
         assert_eq!(resolve_cached(&file).indent_size, Some(2));
-        std::fs::write(dir.path().join(".editorconfig"), "root = true\n[*.py]\nindent_size = 3\n").unwrap();
-        assert_eq!(resolve_cached(&file).indent_size, Some(2), "served from the cache");
+        std::fs::write(
+            dir.path().join(".editorconfig"),
+            "root = true\n[*.py]\nindent_size = 3\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_cached(&file).indent_size,
+            Some(2),
+            "served from the cache"
+        );
         invalidate_cache();
         assert_eq!(resolve_cached(&file).indent_size, Some(3));
     }

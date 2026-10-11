@@ -4,9 +4,34 @@
 use super::{stmt, CompletedMarker, Parser, TokenSet, BLOCK_COST, BRACKET_COST, EXPR_COST};
 use crate::syntax_kind::SyntaxKind::{self, *};
 
-const EXPR_FIRST: TokenSet = TokenSet::new(&[IDENT, INT_NUMBER, FLOAT_NUMBER, COMPLEX_NUMBER, STRING, FSTRING_START, TSTRING_START, L_PAREN, L_BRACK, L_BRACE, MINUS, PLUS, TILDE, NOT_KW, LAMBDA_KW, AWAIT_KW, NONE_KW, TRUE_KW, FALSE_KW, ELLIPSIS, STAR, STAR_STAR, YIELD_KW]);
+const EXPR_FIRST: TokenSet = TokenSet::new(&[
+    IDENT,
+    INT_NUMBER,
+    FLOAT_NUMBER,
+    COMPLEX_NUMBER,
+    STRING,
+    FSTRING_START,
+    TSTRING_START,
+    L_PAREN,
+    L_BRACK,
+    L_BRACE,
+    MINUS,
+    PLUS,
+    TILDE,
+    NOT_KW,
+    LAMBDA_KW,
+    AWAIT_KW,
+    NONE_KW,
+    TRUE_KW,
+    FALSE_KW,
+    ELLIPSIS,
+    STAR,
+    STAR_STAR,
+    YIELD_KW,
+]);
 
-const COMPARISON: TokenSet = TokenSet::new(&[LT, GT, LT_EQ, GT_EQ, EQ_EQ, NOT_EQ, IN_KW, NOT_KW, IS_KW]);
+const COMPARISON: TokenSet =
+    TokenSet::new(&[LT, GT, LT_EQ, GT_EQ, EQ_EQ, NOT_EQ, IN_KW, NOT_KW, IS_KW]);
 
 pub(super) fn at_expr_start(p: &Parser<'_>) -> bool {
     p.at_ts(EXPR_FIRST)
@@ -147,7 +172,11 @@ pub(super) fn expression(p: &mut Parser<'_>) -> bool {
 
 /// Runs a recursive rule under the nesting guard of [`Parser::enter`], so
 /// that absurdly nested input cannot overflow the stack.
-fn nested(p: &mut Parser<'_>, cost: u32, rule: fn(&mut Parser<'_>) -> Option<CompletedMarker>) -> Option<CompletedMarker> {
+fn nested(
+    p: &mut Parser<'_>,
+    cost: u32,
+    rule: fn(&mut Parser<'_>) -> Option<CompletedMarker>,
+) -> Option<CompletedMarker> {
     if !p.enter_expr(cost) {
         return None;
     }
@@ -269,7 +298,11 @@ fn comparison(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     Some(lhs)
 }
 
-fn binary_left_assoc(p: &mut Parser<'_>, ops: TokenSet, next: fn(&mut Parser<'_>) -> Option<CompletedMarker>) -> Option<CompletedMarker> {
+fn binary_left_assoc(
+    p: &mut Parser<'_>,
+    ops: TokenSet,
+    next: fn(&mut Parser<'_>) -> Option<CompletedMarker>,
+) -> Option<CompletedMarker> {
     let mut lhs = next(p)?;
     while p.at_ts(ops) {
         p.step();
@@ -304,7 +337,11 @@ fn sum(p: &mut Parser<'_>) -> Option<CompletedMarker> {
 }
 
 fn term(p: &mut Parser<'_>) -> Option<CompletedMarker> {
-    binary_left_assoc(p, TokenSet::new(&[STAR, SLASH, SLASH_SLASH, PERCENT, AT]), factor)
+    binary_left_assoc(
+        p,
+        TokenSet::new(&[STAR, SLASH, SLASH_SLASH, PERCENT, AT]),
+        factor,
+    )
 }
 
 fn factor(p: &mut Parser<'_>) -> Option<CompletedMarker> {
@@ -412,7 +449,10 @@ pub(super) fn arguments(p: &mut Parser<'_>) {
             _ => {
                 if named_expression_cm(p).is_none() {
                     a.abandon(p);
-                    p.error_recover("expected argument", TokenSet::new(&[COMMA, R_PAREN, NEWLINE]));
+                    p.error_recover(
+                        "expected argument",
+                        TokenSet::new(&[COMMA, R_PAREN, NEWLINE]),
+                    );
                     if !p.eat(COMMA) {
                         break;
                     }
@@ -444,7 +484,10 @@ fn subscript(p: &mut Parser<'_>) {
     while !p.at(R_BRACK) && !p.at(EOF) && !p.at(NEWLINE) {
         p.step();
         if !slice(p) {
-            p.error_recover("expected index or slice", TokenSet::new(&[COMMA, R_BRACK, NEWLINE]));
+            p.error_recover(
+                "expected index or slice",
+                TokenSet::new(&[COMMA, R_BRACK, NEWLINE]),
+            );
         }
         count += 1;
         trailing_comma = false;
@@ -465,7 +508,11 @@ fn subscript(p: &mut Parser<'_>) {
 
 fn slice(p: &mut Parser<'_>) -> bool {
     let m = p.start();
-    let has_lower = if p.at(COLON) { false } else { star_named_expression(p).is_some() };
+    let has_lower = if p.at(COLON) {
+        false
+    } else {
+        star_named_expression(p).is_some()
+    };
     if !has_lower && !p.at(COLON) {
         m.abandon(p);
         return false;
@@ -543,7 +590,11 @@ pub(super) fn strings(p: &mut Parser<'_>) -> CompletedMarker {
 
 fn fstring(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
-    let end_kind = if p.at(TSTRING_START) { TSTRING_END } else { FSTRING_END };
+    let end_kind = if p.at(TSTRING_START) {
+        TSTRING_END
+    } else {
+        FSTRING_END
+    };
     p.bump_any();
     loop {
         p.step();
@@ -574,7 +625,10 @@ fn fstring_replacement(p: &mut Parser<'_>) {
     } else if p.at(YIELD_KW) {
         yield_expr(p);
     } else if !star_named_expressions(p) {
-        p.error_recover("f-string: expected expression", TokenSet::new(&[R_BRACE, BANG, COLON, FSTRING_END, TSTRING_END]));
+        p.error_recover(
+            "f-string: expected expression",
+            TokenSet::new(&[R_BRACE, BANG, COLON, FSTRING_END, TSTRING_END]),
+        );
     }
     // Debug specifier `=`
     p.eat(EQ);
@@ -639,7 +693,10 @@ fn paren_or_tuple_or_genexp(p: &mut Parser<'_>) -> CompletedMarker {
                 break;
             }
             if star_named_expression(p).is_none() {
-                p.error_recover("expected expression", TokenSet::new(&[COMMA, R_PAREN, NEWLINE]));
+                p.error_recover(
+                    "expected expression",
+                    TokenSet::new(&[COMMA, R_PAREN, NEWLINE]),
+                );
             }
         }
         if !p.eat(R_PAREN) {
@@ -678,7 +735,10 @@ fn list_or_comp(p: &mut Parser<'_>) -> CompletedMarker {
             break;
         }
         if star_named_expression(p).is_none() {
-            p.error_recover("expected expression", TokenSet::new(&[COMMA, R_BRACK, NEWLINE]));
+            p.error_recover(
+                "expected expression",
+                TokenSet::new(&[COMMA, R_BRACK, NEWLINE]),
+            );
         }
     }
     if !p.eat(R_BRACK) {
@@ -746,7 +806,10 @@ fn dict_or_set(p: &mut Parser<'_>) -> CompletedMarker {
             break;
         }
         if star_named_expression(p).is_none() {
-            p.error_recover("expected expression", TokenSet::new(&[COMMA, R_BRACE, NEWLINE]));
+            p.error_recover(
+                "expected expression",
+                TokenSet::new(&[COMMA, R_BRACE, NEWLINE]),
+            );
         }
     }
     if !p.eat(R_BRACE) {
@@ -777,7 +840,10 @@ fn dict_items(p: &mut Parser<'_>, first: bool) {
         } else {
             if expression_cm(p).is_none() {
                 item.abandon(p);
-                p.error_recover("expected dict key", TokenSet::new(&[COMMA, R_BRACE, NEWLINE]));
+                p.error_recover(
+                    "expected dict key",
+                    TokenSet::new(&[COMMA, R_BRACE, NEWLINE]),
+                );
                 if !p.eat(COMMA) {
                     break;
                 }

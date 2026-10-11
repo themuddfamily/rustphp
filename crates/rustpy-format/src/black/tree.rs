@@ -203,7 +203,12 @@ impl Tree {
         (self.nodes.len() - 1) as Id
     }
 
-    pub fn leaf_with_prefix(&mut self, ty: u16, value: impl Into<String>, prefix: impl Into<String>) -> Id {
+    pub fn leaf_with_prefix(
+        &mut self,
+        ty: u16,
+        value: impl Into<String>,
+        prefix: impl Into<String>,
+    ) -> Id {
         let id = self.leaf(ty, value);
         self.nodes[id as usize].prefix = prefix.into();
         id
@@ -444,7 +449,12 @@ impl Tree {
         let n = self.n(id);
         out.push_str(&"  ".repeat(depth));
         if n.ty < 256 {
-            out.push_str(&format!("{} {:?} prefix={:?}\n", type_name(n.ty), n.value, n.prefix));
+            out.push_str(&format!(
+                "{} {:?} prefix={:?}\n",
+                type_name(n.ty),
+                n.value,
+                n.prefix
+            ));
         } else {
             out.push_str(&format!("{}\n", type_name(n.ty)));
             for c in &n.children {

@@ -31,15 +31,23 @@ impl IdeApp {
             } else if path.is_file() {
                 self.open_file(&path);
                 if let Some(line) = t.line {
-                    if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)).filter(|tab| tab.state.path.as_deref() == Some(path.as_path())) {
+                    if let Some(tab) = self
+                        .active
+                        .and_then(|i| self.tabs.get_mut(i))
+                        .filter(|tab| tab.state.path.as_deref() == Some(path.as_path()))
+                    {
                         tab.view.cancel_session_restore();
-                        tab.state.go_to_line(line as usize, t.column.map(|c| c as usize));
+                        tab.state
+                            .go_to_line(line as usize, t.column.map(|c| c as usize));
                     }
                 }
                 self.focus_editor = true;
                 opened.push(path);
             } else {
-                self.set_status(format!("Cannot open {}: no such file or folder", path.display()));
+                self.set_status(format!(
+                    "Cannot open {}: no such file or folder",
+                    path.display()
+                ));
             }
         }
         opened
@@ -54,7 +62,9 @@ impl IdeApp {
         if matches!(&self.dialog, Dialog::OpenProject(st) if st.root == path) {
             return true;
         }
-        self.tabs.iter().any(|t| t.state.path.as_deref() == Some(path))
+        self.tabs
+            .iter()
+            .any(|t| t.state.path.as_deref() == Some(path))
     }
 
     /// Restores "Reopen last project on startup" after a `dontReopenProjects` start.
@@ -69,7 +79,11 @@ impl IdeApp {
             Ok(done) => format!("{}\n\nUse 'rustpy path…', 'rustpy --line N file' or 'rustpy --wait' (for $EDITOR) from a terminal; 'rustpy --help' lists the commands. To put the launcher elsewhere, run 'rustpy install-launcher <folder>'.", done.describe()),
             Err(e) => format!("The launcher was not created: {e}\n\nRun 'rustpy install-launcher <folder or file>' (with --force to replace a file) to choose another place."),
         };
-        self.dialog = Dialog::Notice { title: "Create Command-line Launcher".into(), text, then: None };
+        self.dialog = Dialog::Notice {
+            title: "Create Command-line Launcher".into(),
+            text,
+            then: None,
+        };
     }
 }
 
@@ -79,7 +93,13 @@ mod tests {
 
     /// An IDE without a project (opening one would save the user's settings).
     fn app() -> IdeApp {
-        IdeApp::new(Settings { reopen_last_project: false, ..Settings::default() }, None)
+        IdeApp::new(
+            Settings {
+                reopen_last_project: false,
+                ..Settings::default()
+            },
+            None,
+        )
     }
 
     #[test]
@@ -88,16 +108,39 @@ mod tests {
         let file = dir.path().join("a.py");
         std::fs::write(&file, "one\ntwo\nthree three\n").unwrap();
         let mut ide = app();
-        let opened = ide.open_cli_targets(&[OpenTarget { path: file.clone(), line: Some(3), column: Some(7) }, OpenTarget::new(dir.path().join("missing.py"))], false);
+        let opened = ide.open_cli_targets(
+            &[
+                OpenTarget {
+                    path: file.clone(),
+                    line: Some(3),
+                    column: Some(7),
+                },
+                OpenTarget::new(dir.path().join("missing.py")),
+            ],
+            false,
+        );
         let canonical = file.canonicalize().unwrap();
         assert_eq!(opened, vec![canonical.clone()]);
         assert!(ide.cli_target_is_open(&canonical));
         let tab = &ide.tabs[ide.active.unwrap()];
-        assert_eq!(tab.state.primary_position(), rustpy_core::Position::new(2, 6));
+        assert_eq!(
+            tab.state.primary_position(),
+            rustpy_core::Position::new(2, 6)
+        );
         // Opening it again moves the caret in the same tab.
-        ide.open_cli_targets(&[OpenTarget { path: file.clone(), line: Some(1), column: None }], false);
+        ide.open_cli_targets(
+            &[OpenTarget {
+                path: file.clone(),
+                line: Some(1),
+                column: None,
+            }],
+            false,
+        );
         assert_eq!(ide.tabs.len(), 1);
-        assert_eq!(ide.tabs[0].state.primary_position(), rustpy_core::Position::new(0, 0));
+        assert_eq!(
+            ide.tabs[0].state.primary_position(),
+            rustpy_core::Position::new(0, 0)
+        );
         ide.close_tab(0);
         assert!(!ide.cli_target_is_open(&canonical));
     }

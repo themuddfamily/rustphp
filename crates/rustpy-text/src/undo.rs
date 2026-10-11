@@ -184,15 +184,36 @@ impl UndoHistory {
         );
     }
 
-    pub fn push_batch(&mut self, steps: Vec<Step>, before: Vec<Selection>, after: Vec<Selection>, label: Option<String>, content_before: u64, content_after: u64) {
+    pub fn push_batch(
+        &mut self,
+        steps: Vec<Step>,
+        before: Vec<Selection>,
+        after: Vec<Selection>,
+        label: Option<String>,
+        content_before: u64,
+        content_after: u64,
+    ) {
         if let Some(frame) = self.pending.last_mut() {
             let t = &mut frame.transaction;
             t.steps.extend(steps);
             t.after = after;
             t.content_after = content_after;
-            if t.label.is_none() { t.label = label; }
+            if t.label.is_none() {
+                t.label = label;
+            }
         } else {
-            self.record(Transaction { steps, before, after, mergeable: false, label, content_before, content_after }, false);
+            self.record(
+                Transaction {
+                    steps,
+                    before,
+                    after,
+                    mergeable: false,
+                    label,
+                    content_before,
+                    content_after,
+                },
+                false,
+            );
         }
     }
 

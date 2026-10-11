@@ -39,12 +39,19 @@ fn id_segment(name: &str) -> String {
 }
 
 fn rel_string(root: &Path, path: &Path) -> String {
-    let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+    let rel = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
     rel.trim_start_matches("./").to_string()
 }
 
 fn file_stem(rel: &str) -> String {
-    Path::new(rel).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| rel.to_string())
+    Path::new(rel)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| rel.to_string())
 }
 
 /// Display name of a feature (behave allows empty names).
@@ -74,7 +81,8 @@ pub fn behave_feature_id(rel: &str, feature: &str) -> String {
 
 /// True for `*.feature` files.
 pub fn is_feature_file(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("feature"))
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("feature"))
 }
 
 /// Scenario ids within one feature, disambiguating duplicate names with the
@@ -103,7 +111,11 @@ fn runnable_scenarios(f: &Feature) -> Vec<(String, String, usize)> {
     let mut out = Vec::new();
     for s in &f.scenarios {
         if s.is_outline() {
-            out.extend(outline_steps_expanded(s).into_iter().map(|r| (s.keyword.clone(), r.name, r.line)));
+            out.extend(
+                outline_steps_expanded(s)
+                    .into_iter()
+                    .map(|r| (s.keyword.clone(), r.name, r.line)),
+            );
         } else {
             out.push((s.keyword.clone(), s.name.clone(), s.line));
         }
@@ -123,10 +135,24 @@ fn feature_item(root: &Path, path: &Path, f: &Feature) -> Option<TestItem> {
         .map(|(keyword, name, line)| {
             let display = scenario_name(&name, &keyword, line);
             let id = ids.id(&fid, &display, line);
-            TestItem { id, name: display, kind: TestKind::Function, path: path.to_path_buf(), line, children: Vec::new() }
+            TestItem {
+                id,
+                name: display,
+                kind: TestKind::Function,
+                path: path.to_path_buf(),
+                line,
+                children: Vec::new(),
+            }
         })
         .collect();
-    Some(TestItem { id: fid, name: feature_name(&f.name, &rel), kind: TestKind::Class, path: path.to_path_buf(), line: f.line, children })
+    Some(TestItem {
+        id: fid,
+        name: feature_name(&f.name, &rel),
+        kind: TestKind::Class,
+        path: path.to_path_buf(),
+        line: f.line,
+        children,
+    })
 }
 
 /// Discovers one feature file: a [`TestKind::Class`] item for the feature
@@ -135,7 +161,9 @@ fn feature_item(root: &Path, path: &Path, f: &Feature) -> Option<TestItem> {
 /// is used for [`TestItem::path`]; ids are relative to `root`. A file
 /// without a `Feature:` yields nothing.
 pub fn discover_feature_file_in(root: &Path, path: &Path, text: &str) -> Vec<TestItem> {
-    feature_item(root, path, &rustpy_gherkin::parse(text)).into_iter().collect()
+    feature_item(root, path, &rustpy_gherkin::parse(text))
+        .into_iter()
+        .collect()
 }
 
 /// The [`TestKind::Module`] item of one feature file (ids relative to `root`).
@@ -146,20 +174,50 @@ fn feature_module(root: &Path, file: &Path) -> Option<TestItem> {
         return None;
     }
     let rel = rel_string(root, file);
-    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| rel.clone());
-    Some(TestItem { id: rel, name, kind: TestKind::Module, path: file.to_path_buf(), line: 1, children })
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| rel.clone());
+    Some(TestItem {
+        id: rel,
+        name,
+        kind: TestKind::Module,
+        path: file.to_path_buf(),
+        line: 1,
+        children,
+    })
 }
 
 fn feature_files_under(dir: &Path) -> Vec<PathBuf> {
-    let walker = ignore::WalkBuilder::new(dir).hidden(true).git_ignore(true).git_exclude(true).follow_links(false).max_depth(Some(24)).filter_entry(|e| !e.path().file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n))).build();
-    let mut files: Vec<PathBuf> = walker.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).filter(|p| is_feature_file(p)).collect();
+    let walker = ignore::WalkBuilder::new(dir)
+        .hidden(true)
+        .git_ignore(true)
+        .git_exclude(true)
+        .follow_links(false)
+        .max_depth(Some(24))
+        .filter_entry(|e| {
+            !e.path()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| SKIP_DIRS.contains(&n))
+        })
+        .build();
+    let mut files: Vec<PathBuf> = walker
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .map(|e| e.into_path())
+        .filter(|p| is_feature_file(p))
+        .collect();
     files.sort();
     files
 }
 
 /// Feature files under `dir` as module items with ids relative to `root`.
 fn discover_features_under(root: &Path, dir: &Path) -> Vec<TestItem> {
-    feature_files_under(dir).iter().filter_map(|f| feature_module(root, f)).collect()
+    feature_files_under(dir)
+        .iter()
+        .filter_map(|f| feature_module(root, f))
+        .collect()
 }
 
 /// Walks the project (honoring `.gitignore`, skipping virtualenvs and caches)
@@ -225,27 +283,46 @@ fn lines_selected_by(f: &Feature, line: usize) -> Vec<usize> {
         One(usize),
     }
     let mut entities: Vec<(usize, Entity)> = vec![(0, Entity::All), (f.line, Entity::All)];
-    entities.extend(f.rules.iter().enumerate().map(|(i, r)| (r.line, Entity::Rule(i))));
+    entities.extend(
+        f.rules
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.line, Entity::Rule(i))),
+    );
     for (i, s) in f.scenarios.iter().enumerate() {
         if s.is_outline() {
             entities.push((s.line, Entity::Outline(i)));
-            entities.extend(outline_steps_expanded(s).into_iter().map(|r| (r.line, Entity::One(r.line))));
+            entities.extend(
+                outline_steps_expanded(s)
+                    .into_iter()
+                    .map(|r| (r.line, Entity::One(r.line))),
+            );
         } else {
             entities.push((s.line, Entity::One(s.line)));
         }
     }
     entities.sort_by_key(|(l, _)| *l);
-    let pos = entities.partition_point(|(l, _)| *l <= line).saturating_sub(1);
+    let pos = entities
+        .partition_point(|(l, _)| *l <= line)
+        .saturating_sub(1);
     let lines_of = |s: &rustpy_gherkin::Scenario| -> Vec<usize> {
         if s.is_outline() {
-            outline_steps_expanded(s).into_iter().map(|r| r.line).collect()
+            outline_steps_expanded(s)
+                .into_iter()
+                .map(|r| r.line)
+                .collect()
         } else {
             vec![s.line]
         }
     };
     match entities[pos].1 {
         Entity::All => f.scenarios.iter().flat_map(lines_of).collect(),
-        Entity::Rule(r) => f.scenarios.iter().filter(|s| s.rule == Some(r)).flat_map(lines_of).collect(),
+        Entity::Rule(r) => f
+            .scenarios
+            .iter()
+            .filter(|s| s.rule == Some(r))
+            .flat_map(lines_of)
+            .collect(),
         Entity::Outline(i) => lines_of(&f.scenarios[i]),
         Entity::One(l) => vec![l],
     }
@@ -257,7 +334,9 @@ fn lines_selected_by(f: &Feature, line: usize) -> Vec<usize> {
 fn narrow(module: &mut TestItem, rest: &str) {
     if is_line(rest) {
         let line: usize = rest.parse().unwrap_or(0);
-        let parsed = std::fs::read_to_string(&module.path).map(|t| rustpy_gherkin::parse(&t)).unwrap_or_default();
+        let parsed = std::fs::read_to_string(&module.path)
+            .map(|t| rustpy_gherkin::parse(&t))
+            .unwrap_or_default();
         let lines = lines_selected_by(&parsed, line);
         for feature in &mut module.children {
             feature.children.retain(|s| lines.contains(&s.line));
@@ -265,7 +344,10 @@ fn narrow(module: &mut TestItem, rest: &str) {
         return;
     }
     let wanted = format!("{}::{rest}", module.id);
-    let known = module.children.iter().any(|f| f.id == wanted || f.children.iter().any(|s| s.id == wanted));
+    let known = module
+        .children
+        .iter()
+        .any(|f| f.id == wanted || f.children.iter().any(|s| s.id == wanted));
     if !known {
         return;
     }
@@ -297,7 +379,11 @@ fn merge(out: &mut Vec<TestItem>, module: TestItem) {
 pub(crate) fn items_for_targets(root: &Path, targets: &[String]) -> (Vec<TestItem>, bool) {
     if targets.is_empty() {
         let features = root.join("features");
-        let base = if features.is_dir() { features } else { root.to_path_buf() };
+        let base = if features.is_dir() {
+            features
+        } else {
+            root.to_path_buf()
+        };
         return (discover_features_under(root, &base), false);
     }
     let mut out: Vec<TestItem> = Vec::new();
@@ -311,7 +397,9 @@ pub(crate) fn items_for_targets(root: &Path, targets: &[String]) -> (Vec<TestIte
             }
             continue;
         }
-        let Some(mut module) = feature_module(root, &abs) else { continue };
+        let Some(mut module) = feature_module(root, &abs) else {
+            continue;
+        };
         if let Some(rest) = rest {
             narrowed = true;
             narrow(&mut module, rest);
@@ -328,10 +416,16 @@ fn default_targets(root: &Path) -> Vec<String> {
     if root.join("features").is_dir() {
         return Vec::new();
     }
-    let mut dirs: Vec<PathBuf> = feature_files_under(root).into_iter().filter_map(|f| f.parent().map(Path::to_path_buf)).collect();
+    let mut dirs: Vec<PathBuf> = feature_files_under(root)
+        .into_iter()
+        .filter_map(|f| f.parent().map(Path::to_path_buf))
+        .collect();
     dirs.sort();
     dirs.dedup();
-    let outer: Vec<&PathBuf> = dirs.iter().filter(|d| !dirs.iter().any(|o| o != *d && d.starts_with(o))).collect();
+    let outer: Vec<&PathBuf> = dirs
+        .iter()
+        .filter(|d| !dirs.iter().any(|o| o != *d && d.starts_with(o)))
+        .collect();
     outer
         .into_iter()
         .map(|d| {
@@ -366,7 +460,9 @@ pub fn behave_targets(root: &Path, targets: &[String]) -> Vec<String> {
         let args: Vec<String> = match rest {
             Some(r) if is_line(r) => {
                 let line: usize = r.parse().unwrap_or(0);
-                let parsed = std::fs::read_to_string(&abs).map(|text| rustpy_gherkin::parse(&text)).unwrap_or_default();
+                let parsed = std::fs::read_to_string(&abs)
+                    .map(|text| rustpy_gherkin::parse(&text))
+                    .unwrap_or_default();
                 let selected = lines_selected_by(&parsed, line);
                 let all = runnable_scenarios(&parsed).len();
                 if parsed.line == 0 || selected.is_empty() {
@@ -379,7 +475,13 @@ pub fn behave_targets(root: &Path, targets: &[String]) -> Vec<String> {
             }
             Some(r) if r.contains("::") => {
                 let wanted = format!("{rel}::{r}");
-                let line = std::fs::read_to_string(&abs).ok().and_then(|text| discover_feature_file_in(root, &abs, &text).into_iter().flat_map(|f| f.children).find(|s| s.id == wanted).map(|s| s.line));
+                let line = std::fs::read_to_string(&abs).ok().and_then(|text| {
+                    discover_feature_file_in(root, &abs, &text)
+                        .into_iter()
+                        .flat_map(|f| f.children)
+                        .find(|s| s.id == wanted)
+                        .map(|s| s.line)
+                });
                 match line {
                     Some(l) => vec![format!("{rel}:{l}")],
                     None => vec![rel],
@@ -402,8 +504,21 @@ pub fn behave_targets(root: &Path, targets: &[String]) -> Vec<String> {
 /// name / tag filters) so deselected scenarios are not reported as skipped.
 /// A pytest-style `-k EXPR` becomes behave's `--name EXPR` (a lone `-k` is
 /// behave's own short form of `--no-skipped` and is kept).
-pub fn behave_args(json_report: &Path, behave_targets: &[String], extra_args: &[String]) -> Vec<String> {
-    let mut args: Vec<String> = vec!["-m".into(), "behave".into(), "--format".into(), "json.pretty".into(), "--outfile".into(), json_report.to_string_lossy().into_owned(), "--format".into(), "plain".into()];
+pub fn behave_args(
+    json_report: &Path,
+    behave_targets: &[String],
+    extra_args: &[String],
+) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "-m".into(),
+        "behave".into(),
+        "--format".into(),
+        "json.pretty".into(),
+        "--outfile".into(),
+        json_report.to_string_lossy().into_owned(),
+        "--format".into(),
+        "plain".into(),
+    ];
     let mut extra: Vec<String> = Vec::new();
     let mut i = 0;
     while i < extra_args.len() {
@@ -423,9 +538,30 @@ pub fn behave_args(json_report: &Path, behave_targets: &[String], extra_args: &[
         }
         i += 1;
     }
-    let filter_flags = ["-n", "--name", "-t", "--tags", "-i", "--include", "-e", "--exclude"];
-    let narrowed = behave_targets.iter().any(|t| matches!(split_target(t), (_, Some(l)) if is_line(l))) || extra.iter().any(|a| filter_flags.contains(&a.as_str()) || filter_flags.iter().any(|f| f.starts_with("--") && a.starts_with(&format!("{f}="))));
-    if narrowed && !extra.iter().any(|a| a == "--no-skipped" || a == "--show-skipped" || a == "-k") {
+    let filter_flags = [
+        "-n",
+        "--name",
+        "-t",
+        "--tags",
+        "-i",
+        "--include",
+        "-e",
+        "--exclude",
+    ];
+    let narrowed = behave_targets
+        .iter()
+        .any(|t| matches!(split_target(t), (_, Some(l)) if is_line(l)))
+        || extra.iter().any(|a| {
+            filter_flags.contains(&a.as_str())
+                || filter_flags
+                    .iter()
+                    .any(|f| f.starts_with("--") && a.starts_with(&format!("{f}=")))
+        });
+    if narrowed
+        && !extra
+            .iter()
+            .any(|a| a == "--no-skipped" || a == "--show-skipped" || a == "-k")
+    {
         args.push("--no-skipped".into());
     }
     args.extend(extra);
@@ -442,10 +578,23 @@ pub(crate) struct BehavePlan {
     pub narrowed: bool,
 }
 
-pub(crate) fn plan(root: &Path, targets: &[String], extra_args: &[String], json_report: &Path) -> BehavePlan {
+pub(crate) fn plan(
+    root: &Path,
+    targets: &[String],
+    extra_args: &[String],
+    json_report: &Path,
+) -> BehavePlan {
     let (items, narrowed) = items_for_targets(root, targets);
-    let behave_targets = if targets.is_empty() { default_targets(root) } else { behave_targets(root, targets) };
-    BehavePlan { args: behave_args(json_report, &behave_targets, extra_args), items, narrowed }
+    let behave_targets = if targets.is_empty() {
+        default_targets(root)
+    } else {
+        behave_targets(root, targets)
+    };
+    BehavePlan {
+        args: behave_args(json_report, &behave_targets, extra_args),
+        items,
+        narrowed,
+    }
 }
 
 /// Scenario ids by location (`(file, line)`) and by `(feature name,
@@ -474,7 +623,10 @@ impl BehaveIndex {
                 let rel = item.id.split("::").next().unwrap_or("").to_string();
                 for s in &item.children {
                     self.by_location.insert((rel.clone(), s.line), s.id.clone());
-                    self.by_name.entry((item.name.clone(), s.name.clone())).or_default().push(s.id.clone());
+                    self.by_name
+                        .entry((item.name.clone(), s.name.clone()))
+                        .or_default()
+                        .push(s.id.clone());
                 }
             }
             TestKind::Function => {}
@@ -483,11 +635,16 @@ impl BehaveIndex {
 
     /// The scenario id at `rel:line` (`rel` relative to the project root).
     pub fn scenario_id(&self, rel: &str, line: usize) -> Option<&str> {
-        self.by_location.get(&(rel.to_string(), line)).map(String::as_str)
+        self.by_location
+            .get(&(rel.to_string(), line))
+            .map(String::as_str)
     }
 
     fn by_name(&self, feature: &str, scenario: &str) -> &[String] {
-        self.by_name.get(&(feature.to_string(), scenario.to_string())).map(Vec::as_slice).unwrap_or(&[])
+        self.by_name
+            .get(&(feature.to_string(), scenario.to_string()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     fn contains_file(&self, rel: &str) -> bool {
@@ -509,7 +666,21 @@ enum Capture {
     Stderr,
 }
 
-const STEP_STATUSES: &[&str] = &["passed", "failed", "error", "skipped", "undefined", "untested", "pending", "pending_warn", "hook_error", "cleanup_error", "executing", "untested_pending", "untested_undefined"];
+const STEP_STATUSES: &[&str] = &[
+    "passed",
+    "failed",
+    "error",
+    "skipped",
+    "undefined",
+    "untested",
+    "pending",
+    "pending_warn",
+    "hook_error",
+    "cleanup_error",
+    "executing",
+    "untested_pending",
+    "untested_undefined",
+];
 const PROBLEM_STATUSES: &[&str] = &["failed", "error", "hook_error", "cleanup_error", "pending"];
 
 /// Follows behave's `plain` console output: which scenario runs (for live
@@ -532,7 +703,10 @@ pub(crate) struct PlainTracker {
 }
 
 fn match_block_any(trimmed: &str) -> Option<(BlockKind, usize)> {
-    DIALECTS.iter().find_map(|d| d.match_block(trimmed)).map(|(k, _, len)| (k, len))
+    DIALECTS
+        .iter()
+        .find_map(|d| d.match_block(trimmed))
+        .map(|(k, _, len)| (k, len))
 }
 
 fn capture_header(line: &str) -> Option<Capture> {
@@ -554,7 +728,8 @@ fn step_status(line: &str) -> Option<&str> {
     let mut words = right.split_whitespace();
     let status = words.next()?;
     let rest: Vec<&str> = words.collect();
-    let timing_ok = rest.is_empty() || (rest.len() == 2 && rest[0] == "in" && rest[1].ends_with('s'));
+    let timing_ok =
+        rest.is_empty() || (rest.len() == 2 && rest[0] == "in" && rest[1].ends_with('s'));
     (STEP_STATUSES.contains(&status) && timing_ok).then_some(status)
 }
 
@@ -573,7 +748,10 @@ impl PlainTracker {
         }
         if line.starts_with("HOOK-ERROR in ") || line.starts_with("CLEANUP-ERROR in ") {
             self.end_error();
-            if !self.modern && self.capture.is_none() && line.starts_with("HOOK-ERROR in before_scenario") {
+            if !self.modern
+                && self.capture.is_none()
+                && line.starts_with("HOOK-ERROR in before_scenario")
+            {
                 self.pending_hook = Some(line.to_string());
             } else {
                 // behave 1.3 prints it inside the hook's captured output.
@@ -592,14 +770,19 @@ impl PlainTracker {
         let block = match_block_any(trimmed);
         if let Some(c) = self.capture {
             // Hook output sections end with a bare `----`; a header ends any section.
-            let header = matches!(block, Some((BlockKind::Feature, _)) if !indented) || matches!(block, Some((BlockKind::Scenario | BlockKind::ScenarioOutline, _)) if indented);
+            let header = matches!(block, Some((BlockKind::Feature, _)) if !indented)
+                || matches!(block, Some((BlockKind::Scenario | BlockKind::ScenarioOutline, _)) if indented);
             if line == "----" {
                 self.capture = None;
                 return None;
             }
             if !header {
                 if let Some(d) = self.current_details() {
-                    let buf = if c == Capture::Stdout { &mut d.stdout } else { &mut d.stderr };
+                    let buf = if c == Capture::Stdout {
+                        &mut d.stdout
+                    } else {
+                        &mut d.stderr
+                    };
                     buf.push_str(line);
                     buf.push('\n');
                 }
@@ -662,7 +845,10 @@ impl PlainTracker {
     pub fn end_error(&mut self) {
         let Some(buf) = self.error.take() else { return };
         let mut lines: Vec<&str> = buf.lines().collect();
-        while lines.last().is_some_and(|l| l.trim().is_empty() || l.trim() == "----") {
+        while lines
+            .last()
+            .is_some_and(|l| l.trim().is_empty() || l.trim() == "----")
+        {
             lines.pop();
         }
         if lines.is_empty() {
@@ -677,14 +863,24 @@ impl PlainTracker {
     }
 
     pub fn details(&self, feature: &str, scenario: &str) -> Option<&PlainDetails> {
-        self.details.get(&(feature.to_string(), scenario.to_string()))
+        self.details
+            .get(&(feature.to_string(), scenario.to_string()))
     }
 }
 
 fn text_of(v: Option<&Value>) -> Option<String> {
     match v? {
         Value::String(s) => Some(s.clone()),
-        Value::Array(a) => Some(a.iter().map(|l| l.as_str().map(str::to_string).unwrap_or_else(|| l.to_string())).collect::<Vec<_>>().join("\n")),
+        Value::Array(a) => Some(
+            a.iter()
+                .map(|l| {
+                    l.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| l.to_string())
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
         Value::Null => None,
         other => Some(other.to_string()),
     }
@@ -722,24 +918,49 @@ fn split_captured(text: &str) -> (String, String, String) {
 /// traceback (without a `builtins.` prefix), otherwise the first non-empty line.
 pub(crate) fn error_summary(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let unprefixed = |l: &str| l.trim().strip_prefix("builtins.").unwrap_or(l.trim()).to_string();
-    if let Some(last_frame) = lines.iter().rposition(|l| l.trim_start().starts_with("File \"")) {
-        let after = lines[last_frame + 1..].iter().find(|l| !l.trim().is_empty() && !l.starts_with(char::is_whitespace));
+    let unprefixed = |l: &str| {
+        l.trim()
+            .strip_prefix("builtins.")
+            .unwrap_or(l.trim())
+            .to_string()
+    };
+    if let Some(last_frame) = lines
+        .iter()
+        .rposition(|l| l.trim_start().starts_with("File \""))
+    {
+        let after = lines[last_frame + 1..]
+            .iter()
+            .find(|l| !l.trim().is_empty() && !l.starts_with(char::is_whitespace));
         if let Some(l) = after {
             return unprefixed(l);
         }
     }
     // Twisted's `Traceback (failure with no frames): builtins.X: message`.
-    if let Some(rest) = lines.iter().find_map(|l| l.trim().strip_prefix("Traceback (failure with no frames):")) {
+    if let Some(rest) = lines
+        .iter()
+        .find_map(|l| l.trim().strip_prefix("Traceback (failure with no frames):"))
+    {
         return unprefixed(rest);
     }
-    if lines.iter().any(|l| l.starts_with("Traceback (most recent call last)")) {
-        let last = lines.iter().rev().find(|l| !l.trim().is_empty() && !l.starts_with(char::is_whitespace) && !l.starts_with("Traceback ("));
+    if lines
+        .iter()
+        .any(|l| l.starts_with("Traceback (most recent call last)"))
+    {
+        let last = lines.iter().rev().find(|l| {
+            !l.trim().is_empty()
+                && !l.starts_with(char::is_whitespace)
+                && !l.starts_with("Traceback (")
+        });
         if let Some(l) = last {
             return unprefixed(l);
         }
     }
-    lines.iter().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("").to_string()
+    lines
+        .iter()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .to_string()
 }
 
 fn outcome_of(status: &str) -> Outcome {
@@ -764,7 +985,13 @@ pub(crate) struct ReportConverter {
 
 impl ReportConverter {
     pub fn new(root: &Path, index: BehaveIndex, only_indexed: bool) -> ReportConverter {
-        ReportConverter { root: root.to_path_buf(), index, only_indexed, collected: HashSet::new(), summary: Summary::default() }
+        ReportConverter {
+            root: root.to_path_buf(),
+            index,
+            only_indexed,
+            collected: HashSet::new(),
+            summary: Summary::default(),
+        }
     }
 
     fn rel_path(&self, file: &str) -> String {
@@ -780,7 +1007,12 @@ impl ReportConverter {
     /// announced yet, then a `Result` per scenario.
     pub fn feature(&mut self, feature: &Value, plain: Option<&PlainTracker>) -> Vec<TestEvent> {
         let mut events = Vec::new();
-        let (file, fline) = split_location(feature.get("location").and_then(Value::as_str).unwrap_or(""));
+        let (file, fline) = split_location(
+            feature
+                .get("location")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        );
         let rel = self.rel_path(&file);
         let abs = self.root.join(&rel);
         let raw_name = feature.get("name").and_then(Value::as_str).unwrap_or("");
@@ -788,11 +1020,26 @@ impl ReportConverter {
         let fid = behave_feature_id(&rel, raw_name);
         let filter = self.only_indexed && self.index.contains_file(&rel);
         let mut ids = IdAllocator::default();
-        let elements = feature.get("elements").and_then(Value::as_array).cloned().unwrap_or_default();
-        for el in elements.iter().filter(|e| e.get("type").and_then(Value::as_str) != Some("background")) {
-            let keyword = el.get("keyword").and_then(Value::as_str).unwrap_or("Scenario");
-            let (_, line) = split_location(el.get("location").and_then(Value::as_str).unwrap_or(""));
-            let display = scenario_name(el.get("name").and_then(Value::as_str).unwrap_or(""), keyword, line);
+        let elements = feature
+            .get("elements")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for el in elements
+            .iter()
+            .filter(|e| e.get("type").and_then(Value::as_str) != Some("background"))
+        {
+            let keyword = el
+                .get("keyword")
+                .and_then(Value::as_str)
+                .unwrap_or("Scenario");
+            let (_, line) =
+                split_location(el.get("location").and_then(Value::as_str).unwrap_or(""));
+            let display = scenario_name(
+                el.get("name").and_then(Value::as_str).unwrap_or(""),
+                keyword,
+                line,
+            );
             let named = ids.id(&fid, &display, line);
             let indexed = self.index.scenario_id(&rel, line).map(str::to_string);
             if filter && indexed.is_none() {
@@ -800,10 +1047,20 @@ impl ReportConverter {
             }
             let id = indexed.unwrap_or(named);
             if self.collected.insert(fid.clone()) {
-                events.push(TestEvent::Collected { id: fid.clone(), name: fname.clone(), path: Some(abs.clone()), line: (fline > 0).then_some(fline) });
+                events.push(TestEvent::Collected {
+                    id: fid.clone(),
+                    name: fname.clone(),
+                    path: Some(abs.clone()),
+                    line: (fline > 0).then_some(fline),
+                });
             }
             if self.collected.insert(id.clone()) {
-                events.push(TestEvent::Collected { id: id.clone(), name: display.clone(), path: Some(abs.clone()), line: (line > 0).then_some(line) });
+                events.push(TestEvent::Collected {
+                    id: id.clone(),
+                    name: display.clone(),
+                    path: Some(abs.clone()),
+                    line: (line > 0).then_some(line),
+                });
             }
             let details = plain.and_then(|p| p.details(&fname, &display));
             let result = scenario_result(&id, &abs, el, details);
@@ -820,16 +1077,54 @@ impl ReportConverter {
     }
 }
 
-fn scenario_result(id: &str, feature_path: &Path, el: &Value, details: Option<&PlainDetails>) -> TestResult {
-    let status = el.get("status").and_then(Value::as_str).unwrap_or("untested");
-    let steps = el.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
-    let step_status = |s: &Value| s.get("result").and_then(|r| r.get("status")).and_then(Value::as_str).map(str::to_string);
-    let duration: f64 = steps.iter().filter_map(|s| s.get("result").and_then(|r| r.get("duration")).and_then(Value::as_f64)).sum();
+fn scenario_result(
+    id: &str,
+    feature_path: &Path,
+    el: &Value,
+    details: Option<&PlainDetails>,
+) -> TestResult {
+    let status = el
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("untested");
+    let steps = el
+        .get("steps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let step_status = |s: &Value| {
+        s.get("result")
+            .and_then(|r| r.get("status"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let duration: f64 = steps
+        .iter()
+        .filter_map(|s| {
+            s.get("result")
+                .and_then(|r| r.get("duration"))
+                .and_then(Value::as_f64)
+        })
+        .sum();
     let mut outcome = outcome_of(status);
-    if steps.iter().any(|s| step_status(s).as_deref() == Some("undefined")) {
+    if steps
+        .iter()
+        .any(|s| step_status(s).as_deref() == Some("undefined"))
+    {
         outcome = Outcome::Error;
     }
-    let mut result = TestResult { id: id.to_string(), outcome, duration, message: String::new(), traceback: String::new(), stdout: String::new(), stderr: String::new(), xfail: false, expected: None, actual: None };
+    let mut result = TestResult {
+        id: id.to_string(),
+        outcome,
+        duration,
+        message: String::new(),
+        traceback: String::new(),
+        stdout: String::new(),
+        stderr: String::new(),
+        xfail: false,
+        expected: None,
+        actual: None,
+    };
     if let Some(d) = details {
         result.stdout = d.stdout.trim_end().to_string();
         result.stderr = d.stderr.trim_end().to_string();
@@ -837,7 +1132,10 @@ fn scenario_result(id: &str, feature_path: &Path, el: &Value, details: Option<&P
     if !outcome.is_problem() {
         return result;
     }
-    let problem = steps.iter().find(|s| step_status(s).is_some_and(|st| PROBLEM_STATUSES.contains(&st.as_str()) || st == "undefined"));
+    let problem = steps.iter().find(|s| {
+        step_status(s)
+            .is_some_and(|st| PROBLEM_STATUSES.contains(&st.as_str()) || st == "undefined")
+    });
     let Some(step) = problem else {
         // Hook errors and the like: no failing step.
         let error = details.map(|d| d.error.as_str()).filter(|e| !e.is_empty());
@@ -851,13 +1149,24 @@ fn scenario_result(id: &str, feature_path: &Path, el: &Value, details: Option<&P
     let st = step_status(step).unwrap_or_default();
     let keyword = step.get("keyword").and_then(Value::as_str).unwrap_or("");
     let name = step.get("name").and_then(Value::as_str).unwrap_or("");
-    let step_text = if keyword.ends_with('\'') { format!("{keyword}{name}") } else { format!("{keyword} {name}") };
+    let step_text = if keyword.ends_with('\'') {
+        format!("{keyword}{name}")
+    } else {
+        format!("{keyword} {name}")
+    };
     let (_, step_line) = split_location(step.get("location").and_then(Value::as_str).unwrap_or(""));
-    let frame = format!("  File \"{}\", line {step_line}, in {step_text}", feature_path.display());
+    let frame = format!(
+        "  File \"{}\", line {step_line}, in {step_text}",
+        feature_path.display()
+    );
     let reported = text_of(step.get("result").and_then(|r| r.get("error_message")));
     let (text, out, err) = match reported {
         Some(t) => split_captured(&t),
-        None => (details.map(|d| d.error.clone()).unwrap_or_default(), String::new(), String::new()),
+        None => (
+            details.map(|d| d.error.clone()).unwrap_or_default(),
+            String::new(),
+            String::new(),
+        ),
     };
     if !out.is_empty() {
         result.stdout = out;
@@ -872,7 +1181,11 @@ fn scenario_result(id: &str, feature_path: &Path, el: &Value, details: Option<&P
     } else {
         error_summary(&text)
     };
-    result.traceback = if text.trim().is_empty() { frame } else { format!("{frame}\n{text}") };
+    result.traceback = if text.trim().is_empty() {
+        frame
+    } else {
+        format!("{frame}\n{text}")
+    };
     result
 }
 
@@ -887,7 +1200,12 @@ pub fn parse_behave_json(json: &str, project_root: &Path) -> Result<Vec<TestEven
 /// Like [`parse_behave_json`], resolving ids through a static index and
 /// filling in error text / captured output from the `plain` formatter's
 /// console output (`plain_output`), as a live run does.
-pub fn parse_behave_report(json: &str, project_root: &Path, index: Option<&BehaveIndex>, plain_output: Option<&str>) -> Result<Vec<TestEvent>, String> {
+pub fn parse_behave_report(
+    json: &str,
+    project_root: &Path,
+    index: Option<&BehaveIndex>,
+    plain_output: Option<&str>,
+) -> Result<Vec<TestEvent>, String> {
     let features: Vec<Value> = match serde_json::from_str::<Value>(json.trim()) {
         Ok(Value::Array(a)) => a,
         Ok(_) => return Err("the behave report is not a JSON array".into()),
@@ -940,29 +1258,66 @@ fn push_tail(tail: &mut VecDeque<String>, line: &str) {
 impl BehaveRun {
     /// Returns the run state and `Collected` events for the statically known
     /// features and scenarios.
-    pub fn new(root: &Path, report: PathBuf, items: &[TestItem], narrowed: bool) -> (BehaveRun, Vec<TestEvent>) {
+    pub fn new(
+        root: &Path,
+        report: PathBuf,
+        items: &[TestItem],
+        narrowed: bool,
+    ) -> (BehaveRun, Vec<TestEvent>) {
         let index = BehaveIndex::from_items(items);
         let mut conv = ReportConverter::new(root, index.clone(), narrowed);
         let mut events = Vec::new();
         for module in items {
             for feature in &module.children {
                 conv.collected.insert(feature.id.clone());
-                events.push(TestEvent::Collected { id: feature.id.clone(), name: feature.name.clone(), path: Some(feature.path.clone()), line: Some(feature.line) });
+                events.push(TestEvent::Collected {
+                    id: feature.id.clone(),
+                    name: feature.name.clone(),
+                    path: Some(feature.path.clone()),
+                    line: Some(feature.line),
+                });
                 for s in &feature.children {
                     conv.collected.insert(s.id.clone());
-                    events.push(TestEvent::Collected { id: s.id.clone(), name: s.name.clone(), path: Some(s.path.clone()), line: Some(s.line) });
+                    events.push(TestEvent::Collected {
+                        id: s.id.clone(),
+                        name: s.name.clone(),
+                        path: Some(s.path.clone()),
+                        line: Some(s.line),
+                    });
                 }
             }
         }
-        let run = BehaveRun { report, conv, tracker: PlainTracker::default(), index, started: HashSet::new(), buf: String::new(), raw: Vec::new(), read: 0, consumed: 0, features: Vec::new(), converted: 0, complete: false, stderr_tail: VecDeque::new(), stdout_tail: VecDeque::new() };
+        let run = BehaveRun {
+            report,
+            conv,
+            tracker: PlainTracker::default(),
+            index,
+            started: HashSet::new(),
+            buf: String::new(),
+            raw: Vec::new(),
+            read: 0,
+            consumed: 0,
+            features: Vec::new(),
+            converted: 0,
+            complete: false,
+            stderr_tail: VecDeque::new(),
+            stdout_tail: VecDeque::new(),
+        };
         (run, events)
     }
 
     /// Feeds a console line; returns `Started` when a known scenario begins.
     pub fn stdout_line(&mut self, line: &str) -> Vec<TestEvent> {
         push_tail(&mut self.stdout_tail, line);
-        let Some((feature, scenario)) = self.tracker.feed(line) else { return Vec::new() };
-        let id = self.index.by_name(&feature, &scenario).iter().find(|id| !self.started.contains(*id)).cloned();
+        let Some((feature, scenario)) = self.tracker.feed(line) else {
+            return Vec::new();
+        };
+        let id = self
+            .index
+            .by_name(&feature, &scenario)
+            .iter()
+            .find(|id| !self.started.contains(*id))
+            .cloned();
         match id {
             Some(id) => {
                 self.started.insert(id.clone());
@@ -977,7 +1332,9 @@ impl BehaveRun {
     }
 
     fn read_report(&mut self) {
-        let Ok(mut f) = std::fs::File::open(&self.report) else { return };
+        let Ok(mut f) = std::fs::File::open(&self.report) else {
+            return;
+        };
         let len = f.metadata().map(|m| m.len()).unwrap_or(0);
         if len <= self.read || f.seek(SeekFrom::Start(self.read)).is_err() {
             return;
@@ -992,11 +1349,13 @@ impl BehaveRun {
             Ok(_) => self.raw.len(),
             Err(e) => e.valid_up_to(),
         };
-        self.buf.push_str(&String::from_utf8_lossy(&self.raw[..valid]));
+        self.buf
+            .push_str(&String::from_utf8_lossy(&self.raw[..valid]));
         self.raw.drain(..valid);
         loop {
             let rest = &self.buf[self.consumed..];
-            let after = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '[' || c == ',');
+            let after =
+                rest.trim_start_matches(|c: char| c.is_whitespace() || c == '[' || c == ',');
             let skip = rest.len() - after.len();
             if after.starts_with(']') {
                 self.complete = true;
@@ -1031,7 +1390,10 @@ impl BehaveRun {
             if !final_ && self.tracker.features_seen < self.converted + 2 {
                 break;
             }
-            events.extend(self.conv.feature(&self.features[self.converted], Some(&self.tracker)));
+            events.extend(
+                self.conv
+                    .feature(&self.features[self.converted], Some(&self.tracker)),
+            );
             self.converted += 1;
         }
         events
@@ -1042,13 +1404,26 @@ impl BehaveRun {
     pub fn finish(&mut self, exit_code: i32, interpreter: &Path) -> Vec<TestEvent> {
         let mut events = self.poll_report(true);
         if self.features.is_empty() && !self.complete {
-            let missing = self.stderr_tail.iter().any(|l| l.contains("No module named behave") || l.contains("No module named 'behave'"));
+            let missing = self.stderr_tail.iter().any(|l| {
+                l.contains("No module named behave") || l.contains("No module named 'behave'")
+            });
             let msg = if missing {
-                format!("behave is not installed for {0}. Install it with: {0} -m pip install behave", interpreter.display())
+                format!(
+                    "behave is not installed for {0}. Install it with: {0} -m pip install behave",
+                    interpreter.display()
+                )
             } else {
                 // Errors go to stderr; configuration / parser errors to stdout.
-                let source = if self.stderr_tail.is_empty() { &self.stdout_tail } else { &self.stderr_tail };
-                let tail: Vec<&str> = source.iter().skip(source.len().saturating_sub(5)).map(String::as_str).collect();
+                let source = if self.stderr_tail.is_empty() {
+                    &self.stdout_tail
+                } else {
+                    &self.stderr_tail
+                };
+                let tail: Vec<&str> = source
+                    .iter()
+                    .skip(source.len().saturating_sub(5))
+                    .map(String::as_str)
+                    .collect();
                 if tail.is_empty() {
                     format!("behave exited with code {exit_code} without writing a report")
                 } else {
@@ -1071,30 +1446,74 @@ mod tests {
 
     #[test]
     fn ids_and_targets() {
-        assert_eq!(behave_feature_id("f/a.feature", " Login "), "f/a.feature::Login");
+        assert_eq!(
+            behave_feature_id("f/a.feature", " Login "),
+            "f/a.feature::Login"
+        );
         assert_eq!(behave_feature_id("f/a.feature", ""), "f/a.feature::a");
         assert_eq!(id_segment("a::b [x]"), "a:b (x)");
         assert_eq!(id_segment(":::odd:: "), "odd");
         assert_eq!(id_segment("::"), "_");
         assert_eq!(split_target("f/a.feature:12"), ("f/a.feature", Some("12")));
-        assert_eq!(split_target("f/a.feature::F::S"), ("f/a.feature", Some("F::S")));
+        assert_eq!(
+            split_target("f/a.feature::F::S"),
+            ("f/a.feature", Some("F::S"))
+        );
         assert_eq!(split_target("C:\\p\\a.feature"), ("C:\\p\\a.feature", None));
         assert_eq!(split_target("features"), ("features", None));
     }
 
     #[test]
     fn args() {
-        let a = behave_args(Path::new("/tmp/r.json"), &["features/a.feature:12".into()], &["-k".into(), "login".into(), "--no-capture".into()]);
-        assert_eq!(a, vec!["-m", "behave", "--format", "json.pretty", "--outfile", "/tmp/r.json", "--format", "plain", "--no-skipped", "--name", "login", "--no-capture", "features/a.feature:12"]);
+        let a = behave_args(
+            Path::new("/tmp/r.json"),
+            &["features/a.feature:12".into()],
+            &["-k".into(), "login".into(), "--no-capture".into()],
+        );
+        assert_eq!(
+            a,
+            vec![
+                "-m",
+                "behave",
+                "--format",
+                "json.pretty",
+                "--outfile",
+                "/tmp/r.json",
+                "--format",
+                "plain",
+                "--no-skipped",
+                "--name",
+                "login",
+                "--no-capture",
+                "features/a.feature:12"
+            ]
+        );
         let b = behave_args(Path::new("r.json"), &[], &[]);
         assert_eq!(b.len(), 8);
-        let c = behave_args(Path::new("r.json"), &["features".into()], &["--tags=@smoke".into()]);
+        let c = behave_args(
+            Path::new("r.json"),
+            &["features".into()],
+            &["--tags=@smoke".into()],
+        );
         assert!(c.contains(&"--no-skipped".to_string()));
         let d = behave_args(Path::new("r.json"), &["features".into()], &["-k".into()]);
-        assert!(d.ends_with(&["-k".to_string(), "features".to_string()]), "a lone -k is behave's own --no-skipped");
+        assert!(
+            d.ends_with(&["-k".to_string(), "features".to_string()]),
+            "a lone -k is behave's own --no-skipped"
+        );
         assert!(!d.contains(&"--no-skipped".to_string()));
-        let e = behave_args(Path::new("r.json"), &[], &["-kfoo".into(), "--show-skipped".into()]);
-        assert!(e.ends_with(&["--name".to_string(), "foo".to_string(), "--show-skipped".to_string()]) && !e.contains(&"--no-skipped".to_string()));
+        let e = behave_args(
+            Path::new("r.json"),
+            &[],
+            &["-kfoo".into(), "--show-skipped".into()],
+        );
+        assert!(
+            e.ends_with(&[
+                "--name".to_string(),
+                "foo".to_string(),
+                "--show-skipped".to_string()
+            ]) && !e.contains(&"--no-skipped".to_string())
+        );
     }
 
     #[test]
@@ -1102,13 +1521,29 @@ mod tests {
         let f = rustpy_gherkin::parse("Feature: F\n\n  Background:\n    Given x\n\n  Scenario: a\n    Given a\n\n  Scenario Outline: o <n>\n    Given <n>\n    Examples:\n      | n |\n      | 1 |\n      | 2 |\n\n  Rule: r\n    Scenario: in rule\n      Given r\n");
         assert_eq!(lines_selected_by(&f, 0), vec![6, 13, 14, 17]);
         assert_eq!(lines_selected_by(&f, 1), vec![6, 13, 14, 17]);
-        assert_eq!(lines_selected_by(&f, 4), vec![6, 13, 14, 17], "background lines belong to the feature");
+        assert_eq!(
+            lines_selected_by(&f, 4),
+            vec![6, 13, 14, 17],
+            "background lines belong to the feature"
+        );
         assert_eq!(lines_selected_by(&f, 6), vec![6]);
-        assert_eq!(lines_selected_by(&f, 7), vec![6], "a step line selects its scenario");
-        assert_eq!(lines_selected_by(&f, 9), vec![13, 14], "an outline line selects all rows");
+        assert_eq!(
+            lines_selected_by(&f, 7),
+            vec![6],
+            "a step line selects its scenario"
+        );
+        assert_eq!(
+            lines_selected_by(&f, 9),
+            vec![13, 14],
+            "an outline line selects all rows"
+        );
         assert_eq!(lines_selected_by(&f, 12), vec![13, 14]);
         assert_eq!(lines_selected_by(&f, 14), vec![14]);
-        assert_eq!(lines_selected_by(&f, 16), vec![17], "a rule line selects its scenarios");
+        assert_eq!(
+            lines_selected_by(&f, 16),
+            vec![17],
+            "a rule line selects its scenarios"
+        );
         assert_eq!(lines_selected_by(&f, 18), vec![17]);
     }
 
@@ -1118,7 +1553,10 @@ mod tests {
         assert_eq!(t.feed("Feature: Calculator"), None);
         assert_eq!(t.feed("  Background: "), None);
         assert_eq!(t.feed(""), None);
-        assert_eq!(t.feed("  Scenario: Exploding step"), Some(("Calculator".into(), "Exploding step".into())));
+        assert_eq!(
+            t.feed("  Scenario: Exploding step"),
+            Some(("Calculator".into(), "Exploding step".into()))
+        );
         t.feed("    When I divide 1 by 0 ... error in 0.000s");
         t.feed("Traceback (most recent call last):");
         t.feed("  File \"features/steps/calc_steps.py\", line 17, in step_divide");
@@ -1129,41 +1567,93 @@ mod tests {
         t.feed("CAPTURED STDOUT: scenario");
         t.feed("hello");
         t.feed("---- CAPTURED_SCENARIO_OUTPUT_END ----");
-        assert_eq!(t.feed("  Scenario Outline: Add 1 and 2 -- @1.1 "), Some(("Calculator".into(), "Add 1 and 2 -- @1.1".into())));
+        assert_eq!(
+            t.feed("  Scenario Outline: Add 1 and 2 -- @1.1 "),
+            Some(("Calculator".into(), "Add 1 and 2 -- @1.1".into()))
+        );
         let d = t.details("Calculator", "Exploding step").unwrap();
-        assert!(d.error.starts_with("Traceback") && d.error.ends_with("ZeroDivisionError: division by zero"), "{d:?}");
+        assert!(
+            d.error.starts_with("Traceback")
+                && d.error.ends_with("ZeroDivisionError: division by zero"),
+            "{d:?}"
+        );
         assert_eq!(d.stdout, "hello\n");
-        assert_eq!(error_summary(&d.error), "ZeroDivisionError: division by zero");
-        assert_eq!(step_status("    Given x ... passed in 0.001s"), Some("passed"));
+        assert_eq!(
+            error_summary(&d.error),
+            "ZeroDivisionError: division by zero"
+        );
+        assert_eq!(
+            step_status("    Given x ... passed in 0.001s"),
+            Some("passed")
+        );
         assert_eq!(step_status("    Given x ... undefined"), Some("undefined"));
         assert_eq!(step_status("Given x ... passed"), None);
         assert_eq!(step_status("    Given a ... b"), None);
         // Localized headers.
         assert_eq!(t.feed("Funktionalität: Rechner"), None);
-        assert_eq!(t.feed("  Szenario: Addieren"), Some(("Rechner".into(), "Addieren".into())));
+        assert_eq!(
+            t.feed("  Szenario: Addieren"),
+            Some(("Rechner".into(), "Addieren".into()))
+        );
         assert_eq!(t.features_seen, 2);
     }
 
     #[test]
     fn hook_errors_belong_to_their_scenario() {
-        let no_error = |t: &PlainTracker, s: &str| t.details("F", s).is_none_or(|d| d.error.is_empty());
+        let no_error =
+            |t: &PlainTracker, s: &str| t.details("F", s).is_none_or(|d| d.error.is_empty());
         // behave 1.3: printed after the header, inside the hook's captured output.
         let mut m = PlainTracker::default();
-        for l in ["USING RUNNER: behave.runner:Runner", "Feature: F", "  Scenario: Hooked", "----", "CAPTURED STDOUT: before_scenario", "HOOK-ERROR in before_scenario: RuntimeError: nope", "----", ""] {
-            assert_eq!(m.feed(l), if l.contains("Hooked") { Some(("F".into(), "Hooked".into())) } else { None });
+        for l in [
+            "USING RUNNER: behave.runner:Runner",
+            "Feature: F",
+            "  Scenario: Hooked",
+            "----",
+            "CAPTURED STDOUT: before_scenario",
+            "HOOK-ERROR in before_scenario: RuntimeError: nope",
+            "----",
+            "",
+        ] {
+            assert_eq!(
+                m.feed(l),
+                if l.contains("Hooked") {
+                    Some(("F".into(), "Hooked".into()))
+                } else {
+                    None
+                }
+            );
         }
-        assert_eq!(m.feed("  Scenario: Next"), Some(("F".into(), "Next".into())), "the capture section ended");
+        assert_eq!(
+            m.feed("  Scenario: Next"),
+            Some(("F".into(), "Next".into())),
+            "the capture section ended"
+        );
         m.end_error();
-        assert_eq!(m.details("F", "Hooked").unwrap().error, "HOOK-ERROR in before_scenario: RuntimeError: nope");
+        assert_eq!(
+            m.details("F", "Hooked").unwrap().error,
+            "HOOK-ERROR in before_scenario: RuntimeError: nope"
+        );
         assert!(no_error(&m, "Next"));
         // behave 1.2: printed before the header of its scenario.
         let mut o = PlainTracker::default();
-        for l in ["Feature: F", "  Scenario: Before", "    Given x ... passed in 0.000s", "HOOK-ERROR in before_scenario: RuntimeError: nope", ""] {
+        for l in [
+            "Feature: F",
+            "  Scenario: Before",
+            "    Given x ... passed in 0.000s",
+            "HOOK-ERROR in before_scenario: RuntimeError: nope",
+            "",
+        ] {
             o.feed(l);
         }
-        assert_eq!(o.feed("  Scenario: Hooked"), Some(("F".into(), "Hooked".into())));
+        assert_eq!(
+            o.feed("  Scenario: Hooked"),
+            Some(("F".into(), "Hooked".into()))
+        );
         o.end_error();
-        assert_eq!(o.details("F", "Hooked").unwrap().error, "HOOK-ERROR in before_scenario: RuntimeError: nope");
+        assert_eq!(
+            o.details("F", "Hooked").unwrap().error,
+            "HOOK-ERROR in before_scenario: RuntimeError: nope"
+        );
         assert!(no_error(&o, "Before"));
     }
 
@@ -1176,12 +1666,25 @@ mod tests {
     }
 
     fn result_ids(events: &[TestEvent]) -> Vec<String> {
-        events.iter().filter_map(|e| if let TestEvent::Result(r) = e { Some(r.id.clone()) } else { None }).collect()
+        events
+            .iter()
+            .filter_map(|e| {
+                if let TestEvent::Result(r) = e {
+                    Some(r.id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     fn append(path: &Path, text: &str) {
         use std::io::Write;
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
         f.write_all(text.as_bytes()).unwrap();
     }
 
@@ -1194,7 +1697,9 @@ mod tests {
         assert!(!narrowed);
         let (mut run, collected) = BehaveRun::new(&root, report.clone(), &items, narrowed);
         assert_eq!(collected.len(), 2 + 9, "two features and their scenarios");
-        assert!(matches!(&collected[0], TestEvent::Collected { id, line: Some(2), .. } if id == "features/calculator.feature::Calculator"));
+        assert!(
+            matches!(&collected[0], TestEvent::Collected { id, line: Some(2), .. } if id == "features/calculator.feature::Calculator")
+        );
 
         let json = fixture("report-1.3.3.json");
         let sep = json.find(",\n\n{").unwrap();
@@ -1215,34 +1720,76 @@ mod tests {
             }
         }
         assert_eq!(started.len(), 8);
-        assert_eq!(started[5], "features/calculator.feature::Calculator::Add 1 and 2 -- @1.1 Small numbers");
+        assert_eq!(
+            started[5],
+            "features/calculator.feature::Calculator::Add 1 and 2 -- @1.1 Small numbers"
+        );
         append(&report, &first[first.len() / 2..]);
         // The feature is complete but its console output may not be: wait for the next feature.
         assert!(run.poll_report(false).is_empty());
         assert!(run.stdout_line("Feature: Rules").is_empty());
         let events = run.poll_report(false);
         assert_eq!(result_ids(&events).len(), 8);
-        assert!(!events.iter().any(|e| matches!(e, TestEvent::Collected { .. })), "already announced statically");
-        let failing = events.iter().find_map(|e| if let TestEvent::Result(r) = e { (r.id.ends_with("Failing addition")).then_some(r) } else { None }).unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, TestEvent::Collected { .. })),
+            "already announced statically"
+        );
+        let failing = events
+            .iter()
+            .find_map(|e| {
+                if let TestEvent::Result(r) = e {
+                    (r.id.ends_with("Failing addition")).then_some(r)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
         assert_eq!(failing.stdout, "adding 2 2");
 
         append(&report, second);
-        let rest: Vec<TestEvent> = console2.lines().skip(1).flat_map(|l| run.stdout_line(l)).collect();
-        assert_eq!(rest, vec![TestEvent::Started("features/rules.feature::Rules::Positive".into())]);
+        let rest: Vec<TestEvent> = console2
+            .lines()
+            .skip(1)
+            .flat_map(|l| run.stdout_line(l))
+            .collect();
+        assert_eq!(
+            rest,
+            vec![TestEvent::Started(
+                "features/rules.feature::Rules::Positive".into()
+            )]
+        );
         let fin = run.finish(1, Path::new("python3"));
-        assert_eq!(result_ids(&fin), vec!["features/rules.feature::Rules::Positive"]);
-        assert!(matches!(fin.last(), Some(TestEvent::Done(s)) if (s.passed, s.failed, s.errors, s.skipped, s.exit_code) == (4, 2, 2, 1, Some(1))));
+        assert_eq!(
+            result_ids(&fin),
+            vec!["features/rules.feature::Rules::Positive"]
+        );
+        assert!(
+            matches!(fin.last(), Some(TestEvent::Done(s)) if (s.passed, s.failed, s.errors, s.skipped, s.exit_code) == (4, 2, 2, 1, Some(1)))
+        );
     }
 
     #[test]
     fn narrowed_run_reports_only_selected_scenarios() {
         let root = fixtures().join("project");
         // `:14` is a step line of "Failing addition", `:36` an Examples row.
-        let targets = vec!["features/calculator.feature:14".to_string(), "features/calculator.feature::Calculator::Add 2 and 2 -- @1.2 Small numbers".to_string()];
+        let targets = vec![
+            "features/calculator.feature:14".to_string(),
+            "features/calculator.feature::Calculator::Add 2 and 2 -- @1.2 Small numbers"
+                .to_string(),
+        ];
         let (items, narrowed) = items_for_targets(&root, &targets);
         assert!(narrowed);
-        let names: Vec<&str> = items[0].children[0].children.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["Failing addition", "Add 2 and 2 -- @1.2 Small numbers"]);
+        let names: Vec<&str> = items[0].children[0]
+            .children
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["Failing addition", "Add 2 and 2 -- @1.2 Small numbers"]
+        );
         let dir = tempfile::tempdir().unwrap();
         let report = dir.path().join(BEHAVE_REPORT);
         std::fs::write(&report, fixture("report-1.3.3-selected.json")).unwrap();
@@ -1252,13 +1799,34 @@ mod tests {
         }
         let events = run.finish(1, Path::new("python3"));
         // behave lists the deselected `@skip` scenario as skipped even with --no-skipped.
-        assert_eq!(result_ids(&events), vec!["features/calculator.feature::Calculator::Failing addition", "features/calculator.feature::Calculator::Add 2 and 2 -- @1.2 Small numbers"]);
-        assert!(matches!(events.last(), Some(TestEvent::Done(s)) if s.failed == 2 && s.total() == 2));
+        assert_eq!(
+            result_ids(&events),
+            vec![
+                "features/calculator.feature::Calculator::Failing addition",
+                "features/calculator.feature::Calculator::Add 2 and 2 -- @1.2 Small numbers"
+            ]
+        );
+        assert!(
+            matches!(events.last(), Some(TestEvent::Done(s)) if s.failed == 2 && s.total() == 2)
+        );
 
         // An outline line selects every row; unknown ids keep the whole file.
         let (outline, _) = items_for_targets(&root, &["features/calculator.feature:29".into()]);
-        assert_eq!(outline[0].children[0].children.iter().map(|s| s.line).collect::<Vec<_>>(), vec![35, 36]);
-        let (unknown, _) = items_for_targets(&root, &["features/calculator.feature::Calculator::Gone".into(), "features/rules.feature".into()]);
+        assert_eq!(
+            outline[0].children[0]
+                .children
+                .iter()
+                .map(|s| s.line)
+                .collect::<Vec<_>>(),
+            vec![35, 36]
+        );
+        let (unknown, _) = items_for_targets(
+            &root,
+            &[
+                "features/calculator.feature::Calculator::Gone".into(),
+                "features/rules.feature".into(),
+            ],
+        );
         assert_eq!(unknown.iter().map(TestItem::test_count).sum::<usize>(), 9);
     }
 
@@ -1268,15 +1836,25 @@ mod tests {
         let (mut run, _) = BehaveRun::new(dir.path(), dir.path().join(BEHAVE_REPORT), &[], false);
         run.stderr_line("/usr/bin/python3: No module named behave");
         let events = run.finish(1, Path::new("/usr/bin/python3"));
-        assert!(matches!(events.as_slice(), [TestEvent::Failed(m)] if m.starts_with("behave is not installed for /usr/bin/python3")), "{events:?}");
+        assert!(
+            matches!(events.as_slice(), [TestEvent::Failed(m)] if m.starts_with("behave is not installed for /usr/bin/python3")),
+            "{events:?}"
+        );
         let (mut other, _) = BehaveRun::new(dir.path(), dir.path().join("none.json"), &[], false);
         other.stderr_line("ConfigError: No steps directory in '/x/features'");
-        assert!(matches!(other.finish(2, Path::new("py")).as_slice(), [TestEvent::Failed(m)] if m.contains("No steps directory")));
+        assert!(
+            matches!(other.finish(2, Path::new("py")).as_slice(), [TestEvent::Failed(m)] if m.contains("No steps directory"))
+        );
         // Parser errors are printed to stdout.
-        let (mut parse_error, _) = BehaveRun::new(dir.path(), dir.path().join("none.json"), &[], false);
-        parse_error.stdout_line("ParserError: Failed to parse \"features/x.feature\": Parser failure in state=init");
+        let (mut parse_error, _) =
+            BehaveRun::new(dir.path(), dir.path().join("none.json"), &[], false);
+        parse_error.stdout_line(
+            "ParserError: Failed to parse \"features/x.feature\": Parser failure in state=init",
+        );
         parse_error.stdout_line("");
-        assert!(matches!(parse_error.finish(1, Path::new("py")).as_slice(), [TestEvent::Failed(m)] if m == "behave exited with code 1: ParserError: Failed to parse \"features/x.feature\": Parser failure in state=init"));
+        assert!(
+            matches!(parse_error.finish(1, Path::new("py")).as_slice(), [TestEvent::Failed(m)] if m == "behave exited with code 1: ParserError: Failed to parse \"features/x.feature\": Parser failure in state=init")
+        );
     }
 
     #[test]
@@ -1285,8 +1863,16 @@ mod tests {
         let root = dir.path();
         std::fs::create_dir_all(root.join("tests/bdd/steps")).unwrap();
         std::fs::create_dir_all(root.join("tests/bdd/more")).unwrap();
-        std::fs::write(root.join("tests/bdd/a.feature"), "Feature: A\n  Scenario: s\n    Given x\n").unwrap();
-        std::fs::write(root.join("tests/bdd/more/b.feature"), "Feature: B\n  Scenario: s\n    Given x\n").unwrap();
+        std::fs::write(
+            root.join("tests/bdd/a.feature"),
+            "Feature: A\n  Scenario: s\n    Given x\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tests/bdd/more/b.feature"),
+            "Feature: B\n  Scenario: s\n    Given x\n",
+        )
+        .unwrap();
         assert_eq!(default_targets(root), vec!["tests/bdd"]);
         std::fs::create_dir_all(root.join("features")).unwrap();
         assert!(default_targets(root).is_empty(), "behave's default");
@@ -1294,11 +1880,26 @@ mod tests {
 
     #[test]
     fn summaries() {
-        assert_eq!(error_summary("ASSERT FAILED: expected 5 but got 4"), "ASSERT FAILED: expected 5 but got 4");
+        assert_eq!(
+            error_summary("ASSERT FAILED: expected 5 but got 4"),
+            "ASSERT FAILED: expected 5 but got 4"
+        );
         assert_eq!(error_summary("Traceback (most recent call last):\n  File \"x.py\", line 1, in f\n    boom()\nbuiltins.RuntimeError: boom\nmore"), "RuntimeError: boom");
         assert_eq!(error_summary(""), "");
-        assert_eq!(error_summary("Traceback (failure with no frames): builtins.RuntimeError: boom\n"), "RuntimeError: boom");
+        assert_eq!(
+            error_summary("Traceback (failure with no frames): builtins.RuntimeError: boom\n"),
+            "RuntimeError: boom"
+        );
         assert_eq!(error_summary("Traceback (most recent call last):\nFailure: twisted.internet.defer.CancelledError: \n"), "Failure: twisted.internet.defer.CancelledError:");
-        assert_eq!(split_captured("Assertion Failed: x\nCaptured stdout:\nadding 2 2\nCaptured logging:\nINFO:x"), ("Assertion Failed: x".into(), "adding 2 2".into(), "INFO:x".into()));
+        assert_eq!(
+            split_captured(
+                "Assertion Failed: x\nCaptured stdout:\nadding 2 2\nCaptured logging:\nINFO:x"
+            ),
+            (
+                "Assertion Failed: x".into(),
+                "adding 2 2".into(),
+                "INFO:x".into()
+            )
+        );
     }
 }

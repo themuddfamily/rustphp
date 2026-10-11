@@ -35,8 +35,8 @@ use rustpy_syntax::rowan::NodeOrToken;
 use rustpy_syntax::SyntaxKind::{self, *};
 use rustpy_syntax::SyntaxNode;
 
-pub mod imports;
 pub mod candidate;
+pub mod imports;
 
 mod black;
 mod equiv;
@@ -113,7 +113,11 @@ pub enum FormatError {
 pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
     let newline = newline_style(src);
     let out = format_lf(&normalize_newlines(src), opts)?;
-    Ok(if newline == "\n" { out } else { out.replace('\n', newline) })
+    Ok(if newline == "\n" {
+        out
+    } else {
+        out.replace('\n', newline)
+    })
 }
 
 /// Black's choice of output line separator (`decode_bytes`): the one ending
@@ -166,9 +170,8 @@ fn format_lf(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
         indent: opts.indent.max(1),
     });
     let out = if let Some(mode) = &black_mode {
-        black::format_str(src, mode).map_err(|e| {
-            FormatError::SyntaxError(format!("line {}: {}", e.line, e.message))
-        })?
+        black::format_str(src, mode)
+            .map_err(|e| FormatError::SyntaxError(format!("line {}: {}", e.line, e.message)))?
     } else {
         let root = parse.syntax_node();
         let items = Scanner::new(src, &tokens, &root, opts).scan();
@@ -201,7 +204,11 @@ pub fn format_range(
     let normalized = normalize_newlines(src);
     // A CRLF pair becomes one LF. Offsets inside the pair map to the start
     // of that LF, so a selection ending there never includes the next line.
-    let crlf: Vec<(usize, usize)> = src.match_indices("\r\n").enumerate().map(|(removed, (original, _))| (original, original - removed)).collect();
+    let crlf: Vec<(usize, usize)> = src
+        .match_indices("\r\n")
+        .enumerate()
+        .map(|(removed, (original, _))| (original, original - removed))
+        .collect();
     let to_normalized = |off: TextSize| {
         let off = usize::from(off).min(src.len());
         TextSize::new((off - crlf.partition_point(|&(original, _)| original < off)) as u32)
@@ -216,7 +223,9 @@ pub fn format_range(
         let newline = newline_style(src);
         for (range, text) in &mut edits {
             *range = TextRange::new(original_offset(range.start()), original_offset(range.end()));
-            if newline != "\n" { *text = text.replace('\n', newline); }
+            if newline != "\n" {
+                *text = text.replace('\n', newline);
+            }
         }
     }
     if !edits.is_empty() {
@@ -228,13 +237,21 @@ pub fn format_range(
             applied.replace_range(usize::from(range.start())..usize::from(range.end()), text);
         }
         let applied = normalize_newlines(&applied);
-        let before = rustpy_syntax::parse(normalized.strip_prefix('\u{feff}').unwrap_or(&normalized));
-        check_equivalent(&before.syntax_node(), applied.strip_prefix('\u{feff}').unwrap_or(&applied))?;
+        let before =
+            rustpy_syntax::parse(normalized.strip_prefix('\u{feff}').unwrap_or(&normalized));
+        check_equivalent(
+            &before.syntax_node(),
+            applied.strip_prefix('\u{feff}').unwrap_or(&applied),
+        )?;
     }
     Ok(edits)
 }
 
-fn format_range_lf(src: &str, range: TextRange, opts: &FormatOptions) -> Result<Vec<(TextRange, String)>, FormatError> {
+fn format_range_lf(
+    src: &str,
+    range: TextRange,
+    opts: &FormatOptions,
+) -> Result<Vec<(TextRange, String)>, FormatError> {
     let formatted = format_lf(src, opts)?;
     if formatted == src {
         return Ok(Vec::new());
@@ -268,26 +285,46 @@ fn format_range_lf(src: &str, range: TextRange, opts: &FormatOptions) -> Result<
 
 /// The line hunks of the diff from `src` to `formatted` whose source lines
 /// touch the lines of `range`, as edits of `src`.
-fn edits_touching(src: &str, formatted: &str, range: TextRange) -> Result<Vec<(TextRange, String)>, FormatError> {
-    let line_starts: Vec<usize> = std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect();
+fn edits_touching(
+    src: &str,
+    formatted: &str,
+    range: TextRange,
+) -> Result<Vec<(TextRange, String)>, FormatError> {
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(src.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
     let line_of = |off: usize| line_starts.partition_point(|&s| s <= off).saturating_sub(1);
     let first = line_of(usize::from(range.start()).min(src.len()));
     // A selection ending at a line start does not include that line.
     let end = usize::from(range.end()).min(src.len());
-    let last = if end > usize::from(range.start()) && line_starts.contains(&end) { line_of(end).saturating_sub(1) } else { line_of(end) };
+    let last = if end > usize::from(range.start()) && line_starts.contains(&end) {
+        line_of(end).saturating_sub(1)
+    } else {
+        line_of(end)
+    };
     let new_lines: Vec<&str> = formatted.split_inclusive('\n').collect();
     let old_lines: Vec<&str> = src.split_inclusive('\n').collect();
     let byte_of_line = |l: usize| line_starts.get(l).copied().unwrap_or(src.len());
     let mut edits = Vec::new();
     let touches = |old: &std::ops::Range<usize>| {
-        if old.is_empty() { old.start >= first && old.start <= last + 1 } else { old.start <= last && old.end > first }
+        if old.is_empty() {
+            old.start >= first && old.start <= last + 1
+        } else {
+            old.start <= last && old.end > first
+        }
     };
     // `old` source lines replaced by the `new` formatted lines.
     let mut push = |old: std::ops::Range<usize>, new: std::ops::Range<usize>| {
         // Insertions count when they sit next to the selection's lines.
         if touches(&old) {
             let text: String = new_lines[new.start..new.end.min(new_lines.len())].concat();
-            edits.push((TextRange::new(TextSize::new(byte_of_line(old.start) as u32), TextSize::new(byte_of_line(old.end) as u32)), text));
+            edits.push((
+                TextRange::new(
+                    TextSize::new(byte_of_line(old.start) as u32),
+                    TextSize::new(byte_of_line(old.end) as u32),
+                ),
+                text,
+            ));
         }
     };
     // Independent equal-length changes can stay within selected lines. A
@@ -302,8 +339,11 @@ fn edits_touching(src: &str, formatted: &str, range: TextRange) -> Result<Vec<(T
         // Diff runs may also contain unrelated blank-line removal. Peel off
         // complete line transformations before considering a split/collapse.
         let mut paired = 0;
-        while deleted.len() != inserted.len() && paired < deleted.len().min(inserted.len())
-            && significant_tokens(old_lines[deleted[paired]]) == significant_tokens(new_lines[inserted[paired]]) {
+        while deleted.len() != inserted.len()
+            && paired < deleted.len().min(inserted.len())
+            && significant_tokens(old_lines[deleted[paired]])
+                == significant_tokens(new_lines[inserted[paired]])
+        {
             let old = deleted[paired];
             let new = inserted[paired];
             push(old..old + 1, new..new + 1);
@@ -317,7 +357,9 @@ fn edits_touching(src: &str, formatted: &str, range: TextRange) -> Result<Vec<(T
         while deleted.len() != inserted.len() && !deleted.is_empty() && !inserted.is_empty() {
             let old = *deleted.last().unwrap();
             let new = *inserted.last().unwrap();
-            if significant_tokens(old_lines[old]) != significant_tokens(new_lines[new]) { break; }
+            if significant_tokens(old_lines[old]) != significant_tokens(new_lines[new]) {
+                break;
+            }
             push(old..old + 1, new..new + 1);
             deleted.pop();
             inserted.pop();
@@ -327,11 +369,13 @@ fn edits_touching(src: &str, formatted: &str, range: TextRange) -> Result<Vec<(T
                 push(deleted[k]..deleted[k] + 1, inserted[k]..inserted[k] + 1);
             }
         } else {
-            let old = deleted.first().copied().unwrap_or(at)..deleted.last().map_or(at, |last| last + 1);
+            let old =
+                deleted.first().copied().unwrap_or(at)..deleted.last().map_or(at, |last| last + 1);
             if touches(&old) && !old.is_empty() && (old.start < first || old.end > last + 1) {
                 incomplete = true;
             } else {
-                let new = inserted.first().copied().unwrap_or(0)..inserted.last().map_or(0, |last| last + 1);
+                let new = inserted.first().copied().unwrap_or(0)
+                    ..inserted.last().map_or(0, |last| last + 1);
                 push(old, new);
             }
         }
@@ -371,11 +415,21 @@ fn edits_touching(src: &str, formatted: &str, range: TextRange) -> Result<Vec<(T
 fn check_equivalent(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
     let after = rustpy_syntax::parse(out);
     if let Some(e) = after.errors().first() {
-        return Err(FormatError::Unsafe(format!("output does not parse: {}", e.message)));
+        return Err(FormatError::Unsafe(format!(
+            "output does not parse: {}",
+            e.message
+        )));
     }
-    let (a, b) = (equiv::fingerprint(before), equiv::fingerprint(&after.syntax_node()));
+    let (a, b) = (
+        equiv::fingerprint(before),
+        equiv::fingerprint(&after.syntax_node()),
+    );
     if a != b {
-        let i = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+        let i = a
+            .iter()
+            .zip(&b)
+            .position(|(x, y)| x != y)
+            .unwrap_or(a.len().min(b.len()));
         return Err(FormatError::Unsafe(format!(
             "the program would change near {:?} / {:?}",
             a.get(i),
@@ -397,7 +451,9 @@ pub fn semantic_fingerprint(src: &str) -> Option<Vec<String>> {
 }
 
 fn uses_black_engine(opts: &FormatOptions) -> bool {
-    opts.quote != QuoteStyle::Single && opts.blank_lines_top_level == 2 && opts.blank_lines_in_class == 1
+    opts.quote != QuoteStyle::Single
+        && opts.blank_lines_top_level == 2
+        && opts.blank_lines_in_class == 1
 }
 
 fn floor_char_boundary(s: &str, mut i: usize) -> usize {
@@ -1859,15 +1915,28 @@ mod range_tests {
         let opts = FormatOptions::pep8();
         // Select line 2 (`y=2`) only.
         let start = src.find("y=2").unwrap() as u32;
-        let edits = format_range(src, TextRange::new(TextSize::new(start), TextSize::new(start + 3)), &opts).unwrap();
+        let edits = format_range(
+            src,
+            TextRange::new(TextSize::new(start), TextSize::new(start + 3)),
+            &opts,
+        )
+        .unwrap();
         let mut out = src.to_string();
         for (r, t) in edits.iter().rev() {
             out.replace_range(usize::from(r.start())..usize::from(r.end()), t);
         }
         assert!(out.starts_with("x=1\ny = 2\n"), "{out:?}");
-        assert!(out.contains("def f( a ):"), "outside the selection is untouched: {out:?}");
+        assert!(
+            out.contains("def f( a ):"),
+            "outside the selection is untouched: {out:?}"
+        );
         // The whole file: everything.
-        let all = format_range(src, TextRange::new(TextSize::new(0), TextSize::new(src.len() as u32)), &opts).unwrap();
+        let all = format_range(
+            src,
+            TextRange::new(TextSize::new(0), TextSize::new(src.len() as u32)),
+            &opts,
+        )
+        .unwrap();
         assert_eq!(all.len(), 1);
     }
 }

@@ -18,7 +18,12 @@ fn script_name() -> &'static str {
 /// `~/.local/bin/rustpy` (Linux, macOS), `%LOCALAPPDATA%\Programs\RustPy\bin\rustpy.cmd` (Windows).
 pub fn default_path() -> Option<PathBuf> {
     if cfg!(windows) {
-        dirs::data_local_dir().map(|d| d.join("Programs").join("RustPy").join("bin").join(script_name()))
+        dirs::data_local_dir().map(|d| {
+            d.join("Programs")
+                .join("RustPy")
+                .join("bin")
+                .join(script_name())
+        })
     } else {
         dirs::home_dir().map(|h| h.join(".local").join("bin").join(script_name()))
     }
@@ -27,7 +32,10 @@ pub fn default_path() -> Option<PathBuf> {
 /// Where the script goes: an existing folder (or a path ending in a separator)
 /// receives `rustpy`; any other path is the script itself.
 pub fn script_path(given: Option<&Path>) -> Result<PathBuf, String> {
-    let Some(p) = given else { return default_path().ok_or_else(|| "no home directory; give the launcher's path".to_string()) };
+    let Some(p) = given else {
+        return default_path()
+            .ok_or_else(|| "no home directory; give the launcher's path".to_string());
+    };
     let s = p.to_string_lossy();
     if p.is_dir() || s.ends_with('/') || s.ends_with(std::path::MAIN_SEPARATOR) {
         Ok(p.join(script_name()))
@@ -39,12 +47,16 @@ pub fn script_path(given: Option<&Path>) -> Result<PathBuf, String> {
 /// The program the launcher starts: the AppImage when running from one (its
 /// mount point is temporary), otherwise this executable.
 pub fn target_executable() -> Result<PathBuf, String> {
-    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|a| !a.is_empty()).map(PathBuf::from) {
+    if let Some(appimage) = std::env::var_os("APPIMAGE")
+        .filter(|a| !a.is_empty())
+        .map(PathBuf::from)
+    {
         if appimage.is_file() {
             return Ok(appimage);
         }
     }
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find the RustPy executable: {e}"))?;
+    let exe =
+        std::env::current_exe().map_err(|e| format!("cannot find the RustPy executable: {e}"))?;
     Ok(exe.canonicalize().unwrap_or(exe))
 }
 
@@ -82,14 +94,30 @@ impl Installed {
     /// A message for the user.
     pub fn describe(&self) -> String {
         let mut msg = if self.already_installed {
-            format!("{} already is the RustPy executable; nothing to do.", self.path.display())
+            format!(
+                "{} already is the RustPy executable; nothing to do.",
+                self.path.display()
+            )
         } else if self.replaced {
-            format!("Updated the launcher {} (starts {}).", self.path.display(), self.target.display())
+            format!(
+                "Updated the launcher {} (starts {}).",
+                self.path.display(),
+                self.target.display()
+            )
         } else {
-            format!("Created the launcher {} (starts {}).", self.path.display(), self.target.display())
+            format!(
+                "Created the launcher {} (starts {}).",
+                self.path.display(),
+                self.target.display()
+            )
         };
         if !self.on_path {
-            let dir = self.path.parent().unwrap_or(Path::new("")).display().to_string();
+            let dir = self
+                .path
+                .parent()
+                .unwrap_or(Path::new(""))
+                .display()
+                .to_string();
             if cfg!(windows) {
                 msg.push_str(&format!("\n{dir} is not on your PATH: add it in System Properties › Environment Variables to run 'rustpy' from a terminal."));
             } else {
@@ -116,7 +144,9 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 fn dir_on_path(dir: &Path) -> bool {
-    let Some(path) = std::env::var_os("PATH") else { return false };
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
     let dir_c = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     std::env::split_paths(&path).any(|p| p == dir || p.canonicalize().is_ok_and(|c| c == dir_c))
 }
@@ -133,18 +163,33 @@ pub fn install_for(given: Option<&Path>, target: &Path, force: bool) -> Result<I
     let mut replaced = false;
     if path.exists() {
         if same_file(&path, target) {
-            return Ok(Installed { path, target: target.to_path_buf(), replaced: false, already_installed: true, on_path });
+            return Ok(Installed {
+                path,
+                target: target.to_path_buf(),
+                replaced: false,
+                already_installed: true,
+                on_path,
+            });
         }
-        let is_launcher = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b[..b.len().min(4096)]).contains(MARKER)).unwrap_or(false);
+        let is_launcher = std::fs::read(&path)
+            .map(|b| String::from_utf8_lossy(&b[..b.len().min(4096)]).contains(MARKER))
+            .unwrap_or(false);
         if !is_launcher && !force {
-            return Err(format!("{} exists and is not a RustPy launcher; use --force to replace it", path.display()));
+            return Err(format!(
+                "{} exists and is not a RustPy launcher; use --force to replace it",
+                path.display()
+            ));
         }
         replaced = true;
     }
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let tmp = dir.join(format!(".{}.{}.tmp", script_name(), std::process::id()));
-    std::fs::write(&tmp, script_text(target)).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::write(&tmp, script_text(target))
+        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -157,7 +202,13 @@ pub fn install_for(given: Option<&Path>, target: &Path, force: bool) -> Result<I
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("cannot write {}: {e}", path.display()));
     }
-    Ok(Installed { path, target: target.to_path_buf(), replaced, already_installed: false, on_path })
+    Ok(Installed {
+        path,
+        target: target.to_path_buf(),
+        replaced,
+        already_installed: false,
+        on_path,
+    })
 }
 
 /// [`install_for`] this RustPy.
@@ -175,19 +226,43 @@ mod tests {
         assert!(text.contains(MARKER));
         if cfg!(unix) {
             assert!(text.starts_with("#!/bin/sh\n"));
-            assert!(text.contains(r#"exec '/opt/it'\''s here/rustpy' "$@""#), "{text}");
+            assert!(
+                text.contains(r#"exec '/opt/it'\''s here/rustpy' "$@""#),
+                "{text}"
+            );
         }
     }
 
     #[test]
     fn paths_for_folders_and_files() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(script_path(Some(dir.path())).unwrap(), dir.path().join(script_name()));
-        assert_eq!(script_path(Some(&dir.path().join("charm"))).unwrap(), dir.path().join("charm"));
-        let trailing = format!("{}{}", dir.path().join("new").display(), std::path::MAIN_SEPARATOR);
-        assert_eq!(script_path(Some(Path::new(&trailing))).unwrap(), dir.path().join("new").join(script_name()));
+        assert_eq!(
+            script_path(Some(dir.path())).unwrap(),
+            dir.path().join(script_name())
+        );
+        assert_eq!(
+            script_path(Some(&dir.path().join("charm"))).unwrap(),
+            dir.path().join("charm")
+        );
+        let trailing = format!(
+            "{}{}",
+            dir.path().join("new").display(),
+            std::path::MAIN_SEPARATOR
+        );
+        assert_eq!(
+            script_path(Some(Path::new(&trailing))).unwrap(),
+            dir.path().join("new").join(script_name())
+        );
         if let Some(p) = default_path() {
-            assert!(p.ends_with(if cfg!(windows) { "bin/rustpy.cmd" } else { ".local/bin/rustpy" }), "{}", p.display());
+            assert!(
+                p.ends_with(if cfg!(windows) {
+                    "bin/rustpy.cmd"
+                } else {
+                    ".local/bin/rustpy"
+                }),
+                "{}",
+                p.display()
+            );
         }
     }
 
@@ -205,9 +280,17 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&first.path).unwrap().permissions().mode() & 0o777, 0o755);
-            let out = std::process::Command::new(&first.path).arg("--version").output();
-            assert!(out.is_err() || !out.unwrap().status.success(), "the fake target is not runnable");
+            assert_eq!(
+                std::fs::metadata(&first.path).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+            let out = std::process::Command::new(&first.path)
+                .arg("--version")
+                .output();
+            assert!(
+                out.is_err() || !out.unwrap().status.success(),
+                "the fake target is not runnable"
+            );
         }
         let again = install_for(Some(&bin), &target, false).unwrap();
         assert!(again.replaced);
@@ -216,13 +299,18 @@ mod tests {
         // Somebody else's program is kept unless --force.
         let other = bin.join("other");
         std::fs::write(&other, "#!/bin/sh\necho hi\n").unwrap();
-        assert!(install_for(Some(&other), &target, false).unwrap_err().contains("--force"));
+        assert!(install_for(Some(&other), &target, false)
+            .unwrap_err()
+            .contains("--force"));
         assert!(install_for(Some(&other), &target, true).unwrap().replaced);
         // The binary itself (scripts/install.sh) is never overwritten.
         let same = install_for(Some(&target), &target, true).unwrap();
         assert!(same.already_installed);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "binary");
         assert!(same.describe().contains("nothing to do"));
-        assert!(install_for(Some(dir.path()), &target, false).unwrap().path.ends_with(script_name()));
+        assert!(install_for(Some(dir.path()), &target, false)
+            .unwrap()
+            .path
+            .ends_with(script_name()));
     }
 }

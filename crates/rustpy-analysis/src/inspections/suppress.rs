@@ -41,17 +41,38 @@ impl Suppressions {
         let text: &str = &file.text;
         let mut lines = vec![0];
         lines.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-        let mut s = Suppressions { regions: Vec::new(), noqa: FxHashMap::default(), type_ignore: FxHashMap::default(), lines, groups: FxHashMap::default() };
+        let mut s = Suppressions {
+            regions: Vec::new(),
+            noqa: FxHashMap::default(),
+            type_ignore: FxHashMap::default(),
+            lines,
+            groups: FxHashMap::default(),
+        };
         let root = file.parse.syntax_node();
-        s.groups = line_groups(&root, &s.lines).into_iter().filter(|(first, last)| first < last).map(|(first, last)| (last, first)).collect();
-        for tok in root.descendants_with_tokens().filter_map(|e| e.into_token()).filter(|t| t.kind() == SyntaxKind::COMMENT) {
+        s.groups = line_groups(&root, &s.lines)
+            .into_iter()
+            .filter(|(first, last)| first < last)
+            .map(|(first, last)| (last, first))
+            .collect();
+        for tok in root
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| t.kind() == SyntaxKind::COMMENT)
+        {
             let start = usize::from(tok.text_range().start());
             let line = s.line_of(start);
             let own_line = text[s.lines[line]..start].trim().is_empty();
             for marker in markers(tok.text()) {
                 match marker {
                     Marker::NoInspection(ids) => {
-                        let covered = if own_line { covered_statement(text, &tok) } else { Some(TextRange::new(ts(s.lines[line]), ts(line_end_incl(text, start)))) };
+                        let covered = if own_line {
+                            covered_statement(text, &tok)
+                        } else {
+                            Some(TextRange::new(
+                                ts(s.lines[line]),
+                                ts(line_end_incl(text, start)),
+                            ))
+                        };
                         if let Some(r) = covered {
                             s.regions.push((r, ids));
                         }
@@ -79,7 +100,12 @@ impl Suppressions {
             return false;
         }
         let ids = inspection_ids(d);
-        if self.regions.iter().any(|(r, rids)| (r.contains(d.range.start()) || r.start() == d.range.start()) && rids.iter().any(|id| id.eq_ignore_ascii_case("all") || ids.contains(&id.as_str()))) {
+        if self.regions.iter().any(|(r, rids)| {
+            (r.contains(d.range.start()) || r.start() == d.range.start())
+                && rids
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case("all") || ids.contains(&id.as_str()))
+        }) {
             return true;
         }
         let first = self.line_of(usize::from(d.range.start()));
@@ -89,7 +115,10 @@ impl Suppressions {
                 None => true,
                 Some(cs) => cs.iter().any(|c| noqa_matches(c, d, &ids)),
             });
-            noqa || self.type_ignore.get(&line).is_some_and(|codes| type_ignore_matches(codes, d))
+            noqa || self
+                .type_ignore
+                .get(&line)
+                .is_some_and(|codes| type_ignore_matches(codes, d))
         })
     }
 }
@@ -117,7 +146,12 @@ fn markers(comment: &str) -> Vec<Marker> {
     for seg in comment.split('#').map(str::trim) {
         if let Some(rest) = seg.strip_prefix("noinspection") {
             if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-                let ids: Vec<String> = rest.split([',', ' ', '\t']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
+                let ids: Vec<String> = rest
+                    .split([',', ' ', '\t'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
                 if !ids.is_empty() {
                     out.push(Marker::NoInspection(ids));
                 }
@@ -129,17 +163,36 @@ fn markers(comment: &str) -> Vec<Marker> {
             if rest.is_empty() || !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
                 let rest = &seg[4..];
                 let codes: Vec<String> = match rest.trim_start().strip_prefix(':') {
-                    Some(list) => list.split([',', ' ', '\t']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect(),
+                    Some(list) => list
+                        .split([',', ' ', '\t'])
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect(),
                     None => Vec::new(),
                 };
-                out.push(Marker::Noqa(if codes.is_empty() { None } else { Some(codes) }));
+                out.push(Marker::Noqa(if codes.is_empty() {
+                    None
+                } else {
+                    Some(codes)
+                }));
             }
             continue;
         }
         if let Some(rest) = seg.strip_prefix("type:") {
             let rest = rest.trim_start();
             if let Some(after) = rest.strip_prefix("ignore") {
-                let codes = after.trim_start().strip_prefix('[').and_then(|l| l.split(']').next()).map(|l| l.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect::<Vec<_>>());
+                let codes = after
+                    .trim_start()
+                    .strip_prefix('[')
+                    .and_then(|l| l.split(']').next())
+                    .map(|l| {
+                        l.split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    });
                 if after.is_empty() || after.starts_with(['[', ' ', '\t']) {
                     out.push(Marker::TypeIgnore(codes.filter(|c| !c.is_empty())));
                 }
@@ -156,14 +209,23 @@ fn markers(comment: &str) -> Vec<Marker> {
 /// comment can go. Line breaks inside f-string replacement fields do not
 /// end a group (a comment there needs Python 3.12).
 fn line_groups(root: &SyntaxNode, lines: &[usize]) -> Vec<(usize, usize)> {
-    let line_of = |off: TextSize| lines.partition_point(|&l| l <= usize::from(off)).saturating_sub(1);
+    let line_of = |off: TextSize| {
+        lines
+            .partition_point(|&l| l <= usize::from(off))
+            .saturating_sub(1)
+    };
     let mut out = Vec::new();
     let mut first: Option<usize> = None;
     let mut fstrings = 0usize;
-    for tok in root.descendants_with_tokens().filter_map(|e| e.into_token()) {
+    for tok in root
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+    {
         match tok.kind() {
             SyntaxKind::FSTRING_START | SyntaxKind::TSTRING_START => fstrings += 1,
-            SyntaxKind::FSTRING_END | SyntaxKind::TSTRING_END => fstrings = fstrings.saturating_sub(1),
+            SyntaxKind::FSTRING_END | SyntaxKind::TSTRING_END => {
+                fstrings = fstrings.saturating_sub(1)
+            }
             SyntaxKind::NL | SyntaxKind::NEWLINE if fstrings == 0 => {
                 let last = line_of(tok.text_range().start());
                 out.push((first.take().unwrap_or(last).min(last), last));
@@ -184,7 +246,15 @@ fn line_groups(root: &SyntaxNode, lines: &[usize]) -> Vec<(usize, usize)> {
 /// function body) and applies to nothing.
 fn covered_statement(text: &str, comment: &SyntaxToken) -> Option<TextRange> {
     let mut tok = comment.next_token()?;
-    while matches!(tok.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT | SyntaxKind::NL | SyntaxKind::NEWLINE | SyntaxKind::INDENT | SyntaxKind::DEDENT) {
+    while matches!(
+        tok.kind(),
+        SyntaxKind::WHITESPACE
+            | SyntaxKind::COMMENT
+            | SyntaxKind::NL
+            | SyntaxKind::NEWLINE
+            | SyntaxKind::INDENT
+            | SyntaxKind::DEDENT
+    ) {
         tok = tok.next_token()?;
     }
     let start = tok.text_range().start();
@@ -192,7 +262,10 @@ fn covered_statement(text: &str, comment: &SyntaxToken) -> Option<TextRange> {
     if column(usize::from(comment.text_range().start())) > column(usize::from(start)) {
         return None;
     }
-    let stmt = tok.parent_ancestors().filter(|n| ast::Stmt::can_cast(n.kind()) && n.text_range().start() == start).last()?;
+    let stmt = tok
+        .parent_ancestors()
+        .filter(|n| ast::Stmt::can_cast(n.kind()) && n.text_range().start() == start)
+        .last()?;
     let first_line_end = line_end_incl(text, usize::from(start));
     let mut end = stmt.text_range().end();
     let mut sib = stmt.next_sibling();
@@ -242,7 +315,9 @@ fn noqa_matches(code: &str, d: &Diagnostic, ids: &[&str]) -> bool {
 /// Problems a `# type: ignore` comment covers: type and argument checks and
 /// unresolved attributes.
 fn type_ignore_matches(codes: &Codes, d: &Diagnostic) -> bool {
-    let attribute = d.code == "PyUnresolvedReferences" && (d.message.starts_with("Unresolved attribute reference") || d.message.starts_with("Cannot find reference"));
+    let attribute = d.code == "PyUnresolvedReferences"
+        && (d.message.starts_with("Unresolved attribute reference")
+            || d.message.starts_with("Cannot find reference"));
     let kind = if attribute {
         "attr"
     } else if d.code == "PyTypeChecker" {
@@ -259,7 +334,8 @@ fn type_ignore_matches(codes: &Codes, d: &Diagnostic) -> bool {
                 || match c.as_str() {
                     "attr-defined" | "union-attr" => kind == "attr",
                     "call-arg" | "call-overload" => kind == "args",
-                    "arg-type" | "assignment" | "return-value" | "index" | "operator" | "misc" | "list-item" | "dict-item" | "type-var" | "override" => kind == "type",
+                    "arg-type" | "assignment" | "return-value" | "index" | "operator" | "misc"
+                    | "list-item" | "dict-item" | "type-var" | "override" => kind == "type",
                     _ => false,
                 }
         }),
@@ -288,21 +364,39 @@ pub fn fixes(file: &FileInfo, d: &Diagnostic) -> Vec<QuickFix> {
     let text: &str = &file.text;
     let id = suppression_id(d);
     let root = file.parse.syntax_node();
-    let Some(tok) = root.token_at_offset(d.range.start()).right_biased().or_else(|| root.token_at_offset(d.range.start()).left_biased()) else { return Vec::new() };
+    let Some(tok) = root
+        .token_at_offset(d.range.start())
+        .right_biased()
+        .or_else(|| root.token_at_offset(d.range.start()).left_biased())
+    else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     // The statement owning the problem, or the first statement of its line
     // (`x = 1; y = …`: a comment above the line covers both).
-    let stmt = tok.parent_ancestors().filter(|n| ast::Stmt::can_cast(n.kind())).find_map(|n| line_statement(text, n));
+    let stmt = tok
+        .parent_ancestors()
+        .filter(|n| ast::Stmt::can_cast(n.kind()))
+        .find_map(|n| line_statement(text, n));
     if let Some(stmt) = &stmt {
         if let Some(fix) = comment_fix(text, stmt, id, format!("Suppress '{id}' for statement")) {
             out.push(fix);
         }
-        if let Some(func) = stmt.ancestors().skip(1).find(|n| n.kind() == SyntaxKind::FUNC_DEF) {
-            if let Some(fix) = comment_fix(text, &func, id, format!("Suppress '{id}' for function")) {
+        if let Some(func) = stmt
+            .ancestors()
+            .skip(1)
+            .find(|n| n.kind() == SyntaxKind::FUNC_DEF)
+        {
+            if let Some(fix) = comment_fix(text, &func, id, format!("Suppress '{id}' for function"))
+            {
                 out.push(fix);
             }
         }
-        if let Some(class) = stmt.ancestors().skip(1).find(|n| n.kind() == SyntaxKind::CLASS_DEF) {
+        if let Some(class) = stmt
+            .ancestors()
+            .skip(1)
+            .find(|n| n.kind() == SyntaxKind::CLASS_DEF)
+        {
             if let Some(fix) = comment_fix(text, &class, id, format!("Suppress '{id}' for class")) {
                 out.push(fix);
             }
@@ -314,14 +408,25 @@ pub fn fixes(file: &FileInfo, d: &Diagnostic) -> Vec<QuickFix> {
             // multi-line string or a backslash continuation, not inside it.
             let mut lines = vec![0];
             lines.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-            let problem_line = lines.partition_point(|&l| l <= usize::from(d.range.start())).saturating_sub(1);
-            let last = line_groups(&root, &lines).into_iter().find(|(first, last)| (*first..=*last).contains(&problem_line)).map_or(problem_line, |(_, last)| last);
+            let problem_line = lines
+                .partition_point(|&l| l <= usize::from(d.range.start()))
+                .saturating_sub(1);
+            let last = line_groups(&root, &lines)
+                .into_iter()
+                .find(|(first, last)| (*first..=*last).contains(&problem_line))
+                .map_or(problem_line, |(_, last)| last);
             let ls = lines[last];
             let le = line_end_incl(text, ls);
             let line = text[ls..le].trim_end_matches(['\n', '\r']);
             if !line.to_ascii_lowercase().contains("# noqa") {
                 let content_end = ls + line.trim_end().len();
-                out.push(QuickFix { title: format!("Suppress with '# noqa: {code}'"), edits: vec![(TextRange::new(ts(content_end), ts(ls + line.len())), format!("  # noqa: {code}"))] });
+                out.push(QuickFix {
+                    title: format!("Suppress with '# noqa: {code}'"),
+                    edits: vec![(
+                        TextRange::new(ts(content_end), ts(ls + line.len())),
+                        format!("  # noqa: {code}"),
+                    )],
+                });
             }
         }
     }
@@ -368,10 +473,22 @@ fn comment_fix(text: &str, node: &SyntaxNode, id: &str, title: String) -> Option
                 return None;
             }
             let end = prev_start + prev.len();
-            return Some(QuickFix { title, edits: vec![(TextRange::empty(TextSize::new(end as u32)), format!(",{id}"))] });
+            return Some(QuickFix {
+                title,
+                edits: vec![(
+                    TextRange::empty(TextSize::new(end as u32)),
+                    format!(",{id}"),
+                )],
+            });
         }
     }
-    Some(QuickFix { title, edits: vec![(TextRange::empty(ts(ls)), format!("{indent}# noinspection {id}\n"))] })
+    Some(QuickFix {
+        title,
+        edits: vec![(
+            TextRange::empty(ts(ls)),
+            format!("{indent}# noinspection {id}\n"),
+        )],
+    })
 }
 
 #[cfg(test)]
@@ -389,7 +506,10 @@ mod tests {
     }
 
     fn codes(src: &str) -> Vec<String> {
-        run(src).into_iter().map(|p| format!("{} {}", p.diagnostic.code, p.diagnostic.message)).collect()
+        run(src)
+            .into_iter()
+            .map(|p| format!("{} {}", p.diagnostic.code, p.diagnostic.message))
+            .collect()
     }
 
     fn apply(text: &str, edits: &[(rustpy_core::TextRange, String)]) -> String {
@@ -421,7 +541,11 @@ mod tests {
     fn noinspection_above_def_or_class_covers_the_definition() {
         let src = "import functools\n\n\n# noinspection PyUnresolvedReferences\n@functools.cache\ndef f():\n    return undefined_a\n\n\ndef g():\n    return undefined_b\n\n\n# noinspection ALL\nclass C:\n    def m(self):\n        return undefined_c\n";
         let c = codes(src);
-        assert!(!c.iter().any(|m| m.contains("undefined_a") || m.contains("undefined_c")), "{c:?}");
+        assert!(
+            !c.iter()
+                .any(|m| m.contains("undefined_a") || m.contains("undefined_c")),
+            "{c:?}"
+        );
         assert!(c.iter().any(|m| m.contains("undefined_b")), "{c:?}");
     }
 
@@ -429,7 +553,11 @@ mod tests {
     fn noqa_and_type_ignore_markers() {
         let src = "import os  # noqa: F401\nimport sys  # noqa\nimport json\nx = 1 # noqa: E261\n";
         let c = codes(src);
-        assert!(!c.iter().any(|m| m.contains("'import os'") || m.contains("'import sys'")), "{c:?}");
+        assert!(
+            !c.iter()
+                .any(|m| m.contains("'import os'") || m.contains("'import sys'")),
+            "{c:?}"
+        );
         assert!(c.iter().any(|m| m.contains("'import json'")), "{c:?}");
         assert!(!c.iter().any(|m| m.contains("E261")), "{c:?}");
         // `# type: ignore` silences attribute and type checks, not unresolved names.
@@ -439,7 +567,13 @@ mod tests {
         assert!(c.iter().any(|m| m.contains("'nope2'")), "{c:?}");
         assert!(c.iter().any(|m| m.contains("undefined_a")), "{c:?}");
         let c = codes("def f(a: int): ...\n\n\nf('x')  # type: ignore[arg-type]\nf(1, 2)  # type: ignore[call-arg]\nf()\n");
-        assert_eq!(c.iter().filter(|m| m.starts_with("PyArgumentList") || m.starts_with("PyTypeChecker")).count(), 1, "{c:?}");
+        assert_eq!(
+            c.iter()
+                .filter(|m| m.starts_with("PyArgumentList") || m.starts_with("PyTypeChecker"))
+                .count(),
+            1,
+            "{c:?}"
+        );
     }
 
     #[test]
@@ -453,40 +587,81 @@ mod tests {
     fn suppress_fixes_insert_comments() {
         let src = "class C:\n    @staticmethod\n    def m():\n        if True:\n            return undefined_a\n";
         let probs = run(src);
-        let p = probs.iter().find(|p| p.diagnostic.message.contains("undefined_a")).unwrap();
+        let p = probs
+            .iter()
+            .find(|p| p.diagnostic.message.contains("undefined_a"))
+            .unwrap();
         let titles: Vec<&str> = p.fixes.iter().map(|f| f.title.as_str()).collect();
-        assert!(titles.contains(&"Suppress 'PyUnresolvedReferences' for statement"), "{titles:?}");
-        let stmt = p.fixes.iter().find(|f| f.title.ends_with("for statement")).unwrap();
+        assert!(
+            titles.contains(&"Suppress 'PyUnresolvedReferences' for statement"),
+            "{titles:?}"
+        );
+        let stmt = p
+            .fixes
+            .iter()
+            .find(|f| f.title.ends_with("for statement"))
+            .unwrap();
         assert_eq!(apply(src, &stmt.edits), "class C:\n    @staticmethod\n    def m():\n        if True:\n            # noinspection PyUnresolvedReferences\n            return undefined_a\n");
-        let func = p.fixes.iter().find(|f| f.title.ends_with("for function")).unwrap();
+        let func = p
+            .fixes
+            .iter()
+            .find(|f| f.title.ends_with("for function"))
+            .unwrap();
         let fixed = apply(src, &func.edits);
         assert_eq!(fixed, "class C:\n    # noinspection PyUnresolvedReferences\n    @staticmethod\n    def m():\n        if True:\n            return undefined_a\n");
         // The inserted comment suppresses the problem.
         assert!(!codes(&fixed).iter().any(|m| m.contains("undefined_a")));
-        let class = p.fixes.iter().find(|f| f.title.ends_with("for class")).unwrap();
-        assert!(apply(src, &class.edits).starts_with("# noinspection PyUnresolvedReferences\nclass C:\n"));
+        let class = p
+            .fixes
+            .iter()
+            .find(|f| f.title.ends_with("for class"))
+            .unwrap();
+        assert!(apply(src, &class.edits)
+            .starts_with("# noinspection PyUnresolvedReferences\nclass C:\n"));
         // Real fixes stay first; suppressions are never the primary fix.
-        assert!(p.fixes.iter().all(|f| f.is_suppression() || !f.title.starts_with("Suppress")));
+        assert!(p
+            .fixes
+            .iter()
+            .all(|f| f.is_suppression() || !f.title.starts_with("Suppress")));
         assert!(p.primary_fix().is_none_or(|f| !f.is_suppression()));
         // An existing comment above gets the id appended.
         let src2 = "# noinspection PyTypeChecker\nx = undefined_b\n";
         let probs = run(src2);
-        let p = probs.iter().find(|p| p.diagnostic.message.contains("undefined_b")).unwrap();
-        let stmt = p.fixes.iter().find(|f| f.title.ends_with("for statement")).unwrap();
-        assert_eq!(apply(src2, &stmt.edits), "# noinspection PyTypeChecker,PyUnresolvedReferences\nx = undefined_b\n");
+        let p = probs
+            .iter()
+            .find(|p| p.diagnostic.message.contains("undefined_b"))
+            .unwrap();
+        let stmt = p
+            .fixes
+            .iter()
+            .find(|f| f.title.ends_with("for statement"))
+            .unwrap();
+        assert_eq!(
+            apply(src2, &stmt.edits),
+            "# noinspection PyTypeChecker,PyUnresolvedReferences\nx = undefined_b\n"
+        );
     }
 
     #[test]
     fn pep8_problems_offer_noqa() {
         let src = "x = [1,2]\n";
         let probs = run(src);
-        let p = probs.iter().find(|p| p.diagnostic.code == "PEP8:E231").unwrap();
-        let fix = p.fixes.iter().find(|f| f.title == "Suppress with '# noqa: E231'").unwrap();
+        let p = probs
+            .iter()
+            .find(|p| p.diagnostic.code == "PEP8:E231")
+            .unwrap();
+        let fix = p
+            .fixes
+            .iter()
+            .find(|f| f.title == "Suppress with '# noqa: E231'")
+            .unwrap();
         let fixed = apply(src, &fix.edits);
         assert_eq!(fixed, "x = [1,2]  # noqa: E231\n");
         assert!(!codes(&fixed).iter().any(|m| m.starts_with("PEP8:E231")));
         // PyPep8 silences all pycodestyle codes for the statement.
-        assert!(!codes("# noinspection PyPep8\nx = [1,2]\n").iter().any(|m| m.starts_with("PEP8:")));
+        assert!(!codes("# noinspection PyPep8\nx = [1,2]\n")
+            .iter()
+            .any(|m| m.starts_with("PEP8:")));
     }
 
     #[test]
@@ -495,37 +670,89 @@ mod tests {
         // A long line inside a docstring: after the closing quotes, not in the string.
         let src = format!("def f():\n    s = \"\"\"\n{long}\n\"\"\"\n    return s\n");
         let probs = run(&src);
-        let p = probs.iter().find(|p| p.diagnostic.code == "PEP8:E501").unwrap();
-        let fix = p.fixes.iter().find(|f| f.title == "Suppress with '# noqa: E501'").unwrap();
+        let p = probs
+            .iter()
+            .find(|p| p.diagnostic.code == "PEP8:E501")
+            .unwrap();
+        let fix = p
+            .fixes
+            .iter()
+            .find(|f| f.title == "Suppress with '# noqa: E501'")
+            .unwrap();
         let fixed = apply(&src, &fix.edits);
-        assert_eq!(fixed, format!("def f():\n    s = \"\"\"\n{long}\n\"\"\"  # noqa: E501\n    return s\n"));
-        assert!(!codes(&fixed).iter().any(|m| m.starts_with("PEP8:E501")), "{:?}", codes(&fixed));
+        assert_eq!(
+            fixed,
+            format!("def f():\n    s = \"\"\"\n{long}\n\"\"\"  # noqa: E501\n    return s\n")
+        );
+        assert!(
+            !codes(&fixed).iter().any(|m| m.starts_with("PEP8:E501")),
+            "{:?}",
+            codes(&fixed)
+        );
         assert!(!codes(&fixed).iter().any(|m| m.starts_with("syntax")));
         // A long line continued with a backslash: after the continuation line.
         let src = format!("x = '{long}' + \\\n    'y'\n");
         let probs = run(&src);
-        let p = probs.iter().find(|p| p.diagnostic.code == "PEP8:E501").unwrap();
-        let fix = p.fixes.iter().find(|f| f.title == "Suppress with '# noqa: E501'").unwrap();
+        let p = probs
+            .iter()
+            .find(|p| p.diagnostic.code == "PEP8:E501")
+            .unwrap();
+        let fix = p
+            .fixes
+            .iter()
+            .find(|f| f.title == "Suppress with '# noqa: E501'")
+            .unwrap();
         let fixed = apply(&src, &fix.edits);
         assert_eq!(fixed, format!("x = '{long}' + \\\n    'y'  # noqa: E501\n"));
-        assert!(!codes(&fixed).iter().any(|m| m.starts_with("PEP8:E501") || m.starts_with("syntax")), "{:?}", codes(&fixed));
+        assert!(
+            !codes(&fixed)
+                .iter()
+                .any(|m| m.starts_with("PEP8:E501") || m.starts_with("syntax")),
+            "{:?}",
+            codes(&fixed)
+        );
         // Inside brackets each physical line takes its own comment.
         let src = format!("y = max(\n    '{long}',\n    'z')\n");
         let probs = run(&src);
-        let p = probs.iter().find(|p| p.diagnostic.code == "PEP8:E501").unwrap();
-        let fix = p.fixes.iter().find(|f| f.title == "Suppress with '# noqa: E501'").unwrap();
-        assert_eq!(apply(&src, &fix.edits), format!("y = max(\n    '{long}',  # noqa: E501\n    'z')\n"));
+        let p = probs
+            .iter()
+            .find(|p| p.diagnostic.code == "PEP8:E501")
+            .unwrap();
+        let fix = p
+            .fixes
+            .iter()
+            .find(|f| f.title == "Suppress with '# noqa: E501'")
+            .unwrap();
+        assert_eq!(
+            apply(&src, &fix.edits),
+            format!("y = max(\n    '{long}',  # noqa: E501\n    'z')\n")
+        );
         // A `# noqa` after a string covers its lines, but not the lines of the next statement.
         let src = format!("s = '''\n{long}\n'''  # noqa: E501\nt = '{long}'\n");
-        assert_eq!(codes(&src).iter().filter(|m| m.starts_with("PEP8:E501")).count(), 1, "{:?}", codes(&src));
+        assert_eq!(
+            codes(&src)
+                .iter()
+                .filter(|m| m.starts_with("PEP8:E501"))
+                .count(),
+            1,
+            "{:?}",
+            codes(&src)
+        );
     }
 
     #[test]
     fn statement_suppression_on_a_semicolon_line_stays_on_that_line() {
         let src = "def f():\n    x = 1; y = undefined_q\n    return x, y\n\n\ndef g():\n    return undefined_r\n";
         let probs = run(src);
-        let p = probs.iter().find(|p| p.diagnostic.message.contains("undefined_q")).unwrap();
-        let stmt = p.fixes.iter().find(|f| f.title.ends_with("for statement")).unwrap();
+        let p = probs
+            .iter()
+            .find(|p| p.diagnostic.message.contains("undefined_q"))
+            .unwrap();
+        let stmt = p
+            .fixes
+            .iter()
+            .find(|f| f.title.ends_with("for statement"))
+            .unwrap();
         let fixed = apply(src, &stmt.edits);
         assert_eq!(fixed, "def f():\n    # noinspection PyUnresolvedReferences\n    x = 1; y = undefined_q\n    return x, y\n\n\ndef g():\n    return undefined_r\n");
         let c = codes(&fixed);
@@ -534,9 +761,19 @@ mod tests {
         // `if c: y = …` on one line: the comment goes above the `if`.
         let src = "def f(c):\n    if c: y = undefined_q\n";
         let probs = run(src);
-        let p = probs.iter().find(|p| p.diagnostic.message.contains("undefined_q")).unwrap();
-        let stmt = p.fixes.iter().find(|f| f.title.ends_with("for statement")).unwrap();
-        assert_eq!(apply(src, &stmt.edits), "def f(c):\n    # noinspection PyUnresolvedReferences\n    if c: y = undefined_q\n");
+        let p = probs
+            .iter()
+            .find(|p| p.diagnostic.message.contains("undefined_q"))
+            .unwrap();
+        let stmt = p
+            .fixes
+            .iter()
+            .find(|f| f.title.ends_with("for statement"))
+            .unwrap();
+        assert_eq!(
+            apply(src, &stmt.edits),
+            "def f(c):\n    # noinspection PyUnresolvedReferences\n    if c: y = undefined_q\n"
+        );
     }
 
     #[test]
@@ -553,8 +790,16 @@ mod tests {
     #[test]
     fn docstring_problems_go_through_inspect_and_suppression() {
         let src = "def f(a):\n    \"\"\"Do.\n\n    :param b: nope\n    \"\"\"\n    return a\n";
-        assert!(codes(src).iter().any(|m| m.starts_with("PyIncorrectDocstring")), "{:?}", codes(src));
+        assert!(
+            codes(src)
+                .iter()
+                .any(|m| m.starts_with("PyIncorrectDocstring")),
+            "{:?}",
+            codes(src)
+        );
         let src2 = format!("# noinspection PyIncorrectDocstring\n{src}");
-        assert!(!codes(&src2).iter().any(|m| m.starts_with("PyIncorrectDocstring")));
+        assert!(!codes(&src2)
+            .iter()
+            .any(|m| m.starts_with("PyIncorrectDocstring")));
     }
 }

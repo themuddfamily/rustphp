@@ -19,7 +19,9 @@ use rustpy_syntax::rowan::{NodeOrToken, WalkEvent};
 use rustpy_syntax::SyntaxKind::{self, *};
 use rustpy_syntax::{SyntaxElement, SyntaxNode, SyntaxToken};
 
-use crate::black::{normalize_numeric_literal, normalize_unicode_escape_sequences, py_splitlines, py_strip};
+use crate::black::{
+    normalize_numeric_literal, normalize_unicode_escape_sequences, py_splitlines, py_strip,
+};
 
 /// How CPython's tokenizer reads a comment when parsing with
 /// `type_comments=True`.
@@ -43,7 +45,10 @@ fn type_comment(text: &str) -> TypeComment<'_> {
         return TypeComment::None;
     };
     let value = rest.trim_start_matches([' ', '\t']);
-    match value.strip_prefix("ignore").map(|after| after.bytes().next()) {
+    match value
+        .strip_prefix("ignore")
+        .map(|after| after.bytes().next())
+    {
         Some(None) => TypeComment::Ignore,
         Some(Some(b)) if b.is_ascii() && !b.is_ascii_alphanumeric() => TypeComment::Ignore,
         _ => TypeComment::Comment(value),
@@ -51,8 +56,9 @@ fn type_comment(text: &str) -> TypeComment<'_> {
 }
 
 fn is_type_comment(e: &SyntaxElement) -> bool {
-    e.as_token()
-        .is_some_and(|t| t.kind() == COMMENT && matches!(type_comment(t.text()), TypeComment::Comment(_)))
+    e.as_token().is_some_and(|t| {
+        t.kind() == COMMENT && matches!(type_comment(t.text()), TypeComment::Comment(_))
+    })
 }
 
 fn prev_non_ws(e: SyntaxElement) -> Option<SyntaxElement> {
@@ -67,7 +73,10 @@ fn prev_non_ws(e: SyntaxElement) -> Option<SyntaxElement> {
 /// a comment.
 fn next_significant(e: SyntaxElement) -> Option<SyntaxElement> {
     let mut cur = e.next_sibling_or_token();
-    while cur.as_ref().is_some_and(|c| matches!(c.kind(), WHITESPACE | NL | COMMENT)) {
+    while cur
+        .as_ref()
+        .is_some_and(|c| matches!(c.kind(), WHITESPACE | NL | COMMENT))
+    {
         cur = cur.and_then(|c| c.next_sibling_or_token());
     }
     cur
@@ -88,20 +97,30 @@ fn type_comment_allowed(t: &SyntaxToken) -> bool {
     let grandparent = parent.parent().map(|p| p.kind());
     match parent.kind() {
         MODULE | BLOCK if prev_kind == Some(ASSIGN_STMT) => {
-            let next = me.next_sibling_or_token().filter(|e| e.kind() != WHITESPACE);
+            let next = me
+                .next_sibling_or_token()
+                .filter(|e| e.kind() != WHITESPACE);
             matches!(next.map(|e| e.kind()), None | Some(NEWLINE))
         }
         FUNC_DEF | FOR_STMT if prev_kind == Some(COLON) => true,
         // `with (a as b):` takes no type comment; `with (a, b):` (a tuple) does.
         WITH_STMT if prev_kind == Some(COLON) => {
             !parent.children_with_tokens().any(|e| e.kind() == L_PAREN)
-                || !parent.children().any(|item| item.kind() == WITH_ITEM && item.children_with_tokens().any(|e| e.kind() == AS_KW))
+                || !parent.children().any(|item| {
+                    item.kind() == WITH_ITEM
+                        && item.children_with_tokens().any(|e| e.kind() == AS_KW)
+                })
         }
         PARAM_LIST if grandparent == Some(FUNC_DEF) => {
-            let is_param = |e: &SyntaxElement| matches!(e.kind(), PARAM | STAR_PARAM | STAR_STAR_PARAM);
+            let is_param =
+                |e: &SyntaxElement| matches!(e.kind(), PARAM | STAR_PARAM | STAR_STAR_PARAM);
             match prev {
-                Some(comma) if comma.kind() == COMMA => prev_non_ws(comma).is_some_and(|p| is_param(&p)),
-                Some(param) if is_param(&param) => next_significant(me).is_some_and(|e| e.kind() == R_PAREN),
+                Some(comma) if comma.kind() == COMMA => {
+                    prev_non_ws(comma).is_some_and(|p| is_param(&p))
+                }
+                Some(param) if is_param(&param) => {
+                    next_significant(me).is_some_and(|e| e.kind() == R_PAREN)
+                }
                 _ => false,
             }
         }
@@ -189,7 +208,8 @@ fn is_bare_generator_with_siblings(node: &SyntaxNode) -> bool {
         return false;
     };
     parent.kind() == ARG_LIST
-        && (parent.children().count() > 1 || parent.children_with_tokens().any(|e| e.kind() == COMMA))
+        && (parent.children().count() > 1
+            || parent.children_with_tokens().any(|e| e.kind() == COMMA))
 }
 
 /// Parenthesized expressions and patterns and empty class argument lists
@@ -200,7 +220,10 @@ fn marked(node: &SyntaxNode) -> bool {
         return false;
     }
     !(kind == ARG_LIST
-        && node.parent().map(|p| p.kind() == CLASS_DEF).unwrap_or(false)
+        && node
+            .parent()
+            .map(|p| p.kind() == CLASS_DEF)
+            .unwrap_or(false)
         && node.children().next().is_none())
 }
 
@@ -209,7 +232,9 @@ fn is_string_statement(t: &SyntaxToken) -> bool {
     if se.kind() != STRING_EXPR {
         return false;
     }
-    let Some(stmt) = se.parent() else { return false };
+    let Some(stmt) = se.parent() else {
+        return false;
+    };
     stmt.kind() == EXPR_STMT && stmt.children().count() == 1
 }
 
@@ -225,13 +250,17 @@ fn prefix_of(text: &str) -> String {
 }
 
 fn normalize_docstring(value: &str) -> String {
-    let lines: Vec<String> = py_splitlines(value).iter().map(|s| py_strip(s).to_string()).collect();
+    let lines: Vec<String> = py_splitlines(value)
+        .iter()
+        .map(|s| py_strip(s).to_string())
+        .collect();
     py_strip(&lines.join("\n")).to_string()
 }
 
 /// Decodes the escapes of an f-string literal fragment.
 fn decode_fragment(text: &str) -> String {
-    let decoded = decode_string_literal(&format!("'X{}'", normalize_unicode_escape_sequences(text)));
+    let decoded =
+        decode_string_literal(&format!("'X{}'", normalize_unicode_escape_sequences(text)));
     decoded.strip_prefix('X').unwrap_or(&decoded).to_string()
 }
 
@@ -240,25 +269,47 @@ fn decode_fragment(text: &str) -> String {
 /// and octal escapes wrap at 256, as they do in CPython.
 fn decode_bytes_literal(text: &str) -> Option<Vec<u8>> {
     let prefix_len = text.bytes().take_while(u8::is_ascii_alphabetic).count();
-    let raw = text[..prefix_len].bytes().any(|b| b.eq_ignore_ascii_case(&b'r'));
+    let raw = text[..prefix_len]
+        .bytes()
+        .any(|b| b.eq_ignore_ascii_case(&b'r'));
     let quoted = &text[prefix_len..];
-    let quote = if quoted.starts_with("\"\"\"") { "\"\"\"" } else if quoted.starts_with("'''") { "'''" } else if quoted.starts_with('"') { "\"" } else { "'" };
+    let quote = if quoted.starts_with("\"\"\"") {
+        "\"\"\""
+    } else if quoted.starts_with("'''") {
+        "'''"
+    } else if quoted.starts_with('"') {
+        "\""
+    } else {
+        "'"
+    };
     let body = quoted.strip_prefix(quote)?.strip_suffix(quote)?.as_bytes();
-    if !body.is_ascii() { return None; }
-    if raw { return Some(body.to_vec()); }
+    if !body.is_ascii() {
+        return None;
+    }
+    if raw {
+        return Some(body.to_vec());
+    }
     let mut out = Vec::with_capacity(body.len());
     let mut i = 0;
     while i < body.len() {
         let byte = body[i];
         i += 1;
-        if byte != b'\\' { out.push(byte); continue; }
+        if byte != b'\\' {
+            out.push(byte);
+            continue;
+        }
         let escape = *body.get(i)?;
         i += 1;
         match escape {
             b'\\' | b'\'' | b'"' => out.push(escape),
-            b'a' => out.push(7), b'b' => out.push(8), b'f' => out.push(12),
-            b'n' => out.push(10), b'r' => out.push(13), b't' => out.push(9), b'v' => out.push(11),
-            b'\n' => {},
+            b'a' => out.push(7),
+            b'b' => out.push(8),
+            b'f' => out.push(12),
+            b'n' => out.push(10),
+            b'r' => out.push(13),
+            b't' => out.push(9),
+            b'v' => out.push(11),
+            b'\n' => {}
             b'x' => {
                 let high = char::from(*body.get(i)?).to_digit(16)?;
                 let low = char::from(*body.get(i + 1)?).to_digit(16)?;
@@ -268,13 +319,18 @@ fn decode_bytes_literal(text: &str) -> Option<Vec<u8>> {
             b'0'..=b'7' => {
                 let mut value = u16::from(escape - b'0');
                 for _ in 0..2 {
-                    let Some(&digit @ b'0'..=b'7') = body.get(i) else { break };
+                    let Some(&digit @ b'0'..=b'7') = body.get(i) else {
+                        break;
+                    };
                     value = value * 8 + u16::from(digit - b'0');
                     i += 1;
                 }
                 out.push((value & 255) as u8);
             }
-            _ => { out.push(b'\\'); out.push(escape); }
+            _ => {
+                out.push(b'\\');
+                out.push(escape);
+            }
         }
     }
     Some(out)
@@ -284,8 +340,8 @@ fn token(t: &SyntaxToken, out: &mut Vec<String>) {
     let kind: SyntaxKind = t.kind();
     let text = t.text();
     match kind {
-        WHITESPACE | COMMENT | NL | NEWLINE | INDENT | DEDENT | SEMICOLON | L_PAREN | R_PAREN | COMMA
-        | FSTRING_END | TSTRING_END => {}
+        WHITESPACE | COMMENT | NL | NEWLINE | INDENT | DEDENT | SEMICOLON | L_PAREN | R_PAREN
+        | COMMA | FSTRING_END | TSTRING_END => {}
         STRING => {
             let prefix = prefix_of(text);
             if prefix.contains('b') {
@@ -310,7 +366,11 @@ fn token(t: &SyntaxToken, out: &mut Vec<String>) {
                 .and_then(|f| f.first_token())
                 .map(|s| prefix_of(s.text()).contains('r'))
                 .unwrap_or(false);
-            let value = if raw { text.to_string() } else { decode_fragment(text) };
+            let value = if raw {
+                text.to_string()
+            } else {
+                decode_fragment(text)
+            };
             out.push(format!("fmid:{value:?}"));
         }
         INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER => out.push(normalize_numeric_literal(text)),

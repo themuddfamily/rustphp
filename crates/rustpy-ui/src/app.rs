@@ -4,52 +4,48 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use rustpy_analysis::inspections::{self, InspectionOptions, QuickFix};
 use rustpy_core::{TextRange, TextSize};
 use rustpy_project::{Interpreter, RunConfig, RunConfigKind, RunConfigStore};
+use rustpy_refactor::refactor::{self, Refactoring};
 use rustpy_run::RunSession;
 use rustpy_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo, SignatureHelp};
-use rustpy_analysis::inspections::{self, InspectionOptions, QuickFix};
-use rustpy_refactor::refactor::{self, Refactoring};
-use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
+use rustpy_syntax::ast::AstNode;
 
+mod a11y_ui;
+mod analysis_jobs;
+mod background;
 mod bottom_dock;
 mod choice_popup;
 mod cli_requests;
-mod analysis_jobs;
-mod background;
-mod file_sync;
-mod encoding_ui;
+mod code_insight;
+mod console_exec;
+mod debugger_ui;
 mod diagnostics;
 mod document_markers;
-mod a11y_ui;
-mod console_exec;
-mod code_insight;
-mod debugger_ui;
 mod editor_actions;
+mod encoding_ui;
+mod file_sync;
 mod file_templates_ui;
 mod find_bar;
-mod git_workflows;
-mod git_ops;
 mod font_ui;
+mod git_ops;
+mod git_workflows;
 mod indent_status;
 mod index_ui;
 mod inplace_rename;
 mod install_package;
 mod layout;
 mod local_history;
-mod session_ui;
-mod undo_history;
 #[cfg(test)]
 mod menu_tests;
-#[cfg(test)]
-mod source_inspection;
 mod navigation;
-mod plugins_ui;
 mod netsec_ui;
-mod param_info;
 mod notify_ui;
+mod param_info;
+mod plugins_ui;
 mod project_dialogs;
 mod project_index;
 mod project_open;
@@ -60,54 +56,58 @@ mod push_dialog;
 mod refactor_ui;
 mod remotes_dialog;
 mod rename_ui;
-mod save_ui;
+mod run_launch;
 mod save_pipeline;
 #[cfg(test)]
 mod save_pipeline_tests;
-#[cfg(test)]
-mod tab_state_tests;
+mod save_ui;
 mod scratches_ui;
+mod session_ui;
 mod settings_ui;
 mod signature_ui;
+#[cfg(test)]
+mod source_inspection;
 mod structural_ui;
+#[cfg(test)]
+mod tab_state_tests;
 mod tab_strip;
 mod tasks_ui;
 mod textmate_bundles;
-mod vcs_gutter;
-mod run_launch;
-mod updates_ui;
 mod tools_ui;
+mod undo_history;
+mod updates_ui;
+mod vcs_gutter;
 
 use find_bar::FindBar;
 use local_history::{DiffDialog, LocalHistoryState, MarkdownMode};
 use project_dialogs::{CloneState, FileBrowser, NewProjectState};
 
-use crate::debug_panel::{DebugEvent, DebugPanel};
-use crate::hierarchy_panel::{HierarchyEvent, HierarchyKind, HierarchyPanel};
-use crate::packages_panel::{PackagesEvent, PackagesPanel};
 use crate::coverage_panel::{CoverageEvent, CoveragePanel};
 use crate::db_panel::{DbEvent, DbPanel};
+use crate::debug_panel::{DebugEvent, DebugPanel};
 use crate::diagram_panel::{DiagramClass, DiagramEvent, DiagramPanel};
-use crate::http_panel::{HttpEvent, HttpPanel};
-use crate::profiler_panel::{ProfilerEvent, ProfilerPanel};
-use crate::services_panel::{ProcessRow, ServicesEvent, ServicesInput, ServicesPanel};
-use rustpy_semantic::hierarchy;
-use crate::test_panel::{TestPanel, TestPanelEvent};
 use crate::git_panel::{GitEvent, GitPanel};
-use rustpy_debug::DebugSession;
-use rustpy_templates::{self as templates, ExpandContext, LiveTemplate, TemplateContext};
-use crate::search_ui::{EverywhereTab, FindInFiles, NavEvent, SearchEverywhere};
+use crate::hierarchy_panel::{HierarchyEvent, HierarchyKind, HierarchyPanel};
+use crate::http_panel::{HttpEvent, HttpPanel};
+use crate::packages_panel::{PackagesEvent, PackagesPanel};
+use crate::profiler_panel::{ProfilerEvent, ProfilerPanel};
 use crate::run_panel::{RunPanel, RunPanelEvent};
+use crate::search_ui::{EverywhereTab, FindInFiles, NavEvent, SearchEverywhere};
+use crate::services_panel::{ProcessRow, ServicesEvent, ServicesInput, ServicesPanel};
 use crate::terminal_panel::TerminalPanel;
-use rustpy_vcs::GitRepo;
+use crate::test_panel::{TestPanel, TestPanelEvent};
+use rustpy_debug::DebugSession;
 use rustpy_highlight::ColorScheme;
+use rustpy_semantic::hierarchy;
 use rustpy_settings::{Settings, Workspace};
+use rustpy_templates::{self as templates, ExpandContext, LiveTemplate, TemplateContext};
 use rustpy_text::Document;
+use rustpy_vcs::GitRepo;
 
+use crate::a11y::Accessible as _;
 use crate::actions::{Action, KeyChord, Keymap};
 use crate::editor::view::{self, EditorView, ViewConfig, ViewEvent};
 use crate::editor::{EditOptions, EditorState, Language};
-use crate::a11y::Accessible as _;
 use crate::project_tree::{ProjectTree, TreeAction, TreeKey};
 use crate::theme::{rgb, UiTheme};
 
@@ -128,7 +128,11 @@ pub struct Tab {
 impl Tab {
     /// A notebook can have pending model edits before its JSON document syncs.
     fn has_unsaved_changes(&self) -> bool {
-        self.state.doc.is_modified() || self.notebook.as_ref().is_some_and(|notebook| notebook.dirty)
+        self.state.doc.is_modified()
+            || self
+                .notebook
+                .as_ref()
+                .is_some_and(|notebook| notebook.dirty)
     }
 }
 
@@ -232,7 +236,14 @@ enum ExtractKind {
 
 impl ChoiceKind {
     fn centered(self) -> bool {
-        matches!(self, ChoiceKind::Bookmarks | ChoiceKind::PasteHistory | ChoiceKind::SwitchTask | ChoiceKind::LoadContext | ChoiceKind::QuickList)
+        matches!(
+            self,
+            ChoiceKind::Bookmarks
+                | ChoiceKind::PasteHistory
+                | ChoiceKind::SwitchTask
+                | ChoiceKind::LoadContext
+                | ChoiceKind::QuickList
+        )
     }
 }
 
@@ -329,7 +340,10 @@ enum LeftTool {
 enum Dialog {
     None,
     GoToLine(String),
-    FileStructure { query: String, selected: usize },
+    FileStructure {
+        query: String,
+        selected: usize,
+    },
     /// Refactor › Rename… (when the rename cannot be done in place).
     Rename(Box<rename_ui::RenameDialogState>),
     /// Refactoring Preview of a rename.
@@ -338,14 +352,26 @@ enum Dialog {
     Breakpoints(Box<crate::breakpoints::BreakpointsDialog>),
     /// The popup of one breakpoint (right-click it, or Ctrl+Shift+F8 on its line).
     EditBreakpoint(Box<crate::breakpoints::BreakpointPopup>),
-    QuickDefinition { title: String, path: PathBuf, line: usize, text: String },
-    ExtractMethod { range: TextRange, name: String, error: Option<String> },
+    QuickDefinition {
+        title: String,
+        path: PathBuf,
+        line: usize,
+        text: String,
+    },
+    ExtractMethod {
+        range: TextRange,
+        name: String,
+        error: Option<String>,
+    },
     ChangeSignature(Box<signature_ui::ChangeSignatureState>),
     /// Safe Delete found usages: "Delete Anyway" or cancel.
     SafeDelete(Box<refactor_ui::SafeDeleteState>),
     /// Deleting a module other files import (Project view).
     DeleteModule(Box<refactor_ui::DeleteModuleState>),
-    BookmarkDescription { index: usize, text: String },
+    BookmarkDescription {
+        index: usize,
+        text: String,
+    },
     RunConfigurations,
     InterpreterPicker,
     Branches,
@@ -354,10 +380,20 @@ enum Dialog {
     Push(Box<push_dialog::PushState>),
     /// Git › Manage Remotes….
     Remotes(Box<remotes_dialog::RemotesState>),
-    ConfirmClose { tab: usize, then_exit: bool },
+    ConfirmClose {
+        tab: usize,
+        then_exit: bool,
+    },
     /// New file with a template kind in a directory.
-    NewFileKind { dir: PathBuf, kind: &'static str, name: String },
-    RenamePath { path: PathBuf, name: String },
+    NewFileKind {
+        dir: PathBuf,
+        kind: &'static str,
+        name: String,
+    },
+    RenamePath {
+        path: PathBuf,
+        name: String,
+    },
     ConfirmDelete(PathBuf),
     KeymapReference,
     HelpTopics,
@@ -365,21 +401,58 @@ enum Dialog {
     EncodingReload(encoding_ui::EncodingReloadRequest),
     TrustProject(PathBuf),
     /// Member chooser for Pull Up / Push Down / Extract Superclass.
-    Members { kind: MemberRefactoring, class_offset: TextSize, members: Vec<(String, bool)>, bases: Vec<String>, target: String, new_name: String, error: Option<String> },
+    Members {
+        kind: MemberRefactoring,
+        class_offset: TextSize,
+        members: Vec<(String, bool)>,
+        bases: Vec<String>,
+        target: String,
+        new_name: String,
+        error: Option<String>,
+    },
     MoveSymbolPick(Box<FileBrowser>),
     /// Very large clipboard paste awaiting confirmation.
     ConfirmPaste(String),
     OpenTask(Box<tasks_ui::OpenTaskState>),
     /// File › Manage IDE Settings: 0 = export, 1 = import, 2 = restore defaults.
-    ManageSettings { mode: u8, path: String, result: Option<Result<String, String>> },
+    ManageSettings {
+        mode: u8,
+        path: String,
+        result: Option<Result<String, String>>,
+    },
     SaveContext(String),
     /// SciView data table.
-    DataView { title: String, columns: Vec<String>, rows: Vec<Vec<String>>, total: usize, offset: usize, filter: String },
-    RemoteInterpreter { kind: String, target: String, python: String, error: Option<String> },
-    RenameModule { path: PathBuf, name: String },
+    DataView {
+        title: String,
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+        total: usize,
+        offset: usize,
+        filter: String,
+    },
+    RemoteInterpreter {
+        kind: String,
+        target: String,
+        python: String,
+        error: Option<String>,
+    },
+    RenameModule {
+        path: PathBuf,
+        name: String,
+    },
     ManageTask(String),
-    CheckRegex { pattern: String, flags: String, sample: String, result: Option<rustpy_regex::MatchResult>, error: Option<String>, rx: Option<crossbeam_channel::Receiver<anyhow::Result<rustpy_regex::MatchResult>>> },
-    Macros { selected: usize, new_name: String },
+    CheckRegex {
+        pattern: String,
+        flags: String,
+        sample: String,
+        result: Option<rustpy_regex::MatchResult>,
+        error: Option<String>,
+        rx: Option<crossbeam_channel::Receiver<anyhow::Result<rustpy_regex::MatchResult>>>,
+    },
+    Macros {
+        selected: usize,
+        new_name: String,
+    },
     Structural(Box<structural_ui::StructuralState>),
     TipOfTheDay(usize),
     About,
@@ -390,7 +463,11 @@ enum Dialog {
     /// "This Window / New Window" or "discard unsaved changes" before a project opens.
     OpenProject(Box<project_open::OpenProjectState>),
     /// A message with OK; `then` is the dialog it interrupted.
-    Notice { title: String, text: String, then: Option<Box<Dialog>> },
+    Notice {
+        title: String,
+        text: String,
+        then: Option<Box<Dialog>>,
+    },
     /// Quick Switch Scheme (Ctrl+`): theme and editor color scheme.
     QuickSwitch(Box<settings_ui::QuickSwitchState>),
     LocalHistory(Box<LocalHistoryState>),
@@ -398,8 +475,18 @@ enum Dialog {
     /// Local History of a folder, including deleted files.
     FolderHistory(Box<local_history::FolderHistoryState>),
     Diff(Box<DiffDialog>),
-    ResolveConflict { path: PathBuf, ours: String, theirs: String, base: String, diff: crate::diff_view::SideBySide },
-    CompareBranch { branch: String, diffs: Vec<rustpy_vcs::FileDiff>, selected: usize },
+    ResolveConflict {
+        path: PathBuf,
+        ours: String,
+        theirs: String,
+        base: String,
+        diff: crate::diff_view::SideBySide,
+    },
+    CompareBranch {
+        branch: String,
+        diffs: Vec<rustpy_vcs::FileDiff>,
+        selected: usize,
+    },
     CompareFilePick(Box<FileBrowser>),
     /// External Tools: the value of `$Prompt$` before the tool runs.
     ToolPrompt(Box<tools_ui::ToolPromptState>),
@@ -504,7 +591,8 @@ pub struct IdeApp {
     external_changes: Vec<PathBuf>,
     /// Raw byte revisions of open files as last loaded, saved or acknowledged.
     disk_revisions: std::collections::HashMap<PathBuf, Option<rustpy_core::vfs::ContentRevision>>,
-    observed_revisions: std::collections::HashMap<PathBuf, Option<rustpy_core::vfs::ContentRevision>>,
+    observed_revisions:
+        std::collections::HashMap<PathBuf, Option<rustpy_core::vfs::ContentRevision>>,
     vfs: Arc<rustpy_core::vfs::Vfs>,
     fs_overflow: Arc<std::sync::atomic::AtomicBool>,
     file_session: u64,
@@ -614,22 +702,173 @@ pub struct IdeApp {
 impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
-        let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
+        let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme)
+            .unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), import_completion: None, hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, exec_point_column: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, document_markers: Default::default(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_revisions: Default::default(), observed_revisions: Default::default(), vfs: Arc::new(rustpy_core::vfs::Vfs::new()), fs_overflow: Default::default(), file_session: 0, encoding_overrides: Default::default(), encoding_generation: 0, external_watches: Default::default(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, startup_terminal_session: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), diagnostic_export: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
+        let mut app = Self {
+            settings,
+            theme,
+            scheme,
+            keymap,
+            project: None,
+            tabs: Vec::new(),
+            active: None,
+            closed_tabs: Vec::new(),
+            zoom: 0.0,
+            find: FindBar::default(),
+            dialog: Dialog::None,
+            bottom: None,
+            left_tool: LeftTool::Project,
+            completion: CompletionPopup::default(),
+            import_completion: None,
+            hover: HoverState::default(),
+            quick_doc: None,
+            run_panel: RunPanel::default(),
+            terminal_panel: TerminalPanel::default(),
+            git_panel: GitPanel::default(),
+            py_console: crate::console_panel::PythonConsole::default(),
+            find_in_files: FindInFiles::default(),
+            everywhere: SearchEverywhere::default(),
+            last_shift_press: -10.0,
+            intentions: None,
+            intentions_at: None,
+            param_info: None,
+            param_info_at: None,
+            quick_doc_at: None,
+            usages: Vec::new(),
+            usages_title: String::new(),
+            breakpoints: Default::default(),
+            debug: None,
+            debug_panel: DebugPanel::default(),
+            test_panel: TestPanel::default(),
+            packages_panel: PackagesPanel::default(),
+            hierarchy_panel: HierarchyPanel::default(),
+            services_panel: ServicesPanel::default(),
+            coverage_panel: CoveragePanel::default(),
+            profiler_panel: ProfilerPanel::default(),
+            http_panel: HttpPanel::default(),
+            db_panel: DbPanel::default(),
+            diagram_panel: DiagramPanel::default(),
+            split: None,
+            group_active: [None, None],
+            settings_ui: settings_ui::SettingsUi::default(),
+            shortcuts_applied: false,
+            exec_point: None,
+            exec_point_column: None,
+            debug_was_stopped: false,
+            templates: load_templates(),
+            template_session: None,
+            choice: None,
+            clipboard_history: Vec::new(),
+            pending_copy: None,
+            recent_files: Vec::new(),
+            bookmarks: Vec::new(),
+            last_edit_location: None,
+            last_seen_version: 0,
+            document_markers: Default::default(),
+            hippie: None,
+            context_info: None,
+            extract_candidates: Vec::new(),
+            location_choices: Vec::new(),
+            pending_dialog: None,
+            fs_watcher: None,
+            fs_events: None,
+            fs_dirty_since: None,
+            external_changes: Vec::new(),
+            disk_revisions: Default::default(),
+            observed_revisions: Default::default(),
+            vfs: Arc::new(rustpy_core::vfs::Vfs::new()),
+            fs_overflow: Default::default(),
+            file_session: 0,
+            encoding_overrides: Default::default(),
+            encoding_generation: 0,
+            external_watches: Default::default(),
+            macro_recording: None,
+            macro_playing: false,
+            window_title: String::new(),
+            copy_source: None,
+            detached: None,
+            safe_mode: false,
+            floating_bottom: false,
+            last_line_counts: std::collections::HashMap::new(),
+            bottom_maximized: false,
+            pending_tool: None,
+            startup_tasks_done: false,
+            input_player: None,
+            deploy: Default::default(),
+            ai_panel: Default::default(),
+            endpoints_panel: Default::default(),
+            background_status: Vec::new(),
+            step_defs_cache: None,
+            notebook_synced: 0.0,
+            inplace_rename: None,
+            completion_stats: load_completion_stats(),
+            rt_checked: -10.0,
+            rt_mtime: None,
+            rt_analysis: 0,
+            learn: Default::default(),
+            learn_seen_version: None,
+            tasks: None,
+            task_choice_ids: Vec::new(),
+            task_time_acc: 0.0,
+            last_task_tick: 0.0,
+            last_user_input: 0.0,
+            blame: None,
+            annotate_enabled: false,
+            pending_action: None,
+            pending_venv: None,
+            markdown_mode: MarkdownMode::default(),
+            todo_items: Vec::new(),
+            todo_refreshed: -100.0,
+            line_changes: None,
+            next_session_id: 1,
+            last_edit_time: 0.0,
+            status: None,
+            focus_editor: true,
+            next_tab_id: 1,
+            exit_requested: false,
+            screenshot_path: None,
+            run_on_start: false,
+            terminal_on_start: None,
+            startup_terminal_session: None,
+            tool_on_start: None,
+            goto_on_start: None,
+            actions_on_start: Vec::new(),
+            start_time: None,
+            last_smoke_action: 0.0,
+            screenshot_requested: false,
+            frame_count: 0,
+            nav: Default::default(),
+            symbol_indexes: Default::default(),
+            updates: Default::default(),
+            docs: Default::default(),
+            bg: Default::default(),
+            diagnostic_export: Default::default(),
+            notifications: Default::default(),
+            layout: Default::default(),
+            project_index: Default::default(),
+        };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
-                let root = p.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+                let root = p
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("."));
                 app.open_project(&root);
                 app.open_file(&p);
             }
             _ => {
                 let last = app.settings.recent_projects.first().cloned();
                 match last {
-                    Some(p) if app.settings.reopen_last_project && p.is_dir() => app.open_project(&p),
+                    Some(p) if app.settings.reopen_last_project && p.is_dir() => {
+                        app.open_project(&p)
+                    }
                     _ => {
-                        if let Some(cwd) = std::env::current_dir().ok().filter(|d| project_dialogs::looks_like_project(d)) {
+                        if let Some(cwd) = std::env::current_dir()
+                            .ok()
+                            .filter(|d| project_dialogs::looks_like_project(d))
+                        {
                             app.open_project(&cwd);
                         }
                     }
@@ -655,19 +894,44 @@ impl IdeApp {
         let run_configs = RunConfigStore::load(&root);
         // Trust lives in the IDE settings only and is decided before anything runs:
         // discovery probes (executes) the project's own venvs only once it is trusted.
-        let trusted = rustpy_settings::trust_all_from_env() || self.settings.is_project_trusted(&root);
+        let trusted =
+            rustpy_settings::trust_all_from_env() || self.settings.is_project_trusted(&root);
         let ws = Workspace::load(&root);
         self.encoding_generation = self.encoding_generation.wrapping_add(1);
-        self.encoding_overrides = ws.file_encodings.iter().map(|entry| (rustpy_core::vfs::normalize_path(&entry.path), entry.encoding.clone())).collect();
+        self.encoding_overrides = ws
+            .file_encodings
+            .iter()
+            .map(|entry| {
+                (
+                    rustpy_core::vfs::normalize_path(&entry.path),
+                    entry.encoding.clone(),
+                )
+            })
+            .collect();
         let preferred = ws.interpreter.clone();
         let (tx, rx) = crossbeam_channel::unbounded();
         let root_for_thread = root.clone();
         std::thread::spawn(move || {
-            let found = rustpy_project::interpreter::discover_interpreters_with_preferred(Some(&root_for_thread), trusted, preferred.as_deref());
+            let found = rustpy_project::interpreter::discover_interpreters_with_preferred(
+                Some(&root_for_thread),
+                trusted,
+                preferred.as_deref(),
+            );
             let _ = tx.send(found);
         });
         let git = GitRepo::discover(&root);
-        self.project = Some(Project { root: root.clone(), tree: ProjectTree::new(root.clone()), analysis, run_configs, interpreters: Vec::new(), interpreter: None, interpreter_rx: Some(rx), git, git_refreshed: -100.0, git_branch: None });
+        self.project = Some(Project {
+            root: root.clone(),
+            tree: ProjectTree::new(root.clone()),
+            analysis,
+            run_configs,
+            interpreters: Vec::new(),
+            interpreter: None,
+            interpreter_rx: Some(rx),
+            git,
+            git_refreshed: -100.0,
+            git_branch: None,
+        });
         self.settings.add_recent_project(&root);
         let _ = self.settings.save();
         self.start_fs_watcher(&root);
@@ -678,7 +942,16 @@ impl IdeApp {
             p.tree.expanded.insert(root.clone());
         }
         self.breakpoints = crate::breakpoints::BreakpointStore::from_workspace(&ws);
-        self.bookmarks = ws.bookmarks.iter().map(|b| Bookmark { path: b.path.clone(), line: b.line, mnemonic: b.mnemonic, description: b.description.clone() }).collect();
+        self.bookmarks = ws
+            .bookmarks
+            .iter()
+            .map(|b| Bookmark {
+                path: b.path.clone(),
+                line: b.line,
+                mnemonic: b.mnemonic,
+                description: b.description.clone(),
+            })
+            .collect();
         self.load_project_structure(&root);
         self.apply_interpreter_paths();
         self.recent_files = ws.recent_files.clone();
@@ -698,7 +971,11 @@ impl IdeApp {
             self.recent_files = ws.recent_files.clone();
         }
         if let Some(active) = ws.active_file {
-            if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(active.as_path())) {
+            if let Some(i) = self
+                .tabs
+                .iter()
+                .position(|t| t.state.path.as_deref() == Some(active.as_path()))
+            {
                 self.active = Some(i);
             }
         }
@@ -723,11 +1000,19 @@ impl IdeApp {
 
     /// Opens `path` in a preview tab: the previous unmodified preview tab is replaced.
     fn open_preview(&mut self, path: &Path) {
-        if self.tabs.iter().any(|t| t.state.path.as_deref() == Some(path)) {
+        if self
+            .tabs
+            .iter()
+            .any(|t| t.state.path.as_deref() == Some(path))
+        {
             self.open_file(path);
             return;
         }
-        if let Some(i) = self.tabs.iter().position(|t| t.preview && !t.has_unsaved_changes()) {
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.preview && !t.has_unsaved_changes())
+        {
             self.close_tab(i);
         }
         self.open_file(path);
@@ -737,26 +1022,51 @@ impl IdeApp {
     }
 
     pub fn open_file(&mut self, path: &Path) {
-        let normalized = if path.starts_with("<typeshed>") { path.to_path_buf() } else { rustpy_core::vfs::normalize_path(path) };
+        let normalized = if path.starts_with("<typeshed>") {
+            path.to_path_buf()
+        } else {
+            rustpy_core::vfs::normalize_path(path)
+        };
         let path = normalized.as_path();
         self.record_recent(path);
-        if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path)) {
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.state.path.as_deref() == Some(path))
+        {
             self.active = Some(i);
             self.focus_editor = true;
             return;
         }
         // Only when the file is loaded: re-activating a tab must not hide a change made on disk since.
 
-        let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
         if ext == "ipynb" {
-            let loaded = self.file_vfs().read(path, self.normal_editor_read_limits()).map_err(|e| e.to_string()).and_then(|snapshot| {
-                let text = std::str::from_utf8(&snapshot.bytes).map_err(|e| e.to_string())?.to_owned();
-                let model = text.parse::<rustpy_notebook::Notebook>().map_err(|e| e.to_string())?;
-                Ok((crate::notebook_view::NotebookTab::from_notebook(model), text, snapshot.revision))
-            });
+            let loaded = self
+                .file_vfs()
+                .read(path, self.normal_editor_read_limits())
+                .map_err(|e| e.to_string())
+                .and_then(|snapshot| {
+                    let text = std::str::from_utf8(&snapshot.bytes)
+                        .map_err(|e| e.to_string())?
+                        .to_owned();
+                    let model = text
+                        .parse::<rustpy_notebook::Notebook>()
+                        .map_err(|e| e.to_string())?;
+                    Ok((
+                        crate::notebook_view::NotebookTab::from_notebook(model),
+                        text,
+                        snapshot.revision,
+                    ))
+                });
             match loaded {
                 Ok((nb, text, revision)) => {
-                    self.disk_revisions.insert(path.to_path_buf(), Some(revision));
+                    self.disk_revisions
+                        .insert(path.to_path_buf(), Some(revision));
                     let mut state = EditorState::from_text(&text, Language::Json);
                     state.path = Some(path.to_path_buf());
                     self.push_tab(state);
@@ -766,11 +1076,21 @@ impl IdeApp {
                     self.record_recent(path);
                     return;
                 }
-                Err(e) => self.set_status(format!("Cannot open the notebook as a notebook ({e}); showing JSON")),
+                Err(e) => self.set_status(format!(
+                    "Cannot open the notebook as a notebook ({e}); showing JSON"
+                )),
             }
         }
-        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico" | "tiff" | "tif") {
-            match self.file_vfs().read(path, self.normal_editor_read_limits()).ok().and_then(|s| image::load_from_memory(&s.bytes).ok()) {
+        if matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico" | "tiff" | "tif"
+        ) {
+            match self
+                .file_vfs()
+                .read(path, self.normal_editor_read_limits())
+                .ok()
+                .and_then(|s| image::load_from_memory(&s.bytes).ok())
+            {
                 Some(img) => {
                     let rgba = img.to_rgba8();
                     let size = [rgba.width() as usize, rgba.height() as usize];
@@ -779,7 +1099,13 @@ impl IdeApp {
                     state.doc.set_read_only(true);
                     self.push_tab(state);
                     if let Some(t) = self.tabs.last_mut() {
-                        t.image = Some(ImageTab { rgba: rgba.into_raw(), size, texture: None, zoom: 1.0, checkerboard: true });
+                        t.image = Some(ImageTab {
+                            rgba: rgba.into_raw(),
+                            size,
+                            texture: None,
+                            zoom: 1.0,
+                            checkerboard: true,
+                        });
                     }
                     return;
                 }
@@ -792,13 +1118,34 @@ impl IdeApp {
         // The binary probe and the hex view read only the part they show.
         if let Some((bytes, size)) = background::read_head(path, 4096 * 16) {
             let probe = &bytes[..bytes.len().min(8192)];
-            if !self.encoding_overrides.contains_key(&rustpy_core::vfs::normalize_path(path)) && probe.contains(&0u8) && !probe.starts_with(&[0xff, 0xfe]) && !probe.starts_with(&[0xfe, 0xff]) && !matches!(ext.as_str(), "py" | "txt" | "md") {
+            if !self
+                .encoding_overrides
+                .contains_key(&rustpy_core::vfs::normalize_path(path))
+                && probe.contains(&0u8)
+                && !probe.starts_with(&[0xff, 0xfe])
+                && !probe.starts_with(&[0xfe, 0xff])
+                && !matches!(ext.as_str(), "py" | "txt" | "md")
+            {
                 // Binary file: hex dump viewer (read-only).
                 let mut out = String::new();
                 for (i, chunk) in bytes.chunks(16).take(4096).enumerate() {
                     let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
-                    let ascii: String = chunk.iter().map(|b| if b.is_ascii_graphic() || *b == b' ' { *b as char } else { '.' }).collect();
-                    out.push_str(&format!("{:08x}  {:<47}  |{}|\n", i * 16, hex.join(" "), ascii));
+                    let ascii: String = chunk
+                        .iter()
+                        .map(|b| {
+                            if b.is_ascii_graphic() || *b == b' ' {
+                                *b as char
+                            } else {
+                                '.'
+                            }
+                        })
+                        .collect();
+                    out.push_str(&format!(
+                        "{:08x}  {:<47}  |{}|\n",
+                        i * 16,
+                        hex.join(" "),
+                        ascii
+                    ));
                 }
                 if size > 4096 * 16 {
                     out.push_str(&format!("… {} more bytes\n", size - 4096 * 16));
@@ -816,27 +1163,59 @@ impl IdeApp {
             return;
         }
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.state.path.as_deref() == Some(path.as_path()))
+        {
             self.active = Some(i);
             self.focus_editor = true;
             return;
         }
-        match self.file_vfs().read(&path, self.normal_editor_read_limits()) {
+        match self
+            .file_vfs()
+            .read(&path, self.normal_editor_read_limits())
+        {
             Ok(snapshot) => {
                 let bytes = snapshot.bytes;
                 let selected = match self.encoding_override(&path) {
                     Ok(selected) => selected,
-                    Err(error) => { self.set_status(format!("Cannot open {}: {error}", path.display())); return; }
+                    Err(error) => {
+                        self.set_status(format!("Cannot open {}: {error}", path.display()));
+                        return;
+                    }
                 };
-                let doc = match Document::from_bytes_with_policy(&bytes, rustpy_text::SourcePolicy::for_path(&path), selected) {
+                let doc = match Document::from_bytes_with_policy(
+                    &bytes,
+                    rustpy_text::SourcePolicy::for_path(&path),
+                    selected,
+                ) {
                     Ok(doc) => doc,
-                    Err(error) => { self.set_status(format!("Cannot open {}: {error}", path.display())); return; }
+                    Err(error) => {
+                        self.set_status(format!("Cannot open {}: {error}", path.display()));
+                        return;
+                    }
                 };
-                self.disk_revisions.insert(path.clone(), Some(snapshot.revision));
+                self.disk_revisions
+                    .insert(path.clone(), Some(snapshot.revision));
                 // Python library sources open read-only, so in reader mode (Settings › Editor › Reader Mode).
-                let (search_paths, roots) = self.project.as_ref().map(|p| (p.analysis.resolver.search_paths.as_slice(), p.analysis.resolver.roots.as_slice())).unwrap_or((&[], &[]));
+                let (search_paths, roots) = self
+                    .project
+                    .as_ref()
+                    .map(|p| {
+                        (
+                            p.analysis.resolver.search_paths.as_slice(),
+                            p.analysis.resolver.roots.as_slice(),
+                        )
+                    })
+                    .unwrap_or((&[], &[]));
                 let mut state = EditorState::new(doc, Some(path.clone()));
-                crate::editor::doc_render::lock_library_file(&mut state, search_paths, roots, self.settings.editor.reader_mode.protect_library_sources);
+                crate::editor::doc_render::lock_library_file(
+                    &mut state,
+                    search_paths,
+                    roots,
+                    self.settings.editor.reader_mode.protect_library_sources,
+                );
                 self.attach_textmate_grammar(&mut state);
                 self.push_tab(state);
             }
@@ -859,7 +1238,11 @@ impl IdeApp {
             let tab = &self.tabs[i];
             if let Some(path) = &tab.state.path {
                 let version = tab.state.doc.version();
-                let stale = self.line_changes.as_ref().map(|(p, v, _)| p != path || *v != version).unwrap_or(true);
+                let stale = self
+                    .line_changes
+                    .as_ref()
+                    .map(|(p, v, _)| p != path || *v != version)
+                    .unwrap_or(true);
                 if stale {
                     let changes = git.line_changes(path, &tab.state.doc.text());
                     self.line_changes = Some((path.clone(), version, changes));
@@ -879,7 +1262,9 @@ impl IdeApp {
     }
 
     fn interpreter_discovery_pending(&self) -> bool {
-        self.project.as_ref().is_some_and(|p| p.interpreter_rx.is_some())
+        self.project
+            .as_ref()
+            .is_some_and(|p| p.interpreter_rx.is_some())
     }
 
     fn cancel_startup_terminal(&mut self) {
@@ -889,7 +1274,9 @@ impl IdeApp {
 
     fn take_startup_terminal(&mut self, elapsed: f64) -> Option<StartupTerminalDispatch> {
         self.terminal_on_start.as_ref()?;
-        let session = *self.startup_terminal_session.get_or_insert(self.file_session);
+        let session = *self
+            .startup_terminal_session
+            .get_or_insert(self.file_session);
         if session != self.file_session {
             self.cancel_startup_terminal();
             return None;
@@ -897,10 +1284,21 @@ impl IdeApp {
         if elapsed <= 1.0 || self.interpreter_discovery_pending() {
             return None;
         }
-        let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        let env = crate::terminal_panel::terminal_env(self.settings.terminal.activate_virtualenv, self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
+        let cwd = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        let env = crate::terminal_panel::terminal_env(
+            self.settings.terminal.activate_virtualenv,
+            self.project.as_ref().and_then(|p| p.interpreter.as_ref()),
+        );
         self.startup_terminal_session = None;
-        Some(StartupTerminalDispatch { cwd, env, command: self.terminal_on_start.take()? })
+        Some(StartupTerminalDispatch {
+            cwd,
+            env,
+            command: self.terminal_on_start.take()?,
+        })
     }
 
     /// Receives interpreter discovery results and applies the workspace choice.
@@ -915,8 +1313,17 @@ impl IdeApp {
         {
             p.interpreters = found;
             let ws = Workspace::load(&p.root);
-            let preferred = ws.interpreter.and_then(|path| p.interpreters.iter().find(|i| i.path == path).cloned());
-            p.interpreter = preferred.or_else(|| p.interpreters.iter().find(|i| i.kind.contains("venv")).cloned()).or_else(|| p.interpreters.first().cloned());
+            let preferred = ws
+                .interpreter
+                .and_then(|path| p.interpreters.iter().find(|i| i.path == path).cloned());
+            p.interpreter = preferred
+                .or_else(|| {
+                    p.interpreters
+                        .iter()
+                        .find(|i| i.kind.contains("venv"))
+                        .cloned()
+                })
+                .or_else(|| p.interpreters.first().cloned());
             p.interpreter_rx = None;
             self.apply_interpreter_paths();
         }
@@ -935,7 +1342,12 @@ impl IdeApp {
         for tab in &mut self.tabs {
             tab.state.synced_version = None;
             tab.state.semantic_version = None;
-            crate::editor::doc_render::lock_library_file(&mut tab.state, &analysis.resolver.search_paths, &analysis.resolver.roots, self.settings.editor.reader_mode.protect_library_sources);
+            crate::editor::doc_render::lock_library_file(
+                &mut tab.state,
+                &analysis.resolver.search_paths,
+                &analysis.resolver.roots,
+                self.settings.editor.reader_mode.protect_library_sources,
+            );
         }
         if let Some(p) = &mut self.project {
             p.analysis = analysis;
@@ -959,7 +1371,9 @@ impl IdeApp {
             self.notify_safe_mode("Running tests");
             return;
         }
-        if !self.save_all() { return; }
+        if !self.save_all() {
+            return;
+        }
         let Some(p) = &self.project else { return };
         let Some(interp) = p.interpreter.as_ref().map(|i| i.path.clone()) else {
             self.notify_no_interpreter();
@@ -973,7 +1387,10 @@ impl IdeApp {
             args.push(keywords.trim().to_string());
         }
         let options = self.default_test_options();
-        match self.test_panel.start_with(framework, &interp, &root, targets, args, options) {
+        match self
+            .test_panel
+            .start_with(framework, &interp, &root, targets, args, options)
+        {
             Ok(()) => self.bottom = Some(BottomTool::Tests),
             Err(e) => {
                 self.bottom = Some(BottomTool::Tests);
@@ -987,7 +1404,13 @@ impl IdeApp {
     fn pythonpath_for(&self, cfg: &RunConfig) -> Option<String> {
         let p = self.project.as_ref()?;
         let inherited = std::env::var("PYTHONPATH").ok();
-        rustpy_project::env::pythonpath_for(&p.root, &p.tree.model(), cfg.add_content_roots, cfg.add_source_roots, inherited.as_deref())
+        rustpy_project::env::pythonpath_for(
+            &p.root,
+            &p.tree.model(),
+            cfg.add_content_roots,
+            cfg.add_source_roots,
+            inherited.as_deref(),
+        )
     }
 
     /// Saves and runs a configuration: pytest / unittest in the Test Runner,
@@ -1010,7 +1433,8 @@ impl IdeApp {
     }
 
     fn breakpoint_lines(&self, path: Option<&Path>) -> Vec<(usize, view::BpGlyph)> {
-        path.map(|p| self.breakpoints.glyphs(p, self.debug.as_ref())).unwrap_or_default()
+        path.map(|p| self.breakpoints.glyphs(p, self.debug.as_ref()))
+            .unwrap_or_default()
     }
 
     /// Shift+F9: debug the selected configuration (or the context of the
@@ -1061,7 +1485,10 @@ impl IdeApp {
         let tab = &mut self.tabs[i];
         if tab.state.language == Language::Http {
             let text = tab.state.doc.text();
-            return rustpy_http::parse(&text).iter().map(|r| r.line.saturating_sub(1)).collect();
+            return rustpy_http::parse(&text)
+                .iter()
+                .map(|r| r.line.saturating_sub(1))
+                .collect();
         }
         if tab.state.language == Language::Gherkin {
             let f = rustpy_gherkin::parse(&tab.state.doc.text());
@@ -1072,7 +1499,13 @@ impl IdeApp {
             lines.extend(f.scenarios.iter().map(|s| s.line.saturating_sub(1)));
             return lines;
         }
-        if tab.state.language != Language::Python || tab.state.path.as_ref().is_some_and(|p| p.starts_with("<typeshed>")) {
+        if tab.state.language != Language::Python
+            || tab
+                .state
+                .path
+                .as_ref()
+                .is_some_and(|p| p.starts_with("<typeshed>"))
+        {
             return Vec::new();
         }
         // Tests (methods, nested classes, TestCase subclasses), main guard, doctests.
@@ -1081,12 +1514,18 @@ impl IdeApp {
 
     /// Opens a read-only tab for a bundled stub (`<typeshed>/os/path.pyi`).
     fn open_virtual(&mut self, path: &Path) {
-        if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path)) {
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.state.path.as_deref() == Some(path))
+        {
             self.active = Some(i);
             self.focus_editor = true;
             return;
         }
-        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return };
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
+            return;
+        };
         let Some(info) = analysis.file_for_path(path) else {
             self.set_status(format!("Cannot open {}", path.display()));
             return;
@@ -1101,12 +1540,20 @@ impl IdeApp {
     /// Pushes open editor contents to the analysis database and refreshes
     /// semantic diagnostics for the active tab (debounced after edits).
     fn sync_analysis(&mut self, now: f64) {
-        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return };
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
+            return;
+        };
         self.release_closed_editors(&analysis);
         for tab in &mut self.tabs {
-            let Some(path) = tab.state.path.clone() else { continue };
+            let Some(path) = tab.state.path.clone() else {
+                continue;
+            };
             // Large-file mode: nothing is analysed (code insight syncs on demand).
-            if tab.state.language != Language::Python || path.starts_with("<typeshed>") || tab.state.is_large_file() || tab.state.doc.is_read_only() {
+            if tab.state.language != Language::Python
+                || path.starts_with("<typeshed>")
+                || tab.state.is_large_file()
+                || tab.state.doc.is_read_only()
+            {
                 continue;
             }
             let v = tab.state.doc.version();
@@ -1133,13 +1580,23 @@ impl IdeApp {
             return;
         }
         let tab = &mut self.tabs[i];
-        let Some(path) = tab.state.path.clone() else { return };
+        let Some(path) = tab.state.path.clone() else {
+            return;
+        };
         // Prose files: grammar only.
-        if matches!(tab.state.language, Language::Markdown | Language::PlainText) && !tab.state.is_large_file() {
+        if matches!(tab.state.language, Language::Markdown | Language::PlainText)
+            && !tab.state.is_large_file()
+        {
             let v = tab.state.doc.version();
             if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
                 let text = tab.state.doc.text();
-                let issues = if !grammar_on { Vec::new() } else if tab.state.language == Language::Markdown { rustpy_grammar::check_markdown(&text) } else { rustpy_grammar::check_prose(&text) };
+                let issues = if !grammar_on {
+                    Vec::new()
+                } else if tab.state.language == Language::Markdown {
+                    rustpy_grammar::check_markdown(&text)
+                } else {
+                    rustpy_grammar::check_prose(&text)
+                };
                 let (mut diags, mut fixes) = grammar_diagnostics(&issues);
                 if spelling_on {
                     let typos = rustpy_spell::check_plain_text(&text, &spell_dictionary());
@@ -1169,7 +1626,15 @@ impl IdeApp {
                 tab.state.usage_highlights = if tab.state.has_selection() {
                     Vec::new()
                 } else {
-                    analysis.file_for_path(&path).map(|file| usages::usages_in_file(&analysis, &file, caret).into_iter().map(|u| (u.range, u.is_write)).collect()).unwrap_or_default()
+                    analysis
+                        .file_for_path(&path)
+                        .map(|file| {
+                            usages::usages_in_file(&analysis, &file, caret)
+                                .into_iter()
+                                .map(|u| (u.range, u.is_write))
+                                .collect()
+                        })
+                        .unwrap_or_default()
                 };
             }
         }
@@ -1181,7 +1646,10 @@ impl IdeApp {
             return;
         }
         if let Some(steps) = &mut self.macro_recording {
-            if !matches!(action, Action::StartStopMacroRecording | Action::PlaybackLastMacro | Action::EditMacros) {
+            if !matches!(
+                action,
+                Action::StartStopMacroRecording | Action::PlaybackLastMacro | Action::EditMacros
+            ) {
                 steps.push(format!("action:{}", action.id()));
             }
         }
@@ -1224,7 +1692,9 @@ impl IdeApp {
     /// Runs editor-level actions (caret moves, edits) directly on the active editor state.
     fn dispatch_editor_action(&mut self, action: Action) -> bool {
         let opts = self.edit_options();
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return false };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return false;
+        };
         crate::editor::view::handle_editor_action(action, &mut tab.state, &opts)
     }
 
@@ -1235,23 +1705,43 @@ impl IdeApp {
             return;
         }
         let Some(tab) = self.tabs.get(i) else { return };
-        let Some(path) = tab.state.path.clone() else { return };
+        let Some(path) = tab.state.path.clone() else {
+            return;
+        };
         let version = tab.state.doc.version();
-        if self.blame.as_ref().is_some_and(|(p, v, _)| *p == path && *v == version) {
+        if self
+            .blame
+            .as_ref()
+            .is_some_and(|(p, v, _)| *p == path && *v == version)
+        {
             return;
         }
-        let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else { return };
+        let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else {
+            return;
+        };
         let lines = git.blame(&path).unwrap_or_default();
         let mut bands: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
         let mut out: Vec<(String, u8, String)> = Vec::new();
         for l in lines {
-            let band = if l.is_uncommitted { 0 } else {
+            let band = if l.is_uncommitted {
+                0
+            } else {
                 let n = bands.len() as u8;
                 *bands.entry(l.commit.clone()).or_insert(n % 6)
             };
-            let date = chrono::DateTime::from_timestamp(l.time, 0).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
-            let text = if l.is_uncommitted { "(uncommitted)".to_string() } else { format!("{date}  {}", l.author) };
-            let tip = if l.is_uncommitted { String::new() } else { format!("{} {}\n{}", l.commit, l.author, l.summary) };
+            let date = chrono::DateTime::from_timestamp(l.time, 0)
+                .map(|d| d.format("%Y-%m-%d").to_string())
+                .unwrap_or_default();
+            let text = if l.is_uncommitted {
+                "(uncommitted)".to_string()
+            } else {
+                format!("{date}  {}", l.author)
+            };
+            let tip = if l.is_uncommitted {
+                String::new()
+            } else {
+                format!("{} {}\n{}", l.commit, l.author, l.summary)
+            };
             while out.len() + 1 < l.line {
                 out.push((String::new(), 0, String::new()));
             }
@@ -1311,7 +1801,12 @@ impl IdeApp {
     fn ai_editor_context(&self) -> Option<(String, String, String, bool)> {
         let i = self.active?;
         let st = &self.tabs[i].state;
-        let name = st.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| st.title());
+        let name = st
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| st.title());
         let lang = st.language_label().to_lowercase();
         if st.has_selection() {
             Some((st.doc.slice(st.primary().range()), name, lang, true))
@@ -1328,7 +1823,12 @@ impl IdeApp {
         let parse = self.tabs[i].state.syntax().clone();
         let node = parse.syntax_node();
         let tok = node.token_at_offset(caret).right_biased()?;
-        let def = tok.parent_ancestors().find(|n| matches!(n.kind(), rustpy_syntax::SyntaxKind::FUNC_DEF | rustpy_syntax::SyntaxKind::CLASS_DEF))?;
+        let def = tok.parent_ancestors().find(|n| {
+            matches!(
+                n.kind(),
+                rustpy_syntax::SyntaxKind::FUNC_DEF | rustpy_syntax::SyntaxKind::CLASS_DEF
+            )
+        })?;
         let r = def.text_range();
         Some(text[usize::from(r.start())..usize::from(r.end())].to_string())
     }
@@ -1341,11 +1841,18 @@ impl IdeApp {
         };
         let scope = if selection { "selection" } else { "file" };
         let (req, label) = match action {
-            Action::AiExplainCode => (rustpy_ai::explain_code(&code, &lang, &name), format!("Explain Code ({name}, {scope})")),
-            Action::AiSuggestRefactoring => (rustpy_ai::suggest_refactoring(&code), format!("Suggest Refactoring ({name}, {scope})")),
-            Action::AiWriteTests => {
-                (rustpy_ai::write_tests(&code, "pytest"), format!("Generate Unit Tests ({name}, {scope})"))
-            }
+            Action::AiExplainCode => (
+                rustpy_ai::explain_code(&code, &lang, &name),
+                format!("Explain Code ({name}, {scope})"),
+            ),
+            Action::AiSuggestRefactoring => (
+                rustpy_ai::suggest_refactoring(&code),
+                format!("Suggest Refactoring ({name}, {scope})"),
+            ),
+            Action::AiWriteTests => (
+                rustpy_ai::write_tests(&code, "pytest"),
+                format!("Generate Unit Tests ({name}, {scope})"),
+            ),
             Action::AiGenerateDocstring => {
                 let src = self.enclosing_def_source().unwrap_or(code);
                 let style = match self.docstring_format() {
@@ -1353,18 +1860,40 @@ impl IdeApp {
                     rustpy_semantic::docstrings::DocstringFormat::NumPy => "numpy",
                     _ => "rest",
                 };
-                (rustpy_ai::generate_docstring(&src, style), format!("Generate Documentation ({name})"))
+                (
+                    rustpy_ai::generate_docstring(&src, style),
+                    format!("Generate Documentation ({name})"),
+                )
             }
             Action::AiFixError => {
                 let Some(i) = self.active else { return };
-                let line = self.tabs[i].state.doc.line_of(self.tabs[i].state.primary().head());
-                let diags: Vec<String> = self.tabs[i].state.diagnostics().into_iter().filter(|d| self.tabs[i].state.doc.line_of(d.range.start()) == line && d.severity >= rustpy_core::Severity::Warning).map(|d| format!("line {}: {}", line + 1, d.message)).collect();
-                let error = if diags.is_empty() { self.run_panel.last_error_text().unwrap_or_default() } else { diags.join("\n") };
+                let line = self.tabs[i]
+                    .state
+                    .doc
+                    .line_of(self.tabs[i].state.primary().head());
+                let diags: Vec<String> = self.tabs[i]
+                    .state
+                    .diagnostics()
+                    .into_iter()
+                    .filter(|d| {
+                        self.tabs[i].state.doc.line_of(d.range.start()) == line
+                            && d.severity >= rustpy_core::Severity::Warning
+                    })
+                    .map(|d| format!("line {}: {}", line + 1, d.message))
+                    .collect();
+                let error = if diags.is_empty() {
+                    self.run_panel.last_error_text().unwrap_or_default()
+                } else {
+                    diags.join("\n")
+                };
                 if error.trim().is_empty() {
                     self.set_status("No error at the caret or in the last run to fix");
                     return;
                 }
-                (rustpy_ai::fix_error(&code, &error), format!("Fix with AI ({name})"))
+                (
+                    rustpy_ai::fix_error(&code, &error),
+                    format!("Fix with AI ({name})"),
+                )
             }
             _ => return,
         };
@@ -1375,16 +1904,30 @@ impl IdeApp {
     /// behave / pytest-bdd step definitions of the project (cached for a few seconds).
     fn step_definitions(&mut self) -> Vec<rustpy_gherkin::StepDef> {
         static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        let now = EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
+        let now = EPOCH
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_secs_f64();
         if let Some((at, defs)) = &self.step_defs_cache {
             if now - at < 5.0 {
                 return defs.clone();
             }
         }
         let mut defs = Vec::new();
-        for p in self.project_files().into_iter().filter(|p| p.extension().is_some_and(|e| e == "py")).take(5000) {
-            let open = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(p.as_path())).map(|t| t.state.doc.text());
-            let Some(text) = open.or_else(|| std::fs::read_to_string(&p).ok()) else { continue };
+        for p in self
+            .project_files()
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "py"))
+            .take(5000)
+        {
+            let open = self
+                .tabs
+                .iter()
+                .find(|t| t.state.path.as_deref() == Some(p.as_path()))
+                .map(|t| t.state.doc.text());
+            let Some(text) = open.or_else(|| std::fs::read_to_string(&p).ok()) else {
+                continue;
+            };
             if rustpy_gherkin::looks_like_step_module(&text) {
                 defs.extend(rustpy_gherkin::scan_step_definitions(&text, &p));
             }
@@ -1403,21 +1946,40 @@ impl IdeApp {
         let caret = usize::from(self.tabs[i].state.primary().head());
         let feature = rustpy_gherkin::parse(&text);
         let defs = self.step_definitions();
-        let hit = feature.background.iter().flat_map(|b| b.steps.iter().map(move |s| (None, s))).chain(feature.scenarios.iter().flat_map(|sc| sc.steps.iter().map(move |s| (Some(sc), s)))).find(|(_, s)| s.range.start <= caret && caret <= s.range.end);
+        let hit = feature
+            .background
+            .iter()
+            .flat_map(|b| b.steps.iter().map(move |s| (None, s)))
+            .chain(
+                feature
+                    .scenarios
+                    .iter()
+                    .flat_map(|sc| sc.steps.iter().map(move |s| (Some(sc), s))),
+            )
+            .find(|(_, s)| s.range.start <= caret && caret <= s.range.end);
         let Some((scenario, step)) = hit else {
             self.set_status("Place the caret on a step");
             return true;
         };
         let found: Vec<rustpy_gherkin::StepDef> = match scenario {
-            Some(sc) => rustpy_gherkin::definitions_for_step(sc, step, &defs).into_iter().cloned().collect(),
-            None => rustpy_gherkin::find_step_definitions(step, &defs).into_iter().cloned().collect(),
+            Some(sc) => rustpy_gherkin::definitions_for_step(sc, step, &defs)
+                .into_iter()
+                .cloned()
+                .collect(),
+            None => rustpy_gherkin::find_step_definitions(step, &defs)
+                .into_iter()
+                .cloned()
+                .collect(),
         };
         match found.first() {
             Some(d) => {
                 let (path, line) = (d.path.clone(), d.line.saturating_sub(1));
                 self.goto_file_line(&path, line);
             }
-            None => self.set_status(format!("No step definition matches \"{}\" (Alt+Enter creates one)", step.text)),
+            None => self.set_status(format!(
+                "No step definition matches \"{}\" (Alt+Enter creates one)",
+                step.text
+            )),
         }
         true
     }
@@ -1430,13 +1992,35 @@ impl IdeApp {
         let mut diags = Vec::new();
         let mut fixes = Vec::new();
         for step in rustpy_gherkin::unresolved_steps(&feature, &defs) {
-            let range = TextRange::new(TextSize::new(step.text_range.start as u32), TextSize::new(step.text_range.end as u32));
-            diags.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::WeakWarning, message: format!("Undefined step reference: {}", step.text), code: "BehaveUndefinedStep".into() });
-            fixes.push((range, vec![rustpy_analysis::inspections::QuickFix { title: format!("Create step definition: {} {}", step.keyword, step.text), edits: Vec::new() }]));
+            let range = TextRange::new(
+                TextSize::new(step.text_range.start as u32),
+                TextSize::new(step.text_range.end as u32),
+            );
+            diags.push(rustpy_core::Diagnostic {
+                range,
+                severity: rustpy_core::Severity::WeakWarning,
+                message: format!("Undefined step reference: {}", step.text),
+                code: "BehaveUndefinedStep".into(),
+            });
+            fixes.push((
+                range,
+                vec![rustpy_analysis::inspections::QuickFix {
+                    title: format!("Create step definition: {} {}", step.keyword, step.text),
+                    edits: Vec::new(),
+                }],
+            ));
         }
         for d in &feature.diagnostics {
-            let range = TextRange::new(TextSize::new(d.range.start as u32), TextSize::new(d.range.end as u32));
-            diags.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Error, message: d.message.clone(), code: "GherkinSyntax".into() });
+            let range = TextRange::new(
+                TextSize::new(d.range.start as u32),
+                TextSize::new(d.range.end as u32),
+            );
+            diags.push(rustpy_core::Diagnostic {
+                range,
+                severity: rustpy_core::Severity::Error,
+                message: d.message.clone(),
+                code: "GherkinSyntax".into(),
+            });
         }
         let st = &mut self.tabs[i].state;
         st.extra_diagnostics = diags;
@@ -1446,14 +2030,31 @@ impl IdeApp {
 
     /// Appends a behave stub for `step_line` ("Given I have 3 apples") to the steps module.
     fn create_step_definition(&mut self, step_line: &str) {
-        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
-        let feature = rustpy_gherkin::parse(&format!("Feature: f\n  Scenario: s\n    {step_line}\n"));
-        let Some(step) = feature.scenarios.first().and_then(|s| s.steps.first()).cloned() else { return };
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        let feature =
+            rustpy_gherkin::parse(&format!("Feature: f\n  Scenario: s\n    {step_line}\n"));
+        let Some(step) = feature
+            .scenarios
+            .first()
+            .and_then(|s| s.steps.first())
+            .cloned()
+        else {
+            return;
+        };
         let defs = self.step_definitions();
-        let target = defs.first().map(|d| d.path.clone()).unwrap_or_else(|| root.join("features/steps/steps.py"));
+        let target = defs
+            .first()
+            .map(|d| d.path.clone())
+            .unwrap_or_else(|| root.join("features/steps/steps.py"));
         let stub = rustpy_gherkin::step_definition_stub(&step, rustpy_gherkin::Matcher::Parse);
         let existing = std::fs::read_to_string(&target).unwrap_or_default();
-        let mut text = if existing.trim().is_empty() { "from behave import given, when, then, step".to_string() } else { existing.trim_end().to_string() };
+        let mut text = if existing.trim().is_empty() {
+            "from behave import given, when, then, step".to_string()
+        } else {
+            existing.trim_end().to_string()
+        };
         // Two blank lines before a top-level definition (PEP 8).
         text.push_str("\n\n\n");
         text.push_str(&stub);
@@ -1469,7 +2070,11 @@ impl IdeApp {
         match result {
             Ok(()) => {
                 self.step_defs_cache = None;
-                if let Some(t) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(target.as_path())) {
+                if let Some(t) = self
+                    .tabs
+                    .iter()
+                    .position(|t| t.state.path.as_deref() == Some(target.as_path()))
+                {
                     self.reload_tab_from_disk(t);
                 }
                 let line = text.lines().count().saturating_sub(stub.lines().count());
@@ -1482,12 +2087,22 @@ impl IdeApp {
 
     /// Re-scans the project's Python files for HTTP routes.
     fn scan_endpoints(&mut self) {
-        let files: Vec<PathBuf> = self.project_files().into_iter().filter(|p| p.extension().is_some_and(|e| e == "py")).take(5000).collect();
+        let files: Vec<PathBuf> = self
+            .project_files()
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "py"))
+            .take(5000)
+            .collect();
         let sources: Vec<(PathBuf, String)> = files
             .iter()
             .filter_map(|p| {
-                let open = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(p.as_path())).map(|t| t.state.doc.text());
-                open.or_else(|| std::fs::read_to_string(p).ok()).map(|t| (p.clone(), t))
+                let open = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.state.path.as_deref() == Some(p.as_path()))
+                    .map(|t| t.state.doc.text());
+                open.or_else(|| std::fs::read_to_string(p).ok())
+                    .map(|t| (p.clone(), t))
             })
             .collect();
         self.endpoints_panel.files_scanned = sources.len();
@@ -1499,9 +2114,13 @@ impl IdeApp {
     fn goto_file_line(&mut self, path: &Path, line: usize) {
         self.mark_nav_jump();
         self.open_file(path);
-        if let Some(tab) = self.opened_editor_index(path).and_then(|i| self.tabs.get_mut(i)) {
+        if let Some(tab) = self
+            .opened_editor_index(path)
+            .and_then(|i| self.tabs.get_mut(i))
+        {
             tab.view.cancel_session_restore();
-            tab.state.move_primary_to(rustpy_core::Position::new(line as u32, 0));
+            tab.state
+                .move_primary_to(rustpy_core::Position::new(line as u32, 0));
             tab.state.scroll_to_caret = true;
         }
         self.focus_editor = true;
@@ -1520,10 +2139,29 @@ impl IdeApp {
             1 => self.navigate_to(&locs[0].path.clone(), locs[0].range),
             _ => {
                 // Lines from the editor or analysis text: stubs are not on disk, unsaved text differs.
-                let items: Vec<(String, String)> = locs.iter().map(|l| (l.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("{}:{}", self.display_path(&l.path), self.location_line(&l.path, l.range.start())))).collect();
+                let items: Vec<(String, String)> = locs
+                    .iter()
+                    .map(|l| {
+                        (
+                            l.path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            format!(
+                                "{}:{}",
+                                self.display_path(&l.path),
+                                self.location_line(&l.path, l.range.start())
+                            ),
+                        )
+                    })
+                    .collect();
                 self.extract_candidates.clear();
                 self.location_choices = locs;
-                self.choice = Some(ChoicePopup::new(ChoiceKind::Locations, "Choose Declaration".into(), items));
+                self.choice = Some(ChoicePopup::new(
+                    ChoiceKind::Locations,
+                    "Choose Declaration".into(),
+                    items,
+                ));
             }
         }
     }
@@ -1535,29 +2173,63 @@ impl IdeApp {
             return;
         }
         self.sync_analysis_now();
-        let Some((_, file)) = self.analysis_file(i) else { return };
+        let Some((_, file)) = self.analysis_file(i) else {
+            return;
+        };
         let caret = self.tabs[i].state.primary().head();
         let files = self.project_files();
-        let name = self.tabs[i].state.doc.word_range_at(caret).map(|r| self.tabs[i].state.doc.slice(r)).unwrap_or_default();
+        let name = self.tabs[i]
+            .state
+            .doc
+            .word_range_at(caret)
+            .map(|r| self.tabs[i].state.doc.slice(r))
+            .unwrap_or_default();
         let analysis = self.project.as_ref().map(|p| p.analysis.clone()).unwrap();
         let roots: Vec<hierarchy::HierarchyNode> = match kind {
-            HierarchyKind::Supertypes => hierarchy::supertypes(&analysis, &file, caret).into_iter().collect(),
-            HierarchyKind::Subtypes => hierarchy::subtypes(&analysis, &file, caret, &files).into_iter().collect(),
-            HierarchyKind::Method => hierarchy::method_hierarchy(&analysis, &file, caret, &files).into_iter().collect(),
+            HierarchyKind::Supertypes => hierarchy::supertypes(&analysis, &file, caret)
+                .into_iter()
+                .collect(),
+            HierarchyKind::Subtypes => hierarchy::subtypes(&analysis, &file, caret, &files)
+                .into_iter()
+                .collect(),
+            HierarchyKind::Method => hierarchy::method_hierarchy(&analysis, &file, caret, &files)
+                .into_iter()
+                .collect(),
             HierarchyKind::Callers => {
                 let path = file.path.clone();
-                vec![hierarchy::HierarchyNode { name: name.clone(), path, range: self.tabs[i].state.doc.word_range_at(caret).unwrap_or(TextRange::empty(caret)), detail: String::new(), children: rustpy_search::usages::callers(&analysis, &file, caret, &files) }]
+                vec![hierarchy::HierarchyNode {
+                    name: name.clone(),
+                    path,
+                    range: self.tabs[i]
+                        .state
+                        .doc
+                        .word_range_at(caret)
+                        .unwrap_or(TextRange::empty(caret)),
+                    detail: String::new(),
+                    children: rustpy_search::usages::callers(&analysis, &file, caret, &files),
+                }]
             }
             HierarchyKind::Callees => {
                 let path = file.path.clone();
-                vec![hierarchy::HierarchyNode { name: name.clone(), path, range: self.tabs[i].state.doc.word_range_at(caret).unwrap_or(TextRange::empty(caret)), detail: String::new(), children: hierarchy::callees(&analysis, &file, caret) }]
+                vec![hierarchy::HierarchyNode {
+                    name: name.clone(),
+                    path,
+                    range: self.tabs[i]
+                        .state
+                        .doc
+                        .word_range_at(caret)
+                        .unwrap_or(TextRange::empty(caret)),
+                    detail: String::new(),
+                    children: hierarchy::callees(&analysis, &file, caret),
+                }]
             }
         };
         if roots.is_empty() {
             self.set_status(format!("{}: nothing found at the caret", kind.title()));
             return;
         }
-        self.hierarchy_panel.set(kind, format!("{} of {name}", kind.title()), roots);
+        self.hierarchy_panel
+            .set(kind, format!("{} of {name}", kind.title()), roots);
         if let Some(r) = self.hierarchy_panel.roots.first() {
             let key = (r.path.clone(), r.range);
             self.hierarchy_panel.expanded_calls.insert(key);
@@ -1566,33 +2238,51 @@ impl IdeApp {
     }
 
     fn expand_call_node(&mut self, path: &Path, range: TextRange, kind: HierarchyKind) {
-        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return };
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
+            return;
+        };
         let file = match analysis.file_for_path(path) {
             Some(f) => f,
             None => {
-                let Ok(text) = std::fs::read_to_string(path) else { return };
+                let Ok(text) = std::fs::read_to_string(path) else {
+                    return;
+                };
                 analysis.set_file_text(path, &text);
-                let Some(f) = analysis.file_for_path(path) else { return };
+                let Some(f) = analysis.file_for_path(path) else {
+                    return;
+                };
                 f
             }
         };
         let files = self.project_files();
         let children = match kind {
-            HierarchyKind::Callers => rustpy_search::usages::callers(&analysis, &file, range.start(), &files),
+            HierarchyKind::Callers => {
+                rustpy_search::usages::callers(&analysis, &file, range.start(), &files)
+            }
             HierarchyKind::Callees => hierarchy::callees(&analysis, &file, range.start()),
             _ => Vec::new(),
         };
-        self.hierarchy_panel.set_children(&path.to_path_buf(), range, children);
+        self.hierarchy_panel
+            .set_children(&path.to_path_buf(), range, children);
     }
 
     /// Pushes the active document's text into the analysis immediately (for chained refactorings).
     fn sync_analysis_now(&mut self) {
-        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return };
-        if self.active.is_some_and(|i| self.is_large_file_placeholder(i)) {
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
+            return;
+        };
+        if self
+            .active
+            .is_some_and(|i| self.is_large_file_placeholder(i))
+        {
             return;
         }
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
-        let Some(path) = tab.state.path.clone() else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
+        let Some(path) = tab.state.path.clone() else {
+            return;
+        };
         if tab.state.language == Language::Python && !path.starts_with("<typeshed>") {
             analysis.set_file_text(&path, &tab.state.doc.text());
             tab.state.synced_version = Some(tab.state.doc.version());
@@ -1609,9 +2299,15 @@ impl IdeApp {
         let path = tab.state.path.clone()?;
         // The editor can be a keystroke ahead of the analysis copy (it is synced
         // once per frame); features run right after an edit must see the new text.
-        if tab.state.language == Language::Python && tab.state.synced_version != Some(tab.state.doc.version()) && !path.starts_with("<typeshed>") {
+        if tab.state.language == Language::Python
+            && tab.state.synced_version != Some(tab.state.doc.version())
+            && !path.starts_with("<typeshed>")
+        {
             let text = tab.state.doc.text();
-            if analysis.file_for_path(&path).is_none_or(|f| *f.text != *text) {
+            if analysis
+                .file_for_path(&path)
+                .is_none_or(|f| *f.text != *text)
+            {
                 analysis.set_file_text(&path, &text);
             }
         }
@@ -1623,13 +2319,22 @@ impl IdeApp {
     fn navigate_to(&mut self, path: &Path, range: TextRange) {
         self.mark_nav_jump();
         self.open_file(path);
-        let normalized = if path.starts_with("<typeshed>") { path.to_path_buf() } else { rustpy_core::vfs::normalize_path(path) };
-        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)).filter(|tab| tab.state.path.as_deref() == Some(normalized.as_path())) {
+        let normalized = if path.starts_with("<typeshed>") {
+            path.to_path_buf()
+        } else {
+            rustpy_core::vfs::normalize_path(path)
+        };
+        if let Some(tab) = self
+            .active
+            .and_then(|i| self.tabs.get_mut(i))
+            .filter(|tab| tab.state.path.as_deref() == Some(normalized.as_path()))
+        {
             tab.view.cancel_session_restore();
             let start = tab.state.doc.clamp(range.start());
             let end = tab.state.doc.clamp(range.end());
             tab.state.reveal_offset(start);
-            tab.state.set_carets(vec![crate::editor::Caret::new(start, end)]);
+            tab.state
+                .set_carets(vec![crate::editor::Caret::new(start, end)]);
             tab.state.last_op = crate::editor::state::LastOp::Other;
         }
         self.focus_editor = true;
@@ -1637,10 +2342,15 @@ impl IdeApp {
 
     fn go_to_declaration(&mut self, offset: TextSize) {
         let Some(i) = self.active else { return };
-        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else {
+            return;
+        };
         let locs = features::definition_at(&analysis, &file, offset);
         // Already on the declaration: "Go to Declaration or Usages" shows its usages.
-        if locs.iter().any(|l| l.path == file.path && l.range.contains_inclusive(offset)) {
+        if locs
+            .iter()
+            .any(|l| l.path == file.path && l.range.contains_inclusive(offset))
+        {
             self.show_usages_at(offset);
             return;
         }
@@ -1650,13 +2360,24 @@ impl IdeApp {
     fn open_completion(&mut self, explicit: bool) {
         self.import_completion = None;
         let Some(i) = self.active else { return };
-        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else {
+            return;
+        };
         let tab = &self.tabs[i];
         let caret = tab.state.primary().head();
         let text = tab.state.doc.text();
         let off = usize::from(caret).min(text.len());
         let before = &text[..off];
-        let prefix_start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|i| i + before[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)).unwrap_or(0);
+        let prefix_start = before
+            .rfind(|c: char| !rustpy_core::is_ident_continue(c))
+            .map(|i| {
+                i + before[i..]
+                    .chars()
+                    .next()
+                    .map(|c| c.len_utf8())
+                    .unwrap_or(1)
+            })
+            .unwrap_or(0);
         let mut items = features::complete(&analysis, &file, caret);
         let prefix = &before[prefix_start..];
         // Live and postfix templates only apply in code (not comments, strings or new names).
@@ -1664,29 +2385,68 @@ impl IdeApp {
             if prefix_start > 0 && before.as_bytes()[prefix_start - 1] == b'.' {
                 if templates::expression_before_dot(&text, prefix_start - 1).is_some() {
                     for t in templates::matching_postfix(prefix) {
-                        items.push(CompletionItem { label: t.key.into(), kind: CompletionKind::Postfix, detail: t.description.to_string(), insert: t.key.to_string(), caret_offset: None, priority: 200 });
+                        items.push(CompletionItem {
+                            label: t.key.into(),
+                            kind: CompletionKind::Postfix,
+                            detail: t.description.to_string(),
+                            insert: t.key.to_string(),
+                            caret_offset: None,
+                            priority: 200,
+                        });
                     }
                 }
             } else {
                 let ctx = self.template_context(i);
-                for t in self.templates.iter().filter(|t| t.abbreviation.starts_with(prefix) && t.applies_in(ctx) && !t.is_surround()) {
-                    items.push(CompletionItem { label: t.abbreviation.clone().into(), kind: CompletionKind::Template, detail: t.description.clone(), insert: t.abbreviation.clone(), caret_offset: None, priority: 150 });
+                for t in self.templates.iter().filter(|t| {
+                    t.abbreviation.starts_with(prefix) && t.applies_in(ctx) && !t.is_surround()
+                }) {
+                    items.push(CompletionItem {
+                        label: t.abbreviation.clone().into(),
+                        kind: CompletionKind::Template,
+                        detail: t.description.clone(),
+                        insert: t.abbreviation.clone(),
+                        caret_offset: None,
+                        priority: 150,
+                    });
                 }
             }
         }
         let prefs = &self.settings.completion;
-        let cs = rustpy_semantic::completion2::CompletionSettings { show_as_you_type: prefs.show_as_you_type, case_sensitive: prefs.case_sensitive, match_middle: prefs.match_middle, hide_used: prefs.hide_used };
-        let items = if prefix.is_empty() { items } else { rustpy_semantic::completion2::filter_items(items, prefix, &cs) };
+        let cs = rustpy_semantic::completion2::CompletionSettings {
+            show_as_you_type: prefs.show_as_you_type,
+            case_sensitive: prefs.case_sensitive,
+            match_middle: prefs.match_middle,
+            hide_used: prefs.hide_used,
+        };
+        let items = if prefix.is_empty() {
+            items
+        } else {
+            rustpy_semantic::completion2::filter_items(items, prefix, &cs)
+        };
         let items = rank_by_usage(items, prefix, &self.completion_stats);
         // Second press of Ctrl+Space: add importable names from the project and the libraries.
         let imports: Vec<Option<(String, String)>> = vec![None; items.len()];
         // (Also when the first press found nothing and the lookup stayed closed.)
-        let second_press = self.completion.explicit && (self.completion.visible || (self.completion.doc_version == tab.state.doc.version() && self.completion.caret == caret));
-        let import_scope = index_ui::import_completion_scope(explicit, second_press, items.is_empty(), prefix);
+        let second_press = self.completion.explicit
+            && (self.completion.visible
+                || (self.completion.doc_version == tab.state.doc.version()
+                    && self.completion.caret == caret));
+        let import_scope =
+            index_ui::import_completion_scope(explicit, second_press, items.is_empty(), prefix);
         if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
             log::info!("debug-completion: open explicit={explicit} prefix={prefix:?} prefix_start={prefix_start} caret={caret:?} first={:?}", items.iter().take(3).map(|i| (i.label.to_string(), i.insert.clone())).collect::<Vec<_>>());
         }
-        self.completion = CompletionPopup { visible: !items.is_empty(), items, imports, selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), caret: tab.state.primary().head(), rect: None, explicit };
+        self.completion = CompletionPopup {
+            visible: !items.is_empty(),
+            items,
+            imports,
+            selected: 0,
+            prefix_start: TextSize::new(prefix_start as u32),
+            doc_version: tab.state.doc.version(),
+            caret: tab.state.primary().head(),
+            rect: None,
+            explicit,
+        };
         if let Some(with_project) = import_scope {
             self.start_import_completion(analysis, file, caret, with_project);
         } else if explicit && !self.completion.visible {
@@ -1699,23 +2459,49 @@ impl IdeApp {
     /// code (not in a comment, string, number or a name being defined, nor
     /// in a name being renamed in place).
     fn completion_auto_popup_allowed(&self, i: usize) -> bool {
-        let Some(tab) = self.tabs.get(i) else { return false };
-        self.background_features().completion_popup && !self.inplace_rename_in(i) && features::completion_context(&tab.state.doc.text(), tab.state.primary().head()).allows_auto_popup()
+        let Some(tab) = self.tabs.get(i) else {
+            return false;
+        };
+        self.background_features().completion_popup
+            && !self.inplace_rename_in(i)
+            && features::completion_context(&tab.state.doc.text(), tab.state.primary().head())
+                .allows_auto_popup()
     }
 
     /// Ctrl+Shift+Space: completion ranked by the expected type at the caret.
     fn open_smart_completion(&mut self) {
         let Some(i) = self.active else { return };
-        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else {
+            return;
+        };
         let tab = &self.tabs[i];
         let caret = tab.state.primary().head();
         let text = tab.state.doc.text();
         let off = usize::from(caret).min(text.len());
         let before = &text[..off];
-        let prefix_start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|i| i + before[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)).unwrap_or(0);
+        let prefix_start = before
+            .rfind(|c: char| !rustpy_core::is_ident_continue(c))
+            .map(|i| {
+                i + before[i..]
+                    .chars()
+                    .next()
+                    .map(|c| c.len_utf8())
+                    .unwrap_or(1)
+            })
+            .unwrap_or(0);
         let items = rustpy_semantic::completion2::smart_complete(&analysis, &file, caret);
         let n = items.len();
-        self.completion = CompletionPopup { visible: n > 0, items, imports: vec![None; n], selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), caret: tab.state.primary().head(), rect: None, explicit: true };
+        self.completion = CompletionPopup {
+            visible: n > 0,
+            items,
+            imports: vec![None; n],
+            selected: 0,
+            prefix_start: TextSize::new(prefix_start as u32),
+            doc_version: tab.state.doc.version(),
+            caret: tab.state.primary().head(),
+            rect: None,
+            explicit: true,
+        };
         if n == 0 {
             self.set_status("No smart suggestions here");
         }
@@ -1724,34 +2510,60 @@ impl IdeApp {
     /// Inserts the selected lookup item. `replace` (Tab) also replaces the rest
     /// of the identifier after the caret, as in PyCharm.
     fn accept_completion(&mut self, replace: bool) {
-        let Some(item) = self.completion.items.get(self.completion.selected).cloned() else { return };
+        let Some(item) = self.completion.items.get(self.completion.selected).cloned() else {
+            return;
+        };
         // In a name being renamed in place only the item's name goes in (no import, template or parentheses).
         let naming = self.active.is_some_and(|i| self.inplace_rename_in(i));
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
         let caret = tab.state.primary().head();
         let start = self.completion.prefix_start.min(caret);
         let mut end = caret;
         if replace {
-            while let Some(c) = tab.state.doc.char_at(end).filter(|c| rustpy_core::is_ident_continue(*c)) {
+            while let Some(c) = tab
+                .state
+                .doc
+                .char_at(end)
+                .filter(|c| rustpy_core::is_ident_continue(*c))
+            {
                 end += TextSize::of(c);
             }
         }
         let range = TextRange::new(start, end);
         // "Insert parentheses when completing callables"; no second `(` before an existing one.
-        let (insert, _) = features::insert_text_for(&item, self.settings.completion.insert_parentheses, tab.state.doc.char_at(end));
-        if let Some(Some((module, name))) = self.completion.imports.get(self.completion.selected).cloned().filter(|_| !naming) {
+        let (insert, _) = features::insert_text_for(
+            &item,
+            self.settings.completion.insert_parentheses,
+            tab.state.doc.char_at(end),
+        );
+        if let Some(Some((module, name))) = self
+            .completion
+            .imports
+            .get(self.completion.selected)
+            .cloned()
+            .filter(|_| !naming)
+        {
             // Auto-import: insert the symbol and the import statement together.
             self.completion.visible = false;
             self.import_completion = None;
             if let Some(i) = self.active {
                 if let Some((_, file)) = self.analysis_file(i) {
-                    let (irange, itext) = rustpy_semantic::completion2::import_edit_for(&file, &module, &name);
+                    let (irange, itext) =
+                        rustpy_semantic::completion2::import_edit_for(&file, &module, &name);
                     let mut edits = vec![(range, insert.clone())];
                     if !itext.is_empty() {
                         edits.push((irange, itext));
                     }
-                    self.tabs[i].state.apply_text_edits(edits, "Complete with import");
-                    let label = if name.is_empty() { format!("import {module}") } else { format!("from {module} import {name}") };
+                    self.tabs[i]
+                        .state
+                        .apply_text_edits(edits, "Complete with import");
+                    let label = if name.is_empty() {
+                        format!("import {module}")
+                    } else {
+                        format!("from {module} import {name}")
+                    };
                     self.set_status(format!("Added {label}"));
                 }
             }
@@ -1760,7 +2572,12 @@ impl IdeApp {
         if item.kind == CompletionKind::Template && !naming {
             self.completion.visible = false;
             self.import_completion = None;
-            if let Some(t) = self.templates.iter().find(|t| t.abbreviation == item.label.as_str()).cloned() {
+            if let Some(t) = self
+                .templates
+                .iter()
+                .find(|t| t.abbreviation == item.label.as_str())
+                .cloned()
+            {
                 self.expand_template(&t, range, None);
             }
             return;
@@ -1772,15 +2589,38 @@ impl IdeApp {
             return;
         }
         if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
-            log::info!("debug-completion: accept {:?} insert={:?} range={:?} caret={:?} text_before={:?}", item.label, item.insert, range, caret, tab.state.doc.slice(TextRange::new(TextSize::new(0), caret)));
+            log::info!(
+                "debug-completion: accept {:?} insert={:?} range={:?} caret={:?} text_before={:?}",
+                item.label,
+                item.insert,
+                range,
+                caret,
+                tab.state.doc.slice(TextRange::new(TextSize::new(0), caret))
+            );
         }
-        *self.completion_stats.entry(item.label.to_string()).or_insert(0) += 1;
+        *self
+            .completion_stats
+            .entry(item.label.to_string())
+            .or_insert(0) += 1;
         save_completion_stats(&self.completion_stats);
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
         // Every caret typing the same prefix gets the item (several carets, an in-place rename).
         let parens = self.settings.completion.insert_parentheses;
-        let (edits, carets) = tab.state.completion_edits(start, replace, |next| if naming { (item.label.to_string(), None) } else { features::insert_text_for(&item, parens, next) });
-        tab.state.apply(edits, carets, rustpy_text::EditGroup::Separate, Some("Complete"));
+        let (edits, carets) = tab.state.completion_edits(start, replace, |next| {
+            if naming {
+                (item.label.to_string(), None)
+            } else {
+                features::insert_text_for(&item, parens, next)
+            }
+        });
+        tab.state.apply(
+            edits,
+            carets,
+            rustpy_text::EditGroup::Separate,
+            Some("Complete"),
+        );
         tab.state.last_op = crate::editor::state::LastOp::Other;
         self.completion.visible = false;
         self.import_completion = None;
@@ -1792,7 +2632,10 @@ impl IdeApp {
         let caret = tab.state.primary().head();
         let line = tab.state.doc.line_of(caret);
         let lr = tab.state.doc.line_range(line);
-        let before = tab.state.doc.slice(TextRange::new(lr.start(), caret.max(lr.start())));
+        let before = tab
+            .state
+            .doc
+            .slice(TextRange::new(lr.start(), caret.max(lr.start())));
         let head = before.trim_end_matches(|c: char| rustpy_core::is_ident_continue(c));
         if head.trim().is_empty() {
             TemplateContext::Statement
@@ -1801,19 +2644,50 @@ impl IdeApp {
         }
     }
 
-    fn expand_context(&mut self, i: usize, at: TextSize, selection: Option<String>) -> ExpandContext {
+    fn expand_context(
+        &mut self,
+        i: usize,
+        at: TextSize,
+        selection: Option<String>,
+    ) -> ExpandContext {
         let tab = &mut self.tabs[i];
         let line = tab.state.doc.line_of(at);
         let text = tab.state.doc.line_text(line);
-        let indent: String = text.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-        let file_name = tab.state.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "untitled.py".into());
+        let indent: String = text
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let file_name = tab
+            .state
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "untitled.py".into());
         let (class_name, function_name) = {
             let crumbs = crate::editor::syntax_support::breadcrumbs(tab.state.syntax(), at);
-            let class_name = crumbs.iter().rev().find(|(c, _)| !c.ends_with(')')).map(|(c, _)| c.clone());
-            let function_name = crumbs.iter().rev().find(|(c, _)| c.ends_with(')')).map(|(c, _)| c.trim_end_matches("()").to_string());
+            let class_name = crumbs
+                .iter()
+                .rev()
+                .find(|(c, _)| !c.ends_with(')'))
+                .map(|(c, _)| c.clone());
+            let function_name = crumbs
+                .iter()
+                .rev()
+                .find(|(c, _)| c.ends_with(')'))
+                .map(|(c, _)| c.trim_end_matches("()").to_string());
             (class_name, function_name)
         };
-        ExpandContext { indent, selection, file_name, class_name, function_name, user: std::env::var("USER").unwrap_or_else(|_| "user".into()), clipboard: None, line_number: line + 1 }
+        ExpandContext {
+            indent,
+            selection,
+            file_name,
+            class_name,
+            function_name,
+            user: std::env::var("USER").unwrap_or_else(|_| "user".into()),
+            clipboard: None,
+            line_number: line + 1,
+        }
     }
 
     /// Replaces `replace` with the expanded template and starts a tab-stop session.
@@ -1825,7 +2699,10 @@ impl IdeApp {
         let tab = &mut self.tabs[i];
         let mut vars: Vec<(String, Vec<TextRange>)> = Vec::new();
         for (s, e, name) in &exp.tab_stops {
-            let r = TextRange::new(TextSize::new((base + s) as u32), TextSize::new((base + e) as u32));
+            let r = TextRange::new(
+                TextSize::new((base + s) as u32),
+                TextSize::new((base + e) as u32),
+            );
             if let Some(v) = vars.iter_mut().find(|(n, _)| n == name) {
                 v.1.push(r);
             } else {
@@ -1837,9 +2714,24 @@ impl IdeApp {
             Some(r) => crate::editor::Caret::new(r.start(), r.end()),
             None => crate::editor::Caret::at(end),
         };
-        tab.state.apply(vec![rustpy_text::Edit::replace(replace, exp.text.clone())], vec![caret], rustpy_text::EditGroup::Separate, Some("Live template"));
+        tab.state.apply(
+            vec![rustpy_text::Edit::replace(replace, exp.text.clone())],
+            vec![caret],
+            rustpy_text::EditGroup::Separate,
+            Some("Live template"),
+        );
         tab.state.last_op = crate::editor::state::LastOp::Other;
-        self.template_session = if vars.is_empty() { None } else { Some(TemplateSession { tab_id: tab.view.id, vars, idx: 0, end, version: tab.state.doc.version() }) };
+        self.template_session = if vars.is_empty() {
+            None
+        } else {
+            Some(TemplateSession {
+                tab_id: tab.view.id,
+                vars,
+                idx: 0,
+                end,
+                version: tab.state.doc.version(),
+            })
+        };
         self.focus_editor = true;
     }
 
@@ -1852,7 +2744,12 @@ impl IdeApp {
         let indent: String = lt.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
         if let Some(r) = templates::apply_postfix(&text, dot_off, key, &indent) {
             let caret = r.edit_range.start() + TextSize::new(r.caret as u32);
-            tab.state.apply(vec![rustpy_text::Edit::replace(r.edit_range, r.text.clone())], vec![crate::editor::Caret::at(caret)], rustpy_text::EditGroup::Separate, Some("Postfix completion"));
+            tab.state.apply(
+                vec![rustpy_text::Edit::replace(r.edit_range, r.text.clone())],
+                vec![crate::editor::Caret::at(caret)],
+                rustpy_text::EditGroup::Separate,
+                Some("Postfix completion"),
+            );
             tab.state.last_op = crate::editor::state::LastOp::Other;
         }
     }
@@ -1863,7 +2760,11 @@ impl IdeApp {
     }
 
     /// [`Self::apply_file_ops`], returning the edits of closed files that could not be written.
-    fn apply_file_ops_failures(&mut self, ops: Vec<rustpy_refactor::refactor2::FileOp>, title: &str) -> Vec<String> {
+    fn apply_file_ops_failures(
+        &mut self,
+        ops: Vec<rustpy_refactor::refactor2::FileOp>,
+        title: &str,
+    ) -> Vec<String> {
         let _operation = match self.project.as_ref().and_then(|p| p.git.as_ref()) {
             Some(git) => match rustpy_vcs::RepositoryOperation::enter(git.root(), title) {
                 Ok(operation) => Some(operation),
@@ -1878,12 +2779,22 @@ impl IdeApp {
         for op in ops {
             match op {
                 FileOp::Edit(path, edits) => {
-                    if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+                    if let Some(i) = self
+                        .tabs
+                        .iter()
+                        .position(|t| t.state.path.as_deref() == Some(path.as_path()))
+                    {
                         self.snapshot(i, &format!("Before {title}"));
                         self.tabs[i].state.apply_text_edits(edits, title);
                     } else {
                         if let Ok(text) = std::fs::read_to_string(&path) {
-                            crate::history_store::snapshot_text(&crate::history_store::base_dir(), self.project.as_ref().map(|p| p.root.as_path()), &path, &text, &format!("Before {title}"));
+                            crate::history_store::snapshot_text(
+                                &crate::history_store::base_dir(),
+                                self.project.as_ref().map(|p| p.root.as_path()),
+                                &path,
+                                &text,
+                                &format!("Before {title}"),
+                            );
                         }
                         if let Err(e) = refactor_ui::edit_closed_file(&path, &edits) {
                             failed.push(e);
@@ -1909,8 +2820,18 @@ impl IdeApp {
                         }
                         // Tabs of the moved file, or of files inside a moved package.
                         for t in &mut self.tabs {
-                            if let Some(rest) = t.state.path.as_ref().and_then(|p| p.strip_prefix(&from).ok()).map(Path::to_path_buf) {
-                                t.state.path = Some(if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) });
+                            if let Some(rest) = t
+                                .state
+                                .path
+                                .as_ref()
+                                .and_then(|p| p.strip_prefix(&from).ok())
+                                .map(Path::to_path_buf)
+                            {
+                                t.state.path = Some(if rest.as_os_str().is_empty() {
+                                    to.clone()
+                                } else {
+                                    to.join(rest)
+                                });
                                 t.state.synced_version = None;
                             }
                         }
@@ -1920,11 +2841,23 @@ impl IdeApp {
                 }
                 FileOp::Delete(path) => {
                     self.snapshot_before_delete(std::slice::from_ref(&path));
-                    let idxs: Vec<usize> = self.tabs.iter().enumerate().filter(|(_, t)| t.state.path.as_ref().is_some_and(|p| p.starts_with(&path))).map(|(i, _)| i).collect();
+                    let idxs: Vec<usize> = self
+                        .tabs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, t)| {
+                            t.state.path.as_ref().is_some_and(|p| p.starts_with(&path))
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
                     for i in idxs.into_iter().rev() {
                         self.close_tab(i);
                     }
-                    let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+                    let _ = if path.is_dir() {
+                        std::fs::remove_dir_all(&path)
+                    } else {
+                        std::fs::remove_file(&path)
+                    };
                     touched += 1;
                 }
             }
@@ -1938,7 +2871,10 @@ impl IdeApp {
         if failed.is_empty() {
             self.set_status(format!("{title}: {touched} file operation(s) applied"));
         } else {
-            self.set_status(format!("{title}: {touched} file operation(s) applied; not changed: {}", failed.join("; ")));
+            self.set_status(format!(
+                "{title}: {touched} file operation(s) applied; not changed: {}",
+                failed.join("; ")
+            ));
         }
         failed
     }
@@ -1946,7 +2882,11 @@ impl IdeApp {
     fn apply_multi(&mut self, r: Result<rustpy_refactor::refactor2::MultiFileRefactoring, String>) {
         match r {
             Ok(m) => {
-                let ops = m.changes.into_iter().map(|(p, e)| rustpy_refactor::refactor2::FileOp::Edit(p, e)).collect();
+                let ops = m
+                    .changes
+                    .into_iter()
+                    .map(|(p, e)| rustpy_refactor::refactor2::FileOp::Edit(p, e))
+                    .collect();
                 let title = m.title.clone();
                 self.apply_file_ops(ops, &title);
             }
@@ -1968,14 +2908,37 @@ impl IdeApp {
             return;
         };
         let inf = rustpy_semantic::infer::Inferer::new(&analysis);
-        let members: Vec<(String, bool)> = inf.class_info(&class).map(|info| info.members.keys().filter(|k| !k.starts_with("__") || k.as_str() == "__init__").map(|k| (k.to_string(), false)).collect()).unwrap_or_default();
-        let bases: Vec<String> = inf.mro(&class).iter().skip(1).filter(|b| b.name.as_str() != "object").map(|b| b.name.to_string()).collect();
+        let members: Vec<(String, bool)> = inf
+            .class_info(&class)
+            .map(|info| {
+                info.members
+                    .keys()
+                    .filter(|k| !k.starts_with("__") || k.as_str() == "__init__")
+                    .map(|k| (k.to_string(), false))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let bases: Vec<String> = inf
+            .mro(&class)
+            .iter()
+            .skip(1)
+            .filter(|b| b.name.as_str() != "object")
+            .map(|b| b.name.to_string())
+            .collect();
         if members.is_empty() {
             self.set_status("The class has no members to move");
             return;
         }
         let target = bases.first().cloned().unwrap_or_default();
-        self.dialog = Dialog::Members { kind, class_offset: class.range.start(), members, bases, target, new_name: "Base".into(), error: None };
+        self.dialog = Dialog::Members {
+            kind,
+            class_offset: class.range.start(),
+            members,
+            bases,
+            target,
+            new_name: "Base".into(),
+            error: None,
+        };
     }
 
     /// Applies a refactoring result: edits, then an in-place rename session on the new name.
@@ -1992,7 +2955,13 @@ impl IdeApp {
                     match r.rename_ranges.first() {
                         Some(first) => {
                             let name = self.tabs[i].state.doc.slice(*first);
-                            self.start_inplace_rename(i, r.rename_ranges.clone(), first.start(), inplace_rename::InplaceKind::Introduced(title), rustpy_refactor::rename::RenameCheck::identifier_only(&name));
+                            self.start_inplace_rename(
+                                i,
+                                r.rename_ranges.clone(),
+                                first.start(),
+                                inplace_rename::InplaceKind::Introduced(title),
+                                rustpy_refactor::rename::RenameCheck::identifier_only(&name),
+                            );
                         }
                         None => self.set_status(title),
                     }
@@ -2026,24 +2995,41 @@ impl IdeApp {
             1 => self.run_extract(kind, cands[0]),
             _ => {
                 let text = self.tabs[i].state.doc.text();
-                let items: Vec<(String, String)> = cands.iter().enumerate().map(|(n, r)| {
-                    let mut t = text[usize::from(r.start())..usize::from(r.end())].replace('\n', " ");
-                    if t.chars().count() > 70 {
-                        t = t.chars().take(67).collect();
-                        t.push('…');
-                    }
-                    (format!("{}", n + 1), t)
-                }).collect();
+                let items: Vec<(String, String)> = cands
+                    .iter()
+                    .enumerate()
+                    .map(|(n, r)| {
+                        let mut t =
+                            text[usize::from(r.start())..usize::from(r.end())].replace('\n', " ");
+                        if t.chars().count() > 70 {
+                            t = t.chars().take(67).collect();
+                            t.push('…');
+                        }
+                        (format!("{}", n + 1), t)
+                    })
+                    .collect();
                 self.extract_candidates = cands;
-                self.choice = Some(ChoicePopup::new(ChoiceKind::Extract(kind), "Select the expression to extract".into(), items));
+                self.choice = Some(ChoicePopup::new(
+                    ChoiceKind::Extract(kind),
+                    "Select the expression to extract".into(),
+                    items,
+                ));
             }
         }
     }
 
     fn open_refactor_this(&mut self) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
+            return;
+        };
         let has_sel = tab.state.primary().has_selection();
-        let mut items: Vec<(String, String)> = vec![("Rename…".into(), "Shift+F6".into()), ("Extract Variable…".into(), "Ctrl+Alt+V".into()), ("Extract Constant…".into(), "Ctrl+Alt+C".into()), ("Extract Field…".into(), "Ctrl+Alt+F".into()), ("Extract Parameter…".into(), "Ctrl+Alt+P".into())];
+        let mut items: Vec<(String, String)> = vec![
+            ("Rename…".into(), "Shift+F6".into()),
+            ("Extract Variable…".into(), "Ctrl+Alt+V".into()),
+            ("Extract Constant…".into(), "Ctrl+Alt+C".into()),
+            ("Extract Field…".into(), "Ctrl+Alt+F".into()),
+            ("Extract Parameter…".into(), "Ctrl+Alt+P".into()),
+        ];
         if has_sel {
             items.push(("Extract Method…".into(), "Ctrl+Alt+M".into()));
         }
@@ -2051,7 +3037,11 @@ impl IdeApp {
         items.push(("Change Signature…".into(), "Ctrl+F6".into()));
         items.push(("Move…".into(), "F6".into()));
         items.push(("Safe Delete…".into(), "Alt+Delete".into()));
-        self.choice = Some(ChoicePopup::new(ChoiceKind::RefactorThis, "Refactor This".into(), items));
+        self.choice = Some(ChoicePopup::new(
+            ChoiceKind::RefactorThis,
+            "Refactor This".into(),
+            items,
+        ));
     }
 
     /// Navigate → Show Diagram: UML class diagram of the active file (plus direct bases from other files).
@@ -2067,9 +3057,16 @@ impl IdeApp {
         let root = file.parse.syntax_node();
         let mut classes: Vec<DiagramClass> = Vec::new();
         let mut queue: Vec<rustpy_semantic::types::ClassRef> = Vec::new();
-        for node in root.descendants().filter(|n| n.kind() == SyntaxKind::CLASS_DEF) {
+        for node in root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::CLASS_DEF)
+        {
             if let Some(def) = rustpy_syntax::ast::ClassDef::cast(node.clone()) {
-                queue.push(rustpy_semantic::types::ClassRef { file: file.id, range: node.text_range(), name: def.name_text().into() });
+                queue.push(rustpy_semantic::types::ClassRef {
+                    file: file.id,
+                    range: node.text_range(),
+                    name: def.name_text().into(),
+                });
             }
         }
         let mut seen: Vec<rustpy_semantic::types::ClassRef> = Vec::new();
@@ -2078,12 +3075,27 @@ impl IdeApp {
                 continue;
             }
             seen.push(c.clone());
-            let Some(info) = inf.class_info(&c) else { continue };
-            let Some(cfile) = analysis.file(c.file) else { continue };
+            let Some(info) = inf.class_info(&c) else {
+                continue;
+            };
+            let Some(cfile) = analysis.file(c.file) else {
+                continue;
+            };
             let mut bases = Vec::new();
             for (bc, _) in inf.mro_with_args(&c, &[]).into_iter().skip(1).take(8) {
                 // Direct bases only: those whose MRO is the tail of ours.
-                let direct = info.base_exprs.iter().any(|r| cfile.text.get(usize::from(r.start())..usize::from(r.end())).is_some_and(|t| t.trim_end_matches(']').rsplit(['.', '[']).next().is_some_and(|n| n == bc.name.as_str()) || t == bc.name.as_str()));
+                let direct = info.base_exprs.iter().any(|r| {
+                    cfile
+                        .text
+                        .get(usize::from(r.start())..usize::from(r.end()))
+                        .is_some_and(|t| {
+                            t.trim_end_matches(']')
+                                .rsplit(['.', '['])
+                                .next()
+                                .is_some_and(|n| n == bc.name.as_str())
+                                || t == bc.name.as_str()
+                        })
+                });
                 if direct && bc.name.as_str() != "object" {
                     bases.push(bc.name.to_string());
                     if cfile.path == file.path || !cfile.path.starts_with("<typeshed>") {
@@ -2095,16 +3107,35 @@ impl IdeApp {
             let mut methods = Vec::new();
             for (name, m) in info.members.iter() {
                 match m.kind {
-                    rustpy_semantic::classes::MemberKind::Method | rustpy_semantic::classes::MemberKind::StaticMethod | rustpy_semantic::classes::MemberKind::ClassMethod => methods.push(name.to_string()),
+                    rustpy_semantic::classes::MemberKind::Method
+                    | rustpy_semantic::classes::MemberKind::StaticMethod
+                    | rustpy_semantic::classes::MemberKind::ClassMethod => {
+                        methods.push(name.to_string())
+                    }
                     rustpy_semantic::classes::MemberKind::NestedClass => {}
                     _ => fields.push(name.to_string()),
                 }
             }
             let name_range = {
                 let r = cfile.parse.syntax_node();
-                r.covering_element(c.range).into_node().and_then(|n| n.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == SyntaxKind::IDENT).map(|t| t.text_range())).unwrap_or(c.range)
+                r.covering_element(c.range)
+                    .into_node()
+                    .and_then(|n| {
+                        n.children_with_tokens()
+                            .filter_map(|e| e.into_token())
+                            .find(|t| t.kind() == SyntaxKind::IDENT)
+                            .map(|t| t.text_range())
+                    })
+                    .unwrap_or(c.range)
             };
-            classes.push(DiagramClass { name: c.name.to_string(), path: cfile.path.clone(), range: name_range, bases, fields, methods });
+            classes.push(DiagramClass {
+                name: c.name.to_string(),
+                path: cfile.path.clone(),
+                range: name_range,
+                bases,
+                fields,
+                methods,
+            });
         }
         if classes.is_empty() {
             self.set_status("No classes in this file");
@@ -2121,12 +3152,39 @@ impl IdeApp {
             self.set_status("Enable the copyright notice in Settings › Editor › Code Style");
             return;
         }
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
-        let project = self.project.as_ref().map(|p| p.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).unwrap_or_default();
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
+        let project = self
+            .project
+            .as_ref()
+            .map(|p| {
+                p.root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
         let file = tab.state.title();
         let now = chrono::Local::now();
-        let text = self.settings.copyright.text.replace("$today.year", &now.format("%Y").to_string()).replace("$today.date", &now.format("%Y-%m-%d").to_string()).replace("$project", &project).replace("$user", &std::env::var("USER").unwrap_or_else(|_| "user".into())).replace("$file", &file);
-        let header: String = text.lines().map(|l| format!("# {l}")).collect::<Vec<_>>().join("\n") + "\n";
+        let text = self
+            .settings
+            .copyright
+            .text
+            .replace("$today.year", &now.format("%Y").to_string())
+            .replace("$today.date", &now.format("%Y-%m-%d").to_string())
+            .replace("$project", &project)
+            .replace(
+                "$user",
+                &std::env::var("USER").unwrap_or_else(|_| "user".into()),
+            )
+            .replace("$file", &file);
+        let header: String = text
+            .lines()
+            .map(|l| format!("# {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
         let doc_text = tab.state.doc.text();
         // Replace an existing header block (leading comment lines containing "Copyright").
         let mut end = 0usize;
@@ -2141,13 +3199,33 @@ impl IdeApp {
                 break;
             }
         }
-        let (range, new_text) = if has_old { (TextRange::new(TextSize::new(0), TextSize::new(end.min(doc_text.len()) as u32)), header) } else { (TextRange::new(TextSize::new(0), TextSize::new(0)), format!("{header}\n")) };
-        if doc_text.get(usize::from(range.start())..usize::from(range.end())) == Some(new_text.trim_end_matches('\n')) {
+        let (range, new_text) = if has_old {
+            (
+                TextRange::new(
+                    TextSize::new(0),
+                    TextSize::new(end.min(doc_text.len()) as u32),
+                ),
+                header,
+            )
+        } else {
+            (
+                TextRange::new(TextSize::new(0), TextSize::new(0)),
+                format!("{header}\n"),
+            )
+        };
+        if doc_text.get(usize::from(range.start())..usize::from(range.end()))
+            == Some(new_text.trim_end_matches('\n'))
+        {
             self.set_status("Copyright is up to date");
             return;
         }
         let carets = tab.state.carets.clone();
-        tab.state.apply(vec![rustpy_text::Edit::replace(range, new_text)], carets, rustpy_text::EditGroup::Separate, Some("Update copyright"));
+        tab.state.apply(
+            vec![rustpy_text::Edit::replace(range, new_text)],
+            carets,
+            rustpy_text::EditGroup::Separate,
+            Some("Update copyright"),
+        );
         self.set_status("Copyright updated");
     }
 
@@ -2155,13 +3233,19 @@ impl IdeApp {
     fn image_viewer(&mut self, ui: &mut egui::Ui, i: usize) {
         let theme = self.theme.clone();
         let ctx = ui.ctx().clone();
-        let Some(img) = self.tabs[i].image.as_mut() else { return };
+        let Some(img) = self.tabs[i].image.as_mut() else {
+            return;
+        };
         if img.texture.is_none() {
             let color = egui::ColorImage::from_rgba_unmultiplied(img.size, &img.rgba);
-            img.texture = Some(ctx.load_texture(format!("image-{i}"), color, egui::TextureOptions::LINEAR));
+            img.texture =
+                Some(ctx.load_texture(format!("image-{i}"), color, egui::TextureOptions::LINEAR));
         }
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("{} × {} px", img.size[0], img.size[1])).color(theme.text_dim));
+            ui.label(
+                egui::RichText::new(format!("{} × {} px", img.size[0], img.size[1]))
+                    .color(theme.text_dim),
+            );
             if ui.button("−").clicked() {
                 img.zoom = (img.zoom / 1.25).max(0.05);
             }
@@ -2174,7 +3258,8 @@ impl IdeApp {
             }
             if ui.button("Fit").clicked() {
                 let avail = ui.available_size();
-                let fit = (avail.x.max(1.0) / img.size[0].max(1) as f32).min(600.0 / img.size[1].max(1) as f32);
+                let fit = (avail.x.max(1.0) / img.size[0].max(1) as f32)
+                    .min(600.0 / img.size[1].max(1) as f32);
                 img.zoom = fit.clamp(0.05, 8.0);
             }
             ui.checkbox(&mut img.checkerboard, "Chessboard");
@@ -2184,29 +3269,42 @@ impl IdeApp {
         let checker = img.checkerboard;
         let size = egui::Vec2::new(img.size[0] as f32 * zoom, img.size[1] as f32 * zoom);
         let tex = img.texture.clone().unwrap();
-        egui::ScrollArea::both().id_salt(("image_view", i)).auto_shrink([false, false]).show(ui, |ui| {
-            let (rect, _) = ui.allocate_exact_size(size.max(ui.available_size()), Sense::hover());
-            let img_rect = Rect::from_min_size(rect.min, size);
-            if checker {
-                let cell = 12.0;
-                let painter = ui.painter().with_clip_rect(img_rect);
-                let (c1, c2) = (Color32::from_gray(0x66), Color32::from_gray(0x99));
-                let mut y = img_rect.top();
-                let mut row = 0;
-                while y < img_rect.bottom() {
-                    let mut x = img_rect.left();
-                    let mut col = 0;
-                    while x < img_rect.right() {
-                        painter.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::splat(cell)), 0.0, if (row + col) % 2 == 0 { c1 } else { c2 });
-                        x += cell;
-                        col += 1;
+        egui::ScrollArea::both()
+            .id_salt(("image_view", i))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(size.max(ui.available_size()), Sense::hover());
+                let img_rect = Rect::from_min_size(rect.min, size);
+                if checker {
+                    let cell = 12.0;
+                    let painter = ui.painter().with_clip_rect(img_rect);
+                    let (c1, c2) = (Color32::from_gray(0x66), Color32::from_gray(0x99));
+                    let mut y = img_rect.top();
+                    let mut row = 0;
+                    while y < img_rect.bottom() {
+                        let mut x = img_rect.left();
+                        let mut col = 0;
+                        while x < img_rect.right() {
+                            painter.rect_filled(
+                                Rect::from_min_size(Pos2::new(x, y), Vec2::splat(cell)),
+                                0.0,
+                                if (row + col) % 2 == 0 { c1 } else { c2 },
+                            );
+                            x += cell;
+                            col += 1;
+                        }
+                        y += cell;
+                        row += 1;
                     }
-                    y += cell;
-                    row += 1;
                 }
-            }
-            ui.painter().image(tex.id(), img_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-        });
+                ui.painter().image(
+                    tex.id(),
+                    img_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            });
         let wheel = ui.input(|i| i.smooth_scroll_delta.y);
         if ui.input(|i| i.modifiers.ctrl) && wheel != 0.0 {
             if let Some(img) = self.tabs[i].image.as_mut() {
@@ -2235,25 +3333,60 @@ impl IdeApp {
         let search_highlights = self.sticky_highlights_for(i);
         let mut reattach = false;
         let vp_id = egui::ViewportId::from_hash_of(("detached", i));
-        ctx.show_viewport_immediate(vp_id, egui::ViewportBuilder::default().with_title(title).with_inner_size([900.0, 600.0]), |ctx, _class| {
-            if ctx.input(|i| i.viewport().close_requested()) {
-                reattach = true;
-            }
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(rgb(self.scheme.editor.background))).show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(tab_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()).color(theme.text_dim).small());
-                    if ui.small_button("Reattach").clicked() {
-                        reattach = true;
-                    }
-                });
-                let keyboard = self.editor_keyboard();
-                let scheme = &self.scheme;
-                let settings = &self.settings.editor;
-                let tab = &mut self.tabs[i];
-                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus: false, run_lines: &run_lines, line_changes: &[], breakpoints: &bp_lines, exec_line: None, inline_values: &[], bookmarks: &bm_lines, annotations: None, coverage: &[], keyboard };
-                let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
-            });
-        });
+        ctx.show_viewport_immediate(
+            vp_id,
+            egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size([900.0, 600.0]),
+            |ctx, _class| {
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    reattach = true;
+                }
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(rgb(self.scheme.editor.background)))
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    tab_path
+                                        .as_ref()
+                                        .map(|p| p.display().to_string())
+                                        .unwrap_or_default(),
+                                )
+                                .color(theme.text_dim)
+                                .small(),
+                            );
+                            if ui.small_button("Reattach").clicked() {
+                                reattach = true;
+                            }
+                        });
+                        let keyboard = self.editor_keyboard();
+                        let scheme = &self.scheme;
+                        let settings = &self.settings.editor;
+                        let tab = &mut self.tabs[i];
+                        let cfg = ViewConfig {
+                            scheme,
+                            theme: &theme,
+                            settings,
+                            opts: &opts,
+                            keymap: &keymap,
+                            font_size,
+                            search_highlights: &search_highlights,
+                            request_focus: false,
+                            run_lines: &run_lines,
+                            line_changes: &[],
+                            breakpoints: &bp_lines,
+                            exec_line: None,
+                            inline_values: &[],
+                            bookmarks: &bm_lines,
+                            annotations: None,
+                            coverage: &[],
+                            keyboard,
+                        };
+                        let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                    });
+            },
+        );
         self.reconcile_document_markers();
         if reattach {
             self.detached = None;
@@ -2270,10 +3403,19 @@ impl IdeApp {
             return;
         }
         let text = tab.state.doc.text();
-        let path = tab.state.path.clone().unwrap_or_else(|| PathBuf::from("untitled.http"));
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let path = tab
+            .state
+            .path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("untitled.http"));
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
         self.http_panel.set_file(&path, &text);
-        if self.http_panel.run_at_line(&text, line, &root).is_none() && self.http_panel.is_running() {
+        if self.http_panel.run_at_line(&text, line, &root).is_none() && self.http_panel.is_running()
+        {
             self.bottom = Some(BottomTool::HttpClient);
         } else {
             self.set_status("No request at this line");
@@ -2290,7 +3432,17 @@ impl IdeApp {
             "numpy" => F::NumPy,
             _ => {
                 // Auto-detect from the active file.
-                self.active.and_then(|i| self.tabs.get(i)).map(|t| rustpy_semantic::docstrings::detect(&t.state.doc.text())).map(|f| if f == F::Plain { F::ReStructuredText } else { f }).unwrap_or(F::ReStructuredText)
+                self.active
+                    .and_then(|i| self.tabs.get(i))
+                    .map(|t| rustpy_semantic::docstrings::detect(&t.state.doc.text()))
+                    .map(|f| {
+                        if f == F::Plain {
+                            F::ReStructuredText
+                        } else {
+                            f
+                        }
+                    })
+                    .unwrap_or(F::ReStructuredText)
             }
         }
     }
@@ -2299,10 +3451,13 @@ impl IdeApp {
     fn generate_docstring(&mut self) {
         let Some(i) = self.active else { return };
         self.sync_analysis_now();
-        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else {
+            return;
+        };
         let caret = self.tabs[i].state.primary().head();
         let fmt = self.docstring_format();
-        let result = rustpy_semantic::docstrings::generate(&analysis, &file, caret, fmt).or_else(|| rustpy_semantic::docstrings::update(&analysis, &file, caret, fmt));
+        let result = rustpy_semantic::docstrings::generate(&analysis, &file, caret, fmt)
+            .or_else(|| rustpy_semantic::docstrings::update(&analysis, &file, caret, fmt));
         match result {
             Some((range, text)) => {
                 let start = range.start();
@@ -2322,9 +3477,21 @@ impl IdeApp {
     }
 
     fn macro_values(&self, file: Option<&Path>) -> Vec<(&'static str, String)> {
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-        let line = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.doc.line_of(t.state.primary().head()) + 1).unwrap_or(1);
-        let interp_dir = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).and_then(|i| i.path.parent().map(Path::to_path_buf));
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
+        let line = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .map(|t| t.state.doc.line_of(t.state.primary().head()) + 1)
+            .unwrap_or(1);
+        let interp_dir = self
+            .project
+            .as_ref()
+            .and_then(|p| p.interpreter.as_ref())
+            .and_then(|i| i.path.parent().map(Path::to_path_buf));
         crate::plugin_host::tool_macro_values(file, &root, line, interp_dir.as_deref())
     }
 
@@ -2337,15 +3504,38 @@ impl IdeApp {
         }
         let token = match self.tabs[i].state.begin_transaction("Code Cleanup") {
             Ok(token) => token,
-            Err(error) => { self.set_status(format!("Cannot clean up: {error}")); return; }
+            Err(error) => {
+                self.set_status(format!("Cannot clean up: {error}"));
+                return;
+            }
         };
         self.snapshot(i, "Before Code Cleanup");
         self.sync_analysis_now();
-        const SAFE: &[&str] = &["PyUnusedImports", "PyRedundantParentheses", "PyNegatedIn", "PyChainedComparisons", "PyLenZeroCheck", "PyIsLiteral", "PyRaiseNotImplemented", "PyBroadException", "PyAssertTuple", "PyComprehensionInCollectionCall", "PEP8:E711", "PEP8:E712", "PEP8:W291", "PEP8:W293"];
+        const SAFE: &[&str] = &[
+            "PyUnusedImports",
+            "PyRedundantParentheses",
+            "PyNegatedIn",
+            "PyChainedComparisons",
+            "PyLenZeroCheck",
+            "PyIsLiteral",
+            "PyRaiseNotImplemented",
+            "PyBroadException",
+            "PyAssertTuple",
+            "PyComprehensionInCollectionCall",
+            "PEP8:E711",
+            "PEP8:E712",
+            "PEP8:W291",
+            "PEP8:W293",
+        ];
         let mut applied = 0;
         for _round in 0..3 {
-            let Some((analysis, file)) = self.analysis_file(i) else { break };
-            let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, ..Default::default() };
+            let Some((analysis, file)) = self.analysis_file(i) else {
+                break;
+            };
+            let opts = InspectionOptions {
+                max_line_length: self.settings.editor.right_margin,
+                ..Default::default()
+            };
             let problems = inspections::inspect(&analysis, &file, &opts);
             let mut edits: Vec<(TextRange, String)> = Vec::new();
             for p in problems {
@@ -2354,7 +3544,11 @@ impl IdeApp {
                     continue;
                 }
                 let Some(fix) = p.primary_fix() else { continue };
-                if fix.edits.iter().any(|(r, _)| edits.iter().any(|(e, _)| e.intersect(*r).is_some_and(|x| !x.is_empty()) || e.start() == r.start())) {
+                if fix.edits.iter().any(|(r, _)| {
+                    edits.iter().any(|(e, _)| {
+                        e.intersect(*r).is_some_and(|x| !x.is_empty()) || e.start() == r.start()
+                    })
+                }) {
                     continue;
                 }
                 edits.extend(fix.edits.iter().cloned());
@@ -2367,10 +3561,15 @@ impl IdeApp {
             self.sync_analysis_now();
         }
         if let Some((_, file)) = self.analysis_file(i) {
-            let edits = rustpy_format::imports::optimize_imports(&file, &inspections::unused_import_ranges(&file));
+            let edits = rustpy_format::imports::optimize_imports(
+                &file,
+                &inspections::unused_import_ranges(&file),
+            );
             if !edits.is_empty() {
                 applied += edits.len();
-                self.tabs[i].state.apply_text_edits(edits, "Optimize imports");
+                self.tabs[i]
+                    .state
+                    .apply_text_edits(edits, "Optimize imports");
                 self.sync_analysis_now();
             }
         }
@@ -2380,24 +3579,38 @@ impl IdeApp {
             self.set_status(format!("Cannot finish Code Cleanup: {error}"));
             return;
         }
-        self.set_status(format!("Code Cleanup: {applied} fix(es) applied, imports optimized, code reformatted"));
+        self.set_status(format!(
+            "Code Cleanup: {applied} fix(es) applied, imports optimized, code reformatted"
+        ));
     }
 
     /// Edit → Fill Paragraph: re-wraps the comment block or docstring paragraph at the caret.
     fn fill_paragraph(&mut self) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
         let margin = self.settings.editor.right_margin.max(40);
         let caret = tab.state.primary().head();
         let line = tab.state.doc.line_of(caret);
         let text_of = |l: usize| tab.state.doc.line_text(l);
         let cur = text_of(line);
         let trimmed = cur.trim_start();
-        let indent: String = cur.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let indent: String = cur
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
         let is_comment = trimmed.starts_with('#');
         let prefix = if is_comment { "# " } else { "" };
         let is_para_line = |l: &str| {
             let t = l.trim_start();
-            if is_comment { t.starts_with('#') && !t.trim_start_matches('#').trim().is_empty() } else { !t.is_empty() && !t.starts_with('#') && !t.starts_with("\"\"\"") && !t.ends_with("\"\"\"") }
+            if is_comment {
+                t.starts_with('#') && !t.trim_start_matches('#').trim().is_empty()
+            } else {
+                !t.is_empty()
+                    && !t.starts_with('#')
+                    && !t.starts_with("\"\"\"")
+                    && !t.ends_with("\"\"\"")
+            }
         };
         if !is_para_line(&cur) {
             self.set_status("Place the caret inside a comment block or docstring paragraph");
@@ -2414,7 +3627,11 @@ impl IdeApp {
         let mut words: Vec<String> = Vec::new();
         for l in start..=end {
             let t = text_of(l);
-            let body = if is_comment { t.trim_start().trim_start_matches('#').trim().to_string() } else { t.trim().to_string() };
+            let body = if is_comment {
+                t.trim_start().trim_start_matches('#').trim().to_string()
+            } else {
+                t.trim().to_string()
+            };
             words.extend(body.split_whitespace().map(|w| w.to_string()));
         }
         let width = margin.saturating_sub(indent.len() + prefix.len()).max(20);
@@ -2432,17 +3649,31 @@ impl IdeApp {
         if !curline.is_empty() {
             lines.push(curline);
         }
-        let new_text = lines.iter().map(|l| format!("{indent}{prefix}{l}")).collect::<Vec<_>>().join("\n");
-        let range = TextRange::new(tab.state.doc.line_range(start).start(), tab.state.doc.line_range(end).end());
+        let new_text = lines
+            .iter()
+            .map(|l| format!("{indent}{prefix}{l}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let range = TextRange::new(
+            tab.state.doc.line_range(start).start(),
+            tab.state.doc.line_range(end).end(),
+        );
         let caret_new = range.start();
-        tab.state.apply(vec![rustpy_text::Edit::replace(range, new_text)], vec![crate::editor::Caret::at(caret_new)], rustpy_text::EditGroup::Separate, Some("Fill paragraph"));
+        tab.state.apply(
+            vec![rustpy_text::Edit::replace(range, new_text)],
+            vec![crate::editor::Caret::at(caret_new)],
+            rustpy_text::EditGroup::Separate,
+            Some("Fill paragraph"),
+        );
         tab.state.last_op = crate::editor::state::LastOp::Other;
     }
 
     /// Ctrl+Alt+L: PEP 8 / Black-style reformat of the selection or the whole file.
     fn reformat_code(&mut self) {
         self.reconcile_document_markers();
-        let Some(index) = self.active.filter(|&i| i < self.tabs.len()) else { return };
+        let Some(index) = self.active.filter(|&i| i < self.tabs.len()) else {
+            return;
+        };
         let tab = &self.tabs[index];
         if tab.state.language != Language::Python {
             self.set_status("Reformat Code is available for Python files only");
@@ -2452,7 +3683,13 @@ impl IdeApp {
             Ok(edits) if edits.is_empty() => self.set_status("Already formatted"),
             Ok(edits) => {
                 let count = edits.len();
-                self.tabs[index].state.apply_text_edits(edits.into_iter().map(|edit| (edit.range, edit.text)).collect(), "Reformat Code");
+                self.tabs[index].state.apply_text_edits(
+                    edits
+                        .into_iter()
+                        .map(|edit| (edit.range, edit.text))
+                        .collect(),
+                    "Reformat Code",
+                );
                 self.set_status(format!("Reformatted: {count} change(s)"));
             }
             Err(error) => self.set_status(format!("Cannot reformat: {error}")),
@@ -2465,10 +3702,25 @@ impl IdeApp {
         let Some(i) = self.active else { return false };
         let lang = match self.tabs[i].state.language {
             Language::Html => {
-                let xml = self.tabs[i].state.path.as_ref().and_then(|p| p.extension()).is_some_and(|e| e == "xml" || e == "svg");
-                if xml { "xml" } else { "html" }
+                let xml = self.tabs[i]
+                    .state
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.extension())
+                    .is_some_and(|e| e == "xml" || e == "svg");
+                if xml {
+                    "xml"
+                } else {
+                    "html"
+                }
             }
-            Language::Css => match self.tabs[i].state.path.as_ref().and_then(|p| p.extension()).and_then(|e| e.to_str()) {
+            Language::Css => match self.tabs[i]
+                .state
+                .path
+                .as_ref()
+                .and_then(|p| p.extension())
+                .and_then(|e| e.to_str())
+            {
                 Some("scss") => "scss",
                 Some("less") => "less",
                 Some("sass") => "sass",
@@ -2484,13 +3736,27 @@ impl IdeApp {
         let caret = usize::from(st.primary().head());
         let text = st.doc.text();
         let file_opts = self.edit_options_for(i);
-        let indent = if file_opts.use_tabs { "\t".to_string() } else { " ".repeat(file_opts.indent_size.max(1)) };
-        let Some((range, exp)) = rustpy_emmet::expand_at(&text, caret, lang, &indent) else { return false };
-        let r = TextRange::new(TextSize::new(range.start as u32), TextSize::new(range.end as u32));
+        let indent = if file_opts.use_tabs {
+            "\t".to_string()
+        } else {
+            " ".repeat(file_opts.indent_size.max(1))
+        };
+        let Some((range, exp)) = rustpy_emmet::expand_at(&text, caret, lang, &indent) else {
+            return false;
+        };
+        let r = TextRange::new(
+            TextSize::new(range.start as u32),
+            TextSize::new(range.end as u32),
+        );
         let new_caret = TextSize::new((range.start + exp.caret) as u32);
         let st = &mut self.tabs[i].state;
         st.last_op = crate::editor::state::LastOp::Other;
-        st.apply(vec![rustpy_text::Edit::replace(r, exp.text.clone())], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Emmet"));
+        st.apply(
+            vec![rustpy_text::Edit::replace(r, exp.text.clone())],
+            vec![crate::editor::Caret::at(new_caret)],
+            rustpy_text::EditGroup::Separate,
+            Some("Emmet"),
+        );
         true
     }
 
@@ -2505,13 +3771,23 @@ impl IdeApp {
         let line = tab.state.doc.line_of(caret);
         let lr = tab.state.doc.line_range(line);
         let before = tab.state.doc.slice(TextRange::new(lr.start(), caret));
-        let word_start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|p| p + 1).unwrap_or(0);
+        let word_start = before
+            .rfind(|c: char| !rustpy_core::is_ident_continue(c))
+            .map(|p| p + 1)
+            .unwrap_or(0);
         let word = &before[word_start..];
         if word.is_empty() {
             return false;
         }
         let ctx = self.template_context(i);
-        let Some(t) = self.templates.iter().find(|t| t.abbreviation == word && t.applies_in(ctx) && !t.is_surround()).cloned() else { return false };
+        let Some(t) = self
+            .templates
+            .iter()
+            .find(|t| t.abbreviation == word && t.applies_in(ctx) && !t.is_surround())
+            .cloned()
+        else {
+            return false;
+        };
         let range = TextRange::new(lr.start() + TextSize::new(word_start as u32), caret);
         self.expand_template(&t, range, None);
         true
@@ -2519,13 +3795,21 @@ impl IdeApp {
 
     /// Re-syncs the session's ranges with document edits; drops the session when a stop was destroyed.
     fn sync_template_session(&mut self) {
-        let Some(sess) = &mut self.template_session else { return };
-        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { self.template_session = None; return };
+        let Some(sess) = &mut self.template_session else {
+            return;
+        };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
+            self.template_session = None;
+            return;
+        };
         if tab.view.id != sess.tab_id {
             self.template_session = None;
             return;
         }
-        let Some(changes) = tab.state.doc.changes_since(sess.version) else { self.template_session = None; return };
+        let Some(changes) = tab.state.doc.changes_since(sess.version) else {
+            self.template_session = None;
+            return;
+        };
         for edits in changes {
             let mut ok = true;
             let active_var = sess.idx;
@@ -2552,25 +3836,42 @@ impl IdeApp {
     /// Tab inside a template session: mirror the current variable and move to the next stop.
     /// Whether the caret is inside the live-template variable being edited.
     fn caret_in_template_variable(&self) -> bool {
-        let (Some(sess), Some(i)) = (&self.template_session, self.active) else { return false };
-        let Some(tab) = self.tabs.get(i).filter(|t| t.view.id == sess.tab_id) else { return false };
+        let (Some(sess), Some(i)) = (&self.template_session, self.active) else {
+            return false;
+        };
+        let Some(tab) = self.tabs.get(i).filter(|t| t.view.id == sess.tab_id) else {
+            return false;
+        };
         let caret = tab.state.primary().head();
-        sess.vars.get(sess.idx).is_some_and(|(_, ranges)| ranges.iter().any(|r| r.contains_inclusive(caret)))
+        sess.vars
+            .get(sess.idx)
+            .is_some_and(|(_, ranges)| ranges.iter().any(|r| r.contains_inclusive(caret)))
     }
 
     fn next_template_stop(&mut self) {
         self.sync_template_session();
-        let Some(sess) = &mut self.template_session else { return };
+        let Some(sess) = &mut self.template_session else {
+            return;
+        };
         let Some(i) = self.active else { return };
         let tab = &mut self.tabs[i];
         // Mirror the first occurrence's text into the others.
         if let Some((_, ranges)) = sess.vars.get(sess.idx) {
             if ranges.len() > 1 {
                 let value = tab.state.doc.slice(ranges[0]);
-                let edits: Vec<rustpy_text::Edit> = ranges[1..].iter().filter(|r| tab.state.doc.slice(**r) != value).map(|r| rustpy_text::Edit::replace(*r, value.clone())).collect();
+                let edits: Vec<rustpy_text::Edit> = ranges[1..]
+                    .iter()
+                    .filter(|r| tab.state.doc.slice(**r) != value)
+                    .map(|r| rustpy_text::Edit::replace(*r, value.clone()))
+                    .collect();
                 if !edits.is_empty() {
                     let caret = tab.state.primary();
-                    tab.state.apply(edits.clone(), vec![caret], rustpy_text::EditGroup::Separate, Some("Live template"));
+                    tab.state.apply(
+                        edits.clone(),
+                        vec![caret],
+                        rustpy_text::EditGroup::Separate,
+                        Some("Live template"),
+                    );
                     for (_, rs) in sess.vars.iter_mut() {
                         for r in rs.iter_mut() {
                             if let Some(n) = remap_range(*r, &edits, false) {
@@ -2578,7 +3879,8 @@ impl IdeApp {
                             }
                         }
                     }
-                    if let Some(n) = remap_range(TextRange::new(sess.end, sess.end), &edits, false) {
+                    if let Some(n) = remap_range(TextRange::new(sess.end, sess.end), &edits, false)
+                    {
                         sess.end = n.start();
                     }
                     sess.version = tab.state.doc.version();
@@ -2588,7 +3890,8 @@ impl IdeApp {
         sess.idx += 1;
         if let Some((_, ranges)) = sess.vars.get(sess.idx) {
             let r = ranges[0];
-            tab.state.set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
+            tab.state
+                .set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
         } else {
             let end = sess.end.min(tab.state.doc.len());
             tab.state.set_carets(vec![crate::editor::Caret::at(end)]);
@@ -2605,28 +3908,53 @@ impl IdeApp {
             let lr = tab.state.doc.line_range(line);
             let text = tab.state.doc.slice(lr);
             let lead = text.len() - text.trim_start().len();
-            tab.state.set_carets(vec![crate::editor::Caret::new(lr.start() + TextSize::new(lead as u32), lr.end())]);
+            tab.state.set_carets(vec![crate::editor::Caret::new(
+                lr.start() + TextSize::new(lead as u32),
+                lr.end(),
+            )]);
         }
-        let items = templates::surround_templates().iter().map(|t| (t.abbreviation.clone(), t.description.clone())).collect();
-        self.choice = Some(ChoicePopup::new(ChoiceKind::Surround, "Surround With".into(), items));
+        let items = templates::surround_templates()
+            .iter()
+            .map(|t| (t.abbreviation.clone(), t.description.clone()))
+            .collect();
+        self.choice = Some(ChoicePopup::new(
+            ChoiceKind::Surround,
+            "Surround With".into(),
+            items,
+        ));
     }
 
     fn open_insert_live_template(&mut self) {
         let Some(i) = self.active else { return };
         let ctx = self.template_context(i);
-        let mut items: Vec<(String, String)> = self.templates.iter().filter(|t| t.applies_in(ctx) && !t.is_surround()).map(|t| (t.abbreviation.clone(), t.description.clone())).collect();
+        let mut items: Vec<(String, String)> = self
+            .templates
+            .iter()
+            .filter(|t| t.applies_in(ctx) && !t.is_surround())
+            .map(|t| (t.abbreviation.clone(), t.description.clone()))
+            .collect();
         items.sort();
-        self.choice = Some(ChoicePopup::new(ChoiceKind::LiveTemplate, "Insert Live Template".into(), items));
+        self.choice = Some(ChoicePopup::new(
+            ChoiceKind::LiveTemplate,
+            "Insert Live Template".into(),
+            items,
+        ));
     }
 
     fn apply_choice(&mut self, idx: usize) {
-        if let Some(kind @ (ChoiceKind::SwitchTask | ChoiceKind::LoadContext)) = self.choice.as_ref().map(|c| c.kind) {
+        if let Some(kind @ (ChoiceKind::SwitchTask | ChoiceKind::LoadContext)) =
+            self.choice.as_ref().map(|c| c.kind)
+        {
             self.choice = None;
             self.apply_task_choice(kind, idx);
             return;
         }
-        let Some(choice) = self.choice.take() else { return };
-        let Some((key, _)) = choice.items.get(idx) else { return };
+        let Some(choice) = self.choice.take() else {
+            return;
+        };
+        let Some((key, _)) = choice.items.get(idx) else {
+            return;
+        };
         // Bookmarks, Quick List, Copy Path, … also work with no editor open.
         let active = self.active;
         match choice.kind {
@@ -2646,9 +3974,15 @@ impl IdeApp {
                 }
                 let first_text = doc.line_text(first);
                 let indent_len = first_text.len() - first_text.trim_start().len();
-                let whole_lines = range.start() <= doc.line_range(first).start() + TextSize::new(indent_len as u32) && (range.end() >= doc.line_range(last).end() || last < doc.line_of(range.end()));
+                let whole_lines = range.start()
+                    <= doc.line_range(first).start() + TextSize::new(indent_len as u32)
+                    && (range.end() >= doc.line_range(last).end()
+                        || last < doc.line_of(range.end()));
                 if whole_lines && !first_text.trim().is_empty() {
-                    range = TextRange::new(doc.line_range(first).start() + TextSize::new(indent_len as u32), doc.line_range(last).end());
+                    range = TextRange::new(
+                        doc.line_range(first).start() + TextSize::new(indent_len as u32),
+                        doc.line_range(last).end(),
+                    );
                     selection = (first..=last)
                         .map(|l| {
                             let t = doc.line_text(l);
@@ -2658,14 +3992,22 @@ impl IdeApp {
                         .collect::<Vec<_>>()
                         .join("\n");
                 }
-                if let Some(t) = templates::surround_templates().into_iter().find(|t| &t.abbreviation == key) {
+                if let Some(t) = templates::surround_templates()
+                    .into_iter()
+                    .find(|t| &t.abbreviation == key)
+                {
                     self.expand_template(&t, range, Some(selection));
                 }
             }
             ChoiceKind::LiveTemplate => {
                 let Some(i) = active else { return };
                 let caret = self.tabs[i].state.primary().head();
-                if let Some(t) = self.templates.iter().find(|t| &t.abbreviation == key).cloned() {
+                if let Some(t) = self
+                    .templates
+                    .iter()
+                    .find(|t| &t.abbreviation == key)
+                    .cloned()
+                {
                     self.expand_template(&t, TextRange::new(caret, caret), None);
                 }
             }
@@ -2680,7 +4022,11 @@ impl IdeApp {
                 }
             }
             ChoiceKind::CopyPath => {
-                let value = choice.items.get(idx).map(|(_, v)| v.clone()).unwrap_or_default();
+                let value = choice
+                    .items
+                    .get(idx)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default();
                 self.set_status(format!("Copied: {value}"));
                 self.pending_copy = Some(value);
             }
@@ -2688,7 +4034,10 @@ impl IdeApp {
                 if let Some(b) = self.bookmarks.get(idx).cloned() {
                     self.mark_nav_jump();
                     self.open_file(&b.path);
-                    if let Some(tab) = self.opened_editor_index(&b.path).and_then(|i| self.tabs.get_mut(i)) {
+                    if let Some(tab) = self
+                        .opened_editor_index(&b.path)
+                        .and_then(|i| self.tabs.get_mut(i))
+                    {
                         tab.view.cancel_session_restore();
                         tab.state.go_to_line(b.line, None);
                     }
@@ -2711,7 +4060,12 @@ impl IdeApp {
             }
             ChoiceKind::Nav => self.apply_nav_choice(idx),
             ChoiceKind::QuickList => {
-                if let Some(a) = self.settings.quick_list.get(idx).and_then(|id| Keymap::action_by_id(id)) {
+                if let Some(a) = self
+                    .settings
+                    .quick_list
+                    .get(idx)
+                    .and_then(|id| Keymap::action_by_id(id))
+                {
                     self.pending_action = Some(a);
                 }
             }
@@ -2736,8 +4090,12 @@ impl IdeApp {
     }
 
     fn open_copy_path(&mut self) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
-        let Some(path) = tab.state.path.clone() else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
+        let Some(path) = tab.state.path.clone() else {
+            return;
+        };
         let root = self.project.as_ref().map(|p| p.root.clone());
         let line = tab.state.doc.line_of(tab.state.primary().head()) + 1;
         let mut items: Vec<(String, String)> = Vec::new();
@@ -2747,10 +4105,22 @@ impl IdeApp {
                 items.push(("Path From Content Root".into(), rel.display().to_string()));
             }
         }
-        items.push(("Path With Line Number".into(), format!("{}:{}", path.display(), line)));
-        items.push(("File Name".into(), path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        items.push((
+            "Path With Line Number".into(),
+            format!("{}:{}", path.display(), line),
+        ));
+        items.push((
+            "File Name".into(),
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        ));
         if let Some(root) = &root {
-            if let Some(module) = self.project.as_ref().and_then(|p| code_insight::reference_module(&p.analysis.resolver, root, &path)) {
+            if let Some(module) = self
+                .project
+                .as_ref()
+                .and_then(|p| code_insight::reference_module(&p.analysis.resolver, root, &path))
+            {
                 let crumbs = tab.state.breadcrumbs();
                 let mut reference = module;
                 for (c, _) in &crumbs {
@@ -2760,23 +4130,39 @@ impl IdeApp {
                 items.push(("Reference".into(), reference));
             }
         }
-        self.choice = Some(ChoicePopup::new(ChoiceKind::CopyPath, "Copy Path / Reference".into(), items));
+        self.choice = Some(ChoicePopup::new(
+            ChoiceKind::CopyPath,
+            "Copy Path / Reference".into(),
+            items,
+        ));
     }
-
 
     fn toggle_bookmark(&mut self, mnemonic: Option<char>) {
         self.reconcile_document_markers();
-        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { return };
-        let Some(path) = tab.state.path.clone() else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
+            return;
+        };
+        let Some(path) = tab.state.path.clone() else {
+            return;
+        };
         let line = tab.state.doc.line_of(tab.state.primary().head()) + 1;
-        if let Some(pos) = self.bookmarks.iter().position(|b| b.path == path && b.line == line) {
+        if let Some(pos) = self
+            .bookmarks
+            .iter()
+            .position(|b| b.path == path && b.line == line)
+        {
             self.bookmarks.remove(pos);
             self.set_status("Bookmark removed");
         } else {
             if let Some(m) = mnemonic {
                 self.bookmarks.retain(|b| b.mnemonic != Some(m));
             }
-            self.bookmarks.push(Bookmark { path, line, mnemonic, description: String::new() });
+            self.bookmarks.push(Bookmark {
+                path,
+                line,
+                mnemonic,
+                description: String::new(),
+            });
             self.set_status("Bookmark added (F11 toggles, Shift+F11 lists)");
         }
         self.reconcile_document_markers();
@@ -2785,7 +4171,11 @@ impl IdeApp {
 
     fn bookmark_lines(&self, path: Option<&Path>) -> Vec<(usize, Option<char>)> {
         let Some(path) = path else { return Vec::new() };
-        self.bookmarks.iter().filter(|b| b.path == path).map(|b| (b.line.saturating_sub(1), b.mnemonic)).collect()
+        self.bookmarks
+            .iter()
+            .filter(|b| b.path == path)
+            .map(|b| (b.line.saturating_sub(1), b.mnemonic))
+            .collect()
     }
 
     fn open_bookmarks_popup(&mut self) {
@@ -2793,9 +4183,33 @@ impl IdeApp {
             self.set_status("No bookmarks (F11 toggles a bookmark on the current line)");
             return;
         }
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-        let items: Vec<(String, String)> = self.bookmarks.iter().map(|b| (b.mnemonic.map(|m| m.to_string()).unwrap_or_else(|| "•".into()), format!("{}:{}  {}", b.path.strip_prefix(&root).unwrap_or(&b.path).display(), b.line, b.description))).collect();
-        self.choice = Some(ChoicePopup::new(ChoiceKind::Bookmarks, "Bookmarks".into(), items));
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
+        let items: Vec<(String, String)> = self
+            .bookmarks
+            .iter()
+            .map(|b| {
+                (
+                    b.mnemonic
+                        .map(|m| m.to_string())
+                        .unwrap_or_else(|| "•".into()),
+                    format!(
+                        "{}:{}  {}",
+                        b.path.strip_prefix(&root).unwrap_or(&b.path).display(),
+                        b.line,
+                        b.description
+                    ),
+                )
+            })
+            .collect();
+        self.choice = Some(ChoicePopup::new(
+            ChoiceKind::Bookmarks,
+            "Bookmarks".into(),
+            items,
+        ));
     }
 
     fn cycle_bookmark(&mut self, next: bool) {
@@ -2803,20 +4217,38 @@ impl IdeApp {
             self.set_status("No bookmarks");
             return;
         }
-        let cur = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone().map(|p| (p, t.state.doc.line_of(t.state.primary().head()) + 1)));
+        let cur = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| {
+            t.state
+                .path
+                .clone()
+                .map(|p| (p, t.state.doc.line_of(t.state.primary().head()) + 1))
+        });
         let mut sorted = self.bookmarks.clone();
         sorted.sort_by_key(|b| (b.path.clone(), b.line));
         let idx = match &cur {
             Some((p, l)) => {
-                let pos = sorted.iter().position(|b| (&b.path, b.line) > (p, *l)).unwrap_or(0);
-                if next { pos } else { sorted.iter().rposition(|b| (&b.path, b.line) < (p, *l)).unwrap_or(sorted.len() - 1) }
+                let pos = sorted
+                    .iter()
+                    .position(|b| (&b.path, b.line) > (p, *l))
+                    .unwrap_or(0);
+                if next {
+                    pos
+                } else {
+                    sorted
+                        .iter()
+                        .rposition(|b| (&b.path, b.line) < (p, *l))
+                        .unwrap_or(sorted.len() - 1)
+                }
             }
             None => 0,
         };
         let b = sorted[idx].clone();
         self.mark_nav_jump();
         self.open_file(&b.path);
-        if let Some(tab) = self.opened_editor_index(&b.path).and_then(|i| self.tabs.get_mut(i)) {
+        if let Some(tab) = self
+            .opened_editor_index(&b.path)
+            .and_then(|i| self.tabs.get_mut(i))
+        {
             tab.view.cancel_session_restore();
             tab.state.go_to_line(b.line, None);
         }
@@ -2824,7 +4256,11 @@ impl IdeApp {
 
     fn bookmarks_view(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
         if self.bookmarks.is_empty() {
             ui.label(egui::RichText::new("No bookmarks. Press F11 in the editor to bookmark a line, Ctrl+F11 for a mnemonic bookmark.").color(theme.text_dim));
             return;
@@ -2832,36 +4268,69 @@ impl IdeApp {
         let mut open: Option<(PathBuf, usize)> = None;
         let mut remove: Option<usize> = None;
         let mut edit: Option<usize> = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let mut last_path: Option<PathBuf> = None;
-            let mut sorted: Vec<(usize, Bookmark)> = self.bookmarks.iter().cloned().enumerate().collect();
-            sorted.sort_by_key(|(_, b)| (b.path.clone(), b.line));
-            for (i, b) in sorted {
-                if last_path.as_ref() != Some(&b.path) {
-                    ui.label(egui::RichText::new(b.path.strip_prefix(&root).unwrap_or(&b.path).display().to_string()).color(theme.text_dim).small());
-                    last_path = Some(b.path.clone());
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut last_path: Option<PathBuf> = None;
+                let mut sorted: Vec<(usize, Bookmark)> =
+                    self.bookmarks.iter().cloned().enumerate().collect();
+                sorted.sort_by_key(|(_, b)| (b.path.clone(), b.line));
+                for (i, b) in sorted {
+                    if last_path.as_ref() != Some(&b.path) {
+                        ui.label(
+                            egui::RichText::new(
+                                b.path
+                                    .strip_prefix(&root)
+                                    .unwrap_or(&b.path)
+                                    .display()
+                                    .to_string(),
+                            )
+                            .color(theme.text_dim)
+                            .small(),
+                        );
+                        last_path = Some(b.path.clone());
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        let tag = b
+                            .mnemonic
+                            .map(|m| format!("[{m}]"))
+                            .unwrap_or_else(|| "●".into());
+                        ui.label(egui::RichText::new(tag).color(theme.accent));
+                        let text = if b.description.is_empty() {
+                            format!("line {}", b.line)
+                        } else {
+                            format!("line {}: {}", b.line, b.description)
+                        };
+                        if ui
+                            .add(
+                                egui::Label::new(egui::RichText::new(text).color(theme.text))
+                                    .sense(Sense::click()),
+                            )
+                            .clicked()
+                        {
+                            open = Some((b.path.clone(), b.line));
+                        }
+                        if ui
+                            .small_button("…")
+                            .on_hover_text("Edit description")
+                            .clicked()
+                        {
+                            edit = Some(i);
+                        }
+                        if ui.small_button("×").on_hover_text("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
                 }
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    let tag = b.mnemonic.map(|m| format!("[{m}]")).unwrap_or_else(|| "●".into());
-                    ui.label(egui::RichText::new(tag).color(theme.accent));
-                    let text = if b.description.is_empty() { format!("line {}", b.line) } else { format!("line {}: {}", b.line, b.description) };
-                    if ui.add(egui::Label::new(egui::RichText::new(text).color(theme.text)).sense(Sense::click())).clicked() {
-                        open = Some((b.path.clone(), b.line));
-                    }
-                    if ui.small_button("…").on_hover_text("Edit description").clicked() {
-                        edit = Some(i);
-                    }
-                    if ui.small_button("×").on_hover_text("Remove").clicked() {
-                        remove = Some(i);
-                    }
-                });
-            }
-        });
+            });
         if let Some((p, l)) = open {
             self.mark_nav_jump();
             self.open_file(&p);
-            if let Some(tab) = self.opened_editor_index(&p).and_then(|i| self.tabs.get_mut(i)) {
+            if let Some(tab) = self
+                .opened_editor_index(&p)
+                .and_then(|i| self.tabs.get_mut(i))
+            {
                 tab.view.cancel_session_restore();
                 tab.state.go_to_line(l, None);
             }
@@ -2879,13 +4348,18 @@ impl IdeApp {
 
     /// Ctrl+Shift+Enter: close brackets, add the missing `:` and start the body line.
     fn complete_statement(&mut self) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
         let caret = tab.state.primary().head();
         let line = tab.state.doc.line_of(caret);
         let lr = tab.state.doc.line_range(line);
         let text = tab.state.doc.slice(lr);
         let trimmed = text.trim_end();
-        let indent: String = text.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let indent: String = text
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
         let mut suffix = String::new();
         let mut stack: Vec<char> = Vec::new();
         let mut in_str: Option<char> = None;
@@ -2912,37 +4386,106 @@ impl IdeApp {
         while let Some(c) = stack.pop() {
             suffix.push(c);
         }
-        let first = trimmed.trim_start().split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
-        let compound = matches!(first, "if" | "elif" | "else" | "for" | "while" | "def" | "class" | "with" | "try" | "except" | "finally" | "match" | "case" | "async");
+        let first = trimmed
+            .trim_start()
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or("");
+        let compound = matches!(
+            first,
+            "if" | "elif"
+                | "else"
+                | "for"
+                | "while"
+                | "def"
+                | "class"
+                | "with"
+                | "try"
+                | "except"
+                | "finally"
+                | "match"
+                | "case"
+                | "async"
+        );
         let needs_colon = compound && !trimmed.ends_with(':');
         if needs_colon {
             suffix.push(':');
         }
-        let body_indent = if compound { format!("{indent}    ") } else { indent.clone() };
+        let body_indent = if compound {
+            format!("{indent}    ")
+        } else {
+            indent.clone()
+        };
         let insert = format!("{suffix}\n{body_indent}");
         let end = lr.start() + TextSize::new(trimmed.len() as u32);
         let new_caret = end + TextSize::new(insert.len() as u32);
-        tab.state.apply(vec![rustpy_text::Edit::replace(TextRange::new(end, lr.end()), insert)], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Complete statement"));
+        tab.state.apply(
+            vec![rustpy_text::Edit::replace(
+                TextRange::new(end, lr.end()),
+                insert,
+            )],
+            vec![crate::editor::Caret::at(new_caret)],
+            rustpy_text::EditGroup::Separate,
+            Some("Complete statement"),
+        );
         tab.state.last_op = crate::editor::state::LastOp::Other;
     }
 
     /// Ctrl+Shift+Delete: replace the enclosing compound statement with its body.
     fn unwrap_statement(&mut self) {
         use rustpy_syntax::SyntaxKind;
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
         let caret = tab.state.primary().head();
         let root = tab.state.syntax().syntax_node();
-        let Some(tok) = root.token_at_offset(caret).left_biased().or_else(|| root.token_at_offset(caret).right_biased()) else { return };
-        let Some(stmt) = tok.parent_ancestors().find(|n| matches!(n.kind(), SyntaxKind::IF_STMT | SyntaxKind::FOR_STMT | SyntaxKind::WHILE_STMT | SyntaxKind::WITH_STMT | SyntaxKind::TRY_STMT)) else {
+        let Some(tok) = root
+            .token_at_offset(caret)
+            .left_biased()
+            .or_else(|| root.token_at_offset(caret).right_biased())
+        else {
+            return;
+        };
+        let Some(stmt) = tok.parent_ancestors().find(|n| {
+            matches!(
+                n.kind(),
+                SyntaxKind::IF_STMT
+                    | SyntaxKind::FOR_STMT
+                    | SyntaxKind::WHILE_STMT
+                    | SyntaxKind::WITH_STMT
+                    | SyntaxKind::TRY_STMT
+            )
+        }) else {
             self.set_status("No enclosing if/for/while/with/try statement to unwrap");
             return;
         };
         // Pick the block that contains the caret (or the first block).
-        let blocks: Vec<_> = stmt.children().filter(|n| n.kind() == SyntaxKind::BLOCK).chain(stmt.children().flat_map(|c| c.children()).filter(|n| n.kind() == SyntaxKind::BLOCK)).collect();
-        let Some(block) = blocks.iter().find(|b| b.text_range().contains_inclusive(caret)).or(blocks.first()).cloned() else { return };
+        let blocks: Vec<_> = stmt
+            .children()
+            .filter(|n| n.kind() == SyntaxKind::BLOCK)
+            .chain(
+                stmt.children()
+                    .flat_map(|c| c.children())
+                    .filter(|n| n.kind() == SyntaxKind::BLOCK),
+            )
+            .collect();
+        let Some(block) = blocks
+            .iter()
+            .find(|b| b.text_range().contains_inclusive(caret))
+            .or(blocks.first())
+            .cloned()
+        else {
+            return;
+        };
         let stmt_line = tab.state.doc.line_of(stmt.text_range().start());
         let stmt_lr = tab.state.doc.line_range(stmt_line);
-        let stmt_indent = tab.state.doc.slice(stmt_lr).chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        let stmt_indent = tab
+            .state
+            .doc
+            .slice(stmt_lr)
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .count();
         let block_text = tab.state.doc.slice(block.text_range());
         let mut lines: Vec<&str> = block_text.lines().collect();
         while lines.first().is_some_and(|l| l.trim().is_empty()) {
@@ -2951,31 +4494,64 @@ impl IdeApp {
         while lines.last().is_some_and(|l| l.trim().is_empty()) {
             lines.pop();
         }
-        let body_indent = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.chars().take_while(|c| *c == ' ' || *c == '\t').count()).min().unwrap_or(stmt_indent);
+        let body_indent = lines
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.chars().take_while(|c| *c == ' ' || *c == '\t').count())
+            .min()
+            .unwrap_or(stmt_indent);
         let shift = body_indent.saturating_sub(stmt_indent);
-        let new_text: String = lines.iter().map(|l| if l.trim().is_empty() { String::new() } else { l.chars().skip(shift).collect() }).collect::<Vec<_>>().join("\n");
-        let stmt_end_line = tab.state.doc.line_of(stmt.text_range().end().max(stmt.text_range().start()));
+        let new_text: String = lines
+            .iter()
+            .map(|l| {
+                if l.trim().is_empty() {
+                    String::new()
+                } else {
+                    l.chars().skip(shift).collect()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let stmt_end_line = tab
+            .state
+            .doc
+            .line_of(stmt.text_range().end().max(stmt.text_range().start()));
         let end_lr = tab.state.doc.line_range(stmt_end_line);
         let range = TextRange::new(stmt_lr.start(), end_lr.end().max(stmt.text_range().end()));
-        let new_caret = stmt_lr.start() + TextSize::new(new_text.len().min(usize::from(caret - stmt_lr.start())) as u32);
-        tab.state.apply(vec![rustpy_text::Edit::replace(range, new_text)], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Unwrap"));
+        let new_caret = stmt_lr.start()
+            + TextSize::new(new_text.len().min(usize::from(caret - stmt_lr.start())) as u32);
+        tab.state.apply(
+            vec![rustpy_text::Edit::replace(range, new_text)],
+            vec![crate::editor::Caret::at(new_caret)],
+            rustpy_text::EditGroup::Separate,
+            Some("Unwrap"),
+        );
         tab.state.last_op = crate::editor::state::LastOp::Other;
     }
 
     /// Ctrl+Shift+I: source peek of the symbol's definition.
     fn quick_definition(&mut self) {
         let Some(i) = self.active else { return };
-        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else {
+            return;
+        };
         let caret = self.tabs[i].state.primary().head();
         let locs = features::definition_at(&analysis, &file, caret);
         let Some(loc) = locs.first() else {
             self.set_status("Cannot find declaration to show");
             return;
         };
-        let source = if let Some(t) = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(loc.path.as_path())) {
+        let source = if let Some(t) = self
+            .tabs
+            .iter()
+            .find(|t| t.state.path.as_deref() == Some(loc.path.as_path()))
+        {
             t.state.doc.text()
         } else if loc.path.starts_with("<typeshed>") {
-            analysis.file_for_path(&loc.path).map(|f| f.text.to_string()).unwrap_or_default()
+            analysis
+                .file_for_path(&loc.path)
+                .map(|f| f.text.to_string())
+                .unwrap_or_default()
         } else {
             std::fs::read_to_string(&loc.path).unwrap_or_default()
         };
@@ -2984,7 +4560,10 @@ impl IdeApp {
         let lines: Vec<&str> = source.lines().collect();
         let start_line = line;
         // Include decorators / the whole def until the indentation returns to the def level (max 40 lines).
-        let base_indent = lines.get(line).map(|l| l.len() - l.trim_start().len()).unwrap_or(0);
+        let base_indent = lines
+            .get(line)
+            .map(|l| l.len() - l.trim_start().len())
+            .unwrap_or(0);
         let mut end_line = line + 1;
         while end_line < lines.len() && end_line - start_line < 40 {
             let l = lines[end_line];
@@ -2994,20 +4573,37 @@ impl IdeApp {
             end_line += 1;
         }
         let text = lines[start_line..end_line.min(lines.len())].join("\n");
-        let title = format!("{}:{}", loc.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), line + 1);
-        self.dialog = Dialog::QuickDefinition { title, path: loc.path.clone(), line: line + 1, text };
+        let title = format!(
+            "{}:{}",
+            loc.path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            line + 1
+        );
+        self.dialog = Dialog::QuickDefinition {
+            title,
+            path: loc.path.clone(),
+            line: line + 1,
+            text,
+        };
     }
 
     fn highlight_usages_sticky(&mut self) {
         let Some(i) = self.active else { return };
-        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else {
+            return;
+        };
         let caret = self.tabs[i].state.primary().head();
         let usages = rustpy_semantic::usages::usages_in_file(&analysis, &file, caret);
         if usages.is_empty() {
             self.set_status("No usages found at the caret");
             self.clear_sticky_highlights();
         } else {
-            self.set_status(format!("{} usages highlighted (Esc to clear)", usages.len()));
+            self.set_status(format!(
+                "{} usages highlighted (Esc to clear)",
+                usages.len()
+            ));
             self.set_sticky_highlights(i, usages.into_iter().map(|u| u.range).collect());
         }
     }
@@ -3020,11 +4616,16 @@ impl IdeApp {
         let version = tab.state.doc.version();
         let text = tab.state.doc.text();
         let (start, cands, idx) = match self.hippie.take() {
-            Some((start, cands, idx, v)) if v == version && !cands.is_empty() => (start, cands, idx),
+            Some((start, cands, idx, v)) if v == version && !cands.is_empty() => {
+                (start, cands, idx)
+            }
             _ => {
                 let off = usize::from(caret).min(text.len());
                 let before = &text[..off];
-                let start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|p| p + 1).unwrap_or(0);
+                let start = before
+                    .rfind(|c: char| !rustpy_core::is_ident_continue(c))
+                    .map(|p| p + 1)
+                    .unwrap_or(0);
                 let prefix = before[start..].to_string();
                 if prefix.is_empty() {
                     self.set_status("Nothing to expand");
@@ -3052,9 +4653,19 @@ impl IdeApp {
                     out
                 };
                 let words = word_re(&text);
-                let mut before_words: Vec<String> = words.iter().filter(|(s, w)| *s + w.len() <= start && w.starts_with(&prefix) && *w != prefix).map(|(_, w)| w.clone()).collect();
+                let mut before_words: Vec<String> = words
+                    .iter()
+                    .filter(|(s, w)| {
+                        *s + w.len() <= start && w.starts_with(&prefix) && *w != prefix
+                    })
+                    .map(|(_, w)| w.clone())
+                    .collect();
                 before_words.reverse();
-                let after_words: Vec<String> = words.iter().filter(|(s, w)| *s >= off && w.starts_with(&prefix) && *w != prefix).map(|(_, w)| w.clone()).collect();
+                let after_words: Vec<String> = words
+                    .iter()
+                    .filter(|(s, w)| *s >= off && w.starts_with(&prefix) && *w != prefix)
+                    .map(|(_, w)| w.clone())
+                    .collect();
                 for w in before_words.into_iter().chain(after_words) {
                     if !cands.contains(&w) {
                         cands.push(w);
@@ -3067,49 +4678,102 @@ impl IdeApp {
         let word = cands[idx % cands.len()].clone();
         let range = TextRange::new(start, caret);
         let new_caret = start + TextSize::new(word.len() as u32);
-        tab.state.apply(vec![rustpy_text::Edit::replace(range, word)], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Hippie completion"));
+        tab.state.apply(
+            vec![rustpy_text::Edit::replace(range, word)],
+            vec![crate::editor::Caret::at(new_caret)],
+            rustpy_text::EditGroup::Separate,
+            Some("Hippie completion"),
+        );
         tab.state.last_op = crate::editor::state::LastOp::Other;
-        self.hippie = Some((start, cands.clone(), (idx + 1) % cands.len(), tab.state.doc.version()));
+        self.hippie = Some((
+            start,
+            cands.clone(),
+            (idx + 1) % cands.len(),
+            tab.state.doc.version(),
+        ));
     }
 
     /// Alt+Insert: generate dunder methods / properties for the enclosing class.
     fn open_generate(&mut self) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
         let crumbs = tab.state.breadcrumbs();
         if !crumbs.iter().any(|(c, _)| !c.ends_with(')')) {
             self.set_status("Generate: place the caret inside a class");
             return;
         }
         let items = vec![
-            ("__init__".to_string(), "Constructor from annotated class attributes".to_string()),
-            ("__repr__".to_string(), "repr() from constructor fields".to_string()),
+            (
+                "__init__".to_string(),
+                "Constructor from annotated class attributes".to_string(),
+            ),
+            (
+                "__repr__".to_string(),
+                "repr() from constructor fields".to_string(),
+            ),
             ("__str__".to_string(), "str()".to_string()),
             ("__eq__".to_string(), "Equality (and __hash__)".to_string()),
-            ("__lt__".to_string(), "Ordering (__lt__, __le__, __gt__, __ge__)".to_string()),
-            ("property".to_string(), "Property getter/setter for a field".to_string()),
+            (
+                "__lt__".to_string(),
+                "Ordering (__lt__, __le__, __gt__, __ge__)".to_string(),
+            ),
+            (
+                "property".to_string(),
+                "Property getter/setter for a field".to_string(),
+            ),
             ("test".to_string(), "Test method".to_string()),
         ];
-        self.choice = Some(ChoicePopup::new(ChoiceKind::Generate, "Generate".into(), items));
+        self.choice = Some(ChoicePopup::new(
+            ChoiceKind::Generate,
+            "Generate".into(),
+            items,
+        ));
     }
 
     fn generate_member(&mut self, key: String) {
         use rustpy_syntax::SyntaxKind;
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
         let caret = tab.state.primary().head();
         let root = tab.state.syntax().syntax_node();
-        let Some(tok) = root.token_at_offset(caret).left_biased().or_else(|| root.token_at_offset(caret).right_biased()) else { return };
-        let Some(class) = tok.parent_ancestors().find(|n| n.kind() == SyntaxKind::CLASS_DEF) else { return };
+        let Some(tok) = root
+            .token_at_offset(caret)
+            .left_biased()
+            .or_else(|| root.token_at_offset(caret).right_biased())
+        else {
+            return;
+        };
+        let Some(class) = tok
+            .parent_ancestors()
+            .find(|n| n.kind() == SyntaxKind::CLASS_DEF)
+        else {
+            return;
+        };
         let class_text = tab.state.doc.slice(class.text_range());
         let class_line = tab.state.doc.line_of(class.text_range().start());
-        let class_indent: String = tab.state.doc.line_text(class_line).chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let class_indent: String = tab
+            .state
+            .doc
+            .line_text(class_line)
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
         let ind = format!("{class_indent}    ");
         // Fields: `self.x = ...` in the class, else annotated class attributes `x: T`.
         let mut fields: Vec<String> = Vec::new();
         for line in class_text.lines() {
             let t = line.trim();
             if let Some(rest) = t.strip_prefix("self.") {
-                if let Some(name) = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next() {
-                    if rest[name.len()..].trim_start().starts_with('=') && !rest[name.len()..].trim_start().starts_with("==") && !fields.iter().any(|f| f == name) {
+                if let Some(name) = rest
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .next()
+                {
+                    if rest[name.len()..].trim_start().starts_with('=')
+                        && !rest[name.len()..].trim_start().starts_with("==")
+                        && !fields.iter().any(|f| f == name)
+                    {
                         fields.push(name.to_string());
                     }
                 }
@@ -3121,11 +4785,19 @@ impl IdeApp {
         let block = class.children().find(|n| n.kind() == SyntaxKind::BLOCK);
         let mut annotated: Vec<(String, String, Option<String>)> = Vec::new();
         for stmt in block.iter().flat_map(|b| b.children()) {
-            let Some(a) = rustpy_syntax::ast::AnnAssignStmt::cast(stmt) else { continue };
-            let (Some(target), Some(ann)) = (a.target(), a.annotation()) else { continue };
+            let Some(a) = rustpy_syntax::ast::AnnAssignStmt::cast(stmt) else {
+                continue;
+            };
+            let (Some(target), Some(ann)) = (a.target(), a.annotation()) else {
+                continue;
+            };
             let name = target.syntax().text().to_string();
             if name.chars().all(rustpy_core::is_ident_continue) {
-                annotated.push((name, ann.syntax().text().to_string(), a.value().map(|v| v.syntax().text().to_string())));
+                annotated.push((
+                    name,
+                    ann.syntax().text().to_string(),
+                    a.value().map(|v| v.syntax().text().to_string()),
+                ));
             }
         }
         if fields.is_empty() {
@@ -3133,33 +4805,69 @@ impl IdeApp {
         }
         let body = match key.as_str() {
             "__init__" => {
-                let params: Vec<String> = annotated.iter().map(|(n, t, d)| match d {
-                    Some(d) => format!("{n}: {t} = {d}"),
-                    None => format!("{n}: {t}"),
-                }).collect();
-                let assigns: Vec<String> = annotated.iter().map(|(n, _, _)| format!("{ind}    self.{n} = {n}")).collect();
+                let params: Vec<String> = annotated
+                    .iter()
+                    .map(|(n, t, d)| match d {
+                        Some(d) => format!("{n}: {t} = {d}"),
+                        None => format!("{n}: {t}"),
+                    })
+                    .collect();
+                let assigns: Vec<String> = annotated
+                    .iter()
+                    .map(|(n, _, _)| format!("{ind}    self.{n} = {n}"))
+                    .collect();
                 if annotated.is_empty() {
                     format!("{ind}def __init__(self) -> None:\n{ind}    pass\n")
                 } else {
-                    format!("{ind}def __init__(self, {}) -> None:\n{}\n", params.join(", "), assigns.join("\n"))
+                    format!(
+                        "{ind}def __init__(self, {}) -> None:\n{}\n",
+                        params.join(", "),
+                        assigns.join("\n")
+                    )
                 }
             }
             "__repr__" => {
-                let parts: Vec<String> = fields.iter().map(|f| format!("{f}={{self.{f}!r}}")).collect();
+                let parts: Vec<String> = fields
+                    .iter()
+                    .map(|f| format!("{f}={{self.{f}!r}}"))
+                    .collect();
                 format!("{ind}def __repr__(self) -> str:\n{ind}    return f\"{{type(self).__name__}}({})\"\n", parts.join(", "))
             }
             "__str__" => format!("{ind}def __str__(self) -> str:\n{ind}    return repr(self)\n"),
             "__eq__" => {
-                let cmp: Vec<String> = fields.iter().map(|f| format!("self.{f} == other.{f}")).collect();
+                let cmp: Vec<String> = fields
+                    .iter()
+                    .map(|f| format!("self.{f} == other.{f}"))
+                    .collect();
                 let hash: Vec<String> = fields.iter().map(|f| format!("self.{f}")).collect();
-                let cmp_expr = if cmp.is_empty() { "True".to_string() } else { cmp.join(" and ") };
+                let cmp_expr = if cmp.is_empty() {
+                    "True".to_string()
+                } else {
+                    cmp.join(" and ")
+                };
                 format!("{ind}def __eq__(self, other: object) -> bool:\n{ind}    if not isinstance(other, type(self)):\n{ind}        return NotImplemented\n{ind}    return {cmp_expr}\n\n{ind}def __hash__(self) -> int:\n{ind}    return hash(({}))\n", if hash.is_empty() { "()".to_string() } else { format!("{},", hash.join(", ")) })
             }
             "__lt__" => {
-                let key_expr = if fields.is_empty() { "()".to_string() } else { format!("({},)", fields.iter().map(|f| format!("self.{f}")).collect::<Vec<_>>().join(", ")) };
+                let key_expr = if fields.is_empty() {
+                    "()".to_string()
+                } else {
+                    format!(
+                        "({},)",
+                        fields
+                            .iter()
+                            .map(|f| format!("self.{f}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
                 let other_expr = key_expr.replace("self.", "other.");
                 let mut out = String::new();
-                for (op, name) in [("<", "__lt__"), ("<=", "__le__"), (">", "__gt__"), (">=", "__ge__")] {
+                for (op, name) in [
+                    ("<", "__lt__"),
+                    ("<=", "__le__"),
+                    (">", "__gt__"),
+                    (">=", "__ge__"),
+                ] {
                     out.push_str(&format!("{ind}def {name}(self, other: object) -> bool:\n{ind}    if not isinstance(other, type(self)):\n{ind}        return NotImplemented\n{ind}    return {key_expr} {op} {other_expr}\n\n"));
                 }
                 out.trim_end_matches('\n').to_string() + "\n"
@@ -3168,18 +4876,35 @@ impl IdeApp {
                 let name = fields.first().cloned().unwrap_or_else(|| "value".into());
                 format!("{ind}@property\n{ind}def {name}(self):\n{ind}    return self._{name}\n\n{ind}@{name}.setter\n{ind}def {name}(self, value) -> None:\n{ind}    self._{name} = value\n")
             }
-            _ => format!("{ind}def test_something(self) -> None:\n{ind}    self.assertTrue(True)\n"),
+            _ => {
+                format!("{ind}def test_something(self) -> None:\n{ind}    self.assertTrue(True)\n")
+            }
         };
         // Insert after the last statement of the class body (the CLASS_DEF node
         // itself runs up to the next statement's indentation).
-        let body_end = block.as_ref().and_then(|b| b.children().filter(|n| n.kind().is_statement()).last()).map(|n| n.text_range().end()).unwrap_or(class.text_range().end());
-        let end_line = tab.state.doc.line_of(body_end.max(class.text_range().start() + TextSize::new(1)) - TextSize::new(1));
+        let body_end = block
+            .as_ref()
+            .and_then(|b| b.children().filter(|n| n.kind().is_statement()).last())
+            .map(|n| n.text_range().end())
+            .unwrap_or(class.text_range().end());
+        let end_line = tab.state.doc.line_of(
+            body_end.max(class.text_range().start() + TextSize::new(1)) - TextSize::new(1),
+        );
         let insert_at_line = (end_line + 1).max(class_line + 1);
-        let at = if insert_at_line < tab.state.doc.line_count() { tab.state.doc.line_range(insert_at_line).start() } else { tab.state.doc.len() };
+        let at = if insert_at_line < tab.state.doc.line_count() {
+            tab.state.doc.line_range(insert_at_line).start()
+        } else {
+            tab.state.doc.len()
+        };
         let needs_nl = at == tab.state.doc.len() && !tab.state.doc.text().ends_with('\n');
         let text = format!("{}\n{body}", if needs_nl { "\n" } else { "" });
         let new_caret = at + TextSize::new(text.len() as u32);
-        tab.state.apply(vec![rustpy_text::Edit::insert(at, text)], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Generate"));
+        tab.state.apply(
+            vec![rustpy_text::Edit::insert(at, text)],
+            vec![crate::editor::Caret::at(new_caret)],
+            rustpy_text::EditGroup::Separate,
+            Some("Generate"),
+        );
         tab.state.last_op = crate::editor::state::LastOp::Other;
         self.set_status(format!("Generated {key}"));
     }
@@ -3197,7 +4922,9 @@ impl IdeApp {
         let mut fixes: Vec<QuickFix> = Vec::new();
         // Problems under the caret win; otherwise offer the ones on the caret's line.
         let quick_fixes = analysis_jobs::current_quick_fixes(&tab.state);
-        let at_caret = quick_fixes.iter().any(|(range, _)| range.contains_inclusive(caret));
+        let at_caret = quick_fixes
+            .iter()
+            .any(|(range, _)| range.contains_inclusive(caret));
         for (range, fx) in quick_fixes {
             let same_line = tab.state.doc.line_of(range.start()) == line;
             if range.contains_inclusive(caret) || (!at_caret && same_line) {
@@ -3209,17 +4936,36 @@ impl IdeApp {
             }
         }
         if let Some((analysis, file)) = self.analysis_file(i) {
-            if rustpy_semantic::docstrings::generate(&analysis, &file, caret, self.docstring_format()).is_some() {
-                fixes.push(QuickFix { title: "Insert documentation string stub".into(), edits: Vec::new() });
+            if rustpy_semantic::docstrings::generate(
+                &analysis,
+                &file,
+                caret,
+                self.docstring_format(),
+            )
+            .is_some()
+            {
+                fixes.push(QuickFix {
+                    title: "Insert documentation string stub".into(),
+                    edits: Vec::new(),
+                });
             }
             for it in rustpy_analysis::intentions::intentions_at(&analysis, &file, caret) {
                 if !fixes.iter().any(|f| f.title == it.title) {
-                    fixes.push(QuickFix { title: it.title, edits: it.edits });
+                    fixes.push(QuickFix {
+                        title: it.title,
+                        edits: it.edits,
+                    });
                 }
             }
-            let edits = rustpy_format::imports::optimize_imports(&file, &inspections::unused_import_ranges(&file));
+            let edits = rustpy_format::imports::optimize_imports(
+                &file,
+                &inspections::unused_import_ranges(&file),
+            );
             if !edits.is_empty() && !fixes.iter().any(|f| f.title == "Optimize imports") {
-                fixes.push(QuickFix { title: "Optimize imports".into(), edits });
+                fixes.push(QuickFix {
+                    title: "Optimize imports".into(),
+                    edits,
+                });
             }
         }
         fixes.retain(|f| !self.settings.disabled_intentions.contains(&f.title));
@@ -3227,19 +4973,34 @@ impl IdeApp {
             self.set_status("No context actions available at this location");
         } else {
             self.intentions = Some((fixes, 0));
-            self.intentions_at = self.active.and_then(|i| self.tabs.get(i)).map(|t| (t.view.id, t.state.doc.version(), t.state.primary().head()));
+            self.intentions_at = self
+                .active
+                .and_then(|i| self.tabs.get(i))
+                .map(|t| (t.view.id, t.state.doc.version(), t.state.primary().head()));
         }
     }
 
     fn apply_intention(&mut self, idx: usize) {
-        let Some((fixes, _)) = self.intentions.take() else { return };
+        let Some((fixes, _)) = self.intentions.take() else {
+            return;
+        };
         // Only for the editor state the fixes were computed for.
         let at = self.intentions_at.take();
-        if at.is_none() || at != self.active.and_then(|i| self.tabs.get(i)).map(|t| (t.view.id, t.state.doc.version(), t.state.primary().head())) {
+        if at.is_none()
+            || at
+                != self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .map(|t| (t.view.id, t.state.doc.version(), t.state.primary().head()))
+        {
             return;
         }
         let Some(fix) = fixes.get(idx) else { return };
-        if let Some(word) = fix.title.strip_prefix("Save '").and_then(|r| r.strip_suffix("' to dictionary")) {
+        if let Some(word) = fix
+            .title
+            .strip_prefix("Save '")
+            .and_then(|r| r.strip_suffix("' to dictionary"))
+        {
             let word = word.to_string();
             match rustpy_spell::add_user_word(user_dictionary_path(), &word) {
                 Ok(_) => {
@@ -3284,9 +5045,15 @@ impl IdeApp {
     /// Ctrl+P / auto: parameter info for the call around the caret.
     fn update_param_info(&mut self, explicit: bool) {
         let Some(i) = self.active else { return };
-        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else {
+            return;
+        };
         let caret = self.tabs[i].state.primary().head();
-        self.param_info_at = Some((self.tabs[i].view.id, self.tabs[i].state.doc.version(), caret));
+        self.param_info_at = Some((
+            self.tabs[i].view.id,
+            self.tabs[i].state.doc.version(),
+            caret,
+        ));
         match features::signature_help(&analysis, &file, caret) {
             Some(h) => self.param_info = Some(h),
             None => {
@@ -3304,16 +5071,25 @@ impl IdeApp {
         if k.has_selection() {
             Some(tab.state.doc.slice(k.range()))
         } else {
-            tab.state.doc.word_range_at(k.head()).map(|r| tab.state.doc.slice(r))
+            tab.state
+                .doc
+                .word_range_at(k.head())
+                .map(|r| tab.state.doc.slice(r))
         }
     }
 
     fn open_everywhere(&mut self, tab: EverywhereTab) {
         self.refresh_unwatched_file_index();
         // Wall-clock seconds (an idle UI renders few frames).
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
         if let Some(p) = &self.project {
-            if matches!(tab, EverywhereTab::All | EverywhereTab::Classes | EverywhereTab::Symbols) {
+            if matches!(
+                tab,
+                EverywhereTab::All | EverywhereTab::Classes | EverywhereTab::Symbols
+            ) {
                 // The project index lists the symbols; until it is built (or
                 // after it was deleted), a line scan of the project does.
                 if self.everywhere.index.project.is_none() {
@@ -3321,7 +5097,20 @@ impl IdeApp {
                 }
                 // Open editors' current text wins: unsaved functions are found too.
                 let root = p.root.clone();
-                let unsaved = self.tabs.iter().filter(|t| t.has_unsaved_changes()).filter_map(|t| t.state.path.as_ref().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py") && p.starts_with(&root)).map(|p| (p.clone(), t.state.doc.text())));
+                let unsaved = self
+                    .tabs
+                    .iter()
+                    .filter(|t| t.has_unsaved_changes())
+                    .filter_map(|t| {
+                        t.state
+                            .path
+                            .as_ref()
+                            .filter(|p| {
+                                p.extension().and_then(|e| e.to_str()) == Some("py")
+                                    && p.starts_with(&root)
+                            })
+                            .map(|p| (p.clone(), t.state.doc.text()))
+                    });
                 self.everywhere.set_unsaved(unsaved);
             }
         }
@@ -3336,13 +5125,23 @@ impl IdeApp {
                 }
                 self.mark_nav_jump();
                 self.open_file(&path);
-                if let (Some(l), Some(tab)) = (line, self.active.and_then(|i| self.tabs.get_mut(i))) {
+                if let (Some(l), Some(tab)) = (line, self.active.and_then(|i| self.tabs.get_mut(i)))
+                {
                     let col = column.unwrap_or(0);
-                    let off = tab.state.doc.position_to_offset(rustpy_core::Position::new(l as u32, 0));
+                    let off = tab
+                        .state
+                        .doc
+                        .position_to_offset(rustpy_core::Position::new(l as u32, 0));
                     // `column` is a byte column from search results: convert via the line text.
                     let line_text = tab.state.doc.line_text(l);
-                    let char_col = line_text.get(..col.min(line_text.len())).map(|s| s.chars().count()).unwrap_or(0);
-                    let target = tab.state.doc.position_to_offset(rustpy_core::Position::new(l as u32, char_col as u32));
+                    let char_col = line_text
+                        .get(..col.min(line_text.len()))
+                        .map(|s| s.chars().count())
+                        .unwrap_or(0);
+                    let target = tab
+                        .state
+                        .doc
+                        .position_to_offset(rustpy_core::Position::new(l as u32, char_col as u32));
                     let _ = off;
                     tab.state.reveal_offset(target);
                     tab.state.set_carets(vec![crate::editor::Caret::at(target)]);
@@ -3375,12 +5174,15 @@ impl IdeApp {
 
     fn quick_documentation(&mut self) {
         let Some(i) = self.active else { return };
-        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else {
+            return;
+        };
         let off = self.tabs[i].state.primary().head();
         match features::hover_at(&analysis, &file, off) {
             Some(info) => {
                 self.quick_doc = Some(info);
-                self.quick_doc_at = Some((self.tabs[i].view.id, self.tabs[i].state.doc.version(), off));
+                self.quick_doc_at =
+                    Some((self.tabs[i].view.id, self.tabs[i].state.doc.version(), off));
                 self.docs.quick_doc_url = self.external_doc_url_at_caret();
             }
             None => self.set_status("No documentation found"),
@@ -3392,9 +5194,17 @@ impl IdeApp {
         let id = egui::Id::new(("editor", self.next_tab_id));
         self.next_tab_id += 1;
         let limit = self.settings.editor.tab_limit.max(1);
-        let group = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.group).unwrap_or(0);
+        let group = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .map(|t| t.group)
+            .unwrap_or(0);
         while self.tabs.iter().filter(|t| !t.pinned).count() >= limit {
-            if let Some(i) = self.tabs.iter().position(|t| !t.pinned && !t.has_unsaved_changes()) {
+            if let Some(i) = self
+                .tabs
+                .iter()
+                .position(|t| !t.pinned && !t.has_unsaved_changes())
+            {
                 // Closed like any other tab: Reopen Closed Tab brings it back.
                 self.close_tab(i);
             } else {
@@ -3404,11 +5214,22 @@ impl IdeApp {
         if let Some(p) = &state.path {
             self.everywhere.note_recent(p);
         }
-        self.tabs.push(Tab { state, view: EditorView::new(id), pinned: false, group, preview: false, image: None, notebook: None });
+        self.tabs.push(Tab {
+            state,
+            view: EditorView::new(id),
+            pinned: false,
+            group,
+            preview: false,
+            image: None,
+            notebook: None,
+        });
         self.reconcile_document_markers();
         self.active = Some(self.tabs.len() - 1);
         self.focus_editor = true;
-        if let (Some(p), Some(path)) = (&mut self.project, self.tabs.last().and_then(|t| t.state.path.clone())) {
+        if let (Some(p), Some(path)) = (
+            &mut self.project,
+            self.tabs.last().and_then(|t| t.state.path.clone()),
+        ) {
             p.tree.reveal(&path);
         }
         self.sync_external_file_watches();
@@ -3416,7 +5237,9 @@ impl IdeApp {
 
     /// Writes a notebook's model into its document (marks the tab modified).
     fn sync_notebook_doc(tab: &mut Tab) {
-        let Some(nb) = tab.notebook.as_mut() else { return };
+        let Some(nb) = tab.notebook.as_mut() else {
+            return;
+        };
         if !nb.dirty {
             return;
         }
@@ -3424,7 +5247,8 @@ impl IdeApp {
         let text = nb.nb.to_string();
         if text != tab.state.doc.text() {
             let full = TextRange::new(TextSize::new(0), tab.state.doc.len());
-            tab.state.apply_text_edits(vec![(full, text)], "Edit notebook");
+            tab.state
+                .apply_text_edits(vec![(full, text)], "Edit notebook");
         }
         let version = tab.state.doc.version();
         if let Some(nb) = tab.notebook.as_mut() {
@@ -3435,16 +5259,33 @@ impl IdeApp {
     fn notebook_area(&mut self, ui: &mut egui::Ui, i: usize) {
         let theme = self.theme.clone();
         let scheme = self.scheme.clone();
-        let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
-        let interpreter = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone());
+        let mono = egui::FontId::new(
+            self.settings.editor.font_size.max(10.0),
+            crate::theme::mono_family(false, false),
+        );
+        let interpreter = self
+            .project
+            .as_ref()
+            .and_then(|p| p.interpreter.as_ref())
+            .map(|i| i.path.clone());
         let path = self.tabs[i].state.path.clone().unwrap_or_default();
         let cwd = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let keys_enabled = matches!(self.dialog, Dialog::None) && self.choice.is_none() && !self.everywhere.visible;
+        let keys_enabled = matches!(self.dialog, Dialog::None)
+            && self.choice.is_none()
+            && !self.everywhere.visible;
         // Undo/redo (or a reload) changed the notebook's document: show it.
         let version = self.tabs[i].state.doc.version();
-        let stale = self.tabs[i].notebook.as_ref().is_some_and(|nb| !nb.dirty && nb.synced_version.is_some_and(|v| v != version));
+        let stale = self.tabs[i]
+            .notebook
+            .as_ref()
+            .is_some_and(|nb| !nb.dirty && nb.synced_version.is_some_and(|v| v != version));
         if stale {
-            match self.tabs[i].state.doc.text().parse::<rustpy_notebook::Notebook>() {
+            match self.tabs[i]
+                .state
+                .doc
+                .text()
+                .parse::<rustpy_notebook::Notebook>()
+            {
                 Ok(model) => {
                     if let Some(nb) = self.tabs[i].notebook.as_mut() {
                         nb.replace_model(model);
@@ -3459,7 +5300,15 @@ impl IdeApp {
         let events = match self.tabs[i].notebook.as_mut() {
             Some(nb) => {
                 nb.keys_enabled = keys_enabled;
-                nb.ui(ui, &theme, &scheme, mono, interpreter.as_deref(), &cwd, &path)
+                nb.ui(
+                    ui,
+                    &theme,
+                    &scheme,
+                    mono,
+                    interpreter.as_deref(),
+                    &cwd,
+                    &path,
+                )
             }
             None => Vec::new(),
         };
@@ -3469,7 +5318,9 @@ impl IdeApp {
             }
         }
         let now = ui.input(|inp| inp.time);
-        if self.tabs[i].notebook.as_ref().is_some_and(|n| n.dirty) && now - self.notebook_synced > 0.5 {
+        if self.tabs[i].notebook.as_ref().is_some_and(|n| n.dirty)
+            && now - self.notebook_synced > 0.5
+        {
             self.notebook_synced = now;
             Self::sync_notebook_doc(&mut self.tabs[i]);
         }
@@ -3481,7 +5332,13 @@ impl IdeApp {
 
     /// Publish save side effects only after the checked write and prepared
     /// document commit succeeded. Local History retains the pre-save editor.
-    fn finish_saved_tab(&mut self, i: usize, path: PathBuf, revision: rustpy_core::vfs::ContentRevision, pre_save_text: &str) {
+    fn finish_saved_tab(
+        &mut self,
+        i: usize,
+        path: PathBuf,
+        revision: rustpy_core::vfs::ContentRevision,
+        pre_save_text: &str,
+    ) {
         self.snapshot_text(&path, pre_save_text, "Before Save");
         self.disk_revisions.insert(path.clone(), Some(revision));
         let written_encoding = self.tabs[i].state.doc.encoding();
@@ -3492,7 +5349,9 @@ impl IdeApp {
         if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
             self.deploy.on_saved(&root, &path, true);
         }
-        if let Some(project) = &mut self.project { project.git_refreshed = -100.0; }
+        if let Some(project) = &mut self.project {
+            project.git_refreshed = -100.0;
+        }
         self.set_status(format!("Saved {}", path.display()));
     }
 
@@ -3500,12 +5359,23 @@ impl IdeApp {
         let mut success = true;
         let mut failure_status = None;
         for i in 0..self.tabs.len() {
-            if (self.tabs[i].has_unsaved_changes() || self.tabs[i].state.path.as_ref().is_some_and(|p| self.disk_revisions.get(p) == Some(&None))) && !self.save_tab(i) {
+            if (self.tabs[i].has_unsaved_changes()
+                || self.tabs[i]
+                    .state
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| self.disk_revisions.get(p) == Some(&None)))
+                && !self.save_tab(i)
+            {
                 success = false;
-                if failure_status.is_none() { failure_status = self.status.clone(); }
+                if failure_status.is_none() {
+                    failure_status = self.status.clone();
+                }
             }
         }
-        if failure_status.is_some() { self.status = failure_status; }
+        if failure_status.is_some() {
+            self.status = failure_status;
+        }
         success
     }
 
@@ -3514,7 +5384,10 @@ impl IdeApp {
             return;
         }
         if self.tabs[i].has_unsaved_changes() {
-            self.dialog = Dialog::ConfirmClose { tab: i, then_exit: false };
+            self.dialog = Dialog::ConfirmClose {
+                tab: i,
+                then_exit: false,
+            };
         } else {
             self.close_tab(i);
         }
@@ -3524,7 +5397,11 @@ impl IdeApp {
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
     fn editor_keyboard(&self) -> bool {
-        matches!(self.dialog, Dialog::None) && self.choice.is_none() && !self.everywhere.visible && !self.git_panel.branch_popup && self.layout.exit_prompt.is_none()
+        matches!(self.dialog, Dialog::None)
+            && self.choice.is_none()
+            && !self.everywhere.visible
+            && !self.git_panel.branch_popup
+            && self.layout.exit_prompt.is_none()
     }
 
     /// Save per-file encoding choices without changing the editor session.
@@ -3532,9 +5409,20 @@ impl IdeApp {
     fn persist_encoding_overrides(&self) {
         let Some(project) = &self.project else { return };
         let mut workspace = Workspace::load(&project.root);
-        let mut records: std::collections::BTreeMap<PathBuf, String> = workspace.file_encodings.iter().map(|entry| (entry.path.clone(), entry.encoding.clone())).collect();
-        records.extend(self.encoding_overrides.iter().map(|(path, encoding)| (path.clone(), encoding.clone())));
-        workspace.file_encodings = records.into_iter().map(|(path, encoding)| rustpy_settings::FileEncodingOverride { path, encoding }).collect();
+        let mut records: std::collections::BTreeMap<PathBuf, String> = workspace
+            .file_encodings
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.encoding.clone()))
+            .collect();
+        records.extend(
+            self.encoding_overrides
+                .iter()
+                .map(|(path, encoding)| (path.clone(), encoding.clone())),
+        );
+        workspace.file_encodings = records
+            .into_iter()
+            .map(|(path, encoding)| rustpy_settings::FileEncodingOverride { path, encoding })
+            .collect();
         if let Err(error) = workspace.save(&project.root) {
             log::warn!("cannot save file encoding choices: {error}");
         }
@@ -3546,32 +5434,75 @@ impl IdeApp {
         let legacy_roots = !rustpy_project::project::ProjectModel::exists(&p.root);
         // Choices belong to files, including files that currently have no tab.
         // Retain unknown keys and records written while this session was open.
-        let mut file_encodings: std::collections::BTreeMap<PathBuf, String> = on_disk.file_encodings.iter().map(|entry| (entry.path.clone(), entry.encoding.clone())).collect();
-        file_encodings.extend(self.encoding_overrides.iter().map(|(path, encoding)| (path.clone(), encoding.clone())));
+        let mut file_encodings: std::collections::BTreeMap<PathBuf, String> = on_disk
+            .file_encodings
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.encoding.clone()))
+            .collect();
+        file_encodings.extend(
+            self.encoding_overrides
+                .iter()
+                .map(|(path, encoding)| (path.clone(), encoding.clone())),
+        );
         let mut ws = Workspace {
             open_files: self
                 .tabs
                 .iter()
                 .filter_map(|t| {
-                    t.state.path.clone().map(|path| t.view.session_position(&t.state).into_open_file_state(path, t.pinned))
+                    t.state.path.clone().map(|path| {
+                        t.view
+                            .session_position(&t.state)
+                            .into_open_file_state(path, t.pinned)
+                    })
                 })
                 .collect(),
-            active_file: self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()),
+            active_file: self
+                .active
+                .and_then(|i| self.tabs.get(i))
+                .and_then(|t| t.state.path.clone()),
             expanded_dirs: p.tree.expanded.iter().cloned().collect(),
             tool_windows: self.tool_window_layout(),
             // Keep the recorded choice while discovery runs and in safe mode (which
             // skips the project's own venvs); explicit picks go through select_interpreter.
-            interpreter: if self.safe_mode || p.interpreter_rx.is_some() { on_disk.interpreter } else { p.interpreter.as_ref().map(|i| i.path.clone()) },
+            interpreter: if self.safe_mode || p.interpreter_rx.is_some() {
+                on_disk.interpreter
+            } else {
+                p.interpreter.as_ref().map(|i| i.path.clone())
+            },
             // Breakpoints are filled in by `write_to` below.
             breakpoints: Vec::new(),
-            watches: self.debug.as_ref().map(|d| d.watches.iter().map(|w| w.expression.clone()).collect()).unwrap_or_default(),
-            bookmarks: self.bookmarks.iter().map(|b| rustpy_settings::BookmarkState { path: b.path.clone(), line: b.line, mnemonic: b.mnemonic, description: b.description.clone() }).collect(),
+            watches: self
+                .debug
+                .as_ref()
+                .map(|d| d.watches.iter().map(|w| w.expression.clone()).collect())
+                .unwrap_or_default(),
+            bookmarks: self
+                .bookmarks
+                .iter()
+                .map(|b| rustpy_settings::BookmarkState {
+                    path: b.path.clone(),
+                    line: b.line,
+                    mnemonic: b.mnemonic,
+                    description: b.description.clone(),
+                })
+                .collect(),
             // The project structure lives in project.json; listed here only until that file exists.
-            source_roots: if legacy_roots { p.tree.source_roots.iter().cloned().collect() } else { Vec::new() },
-            excluded_dirs: if legacy_roots { p.tree.excluded.iter().cloned().collect() } else { Vec::new() },
+            source_roots: if legacy_roots {
+                p.tree.source_roots.iter().cloned().collect()
+            } else {
+                Vec::new()
+            },
+            excluded_dirs: if legacy_roots {
+                p.tree.excluded.iter().cloned().collect()
+            } else {
+                Vec::new()
+            },
             startup_tasks: on_disk.startup_tasks,
             recent_files: self.recent_files.clone(),
-            file_encodings: file_encodings.into_iter().map(|(path, encoding)| rustpy_settings::FileEncodingOverride { path, encoding }).collect(),
+            file_encodings: file_encodings
+                .into_iter()
+                .map(|(path, encoding)| rustpy_settings::FileEncodingOverride { path, encoding })
+                .collect(),
             root: None,
             // Line/exception breakpoints and mute are filled in by `write_to` below.
             ..Default::default()
@@ -3616,7 +5547,9 @@ impl IdeApp {
                     self.save_tab(i);
                 }
             }
-            SaveAll => { self.save_all(); },
+            SaveAll => {
+                self.save_all();
+            }
             CloseEditor => {
                 if let Some(i) = self.active {
                     self.request_close_tab(i);
@@ -3664,7 +5597,10 @@ impl IdeApp {
             KeymapReference => self.dialog = Dialog::KeymapReference,
             SearchStructurally => self.dialog = Dialog::Structural(Box::default()),
             ReplaceStructurally => {
-                let st = structural_ui::StructuralState { replace_mode: true, ..Default::default() };
+                let st = structural_ui::StructuralState {
+                    replace_mode: true,
+                    ..Default::default()
+                };
                 self.dialog = Dialog::Structural(Box::new(st));
             }
             HelpTopics => self.dialog = Dialog::HelpTopics,
@@ -3690,7 +5626,12 @@ impl IdeApp {
                 }
                 self.focus_editor = true;
             }
-            FileStructure => self.dialog = Dialog::FileStructure { query: String::new(), selected: 0 },
+            FileStructure => {
+                self.dialog = Dialog::FileStructure {
+                    query: String::new(),
+                    selected: 0,
+                }
+            }
             FindInFiles => {
                 let seed = self.selected_text_seed();
                 self.find_in_files.open(false, seed);
@@ -3707,7 +5648,11 @@ impl IdeApp {
             Switcher => self.open_switcher_popup(ctx),
             GoToDeclaration if self.goto_step_definition() => {}
             GoToDeclaration => {
-                if let Some(off) = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.primary().head()) {
+                if let Some(off) = self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .map(|t| t.state.primary().head())
+                {
                     self.go_to_declaration(off);
                 }
             }
@@ -3729,11 +5674,16 @@ impl IdeApp {
             OptimizeImports => {
                 if let Some(i) = self.active {
                     if let Some((_, file)) = self.analysis_file(i) {
-                        let edits = rustpy_format::imports::optimize_imports(&file, &inspections::unused_import_ranges(&file));
+                        let edits = rustpy_format::imports::optimize_imports(
+                            &file,
+                            &inspections::unused_import_ranges(&file),
+                        );
                         if edits.is_empty() {
                             self.set_status("Imports are already optimized");
                         } else {
-                            self.tabs[i].state.apply_text_edits(edits, "Optimize Imports");
+                            self.tabs[i]
+                                .state
+                                .apply_text_edits(edits, "Optimize Imports");
                             self.set_status("Imports optimized");
                         }
                     }
@@ -3750,7 +5700,11 @@ impl IdeApp {
             }
             ChangeSplitOrientation => {
                 if let Some(d) = self.split {
-                    self.split = Some(if d == SplitDir::Horizontal { SplitDir::Vertical } else { SplitDir::Horizontal });
+                    self.split = Some(if d == SplitDir::Horizontal {
+                        SplitDir::Vertical
+                    } else {
+                        SplitDir::Horizontal
+                    });
                 }
             }
             MoveTabToOppositeGroup => {
@@ -3793,10 +5747,11 @@ impl IdeApp {
                     p.tree.invalidate_all();
                     p.git_refreshed = -100.0;
                 }
-                self.symbol_indexes.refresh_project(std::time::Duration::ZERO);
-                self.symbol_indexes.refresh_library(std::time::Duration::ZERO);
+                self.symbol_indexes
+                    .refresh_project(std::time::Duration::ZERO);
+                self.symbol_indexes
+                    .refresh_library(std::time::Duration::ZERO);
                 self.refresh_project_files();
-
             }
             InvalidateCaches => {
                 if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
@@ -3813,7 +5768,9 @@ impl IdeApp {
                     self.symbol_indexes.rebuild_library();
                     self.reindex();
                     self.refresh_project_files();
-            self.set_status("Caches invalidated: analysis rebuilt, symbol indexes rebuilding");
+                    self.set_status(
+                        "Caches invalidated: analysis rebuilt, symbol indexes rebuilding",
+                    );
                 }
             }
             StartStopMacroRecording => {
@@ -3824,7 +5781,9 @@ impl IdeApp {
                         let name = format!("Macro {}", self.settings.macros.len() + 1);
                         self.settings.macros.push((name.clone(), steps));
                         let _ = self.settings.save();
-                        self.set_status(format!("Recorded {name} — Edit → Macros → Play Back Last Macro"));
+                        self.set_status(format!(
+                            "Recorded {name} — Edit → Macros → Play Back Last Macro"
+                        ));
                     }
                 } else {
                     self.macro_recording = Some(Vec::new());
@@ -3838,13 +5797,27 @@ impl IdeApp {
                     self.set_status("No recorded macro");
                 }
             }
-            EditMacros => self.dialog = Dialog::Macros { selected: 0, new_name: String::new() },
+            EditMacros => {
+                self.dialog = Dialog::Macros {
+                    selected: 0,
+                    new_name: String::new(),
+                }
+            }
             Cut | Copy | Paste => self.clipboard_action(action, ctx),
             PasteSimple => {
                 if let Some(text) = self.clipboard_text() {
                     let opts = self.edit_options();
                     if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                        tab.state.insert_text(&text, &EditOptions { auto_indent: false, auto_close_brackets: false, auto_close_quotes: false, surround_selection: false, ..opts });
+                        tab.state.insert_text(
+                            &text,
+                            &EditOptions {
+                                auto_indent: false,
+                                auto_close_brackets: false,
+                                auto_close_quotes: false,
+                                surround_selection: false,
+                                ..opts
+                            },
+                        );
                     }
                 } else {
                     self.set_status("Clipboard history is empty (copy inside the IDE first)");
@@ -3859,7 +5832,10 @@ impl IdeApp {
                 }
             }
             ShowFileHistory => {
-                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                let path = self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .and_then(|t| t.state.path.clone());
                 match (path, self.project.as_ref().and_then(|p| p.git.as_ref())) {
                     (Some(p), Some(git)) => {
                         self.git_panel.show_file_history(git, &p);
@@ -3874,8 +5850,12 @@ impl IdeApp {
                 self.set_status("Use the Stash controls at the top of the Git Log tab");
             }
             AddToGitignore => {
-                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
-                if let (Some(p), Some(root)) = (path, self.project.as_ref().map(|p| p.root.clone())) {
+                let path = self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .and_then(|t| t.state.path.clone());
+                if let (Some(p), Some(root)) = (path, self.project.as_ref().map(|p| p.root.clone()))
+                {
                     let rel = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
                     match rustpy_vcs::add_to_gitignore(&root, &rel) {
                         Ok(()) => self.set_status(format!("Added '{rel}' to .gitignore")),
@@ -3889,7 +5869,12 @@ impl IdeApp {
             GitBranches => self.dialog = Dialog::Branches,
             CompareWithClipboard => self.compare_with_clipboard(ctx),
             CompareFiles => {
-                let start = self.project.as_ref().map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+                let start = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .or_else(dirs::home_dir)
+                    .unwrap_or_else(|| PathBuf::from("/"));
                 self.dialog = Dialog::CompareFilePick(Box::new(FileBrowser::new(start)));
             }
             ToggleMarkdownPreview => {
@@ -3900,24 +5885,35 @@ impl IdeApp {
                 };
             }
             OpenTask => self.open_task_dialog(),
-            DeploymentConfiguration | DeploymentUpload | DeploymentDownload | DeploymentSync | DeploymentBrowse => {
+            DeploymentConfiguration
+            | DeploymentUpload
+            | DeploymentDownload
+            | DeploymentSync
+            | DeploymentBrowse => {
                 let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
                     self.set_status("Open a project first");
                     return;
                 };
-                let target: Vec<PathBuf> = vec![self.active.and_then(|i| self.tabs[i].state.path.clone()).unwrap_or_else(|| root.clone())];
+                let target: Vec<PathBuf> = vec![self
+                    .active
+                    .and_then(|i| self.tabs[i].state.path.clone())
+                    .unwrap_or_else(|| root.clone())];
                 let err = match action {
                     DeploymentConfiguration => {
                         self.deploy.open_config(&root);
                         None
                     }
                     DeploymentUpload => {
-                        if !self.save_all() { return; }
+                        if !self.save_all() {
+                            return;
+                        }
                         self.deploy.upload(&root, target)
                     }
                     DeploymentDownload => self.deploy.download(&root, target),
                     DeploymentSync => {
-                        if !self.save_all() { return; }
+                        if !self.save_all() {
+                            return;
+                        }
                         self.deploy.open_sync(&root)
                     }
                     _ => self.deploy.open_browser(&root),
@@ -3933,7 +5929,8 @@ impl IdeApp {
                     self.ai_panel.focus();
                 }
             }
-            AiExplainCode | AiSuggestRefactoring | AiWriteTests | AiGenerateDocstring | AiFixError => self.ai_action(action),
+            AiExplainCode | AiSuggestRefactoring | AiWriteTests | AiGenerateDocstring
+            | AiFixError => self.ai_action(action),
             CopyAsRichText | CopyAsPlainText => {
                 let Some(i) = self.active else { return };
                 let plain = self.tabs[i].state.copy_text();
@@ -3953,18 +5950,31 @@ impl IdeApp {
                     } else {
                         let lines = st.selected_lines();
                         let first = st.doc.line_range(*lines.first().unwrap_or(&0)).start();
-                        let last = st.doc.line_range_with_newline(*lines.last().unwrap_or(&0)).end();
+                        let last = st
+                            .doc
+                            .line_range_with_newline(*lines.last().unwrap_or(&0))
+                            .end();
                         (usize::from(first), usize::from(last))
                     }
                 };
                 let text = self.tabs[i].state.doc.text();
                 let spans = self.tabs[i].state.highlight_spans().to_vec();
-                let html = crate::editor::rich_copy::to_html(&text, start, end, &spans, &self.scheme, &self.settings.editor.font_family, self.settings.editor.font_size);
+                let html = crate::editor::rich_copy::to_html(
+                    &text,
+                    start,
+                    end,
+                    &spans,
+                    &self.scheme,
+                    &self.settings.editor.font_family,
+                    self.settings.editor.font_size,
+                );
                 match crate::editor::rich_copy::set_clipboard_html(&html, &text[start..end]) {
                     Ok(()) => self.set_status("Copied as rich text (HTML with syntax colors)"),
                     Err(e) => {
                         ctx.copy_text(plain);
-                        self.set_status(format!("Rich text clipboard unavailable ({e}); copied plain text"));
+                        self.set_status(format!(
+                            "Rich text clipboard unavailable ({e}); copied plain text"
+                        ));
                     }
                 }
             }
@@ -3981,31 +5991,68 @@ impl IdeApp {
                     ImportSettings => 1,
                     _ => 2,
                 };
-                let path = if mode == 2 { String::new() } else { home.join("rustpy-settings.json").display().to_string() };
-                self.dialog = Dialog::ManageSettings { mode, path, result: None };
+                let path = if mode == 2 {
+                    String::new()
+                } else {
+                    home.join("rustpy-settings.json").display().to_string()
+                };
+                self.dialog = Dialog::ManageSettings {
+                    mode,
+                    path,
+                    result: None,
+                };
             }
             SwitchTask => self.open_switch_task_popup(),
             CloseActiveTask => self.close_active_task(),
             SaveContext => self.dialog = Dialog::SaveContext(String::new()),
             LoadContext => self.open_load_context_popup(),
-            ClearContext => self.restore_context(rustpy_settings::tasks::EditorContext::default(), true),
+            ClearContext => {
+                self.restore_context(rustpy_settings::tasks::EditorContext::default(), true)
+            }
             CreateLauncherScript => self.create_command_line_launcher(),
             CollectDiagnostics => self.collect_diagnostics(),
             ShowLogInFiles => {
                 let dir = rustpy_settings::Settings::log_dir();
-                let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+                let opener = if cfg!(target_os = "macos") {
+                    "open"
+                } else if cfg!(windows) {
+                    "explorer"
+                } else {
+                    "xdg-open"
+                };
                 match std::process::Command::new(opener).arg(&dir).spawn() {
                     Ok(_) => self.set_status(format!("Opened {}", dir.display())),
                     Err(e) => self.set_status(format!("Log folder: {} ({e})", dir.display())),
                 }
             }
-            AddRemoteInterpreter => self.dialog = Dialog::RemoteInterpreter { kind: "ssh".into(), target: String::new(), python: "python3".into(), error: None },
+            AddRemoteInterpreter => {
+                self.dialog = Dialog::RemoteInterpreter {
+                    kind: "ssh".into(),
+                    target: String::new(),
+                    python: "python3".into(),
+                    error: None,
+                }
+            }
             QuickList => {
-                let items: Vec<(String, String)> = self.settings.quick_list.iter().filter_map(|id| Keymap::action_by_id(id).map(|a| (a.text().to_string(), self.keymap.shortcut_text(a)))).collect();
+                let items: Vec<(String, String)> = self
+                    .settings
+                    .quick_list
+                    .iter()
+                    .filter_map(|id| {
+                        Keymap::action_by_id(id)
+                            .map(|a| (a.text().to_string(), self.keymap.shortcut_text(a)))
+                    })
+                    .collect();
                 if items.is_empty() {
-                    self.set_status("Quick List is empty: add action ids in Settings › Keymap › Quick List");
+                    self.set_status(
+                        "Quick List is empty: add action ids in Settings › Keymap › Quick List",
+                    );
                 } else {
-                    self.choice = Some(ChoicePopup::new(ChoiceKind::QuickList, "Quick List".into(), items));
+                    self.choice = Some(ChoicePopup::new(
+                        ChoiceKind::QuickList,
+                        "Quick List".into(),
+                        items,
+                    ));
                 }
             }
             TrustProject => self.trust_current_project(),
@@ -4014,9 +6061,23 @@ impl IdeApp {
                 let _ = self.settings.save();
             }
             OpenInBrowser => {
-                if let Some(p) = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()) {
+                if let Some(p) = self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .and_then(|t| t.state.path.clone())
+                {
                     let browser = self.settings.browser.trim().to_string();
-                    let cmd = if browser.is_empty() { if cfg!(target_os = "macos") { "open".to_string() } else if cfg!(windows) { "cmd".to_string() } else { "xdg-open".to_string() } } else { browser };
+                    let cmd = if browser.is_empty() {
+                        if cfg!(target_os = "macos") {
+                            "open".to_string()
+                        } else if cfg!(windows) {
+                            "cmd".to_string()
+                        } else {
+                            "xdg-open".to_string()
+                        }
+                    } else {
+                        browser
+                    };
                     let mut command = std::process::Command::new(&cmd);
                     if cfg!(windows) && cmd == "cmd" {
                         command.args(["/C", "start", ""]);
@@ -4028,8 +6089,15 @@ impl IdeApp {
                 }
             }
             BuildSphinxDocs => {
-                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                let docs = ["docs", "doc", "."].iter().map(|d| root.join(d)).find(|d| d.join("conf.py").exists());
+                let root = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .unwrap_or_default();
+                let docs = ["docs", "doc", "."]
+                    .iter()
+                    .map(|d| root.join(d))
+                    .find(|d| d.join("conf.py").exists());
                 match docs {
                     Some(d) => {
                         let rel = d.strip_prefix(&root).map(|p| p.display().to_string()).unwrap_or_else(|_| d.display().to_string());
@@ -4041,7 +6109,11 @@ impl IdeApp {
                 }
             }
             RunManageTask => {
-                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let root = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .unwrap_or_default();
                 if root.join("manage.py").exists() {
                     self.dialog = Dialog::ManageTask(String::new());
                 } else {
@@ -4049,25 +6121,44 @@ impl IdeApp {
                 }
             }
             OpenProject => {
-                let start = self.project.as_ref().map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+                let start = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .or_else(dirs::home_dir)
+                    .unwrap_or_else(|| PathBuf::from("/"));
                 self.dialog = Dialog::OpenPath(Box::new(FileBrowser::new(start)));
             }
             NewProject => {
-                let start = self.project.as_ref().and_then(|p| p.root.parent().map(Path::to_path_buf)).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+                let start = self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.root.parent().map(Path::to_path_buf))
+                    .or_else(dirs::home_dir)
+                    .unwrap_or_else(|| PathBuf::from("/"));
                 self.dialog = Dialog::NewProject(Box::new(NewProjectState::new(start)));
             }
             CloseProject => self.close_project(),
             GetFromVcs => {
-                let dir = self.project.as_ref().and_then(|p| p.root.parent().map(Path::to_path_buf)).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+                let dir = self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.root.parent().map(Path::to_path_buf))
+                    .or_else(dirs::home_dir)
+                    .unwrap_or_else(|| PathBuf::from("/"));
                 self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(dir)));
             }
             CodeCleanup => self.code_cleanup(),
             CheckRegExp => {
-                let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+                let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+                    return;
+                };
                 let caret = tab.state.primary().head();
                 let text = tab.state.doc.text();
                 let parse = tab.state.syntax().clone();
-                let inj = rustpy_regex::injections(&text, &parse).into_iter().find(|j| j.string_range.contains_inclusive(caret));
+                let inj = rustpy_regex::injections(&text, &parse)
+                    .into_iter()
+                    .find(|j| j.string_range.contains_inclusive(caret));
                 match inj {
                     Some(j) => self.dialog = Dialog::CheckRegex { pattern: j.pattern.clone(), flags: if j.verbose { "VERBOSE".into() } else { String::new() }, sample: String::new(), result: None, error: None, rx: None },
                     None => self.set_status("Place the caret inside a regular expression string (re.compile(...), re.match(...), …)"),
@@ -4081,7 +6172,9 @@ impl IdeApp {
             MakeAbstract => {
                 let Some(i) = self.active else { return };
                 self.sync_analysis_now();
-                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let Some((analysis, file)) = self.analysis_file(i) else {
+                    return;
+                };
                 let caret = self.tabs[i].state.primary().head();
                 let r = rustpy_refactor::refactor2::make_abstract(&analysis, &file, caret);
                 self.apply_refactoring(r);
@@ -4089,15 +6182,20 @@ impl IdeApp {
             ImplementAbstractMethods => {
                 let Some(i) = self.active else { return };
                 self.sync_analysis_now();
-                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let Some((analysis, file)) = self.analysis_file(i) else {
+                    return;
+                };
                 let caret = self.tabs[i].state.primary().head();
-                let r = rustpy_refactor::refactor2::implement_abstract_methods(&analysis, &file, caret);
+                let r =
+                    rustpy_refactor::refactor2::implement_abstract_methods(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
             ConvertToDataclass => {
                 let Some(i) = self.active else { return };
                 self.sync_analysis_now();
-                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let Some((analysis, file)) = self.analysis_file(i) else {
+                    return;
+                };
                 let caret = self.tabs[i].state.primary().head();
                 let r = rustpy_refactor::refactor2::convert_to_dataclass(&analysis, &file, caret);
                 self.apply_refactoring(r);
@@ -4105,14 +6203,18 @@ impl IdeApp {
             AddTypeHints => {
                 let Some(i) = self.active else { return };
                 self.sync_analysis_now();
-                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let Some((analysis, file)) = self.analysis_file(i) else {
+                    return;
+                };
                 let caret = self.tabs[i].state.primary().head();
                 let r = rustpy_refactor::refactor2::add_type_hints(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
             IntroduceTypeAlias => {
                 let Some(i) = self.active else { return };
-                let Some((_, file)) = self.analysis_file(i) else { return };
+                let Some((_, file)) = self.analysis_file(i) else {
+                    return;
+                };
                 let k = self.tabs[i].state.primary();
                 if !k.has_selection() {
                     self.set_status("Select a type annotation expression to introduce an alias");
@@ -4124,13 +6226,18 @@ impl IdeApp {
             InlineTypeAlias => {
                 let Some(i) = self.active else { return };
                 self.sync_analysis_now();
-                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let Some((analysis, file)) = self.analysis_file(i) else {
+                    return;
+                };
                 let caret = self.tabs[i].state.primary().head();
                 let r = rustpy_refactor::refactor2::inline_type_alias(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
             ConvertToPackage => {
-                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                let path = self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .and_then(|t| t.state.path.clone());
                 match path {
                     Some(p) => match rustpy_refactor::refactor2::convert_to_package(&p) {
                         Ok(ops) => self.apply_file_ops(ops, "Convert to package"),
@@ -4140,8 +6247,17 @@ impl IdeApp {
                 }
             }
             ConvertToModule => {
-                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
-                match path.and_then(|p| if p.file_name().and_then(|n| n.to_str()) == Some("__init__.py") { p.parent().map(Path::to_path_buf) } else { None }) {
+                let path = self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .and_then(|t| t.state.path.clone());
+                match path.and_then(|p| {
+                    if p.file_name().and_then(|n| n.to_str()) == Some("__init__.py") {
+                        p.parent().map(Path::to_path_buf)
+                    } else {
+                        None
+                    }
+                }) {
                     Some(dir) => match rustpy_refactor::refactor2::convert_to_module(&dir) {
                         Ok(ops) => self.apply_file_ops(ops, "Convert to module"),
                         Err(e) => self.set_status(e),
@@ -4155,14 +6271,24 @@ impl IdeApp {
                     self.set_status("Move works for Python files in a project");
                     return;
                 }
-                let start = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let start = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .unwrap_or_default();
                 self.dialog = Dialog::MoveSymbolPick(Box::new(FileBrowser::new(start)));
             }
             RenameModule => {
-                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                let path = self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .and_then(|t| t.state.path.clone());
                 match path {
                     Some(p) => {
-                        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        let name = p
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
                         self.dialog = Dialog::RenameModule { path: p, name };
                     }
                     None => self.set_status("Open the module to rename first"),
@@ -4176,7 +6302,11 @@ impl IdeApp {
                 if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
                     let k = tab.state.primary();
                     if k.has_selection() {
-                        self.dialog = Dialog::ExtractMethod { range: k.range(), name: "extracted".into(), error: None };
+                        self.dialog = Dialog::ExtractMethod {
+                            range: k.range(),
+                            name: "extracted".into(),
+                            error: None,
+                        };
                     } else {
                         self.set_status("Select the statements to extract into a method");
                     }
@@ -4184,7 +6314,9 @@ impl IdeApp {
             }
             Inline => {
                 let Some(i) = self.active else { return };
-                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let Some((analysis, file)) = self.analysis_file(i) else {
+                    return;
+                };
                 let caret = self.tabs[i].state.primary().head();
                 let r = refactor::inline_variable(&analysis, &file, caret);
                 self.apply_refactoring(r);
@@ -4194,9 +6326,14 @@ impl IdeApp {
             ChangeSignature => self.open_change_signature(),
             RunAllTests => self.run_tests(self.default_test_targets(), ""),
             RunDoctests => {
-                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                let path = self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .and_then(|t| t.state.path.clone());
                 match path {
-                    Some(p) if p.extension().and_then(|e| e.to_str()) == Some("py") => self.run_config(crate::run_context::doctest_config(&p)),
+                    Some(p) if p.extension().and_then(|e| e.to_str()) == Some("py") => {
+                        self.run_config(crate::run_context::doctest_config(&p))
+                    }
                     _ => self.set_status("Open a Python file with doctests first"),
                 }
             }
@@ -4218,9 +6355,14 @@ impl IdeApp {
                 }
             }
             RunTestsInFile => {
-                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                let path = self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .and_then(|t| t.state.path.clone());
                 match path {
-                    Some(p) if p.extension().and_then(|e| e.to_str()) == Some("py") => self.run_tests(vec![p.display().to_string()], ""),
+                    Some(p) if p.extension().and_then(|e| e.to_str()) == Some("py") => {
+                        self.run_tests(vec![p.display().to_string()], "")
+                    }
                     _ => self.set_status("Open a Python test file first"),
                 }
             }
@@ -4243,24 +6385,48 @@ impl IdeApp {
             ShowUmlDiagram => self.show_diagram(),
             UpdateCopyright => self.update_copyright(),
             CopyFile => {
-                if let Some(p) = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()) {
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let stem = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+                if let Some(p) = self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .and_then(|t| t.state.path.clone())
+                {
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let stem = p
+                        .file_stem()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let ext = p
+                        .extension()
+                        .map(|e| format!(".{}", e.to_string_lossy()))
+                        .unwrap_or_default();
                     let _ = name;
-                    self.dialog = Dialog::NewFileKind { dir: p.parent().map(Path::to_path_buf).unwrap_or_default(), kind: "copy", name: format!("{stem}_copy{ext}") };
+                    self.dialog = Dialog::NewFileKind {
+                        dir: p.parent().map(Path::to_path_buf).unwrap_or_default(),
+                        kind: "copy",
+                        name: format!("{stem}_copy{ext}"),
+                    };
                     self.copy_source = Some(p);
                 }
             }
             RunHttpRequest => {
                 if let Some(i) = self.active {
-                    let line = self.tabs[i].state.doc.line_of(self.tabs[i].state.primary().head());
+                    let line = self.tabs[i]
+                        .state
+                        .doc
+                        .line_of(self.tabs[i].state.primary().head());
                     self.run_http_at(i, line);
                 }
             }
             ToggleProfilerView => self.toggle_bottom(BottomTool::Profiler),
             RunWithCoverage | ProfileRun => {
-                let mode = if action == RunWithCoverage { crate::run_context::RunMode::Coverage } else { crate::run_context::RunMode::Profile };
+                let mode = if action == RunWithCoverage {
+                    crate::run_context::RunMode::Coverage
+                } else {
+                    crate::run_context::RunMode::Profile
+                };
                 self.launch_selected_or_context(false, mode);
             }
             TypeHierarchy => self.show_hierarchy(HierarchyKind::Subtypes),
@@ -4268,7 +6434,9 @@ impl IdeApp {
             CallHierarchy => self.show_hierarchy(HierarchyKind::Callers),
             GotoImplementation => {
                 let Some(i) = self.active else { return };
-                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let Some((analysis, file)) = self.analysis_file(i) else {
+                    return;
+                };
                 let caret = self.tabs[i].state.primary().head();
                 let files = self.project_files();
                 let locs = hierarchy::implementations(&analysis, &file, caret, &files);
@@ -4276,16 +6444,28 @@ impl IdeApp {
             }
             GotoSuperMethod => {
                 let Some(i) = self.active else { return };
-                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let Some((analysis, file)) = self.analysis_file(i) else {
+                    return;
+                };
                 let caret = self.tabs[i].state.primary().head();
                 let locs = hierarchy::super_methods(&analysis, &file, caret);
                 self.navigate_locations(locs, "No super method found");
             }
             InstallRequirements => {
-                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                let path = self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .and_then(|t| t.state.path.clone());
                 match path {
-                    Some(p) if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("requirements")) => {
-                        self.packages_panel.interpreter = self.project.as_ref().and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()));
+                    Some(p)
+                        if p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("requirements")) =>
+                    {
+                        self.packages_panel.interpreter = self
+                            .project
+                            .as_ref()
+                            .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()));
                         if let Some(e) = self.packages_panel.install_requirements(&p) {
                             self.set_status(e);
                         }
@@ -4300,8 +6480,17 @@ impl IdeApp {
                 if self.clipboard_history.is_empty() {
                     self.set_status("Clipboard history is empty");
                 } else {
-                    let items = self.clipboard_history.iter().enumerate().map(|(i, t)| (format!("{}", i + 1), preview_line(t))).collect();
-                    self.choice = Some(ChoicePopup::new(ChoiceKind::PasteHistory, "Paste from History".into(), items));
+                    let items = self
+                        .clipboard_history
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| (format!("{}", i + 1), preview_line(t)))
+                        .collect();
+                    self.choice = Some(ChoicePopup::new(
+                        ChoiceKind::PasteHistory,
+                        "Paste from History".into(),
+                        items,
+                    ));
                 }
             }
             CopyPath => self.open_copy_path(),
@@ -4311,7 +6500,15 @@ impl IdeApp {
             ContextInfo => {
                 if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                     let crumbs = tab.state.breadcrumbs();
-                    let text = if crumbs.is_empty() { "(top level)".to_string() } else { crumbs.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>().join(" › ") };
+                    let text = if crumbs.is_empty() {
+                        "(top level)".to_string()
+                    } else {
+                        crumbs
+                            .iter()
+                            .map(|(c, _)| c.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" › ")
+                    };
                     self.context_info = Some((text, ctx.input(|i| i.time)));
                 }
             }
@@ -4325,7 +6522,12 @@ impl IdeApp {
             RecentFiles => self.open_recent_files_popup(),
             RecentLocations => self.open_recent_locations_popup(),
             ToggleBookmark => self.toggle_bookmark(None),
-            ToggleBookmarkWithMnemonic => self.dialog = Dialog::BookmarkDescription { index: usize::MAX, text: String::new() },
+            ToggleBookmarkWithMnemonic => {
+                self.dialog = Dialog::BookmarkDescription {
+                    index: usize::MAX,
+                    text: String::new(),
+                }
+            }
             ShowBookmarks => self.open_bookmarks_popup(),
             ToggleBookmarksView => self.toggle_left_tool(LeftTool::Bookmarks),
             NextBookmark | PreviousBookmark => self.cycle_bookmark(action == NextBookmark),
@@ -4350,7 +6552,15 @@ impl IdeApp {
                     }
                 }
             }
-            ViewBreakpoints | RunToCursor | JumpToCursor | SmartStepInto | ShowExecutionPoint | QuickEvaluateExpression | ToggleTemporaryLineBreakpoint | MuteBreakpoints | RestartDebug => self.debugger_action(action),
+            ViewBreakpoints
+            | RunToCursor
+            | JumpToCursor
+            | SmartStepInto
+            | ShowExecutionPoint
+            | QuickEvaluateExpression
+            | ToggleTemporaryLineBreakpoint
+            | MuteBreakpoints
+            | RestartDebug => self.debugger_action(action),
             StepOver => {
                 if let Some(d) = &mut self.debug {
                     d.step_over();
@@ -4409,7 +6619,10 @@ impl IdeApp {
             ToggleStructureView => self.toggle_left_tool(LeftTool::Structure),
             ToggleProjectView => {
                 // Alt+1 activates the Project view (it takes the keyboard); in the focused view it hides it.
-                if self.left_tool == LeftTool::Project && self.layout.left_visible && ProjectTree::has_focus(ctx) {
+                if self.left_tool == LeftTool::Project
+                    && self.layout.left_visible
+                    && ProjectTree::has_focus(ctx)
+                {
                     self.layout.left_visible = false;
                     self.focus_editor = true;
                 } else {
@@ -4445,13 +6658,20 @@ impl IdeApp {
             ZoomIn => self.zoom += 1.0,
             ZoomOut => self.zoom -= 1.0,
             ZoomReset => self.zoom = 0.0,
-            ToggleLineNumbers => self.settings.editor.show_line_numbers = !self.settings.editor.show_line_numbers,
-            ToggleWhitespaces => self.settings.editor.show_whitespaces = !self.settings.editor.show_whitespaces,
-            ToggleIndentGuides => self.settings.editor.show_indent_guides = !self.settings.editor.show_indent_guides,
+            ToggleLineNumbers => {
+                self.settings.editor.show_line_numbers = !self.settings.editor.show_line_numbers
+            }
+            ToggleWhitespaces => {
+                self.settings.editor.show_whitespaces = !self.settings.editor.show_whitespaces
+            }
+            ToggleIndentGuides => {
+                self.settings.editor.show_indent_guides = !self.settings.editor.show_indent_guides
+            }
             ToggleSoftWrap => self.settings.editor.soft_wrap = !self.settings.editor.soft_wrap,
             ToggleInlayParameterHints | ToggleInlayTypeHints => {
                 if action == ToggleInlayParameterHints {
-                    self.settings.editor.inlay_parameter_hints = !self.settings.editor.inlay_parameter_hints;
+                    self.settings.editor.inlay_parameter_hints =
+                        !self.settings.editor.inlay_parameter_hints;
                 } else {
                     self.settings.editor.inlay_type_hints = !self.settings.editor.inlay_type_hints;
                 }
@@ -4471,7 +6691,11 @@ impl IdeApp {
                 }
             }
             SelectInProjectView => {
-                if let Some(path) = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()) {
+                if let Some(path) = self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .and_then(|t| t.state.path.clone())
+                {
                     if let Some(p) = &mut self.project {
                         p.tree.reveal(&path);
                         p.tree.request_focus();
@@ -4493,7 +6717,8 @@ impl IdeApp {
         self.settings = Settings::load();
         self.netsec_settings_reloaded();
         self.theme = UiTheme::for_name(&self.settings.appearance.theme);
-        self.scheme = settings_ui::scheme_by_name(&self.settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
+        self.scheme = settings_ui::scheme_by_name(&self.settings.editor.color_scheme)
+            .unwrap_or_else(ColorScheme::darcula);
         self.theme.apply(ctx);
         self.keymap = Keymap::preset(&self.settings.keymap);
         self.shortcuts_applied = false;
@@ -4501,20 +6726,37 @@ impl IdeApp {
     }
 
     fn toggle_bottom(&mut self, tool: BottomTool) {
-        self.bottom = if self.bottom == Some(tool) { None } else { Some(tool) };
+        self.bottom = if self.bottom == Some(tool) {
+            None
+        } else {
+            Some(tool)
+        };
     }
 
     fn cycle_tab(&mut self, delta: i32) {
         if self.tabs.is_empty() {
             return;
         }
-        let group = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.group).unwrap_or(0);
-        let members: Vec<usize> = self.tabs.iter().enumerate().filter(|(_, t)| t.group == group).map(|(i, _)| i).collect();
+        let group = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .map(|t| t.group)
+            .unwrap_or(0);
+        let members: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.group == group)
+            .map(|(i, _)| i)
+            .collect();
         if members.is_empty() {
             return;
         }
         let n = members.len() as i32;
-        let cur = self.active.and_then(|a| members.iter().position(|m| *m == a)).unwrap_or(0) as i32;
+        let cur = self
+            .active
+            .and_then(|a| members.iter().position(|m| *m == a))
+            .unwrap_or(0) as i32;
         self.active = Some(members[(((cur + delta) % n + n) % n) as usize]);
         self.focus_editor = true;
     }
@@ -4528,7 +6770,11 @@ impl IdeApp {
         }
         // Tab / Enter template keys act only in the editor that has the keyboard
         // (not while the Project view or a field has it).
-        let editor_focused = self.active.and_then(|i| self.tabs.get(i)).map(|t| ui.memory(|m| m.has_focus(t.view.id))).unwrap_or(false);
+        let editor_focused = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .map(|t| ui.memory(|m| m.has_focus(t.view.id)))
+            .unwrap_or(false);
         // Template stops must follow the edits of the last frame before keys use them.
         if self.template_session.is_some() {
             self.sync_template_session();
@@ -4551,13 +6797,20 @@ impl IdeApp {
         }
         if self.everywhere.visible || self.find_in_files.visible {
             // Popups own the keyboard (arrows/enter/escape are handled inside them).
-            for key in [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Enter, egui::Key::Tab] {
+            for key in [
+                egui::Key::ArrowUp,
+                egui::Key::ArrowDown,
+                egui::Key::Enter,
+                egui::Key::Tab,
+            ] {
                 let _ = key;
             }
         }
         if self.completion.visible {
             let n = self.completion.items.len();
-            let consume = |ui: &mut egui::Ui, key: egui::Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+            let consume = |ui: &mut egui::Ui, key: egui::Key| {
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
+            };
             if consume(ui, egui::Key::ArrowDown) && n > 0 {
                 self.completion.selected = (self.completion.selected + 1) % n;
             }
@@ -4587,18 +6840,25 @@ impl IdeApp {
                 self.import_completion = None;
             }
         }
-        if self.import_completion.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if self.import_completion.is_some()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
             self.import_completion = None;
             self.set_status("Import search cancelled");
         }
-        if self.quick_doc.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if self.quick_doc.is_some()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
             self.quick_doc = None;
         }
         if self.choice.is_some() {
             self.choice_popup_keys(ui);
         } else if self.inplace_rename_keys(ui) {
             // Enter, Tab or Escape finished the in-place rename.
-        } else if !self.completion.visible && editor_focused && ui.input(|i| i.key_pressed(egui::Key::Tab) && i.modifiers.is_none()) {
+        } else if !self.completion.visible
+            && editor_focused
+            && ui.input(|i| i.key_pressed(egui::Key::Tab) && i.modifiers.is_none())
+        {
             let handled = if self.template_session.is_some() {
                 self.next_template_stop();
                 self.template_session.is_some() || true
@@ -4608,7 +6868,11 @@ impl IdeApp {
             if handled {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
             }
-        } else if !self.completion.visible && editor_focused && self.caret_in_template_variable() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) {
+        } else if !self.completion.visible
+            && editor_focused
+            && self.caret_in_template_variable()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none())
+        {
             // Enter finishes the variable being edited (like Tab), as in PyCharm.
             self.next_template_stop();
             ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
@@ -4620,13 +6884,24 @@ impl IdeApp {
             self.sync_template_session();
         }
         if self.intentions.is_some() {
-            for key in [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Enter, egui::Key::Escape] {
+            for key in [
+                egui::Key::ArrowUp,
+                egui::Key::ArrowDown,
+                egui::Key::Enter,
+                egui::Key::Escape,
+            ] {
                 // Peek without consuming: the popup reads key_pressed itself, but keep the editor from acting.
                 if ui.input(|i| i.key_pressed(key)) {
                     ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: k, pressed: true, .. } if *k == key)));
                     let _ = match key {
-                        egui::Key::ArrowUp => self.intentions.as_mut().map(|(_, s)| *s = s.saturating_sub(1)),
-                        egui::Key::ArrowDown => self.intentions.as_mut().map(|(f, s)| *s = (*s + 1).min(f.len().saturating_sub(1))),
+                        egui::Key::ArrowUp => self
+                            .intentions
+                            .as_mut()
+                            .map(|(_, s)| *s = s.saturating_sub(1)),
+                        egui::Key::ArrowDown => self
+                            .intentions
+                            .as_mut()
+                            .map(|(f, s)| *s = (*s + 1).min(f.len().saturating_sub(1))),
                         egui::Key::Enter => {
                             let s = self.intentions.as_ref().map(|(_, s)| *s).unwrap_or(0);
                             self.apply_intention(s);
@@ -4640,13 +6915,16 @@ impl IdeApp {
                 }
             }
         }
-        if self.param_info.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if self.param_info.is_some()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
             self.param_info = None;
         }
         if self.everywhere.visible || self.find_in_files.visible || self.nav.popup_visible() {
             // Let the popup's text field keep focus; the editor must not see these keys.
             // Escape closes the popup (unless it only closes a menu inside it).
-            let pressed_esc = ui.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
+            let pressed_esc = ui.input(|i| i.key_pressed(egui::Key::Escape))
+                && !egui::Popup::is_any_open(ui.ctx());
             if pressed_esc {
                 self.focus_editor = true;
             }
@@ -4656,39 +6934,83 @@ impl IdeApp {
             i.events
                 .iter()
                 .filter_map(|e| match e {
-                    egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => Some((*key, *physical_key, *modifiers)),
+                    egui::Event::Key {
+                        key,
+                        physical_key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some((*key, *physical_key, *modifiers)),
                     _ => None,
                 })
                 .collect()
         });
-        let terminal_focused = (self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused) || (self.bottom == Some(BottomTool::PythonConsole) && self.py_console.focused);
+        let terminal_focused = (self.bottom == Some(BottomTool::Terminal)
+            && self.terminal_panel.focused)
+            || (self.bottom == Some(BottomTool::PythonConsole) && self.py_console.focused);
         let tree_focused = self.project.is_some() && ProjectTree::has_focus(ui.ctx());
         for (key, physical_key, mods) in pressed {
-            if editor_focused && self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| t.view.clones_caret(key, mods)) {
+            if editor_focused
+                && self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .is_some_and(|t| t.view.clones_caret(key, mods))
+            {
                 continue; // Ctrl, Ctrl+Up/Down: the editor clones the caret
             }
-            let Some(action) = self.keymap.lookup_key(key, physical_key, mods) else { continue };
+            let Some(action) = self.keymap.lookup_key(key, physical_key, mods) else {
+                continue;
+            };
             if tree_focused && TreeKey::from_key(key, mods, Some(action)).is_some() {
                 continue; // the focused Project view handles it (Rename, Delete, arrows, Enter, …)
             }
-            if self.bottom == Some(BottomTool::Run) && self.run_panel.focused && matches!(action, Action::Find | Action::FindNext | Action::FindPrevious) {
+            if self.bottom == Some(BottomTool::Run)
+                && self.run_panel.focused
+                && matches!(
+                    action,
+                    Action::Find | Action::FindNext | Action::FindPrevious
+                )
+            {
                 continue; // the Run console has its own find bar
             }
-            if self.bottom == Some(BottomTool::Debug) && self.debug_panel.claims(action, key, mods) {
+            if self.bottom == Some(BottomTool::Debug) && self.debug_panel.claims(action, key, mods)
+            {
                 continue; // F2 (Set Value) and Ctrl+Space (console completion) in the Debug window
             }
-            if terminal_focused && !matches!(action, Action::ToggleTerminal | Action::HideAllToolWindows | Action::ToggleProjectView | Action::Switcher | Action::SearchEverywhere | Action::FindAction | Action::Exit | Action::Settings | Action::Run | Action::Stop | Action::NextTab | Action::PreviousTab) {
+            if terminal_focused
+                && !matches!(
+                    action,
+                    Action::ToggleTerminal
+                        | Action::HideAllToolWindows
+                        | Action::ToggleProjectView
+                        | Action::Switcher
+                        | Action::SearchEverywhere
+                        | Action::FindAction
+                        | Action::Exit
+                        | Action::Settings
+                        | Action::Run
+                        | Action::Stop
+                        | Action::NextTab
+                        | Action::PreviousTab
+                )
+            {
                 continue; // let the shell see the key (Terminal → "Override IDE shortcuts")
             }
             if view::is_editor_action(action) && editor_focused || self.find_bar_owns_key(action) {
                 continue; // the editor (or the focused find bar) handles it
             }
-            if matches!(action, Action::Cut | Action::Copy | Action::Paste) && !editor_focused && ui.memory(|m| m.focused().is_some()) {
+            if matches!(action, Action::Cut | Action::Copy | Action::Paste)
+                && !editor_focused
+                && ui.memory(|m| m.focused().is_some())
+            {
                 // Shift+Insert & co. in a text field: hand it egui's clipboard event.
                 Self::forward_clipboard_chord(ui, action, key, mods);
                 continue;
             }
-            if matches!(action, Action::Escape) && !self.find.visible && !matches!(self.dialog, Dialog::None) {
+            if matches!(action, Action::Escape)
+                && !self.find.visible
+                && !matches!(self.dialog, Dialog::None)
+            {
                 self.dialog = Dialog::None;
                 // Like Cancel: the editor gets the keyboard back.
                 self.focus_editor = true;
@@ -4972,11 +7294,22 @@ impl IdeApp {
 
     /// Opens lesson `index` in a fresh practice file.
     fn start_lesson(&mut self, index: usize) {
-        let Some((id, code, caret)) = self.learn.lessons().get(index).map(|l| (l.id, l.code, l.caret)) else { return };
+        let Some((id, code, caret)) = self
+            .learn
+            .lessons()
+            .get(index)
+            .map(|l| (l.id, l.code, l.caret))
+        else {
+            return;
+        };
         let dir = Settings::config_dir().join("learn");
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(format!("{}.py", id.replace('-', "_")));
-        if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.state.path.as_deref() == Some(path.as_path()))
+        {
             self.close_tab(i);
         }
         if let Err(e) = std::fs::write(&path, code) {
@@ -4984,11 +7317,19 @@ impl IdeApp {
             return;
         }
         self.open_file(&path);
-        if let Some(tab) = self.opened_editor_index(&path).and_then(|i| self.tabs.get_mut(i)) {
+        if let Some(tab) = self
+            .opened_editor_index(&path)
+            .and_then(|i| self.tabs.get_mut(i))
+        {
             tab.view.cancel_session_restore();
-            tab.state.move_primary_to(rustpy_core::Position::new(caret.0, caret.1));
+            tab.state
+                .move_primary_to(rustpy_core::Position::new(caret.0, caret.1));
         }
-        self.learn.active = Some(crate::learn_panel::ActiveLesson { index, step: 0, path });
+        self.learn.active = Some(crate::learn_panel::ActiveLesson {
+            index,
+            step: 0,
+            path,
+        });
         self.learn_seen_version = None;
         self.focus_editor = true;
     }
@@ -4998,43 +7339,101 @@ impl IdeApp {
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
             if let Some(p) = &self.project {
-                ui.label(egui::RichText::new(p.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).strong());
+                ui.label(
+                    egui::RichText::new(
+                        p.root
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    )
+                    .strong(),
+                );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let running = self.run_panel.has_running() || self.debug.as_ref().is_some_and(|d| d.is_active()) || self.test_panel.is_running() || self.coverage_panel.is_running() || self.profiler_panel.is_running();
-                if ui.add_enabled(running, egui::Button::new(egui::RichText::new("■").color(if running { theme.error } else { theme.text_disabled }))).on_hover_text("Stop (Ctrl+F2)").clicked() {
+                let running = self.run_panel.has_running()
+                    || self.debug.as_ref().is_some_and(|d| d.is_active())
+                    || self.test_panel.is_running()
+                    || self.coverage_panel.is_running()
+                    || self.profiler_panel.is_running();
+                if ui
+                    .add_enabled(
+                        running,
+                        egui::Button::new(egui::RichText::new("■").color(if running {
+                            theme.error
+                        } else {
+                            theme.text_disabled
+                        })),
+                    )
+                    .on_hover_text("Stop (Ctrl+F2)")
+                    .clicked()
+                {
                     let ctx2 = ui.ctx().clone();
                     self.handle_action(Action::Stop, &ctx2);
                 }
-                if ui.button(egui::RichText::new("🐞").color(theme.success)).icon_hint("Debug (Shift+F9)").clicked() {
+                if ui
+                    .button(egui::RichText::new("🐞").color(theme.success))
+                    .icon_hint("Debug (Shift+F9)")
+                    .clicked()
+                {
                     self.debug_action(false);
                 }
-                if ui.button(egui::RichText::new("▶").color(theme.success)).icon_hint("Run (Shift+F10)").clicked() {
+                if ui
+                    .button(egui::RichText::new("▶").color(theme.success))
+                    .icon_hint("Run (Shift+F10)")
+                    .clicked()
+                {
                     self.run_action(false);
                 }
-                let selected = self.project.as_ref().and_then(|p| p.run_configs.selected_config().map(|c| c.name.clone()));
-                let names: Vec<String> = self.project.as_ref().map(|p| p.run_configs.configs.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
-                let label = selected.clone().unwrap_or_else(|| "Current File".to_string());
-                egui::ComboBox::from_id_salt("run_config_combo").selected_text(label).width(200.0).show_ui(ui, |ui| {
-                    if ui.selectable_label(selected.is_none(), "Current File").on_hover_text("Run / debug the file in the editor (all tests of a test file)").clicked() {
-                        if let Some(p) = &mut self.project {
-                            p.run_configs.selected = None;
-                            let _ = p.run_configs.save(&p.root);
-                        }
-                    }
-                    ui.separator();
-                    for n in &names {
-                        if ui.selectable_label(selected.as_deref() == Some(n), n).clicked() {
+                let selected = self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.run_configs.selected_config().map(|c| c.name.clone()));
+                let names: Vec<String> = self
+                    .project
+                    .as_ref()
+                    .map(|p| {
+                        p.run_configs
+                            .configs
+                            .iter()
+                            .map(|c| c.name.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let label = selected
+                    .clone()
+                    .unwrap_or_else(|| "Current File".to_string());
+                egui::ComboBox::from_id_salt("run_config_combo")
+                    .selected_text(label)
+                    .width(200.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(selected.is_none(), "Current File")
+                            .on_hover_text(
+                                "Run / debug the file in the editor (all tests of a test file)",
+                            )
+                            .clicked()
+                        {
                             if let Some(p) = &mut self.project {
-                                p.run_configs.selected = Some(n.clone());
+                                p.run_configs.selected = None;
+                                let _ = p.run_configs.save(&p.root);
                             }
                         }
-                    }
-                    ui.separator();
-                    if ui.button("Edit Configurations…").clicked() {
-                        self.dialog = Dialog::RunConfigurations;
-                    }
-                });
+                        ui.separator();
+                        for n in &names {
+                            if ui
+                                .selectable_label(selected.as_deref() == Some(n), n)
+                                .clicked()
+                            {
+                                if let Some(p) = &mut self.project {
+                                    p.run_configs.selected = Some(n.clone());
+                                }
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Edit Configurations…").clicked() {
+                            self.dialog = Dialog::RunConfigurations;
+                        }
+                    });
             });
         });
     }
@@ -5112,7 +7511,11 @@ impl IdeApp {
             }
         }
         if let Some(id) = self.group_active[group as usize] {
-            if let Some(i) = self.tabs.iter().position(|t| t.group == group && t.view.id == id) {
+            if let Some(i) = self
+                .tabs
+                .iter()
+                .position(|t| t.group == group && t.view.id == id)
+            {
                 return Some(i);
             }
         }
@@ -5123,7 +7526,11 @@ impl IdeApp {
     fn split_editor(&mut self, dir: SplitDir) {
         let Some(i) = self.active else { return };
         let group = self.tabs[i].group;
-        let others_in_group = self.tabs.iter().enumerate().any(|(j, t)| j != i && t.group == group);
+        let others_in_group = self
+            .tabs
+            .iter()
+            .enumerate()
+            .any(|(j, t)| j != i && t.group == group);
         if self.split.is_none() {
             if !others_in_group {
                 self.set_status("Open another file to split the editor (the only tab cannot be moved out of its group)");
@@ -5173,14 +7580,33 @@ impl IdeApp {
         }
         if self.tabs.is_empty() {
             let rect = ui.available_rect_before_wrap();
-            ui.painter().rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
+            ui.painter()
+                .rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
             let c = rect.center();
             let dim = theme.text_dim;
-            let lines = [("Search Everywhere", "Shift Shift"), ("Go to File", "Ctrl+Shift+N"), ("Recent Files", "Ctrl+E"), ("Navigation Bar", "Alt+Home"), ("Drop files here to open them", "")];
+            let lines = [
+                ("Search Everywhere", "Shift Shift"),
+                ("Go to File", "Ctrl+Shift+N"),
+                ("Recent Files", "Ctrl+E"),
+                ("Navigation Bar", "Alt+Home"),
+                ("Drop files here to open them", ""),
+            ];
             for (i, (a, b)) in lines.iter().enumerate() {
                 let y = c.y - 40.0 + i as f32 * 24.0;
-                ui.painter().text(Pos2::new(c.x - 10.0, y), Align2::RIGHT_CENTER, a, egui::FontId::proportional(14.0), dim);
-                ui.painter().text(Pos2::new(c.x + 10.0, y), Align2::LEFT_CENTER, b, egui::FontId::proportional(14.0), theme.text);
+                ui.painter().text(
+                    Pos2::new(c.x - 10.0, y),
+                    Align2::RIGHT_CENTER,
+                    a,
+                    egui::FontId::proportional(14.0),
+                    dim,
+                );
+                ui.painter().text(
+                    Pos2::new(c.x + 10.0, y),
+                    Align2::LEFT_CENTER,
+                    b,
+                    egui::FontId::proportional(14.0),
+                    theme.text,
+                );
             }
             return;
         }
@@ -5188,12 +7614,22 @@ impl IdeApp {
         match self.split {
             Some(SplitDir::Horizontal) => {
                 let avail = ui.available_width();
-                egui::Panel::left("editor_split_right").resizable(true).default_size(avail / 2.0).min_size(120.0).max_size((avail - 120.0).max(120.0)).show(ui, |ui| self.group_area(ui, 0));
+                egui::Panel::left("editor_split_right")
+                    .resizable(true)
+                    .default_size(avail / 2.0)
+                    .min_size(120.0)
+                    .max_size((avail - 120.0).max(120.0))
+                    .show(ui, |ui| self.group_area(ui, 0));
                 self.group_area(ui, 1);
             }
             Some(SplitDir::Vertical) => {
                 let avail = ui.available_height();
-                egui::Panel::top("editor_split_down").resizable(true).default_size(avail / 2.0).min_size(80.0).max_size((avail - 80.0).max(80.0)).show(ui, |ui| self.group_area(ui, 0));
+                egui::Panel::top("editor_split_down")
+                    .resizable(true)
+                    .default_size(avail / 2.0)
+                    .min_size(80.0)
+                    .max_size((avail - 80.0).max(80.0))
+                    .show(ui, |ui| self.group_area(ui, 0));
                 self.group_area(ui, 1);
             }
             None => self.group_area(ui, 0),
@@ -5207,7 +7643,8 @@ impl IdeApp {
         self.tab_bar(ui, group);
         let Some(i) = self.group_active_tab(group) else {
             let rect = ui.available_rect_before_wrap();
-            ui.painter().rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
+            ui.painter()
+                .rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
             return;
         };
         if self.active != Some(i) {
@@ -5219,9 +7656,18 @@ impl IdeApp {
             let bp_lines = self.breakpoint_lines(tab_path.as_deref());
             let inline_vals = self.debug_inline_values(i);
             let bm_lines = self.bookmark_lines(tab_path.as_deref());
-            let exec_line = self.exec_point.as_ref().filter(|(p, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, l)| l.saturating_sub(1));
+            let exec_line = self
+                .exec_point
+                .as_ref()
+                .filter(|(p, _)| tab_path.as_deref() == Some(p.as_path()))
+                .map(|(_, l)| l.saturating_sub(1));
             let run_lines = self.run_lines(i);
-            let line_changes: Vec<rustpy_vcs::LineChange> = self.line_changes.as_ref().filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, _, c)| c.clone()).unwrap_or_default();
+            let line_changes: Vec<rustpy_vcs::LineChange> = self
+                .line_changes
+                .as_ref()
+                .filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path()))
+                .map(|(_, _, c)| c.clone())
+                .unwrap_or_default();
             let search_highlights = self.sticky_highlights_for(i);
             let focused_now;
             let keyboard = self.editor_keyboard();
@@ -5229,7 +7675,25 @@ impl IdeApp {
                 let scheme = &self.scheme;
                 let settings = &self.settings.editor;
                 let tab = &mut self.tabs[i];
-                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus: false, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, inline_values: &inline_vals, bookmarks: &bm_lines, annotations: None, coverage: &[], keyboard };
+                let cfg = ViewConfig {
+                    scheme,
+                    theme: &theme,
+                    settings,
+                    opts: &opts,
+                    keymap: &keymap,
+                    font_size,
+                    search_highlights: &search_highlights,
+                    request_focus: false,
+                    run_lines: &run_lines,
+                    line_changes: &line_changes,
+                    breakpoints: &bp_lines,
+                    exec_line,
+                    inline_values: &inline_vals,
+                    bookmarks: &bm_lines,
+                    annotations: None,
+                    coverage: &[],
+                    keyboard,
+                };
                 let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
                 focused_now = tab.view.focused;
             }
@@ -5254,30 +7718,52 @@ impl IdeApp {
             self.notebook_area(ui, i);
             return;
         }
-        if matches!(self.tabs[i].state.language, Language::Markdown | Language::Rst) && self.markdown_preview(ui, i) {
+        if matches!(
+            self.tabs[i].state.language,
+            Language::Markdown | Language::Rst
+        ) && self.markdown_preview(ui, i)
+        {
             return;
         }
-        if self.settings.editor.show_breadcrumbs && self.tabs[i].state.language == Language::Python {
+        if self.settings.editor.show_breadcrumbs && self.tabs[i].state.language == Language::Python
+        {
             let crumbs = self.tabs[i].state.breadcrumbs();
             let file = self.tabs[i].state.title();
             let mut jump: Option<rustpy_core::TextRange> = None;
-            egui::Panel::bottom("breadcrumbs").show_separator_line(false).frame(egui::Frame::new().fill(theme.panel_bg).inner_margin(egui::Margin::symmetric(8, 2))).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(egui::RichText::new(file).color(theme.text_dim).size(12.0));
-                    for (name, range) in &crumbs {
-                        ui.label(egui::RichText::new("›").color(theme.text_dim).size(12.0));
-                        if ui.add(egui::Label::new(egui::RichText::new(name).color(theme.text).size(12.0)).sense(Sense::click())).clicked() {
-                            jump = Some(*range);
+            egui::Panel::bottom("breadcrumbs")
+                .show_separator_line(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme.panel_bg)
+                        .inner_margin(egui::Margin::symmetric(8, 2)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(egui::RichText::new(file).color(theme.text_dim).size(12.0));
+                        for (name, range) in &crumbs {
+                            ui.label(egui::RichText::new("›").color(theme.text_dim).size(12.0));
+                            if ui
+                                .add(
+                                    egui::Label::new(
+                                        egui::RichText::new(name).color(theme.text).size(12.0),
+                                    )
+                                    .sense(Sense::click()),
+                                )
+                                .clicked()
+                            {
+                                jump = Some(*range);
+                            }
                         }
-                    }
+                    });
                 });
-            });
             if let Some(r) = jump {
                 // A breadcrumb is a navigation: Back returns here however short the jump.
                 self.mark_nav_jump();
                 self.tabs[i].state.reveal_offset(r.start());
-                self.tabs[i].state.set_carets(vec![crate::editor::Caret::at(r.start())]);
+                self.tabs[i]
+                    .state
+                    .set_carets(vec![crate::editor::Caret::at(r.start())]);
                 self.focus_editor = true;
             }
         }
@@ -5295,21 +7781,72 @@ impl IdeApp {
         let inline_vals = self.debug_inline_values(i);
         let bm_lines = self.bookmark_lines(tab_path.as_deref());
         self.update_blame(i);
-        let annotations: Option<Vec<(String, u8, String)>> = self.blame.as_ref().filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, _, l)| l.clone());
-        let coverage: Vec<(usize, u8)> = tab_path.as_deref().map(|p| self.coverage_panel.lines_for(p)).unwrap_or_default().into_iter().map(|(l, s)| (l, match s { rustpy_run::LineCoverage::Covered => 0u8, rustpy_run::LineCoverage::Missed => 1, rustpy_run::LineCoverage::Excluded => 2, rustpy_run::LineCoverage::Partial => 3 })).collect();
-        let exec_line = self.exec_point.as_ref().filter(|(p, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, l)| l.saturating_sub(1));
+        let annotations: Option<Vec<(String, u8, String)>> = self
+            .blame
+            .as_ref()
+            .filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path()))
+            .map(|(_, _, l)| l.clone());
+        let coverage: Vec<(usize, u8)> = tab_path
+            .as_deref()
+            .map(|p| self.coverage_panel.lines_for(p))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(l, s)| {
+                (
+                    l,
+                    match s {
+                        rustpy_run::LineCoverage::Covered => 0u8,
+                        rustpy_run::LineCoverage::Missed => 1,
+                        rustpy_run::LineCoverage::Excluded => 2,
+                        rustpy_run::LineCoverage::Partial => 3,
+                    },
+                )
+            })
+            .collect();
+        let exec_line = self
+            .exec_point
+            .as_ref()
+            .filter(|(p, _)| tab_path.as_deref() == Some(p.as_path()))
+            .map(|(_, l)| l.saturating_sub(1));
         let events;
         let sticky_highlights = self.sticky_highlights_for(i);
         let keyboard = self.editor_keyboard();
         {
             let scheme = &self.scheme;
             let settings = &self.settings.editor;
-            let mut search_highlights = if self.find.visible { self.find.matches.clone() } else { Vec::new() };
+            let mut search_highlights = if self.find.visible {
+                self.find.matches.clone()
+            } else {
+                Vec::new()
+            };
             search_highlights.extend(sticky_highlights);
             let tab = &mut self.tabs[i];
-            let line_changes: Vec<rustpy_vcs::LineChange> = self.line_changes.as_ref().filter(|(p, _, _)| tab.state.path.as_deref() == Some(p.as_path())).map(|(_, _, c)| c.clone()).unwrap_or_default();
+            let line_changes: Vec<rustpy_vcs::LineChange> = self
+                .line_changes
+                .as_ref()
+                .filter(|(p, _, _)| tab.state.path.as_deref() == Some(p.as_path()))
+                .map(|(_, _, c)| c.clone())
+                .unwrap_or_default();
             let bp_lines = bp_lines.clone();
-            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, inline_values: &inline_vals, bookmarks: &bm_lines, annotations: annotations.as_deref(), coverage: &coverage, keyboard };
+            let cfg = ViewConfig {
+                scheme,
+                theme: &theme,
+                settings,
+                opts: &opts,
+                keymap: &keymap,
+                font_size,
+                search_highlights: &search_highlights,
+                request_focus,
+                run_lines: &run_lines,
+                line_changes: &line_changes,
+                breakpoints: &bp_lines,
+                exec_line,
+                inline_values: &inline_vals,
+                bookmarks: &bm_lines,
+                annotations: annotations.as_deref(),
+                coverage: &coverage,
+                keyboard,
+            };
             events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
         }
         self.reconcile_document_markers();
@@ -5328,10 +7865,16 @@ impl IdeApp {
                         }
                     }
                 }
-                ViewEvent::ChangeMarkerClick(line) => self.open_change_popup(i, line, ctx.input(|inp| inp.pointer.interact_pos())),
-                ViewEvent::GutterRun(line) => self.gutter_run(i, line, crate::run_context::RunMode::Run),
+                ViewEvent::ChangeMarkerClick(line) => {
+                    self.open_change_popup(i, line, ctx.input(|inp| inp.pointer.interact_pos()))
+                }
+                ViewEvent::GutterRun(line) => {
+                    self.gutter_run(i, line, crate::run_context::RunMode::Run)
+                }
                 ViewEvent::GutterRunWith(line, mode) => self.gutter_run(i, line, mode),
-                ViewEvent::GutterContext(line) => self.open_breakpoint_popup(i, line, ctx.input(|inp| inp.pointer.hover_pos())),
+                ViewEvent::GutterContext(line) => {
+                    self.open_breakpoint_popup(i, line, ctx.input(|inp| inp.pointer.hover_pos()))
+                }
                 ViewEvent::OpenUrl(url) => self.open_url(&url),
             }
         }
@@ -5350,7 +7893,15 @@ impl IdeApp {
         let now = ui.input(|inp| inp.time);
         let (ctrl_click, typed, caret_rect, hovered, focused, version, caret) = {
             let t = &self.tabs[i];
-            (t.view.ctrl_click, t.view.typed.clone(), t.view.caret_screen_rect, t.view.hovered_offset, t.view.focused, t.state.doc.version(), t.state.primary().head())
+            (
+                t.view.ctrl_click,
+                t.view.typed.clone(),
+                t.view.caret_screen_rect,
+                t.view.hovered_offset,
+                t.view.focused,
+                t.state.doc.version(),
+                t.state.primary().head(),
+            )
         };
         // Macros record typing in every file type (Enter etc. arrive as performed actions).
         if !typed.is_empty() {
@@ -5388,14 +7939,28 @@ impl IdeApp {
         // The caret moved without typing (click, End, arrows), or what lies between
         // the prefix start and the caret is no longer one identifier: close, so
         // Enter cannot replace that text.
-        if self.completion.visible && self.completion.doc_version == version && caret != self.completion.caret {
+        if self.completion.visible
+            && self.completion.doc_version == version
+            && caret != self.completion.caret
+        {
             self.completion.visible = false;
             self.import_completion = None;
         }
         // Pressing the mouse on the lookup takes focus from the editor: keep the
         // lookup until the click on an item lands.
-        let on_lookup = self.completion.rect.is_some_and(|r| ui.input(|inp| inp.pointer.interact_pos().is_some_and(|p| r.contains(p))));
-        if self.completion.visible && ((!focused && !on_lookup) || caret < self.completion.prefix_start || !self.tabs[i].state.doc.slice(TextRange::new(self.completion.prefix_start, caret)).chars().all(rustpy_core::is_ident_continue)) {
+        let on_lookup = self.completion.rect.is_some_and(|r| {
+            ui.input(|inp| inp.pointer.interact_pos().is_some_and(|p| r.contains(p)))
+        });
+        if self.completion.visible
+            && ((!focused && !on_lookup)
+                || caret < self.completion.prefix_start
+                || !self.tabs[i]
+                    .state
+                    .doc
+                    .slice(TextRange::new(self.completion.prefix_start, caret))
+                    .chars()
+                    .all(rustpy_core::is_ident_continue))
+        {
             if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
                 log::info!("debug-completion: lookup closed focused={focused} on_lookup={on_lookup} caret={caret:?} prefix_start={:?}", self.completion.prefix_start);
             }
@@ -5412,7 +7977,11 @@ impl IdeApp {
         // the call's parentheses closes it (Ctrl+P popups included).
         let here = Some((self.tabs[i].view.id, version, caret));
         let active = self.active == Some(i);
-        if active && (typed.ends_with('(') || typed.ends_with(',') || (self.param_info.is_some() && self.param_info_at != here)) {
+        if active
+            && (typed.ends_with('(')
+                || typed.ends_with(',')
+                || (self.param_info.is_some() && self.param_info_at != here))
+        {
             self.update_param_info(false);
         }
         if self.quick_doc.is_some() && active && self.quick_doc_at != here {
@@ -5425,7 +7994,14 @@ impl IdeApp {
         }
         // Fixes hold absolute offsets: typing, moving the caret or switching
         // editors makes them stale, so the popup closes.
-        if self.intentions.is_some() && self.intentions_at != Some((self.tabs[i].view.id, self.tabs[i].state.doc.version(), self.tabs[i].state.primary().head())) {
+        if self.intentions.is_some()
+            && self.intentions_at
+                != Some((
+                    self.tabs[i].view.id,
+                    self.tabs[i].state.doc.version(),
+                    self.tabs[i].state.primary().head(),
+                ))
+        {
             self.intentions = None;
         }
         if let Some((fixes, selected)) = self.intentions.clone() {
@@ -5436,26 +8012,44 @@ impl IdeApp {
         if let Some((text, since)) = self.context_info.clone() {
             if now - since < 3.0 {
                 let theme = self.theme.clone();
-                egui::Area::new(ui.id().with("context_info")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 8.0)).show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style()).fill(theme.panel_bg).show(ui, |ui| {
-                        ui.label(egui::RichText::new(text).color(theme.text).monospace());
+                egui::Area::new(ui.id().with("context_info"))
+                    .order(egui::Order::Foreground)
+                    .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 8.0))
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style())
+                            .fill(theme.panel_bg)
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new(text).color(theme.text).monospace());
+                            });
                     });
-                });
             } else {
                 self.context_info = None;
             }
         }
         // Hover documentation after the pointer rests on an identifier (not while a menu is open).
-        let hovered = if egui::Popup::is_any_open(ui.ctx()) { None } else { hovered };
+        let hovered = if egui::Popup::is_any_open(ui.ctx()) {
+            None
+        } else {
+            hovered
+        };
         // While suspended, the debugger's value popup replaces the documentation.
-        let hovered = if self.debug_editor_hover(ui, i, hovered, now) { None } else { hovered };
+        let hovered = if self.debug_editor_hover(ui, i, hovered, now) {
+            None
+        } else {
+            hovered
+        };
         if self.hover.version != self.tabs[i].state.doc.version() {
             self.hover.info = None;
             self.hover.version = self.tabs[i].state.doc.version();
             self.hover.since = now;
         }
         if hovered != self.hover.offset {
-            self.hover = HoverState { offset: hovered, since: now, info: None, version: self.tabs[i].state.doc.version() };
+            self.hover = HoverState {
+                offset: hovered,
+                since: now,
+                info: None,
+                version: self.tabs[i].state.doc.version(),
+            };
         } else if let Some(off) = hovered {
             if now - self.hover.since > 0.6 {
                 if self.hover.info.is_none() {
@@ -5469,8 +8063,17 @@ impl IdeApp {
                 if let Some(info) = self.hover.info.clone().filter(|h| !h.signature.is_empty()) {
                     let theme = self.theme.clone();
                     // The problems there head the popup (it covers the editor's problem tooltip).
-                    let problems = crate::editor::diag_style::messages_at(&self.tabs[i].state.diagnostics(), off);
-                    egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.id().with("hover_doc"), egui::PopupAnchor::Pointer).show(|ui| {
+                    let problems = crate::editor::diag_style::messages_at(
+                        &self.tabs[i].state.diagnostics(),
+                        off,
+                    );
+                    egui::Tooltip::always_open(
+                        ui.ctx().clone(),
+                        ui.layer_id(),
+                        ui.id().with("hover_doc"),
+                        egui::PopupAnchor::Pointer,
+                    )
+                    .show(|ui| {
                         ui.set_max_width(520.0);
                         for m in &problems {
                             ui.label(egui::RichText::new(m).color(theme.text));
@@ -5482,34 +8085,52 @@ impl IdeApp {
                     });
                 }
             }
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
         }
         // Quick documentation popup (Ctrl+Q).
         if let Some(info) = self.quick_doc.clone().filter(|_| active) {
             let theme = self.theme.clone();
-            let anchor = caret_rect.map(|r| r.left_bottom() + Vec2::new(0.0, 4.0)).unwrap_or(Pos2::new(200.0, 200.0));
+            let anchor = caret_rect
+                .map(|r| r.left_bottom() + Vec2::new(0.0, 4.0))
+                .unwrap_or(Pos2::new(200.0, 200.0));
             let mut close = false;
             let external = self.docs.quick_doc_url.clone();
             let mut open_external = false;
-            egui::Area::new(ui.id().with("quick_doc")).order(egui::Order::Foreground).fixed_pos(anchor).show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).fill(theme.panel_bg).show(ui, |ui| {
-                    ui.set_max_width(560.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Documentation").strong().color(theme.text_dim));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").clicked() {
-                                close = true;
+            egui::Area::new(ui.id().with("quick_doc"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(anchor)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style())
+                        .fill(theme.panel_bg)
+                        .show(ui, |ui| {
+                            ui.set_max_width(560.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Documentation")
+                                        .strong()
+                                        .color(theme.text_dim),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button("×").clicked() {
+                                            close = true;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.separator();
+                            doc_ui(ui, &info, &theme);
+                            if let Some(url) = &external {
+                                ui.separator();
+                                open_external = ui
+                                    .link("External documentation (Shift+F1)")
+                                    .on_hover_text(url)
+                                    .clicked();
                             }
                         });
-                    });
-                    ui.separator();
-                    doc_ui(ui, &info, &theme);
-                    if let Some(url) = &external {
-                        ui.separator();
-                        open_external = ui.link("External documentation (Shift+F1)").on_hover_text(url).clicked();
-                    }
                 });
-            });
             if let (true, Some(url)) = (open_external, &external) {
                 self.open_url(url);
             }
@@ -5519,30 +8140,68 @@ impl IdeApp {
         }
     }
 
-    fn draw_intentions(&mut self, ui: &mut egui::Ui, caret: Rect, fixes: &[QuickFix], selected: usize) {
+    fn draw_intentions(
+        &mut self,
+        ui: &mut egui::Ui,
+        caret: Rect,
+        fixes: &[QuickFix],
+        selected: usize,
+    ) {
         let theme = self.theme.clone();
         let pos = Pos2::new(caret.left(), caret.bottom() + 2.0);
         let mut clicked: Option<usize> = None;
         let mut close = false;
-        egui::Area::new(ui.id().with("intentions")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-                ui.set_min_width(260.0);
-                for (i, f) in fixes.iter().enumerate() {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(260.0), 22.0), Sense::click());
-                    if i == selected {
-                        ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
-                    }
-                    ui.painter().text(Pos2::new(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, "💡", egui::FontId::proportional(12.0), theme.warning);
-                    ui.painter().text(Pos2::new(rect.left() + 28.0, rect.center().y), Align2::LEFT_CENTER, &f.title, egui::FontId::proportional(13.0), if i == selected { Color32::WHITE } else { theme.text });
-                    if resp.clicked() {
-                        clicked = Some(i);
-                    }
-                }
+        egui::Area::new(ui.id().with("intentions"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(theme.panel_bg)
+                    .inner_margin(egui::Margin::same(4))
+                    .show(ui, |ui| {
+                        ui.set_min_width(260.0);
+                        for (i, f) in fixes.iter().enumerate() {
+                            let (rect, resp) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width().max(260.0), 22.0),
+                                Sense::click(),
+                            );
+                            if i == selected {
+                                ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
+                            } else if resp.hovered() {
+                                ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
+                            }
+                            ui.painter().text(
+                                Pos2::new(rect.left() + 8.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                "💡",
+                                egui::FontId::proportional(12.0),
+                                theme.warning,
+                            );
+                            ui.painter().text(
+                                Pos2::new(rect.left() + 28.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                &f.title,
+                                egui::FontId::proportional(13.0),
+                                if i == selected {
+                                    Color32::WHITE
+                                } else {
+                                    theme.text
+                                },
+                            );
+                            if resp.clicked() {
+                                clicked = Some(i);
+                            }
+                        }
+                    });
             });
+        let (up, down, enter, esc) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowDown),
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Escape),
+            )
         });
-        let (up, down, enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
         if let Some(i) = clicked {
             self.apply_intention(i);
             return;
@@ -5585,43 +8244,85 @@ impl IdeApp {
         pos.x = pos.x.min(screen.right() - width - 4.0).max(screen.left());
         let mut clicked: Option<usize> = None;
         let mut hovered_item: Option<usize> = None;
-        let area = egui::Area::new(ui.id().with("completion_popup")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-                ui.set_width(width);
-                // Always as tall as the rows shown (a remembered smaller size must not clip the list).
-                egui::ScrollArea::vertical().max_height(visible_rows as f32 * row_h).min_scrolled_height(visible_rows as f32 * row_h).auto_shrink([false, true]).show(ui, |ui| {
-                    for (idx, item) in items.iter().enumerate() {
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
-                        if idx == selected {
-                            ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
-                            resp.scroll_to_me(None);
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
-                        }
-                        let (badge, color) = completion_badge(item.kind);
-                        let icon = Rect::from_center_size(Pos2::new(rect.left() + 12.0, rect.center().y), Vec2::splat(14.0));
-                        ui.painter().rect_filled(icon, 7.0, color);
-                        ui.painter().text(icon.center(), Align2::CENTER_CENTER, badge, egui::FontId::proportional(9.0), Color32::WHITE);
-                        let text_color = if idx == selected { Color32::WHITE } else { theme.text };
-                        ui.painter().text(Pos2::new(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, &item.label, egui::FontId::proportional(13.5), text_color);
-                        if !item.detail.is_empty() {
-                            let mut detail = item.detail.clone();
-                            if detail.chars().count() > 48 {
-                                detail = detail.chars().take(45).collect();
-                                detail.push('…');
-                            }
-                            ui.painter().text(Pos2::new(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, detail, egui::FontId::proportional(12.0), if idx == selected { Color32::from_gray(220) } else { theme.text_dim });
-                        }
-                        if resp.clicked() {
-                            clicked = Some(idx);
-                        }
-                        if resp.hovered() {
-                            hovered_item = Some(idx);
-                        }
-                    }
-                });
+        let area = egui::Area::new(ui.id().with("completion_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(theme.panel_bg)
+                    .inner_margin(egui::Margin::same(4))
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        // Always as tall as the rows shown (a remembered smaller size must not clip the list).
+                        egui::ScrollArea::vertical()
+                            .max_height(visible_rows as f32 * row_h)
+                            .min_scrolled_height(visible_rows as f32 * row_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for (idx, item) in items.iter().enumerate() {
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), row_h),
+                                        Sense::click(),
+                                    );
+                                    if idx == selected {
+                                        ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
+                                        resp.scroll_to_me(None);
+                                    } else if resp.hovered() {
+                                        ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
+                                    }
+                                    let (badge, color) = completion_badge(item.kind);
+                                    let icon = Rect::from_center_size(
+                                        Pos2::new(rect.left() + 12.0, rect.center().y),
+                                        Vec2::splat(14.0),
+                                    );
+                                    ui.painter().rect_filled(icon, 7.0, color);
+                                    ui.painter().text(
+                                        icon.center(),
+                                        Align2::CENTER_CENTER,
+                                        badge,
+                                        egui::FontId::proportional(9.0),
+                                        Color32::WHITE,
+                                    );
+                                    let text_color = if idx == selected {
+                                        Color32::WHITE
+                                    } else {
+                                        theme.text
+                                    };
+                                    ui.painter().text(
+                                        Pos2::new(rect.left() + 26.0, rect.center().y),
+                                        Align2::LEFT_CENTER,
+                                        &item.label,
+                                        egui::FontId::proportional(13.5),
+                                        text_color,
+                                    );
+                                    if !item.detail.is_empty() {
+                                        let mut detail = item.detail.clone();
+                                        if detail.chars().count() > 48 {
+                                            detail = detail.chars().take(45).collect();
+                                            detail.push('…');
+                                        }
+                                        ui.painter().text(
+                                            Pos2::new(rect.right() - 6.0, rect.center().y),
+                                            Align2::RIGHT_CENTER,
+                                            detail,
+                                            egui::FontId::proportional(12.0),
+                                            if idx == selected {
+                                                Color32::from_gray(220)
+                                            } else {
+                                                theme.text_dim
+                                            },
+                                        );
+                                    }
+                                    if resp.clicked() {
+                                        clicked = Some(idx);
+                                    }
+                                    if resp.hovered() {
+                                        hovered_item = Some(idx);
+                                    }
+                                }
+                            });
+                    });
             });
-        });
         self.completion.rect = Some(area.response.rect);
         if let Some(idx) = clicked {
             self.completion.selected = idx;
@@ -5639,29 +8340,50 @@ impl IdeApp {
         };
         let items = self.tabs[i].state.structure();
         let caret = self.tabs[i].state.primary().head();
-        let current = items.iter().enumerate().filter(|(_, it)| it.range.contains(caret)).max_by_key(|(_, it)| it.depth).map(|(idx, _)| idx);
+        let current = items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| it.range.contains(caret))
+            .max_by_key(|(_, it)| it.depth)
+            .map(|(idx, _)| idx);
         let mut jump = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("structure_view").show(ui, |ui| {
-            for (idx, it) in items.iter().enumerate() {
-                let row = ui.horizontal(|ui| {
-                    ui.add_space(12.0 * it.depth as f32);
-                    let (badge, color) = structure_badge(it.kind);
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                    ui.painter().rect_filled(r, 7.0, color);
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, badge, egui::FontId::proportional(9.0), Color32::WHITE);
-                    let text = egui::RichText::new(format!("{}{}", it.name, it.detail)).color(if Some(idx) == current { theme.accent } else { theme.text });
-                    ui.add(egui::Label::new(text).sense(Sense::click()).truncate())
-                });
-                if row.inner.clicked() {
-                    jump = Some(it.name_range);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .id_salt("structure_view")
+            .show(ui, |ui| {
+                for (idx, it) in items.iter().enumerate() {
+                    let row = ui.horizontal(|ui| {
+                        ui.add_space(12.0 * it.depth as f32);
+                        let (badge, color) = structure_badge(it.kind);
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        ui.painter().rect_filled(r, 7.0, color);
+                        ui.painter().text(
+                            r.center(),
+                            Align2::CENTER_CENTER,
+                            badge,
+                            egui::FontId::proportional(9.0),
+                            Color32::WHITE,
+                        );
+                        let text = egui::RichText::new(format!("{}{}", it.name, it.detail)).color(
+                            if Some(idx) == current {
+                                theme.accent
+                            } else {
+                                theme.text
+                            },
+                        );
+                        ui.add(egui::Label::new(text).sense(Sense::click()).truncate())
+                    });
+                    if row.inner.clicked() {
+                        jump = Some(it.name_range);
+                    }
                 }
-            }
-        });
+            });
         if let Some(r) = jump {
             self.mark_nav_jump();
             let tab = &mut self.tabs[i];
             tab.state.reveal_offset(r.start());
-            tab.state.set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
+            tab.state
+                .set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
             self.focus_editor = true;
         }
     }
@@ -5670,33 +8392,82 @@ impl IdeApp {
     fn usages_view(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         if self.usages.is_empty() {
-            ui.label(egui::RichText::new("No usages searched yet. Use Find Usages (Alt+F7) on a symbol.").color(theme.text_dim));
+            ui.label(
+                egui::RichText::new(
+                    "No usages searched yet. Use Find Usages (Alt+F7) on a symbol.",
+                )
+                .color(theme.text_dim),
+            );
             return;
         }
         ui.label(egui::RichText::new(&self.usages_title).strong());
         ui.separator();
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
         let mut open: Option<(PathBuf, TextRange)> = None;
-        egui::ScrollArea::vertical().id_salt("usages").auto_shrink([false, false]).show(ui, |ui| {
-            let mut last: Option<&Path> = None;
-            for u in &self.usages {
-                if last != Some(u.path.as_path()) {
-                    ui.label(egui::RichText::new(u.path.strip_prefix(&root).unwrap_or(&u.path).display().to_string()).strong().color(theme.text));
-                    last = Some(u.path.as_path());
+        egui::ScrollArea::vertical()
+            .id_salt("usages")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut last: Option<&Path> = None;
+                for u in &self.usages {
+                    if last != Some(u.path.as_path()) {
+                        ui.label(
+                            egui::RichText::new(
+                                u.path
+                                    .strip_prefix(&root)
+                                    .unwrap_or(&u.path)
+                                    .display()
+                                    .to_string(),
+                            )
+                            .strong()
+                            .color(theme.text),
+                        );
+                        last = Some(u.path.as_path());
+                    }
+                    // "dynamic": matched by name on an object of unknown type.
+                    let kind = if u.is_definition {
+                        "def "
+                    } else if u.dynamic {
+                        "dynamic "
+                    } else if u.is_write {
+                        "write "
+                    } else {
+                        "read "
+                    };
+                    let resp = ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        ui.label(
+                            egui::RichText::new(format!("{:>4}", u.line + 1))
+                                .monospace()
+                                .color(theme.text_dim),
+                        );
+                        ui.label(
+                            egui::RichText::new(kind)
+                                .color(if u.is_write {
+                                    theme.warning
+                                } else {
+                                    theme.text_dim
+                                })
+                                .small(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(u.line_text.trim())
+                                    .monospace()
+                                    .color(theme.text),
+                            )
+                            .sense(Sense::click()),
+                        )
+                    });
+                    if resp.inner.clicked() {
+                        open = Some((u.path.clone(), u.range));
+                    }
                 }
-                // "dynamic": matched by name on an object of unknown type.
-                let kind = if u.is_definition { "def " } else if u.dynamic { "dynamic " } else if u.is_write { "write " } else { "read " };
-                let resp = ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    ui.label(egui::RichText::new(format!("{:>4}", u.line + 1)).monospace().color(theme.text_dim));
-                    ui.label(egui::RichText::new(kind).color(if u.is_write { theme.warning } else { theme.text_dim }).small());
-                    ui.add(egui::Label::new(egui::RichText::new(u.line_text.trim()).monospace().color(theme.text)).sense(Sense::click()))
-                });
-                if resp.inner.clicked() {
-                    open = Some((u.path.clone(), u.range));
-                }
-            }
-        });
+            });
         if let Some((p, r)) = open {
             self.navigate_to(&p, r);
         }
@@ -5715,40 +8486,68 @@ impl IdeApp {
         };
         let diags = self.tabs[i].state.diagnostics();
         let title = self.tabs[i].state.title();
-        let errors = diags.iter().filter(|d| d.severity == rustpy_core::Severity::Error).count();
+        let errors = diags
+            .iter()
+            .filter(|d| d.severity == rustpy_core::Severity::Error)
+            .count();
         let warnings = diags.len() - errors;
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("{title}: {errors} error(s), {warnings} warning(s)")).color(theme.text_dim));
+            ui.label(
+                egui::RichText::new(format!("{title}: {errors} error(s), {warnings} warning(s)"))
+                    .color(theme.text_dim),
+            );
         });
         ui.separator();
         let mut jump: Option<TextRange> = None;
-        egui::ScrollArea::vertical().id_salt("problems").auto_shrink([false, false]).show(ui, |ui| {
-            if diags.is_empty() {
-                ui.label(egui::RichText::new("✔ No problems found").color(theme.success));
-            }
-            for d in &diags {
-                let pos = self.tabs[i].state.doc.offset_to_position(d.range.start());
-                let color = match d.severity {
-                    rustpy_core::Severity::Error => theme.error,
-                    rustpy_core::Severity::Warning => theme.warning,
-                    _ => theme.text_dim,
-                };
-                let resp = ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(if d.severity == rustpy_core::Severity::Error { "●" } else { "▲" }).color(color));
-                    ui.add(egui::Label::new(egui::RichText::new(&d.message).color(theme.text)).sense(Sense::click()))
-                        .on_hover_text(d.code.as_str())
-                        .union(ui.add(egui::Label::new(egui::RichText::new(format!("{title}:{}", pos)).color(theme.text_dim)).sense(Sense::click())))
-                });
-                if resp.inner.clicked() {
-                    jump = Some(d.range);
+        egui::ScrollArea::vertical()
+            .id_salt("problems")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if diags.is_empty() {
+                    ui.label(egui::RichText::new("✔ No problems found").color(theme.success));
                 }
-            }
-        });
+                for d in &diags {
+                    let pos = self.tabs[i].state.doc.offset_to_position(d.range.start());
+                    let color = match d.severity {
+                        rustpy_core::Severity::Error => theme.error,
+                        rustpy_core::Severity::Warning => theme.warning,
+                        _ => theme.text_dim,
+                    };
+                    let resp = ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(if d.severity == rustpy_core::Severity::Error {
+                                "●"
+                            } else {
+                                "▲"
+                            })
+                            .color(color),
+                        );
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&d.message).color(theme.text))
+                                .sense(Sense::click()),
+                        )
+                        .on_hover_text(d.code.as_str())
+                        .union(
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("{title}:{}", pos))
+                                        .color(theme.text_dim),
+                                )
+                                .sense(Sense::click()),
+                            ),
+                        )
+                    });
+                    if resp.inner.clicked() {
+                        jump = Some(d.range);
+                    }
+                }
+            });
         if let Some(r) = jump {
             self.mark_nav_jump();
             let tab = &mut self.tabs[i];
             tab.state.reveal_offset(r.start());
-            tab.state.set_carets(vec![crate::editor::Caret::at(r.start())]);
+            tab.state
+                .set_carets(vec![crate::editor::Caret::at(r.start())]);
             self.focus_editor = true;
         }
     }
@@ -5758,36 +8557,72 @@ impl IdeApp {
         let theme = self.theme.clone();
         let now = ui.input(|i| i.time);
         self.request_todo_scan(now);
-        let scanning = if self.todo_scan_running() { " (scanning…)" } else { "" };
+        let scanning = if self.todo_scan_running() {
+            " (scanning…)"
+        } else {
+            ""
+        };
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("{} TODO item(s) in project{scanning}", self.todo_items.len())).color(theme.text_dim));
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} TODO item(s) in project{scanning}",
+                    self.todo_items.len()
+                ))
+                .color(theme.text_dim),
+            );
             if ui.small_button("⟳").clicked() {
                 self.todo_refreshed = -100.0;
             }
         });
         ui.separator();
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
         let mut open: Option<(PathBuf, usize)> = None;
-        egui::ScrollArea::vertical().id_salt("todo_list").auto_shrink([false, false]).show(ui, |ui| {
-            let mut last_file: Option<&Path> = None;
-            for (path, line, text) in &self.todo_items {
-                if last_file != Some(path.as_path()) {
-                    ui.label(egui::RichText::new(path.strip_prefix(&root).unwrap_or(path).display().to_string()).strong().color(theme.text));
-                    last_file = Some(path.as_path());
+        egui::ScrollArea::vertical()
+            .id_salt("todo_list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut last_file: Option<&Path> = None;
+                for (path, line, text) in &self.todo_items {
+                    if last_file != Some(path.as_path()) {
+                        ui.label(
+                            egui::RichText::new(
+                                path.strip_prefix(&root)
+                                    .unwrap_or(path)
+                                    .display()
+                                    .to_string(),
+                            )
+                            .strong()
+                            .color(theme.text),
+                        );
+                        last_file = Some(path.as_path());
+                    }
+                    let resp = ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("({}) {}", line + 1, text))
+                                    .color(Color32::from_rgb(0xA8, 0xC0, 0x23))
+                                    .italics(),
+                            )
+                            .sense(Sense::click()),
+                        )
+                    });
+                    if resp.inner.clicked() {
+                        open = Some((path.clone(), *line));
+                    }
                 }
-                let resp = ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    ui.add(egui::Label::new(egui::RichText::new(format!("({}) {}", line + 1, text)).color(Color32::from_rgb(0xA8, 0xC0, 0x23)).italics()).sense(Sense::click()))
-                });
-                if resp.inner.clicked() {
-                    open = Some((path.clone(), *line));
-                }
-            }
-        });
+            });
         if let Some((p, line)) = open {
             self.mark_nav_jump();
             self.open_file(&p);
-            if let Some(tab) = self.opened_editor_index(&p).and_then(|i| self.tabs.get_mut(i)) {
+            if let Some(tab) = self
+                .opened_editor_index(&p)
+                .and_then(|i| self.tabs.get_mut(i))
+            {
                 tab.view.cancel_session_restore();
                 tab.state.go_to_line(line + 1, None);
             }
@@ -5801,7 +8636,21 @@ impl IdeApp {
         ui.set_min_height(ui.available_height());
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
-            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Debug, BottomTool::Tests, BottomTool::Packages, BottomTool::Services, BottomTool::Git, BottomTool::Find, BottomTool::Problems, BottomTool::Todo, BottomTool::Endpoints, BottomTool::Notifications] {
+            for tool in [
+                BottomTool::Terminal,
+                BottomTool::PythonConsole,
+                BottomTool::Run,
+                BottomTool::Debug,
+                BottomTool::Tests,
+                BottomTool::Packages,
+                BottomTool::Services,
+                BottomTool::Git,
+                BottomTool::Find,
+                BottomTool::Problems,
+                BottomTool::Todo,
+                BottomTool::Endpoints,
+                BottomTool::Notifications,
+            ] {
                 if ui.selectable_label(current == tool, tool.title()).clicked() {
                     self.bottom = Some(tool);
                 }
@@ -5810,11 +8659,23 @@ impl IdeApp {
                 if ui.button("—").icon_hint("Hide (Shift+Escape)").clicked() {
                     self.bottom = None;
                 }
-                if ui.selectable_label(self.floating_bottom, "⧉").on_hover_text(if self.floating_bottom { "Dock the tool window" } else { "Float the tool window in its own window" }).clicked() {
+                if ui
+                    .selectable_label(self.floating_bottom, "⧉")
+                    .on_hover_text(if self.floating_bottom {
+                        "Dock the tool window"
+                    } else {
+                        "Float the tool window in its own window"
+                    })
+                    .clicked()
+                {
                     self.floating_bottom = !self.floating_bottom;
                     self.bottom_maximized = false;
                 }
-                if ui.selectable_label(self.bottom_maximized, "▭").on_hover_text("Maximize / restore the tool window").clicked() {
+                if ui
+                    .selectable_label(self.bottom_maximized, "▭")
+                    .on_hover_text("Maximize / restore the tool window")
+                    .clicked()
+                {
                     self.bottom_maximized = !self.bottom_maximized;
                 }
             });
@@ -5822,30 +8683,42 @@ impl IdeApp {
         ui.separator();
         match current {
             BottomTool::Run => {
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
                 let events = self.run_panel.ui(ui, &theme, mono);
                 for ev in events {
                     match ev {
                         RunPanelEvent::Rerun(id) => self.rerun_session(id),
                         RunPanelEvent::Stop(id) => {
-                            if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id) {
+                            if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id)
+                            {
                                 s.stop();
                             }
                         }
                         RunPanelEvent::Close(id) => {
-                            if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id) {
+                            if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id)
+                            {
                                 s.stop();
                             }
                             self.run_panel.sessions.retain(|s| s.id != id);
                             self.run_panel.active = self.run_panel.sessions.last().map(|s| s.id);
                         }
                         RunPanelEvent::OpenFile(path, line) => {
-                            let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                            let root = self
+                                .project
+                                .as_ref()
+                                .map(|p| p.root.clone())
+                                .unwrap_or_default();
                             let full = crate::run_panel::resolve_output_path(&root, &path);
                             if full.is_file() {
                                 self.mark_nav_jump();
                                 self.open_file(&full);
-                                if let Some(tab) = self.opened_editor_index(&full).and_then(|i| self.tabs.get_mut(i)) {
+                                if let Some(tab) = self
+                                    .opened_editor_index(&full)
+                                    .and_then(|i| self.tabs.get_mut(i))
+                                {
                                     tab.view.cancel_session_restore();
                                     tab.state.go_to_line(line, None);
                                 }
@@ -5856,7 +8729,11 @@ impl IdeApp {
             }
             BottomTool::Git => {
                 let now = ui.input(|i| i.time);
-                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let root = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .unwrap_or_default();
                 let events = {
                     let git = self.project.as_ref().and_then(|p| p.git.as_ref());
                     self.git_panel.check_grammar = self.settings.inspections.grammar;
@@ -5874,8 +8751,15 @@ impl IdeApp {
                             if let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
                                 match git.conflict_sides(&p) {
                                     Ok((base, ours, theirs)) => {
-                                        let diff = crate::diff_view::SideBySide::new(&ours, &theirs);
-                                        self.dialog = Dialog::ResolveConflict { path: p, ours, theirs, base, diff };
+                                        let diff =
+                                            crate::diff_view::SideBySide::new(&ours, &theirs);
+                                        self.dialog = Dialog::ResolveConflict {
+                                            path: p,
+                                            ours,
+                                            theirs,
+                                            base,
+                                            diff,
+                                        };
                                     }
                                     Err(e) => self.set_status(e.to_string()),
                                 }
@@ -5900,18 +8784,40 @@ impl IdeApp {
                         GitEvent::GenerateCommitMessage => {
                             let (diff, recent) = {
                                 let git = self.project.as_ref().and_then(|p| p.git.as_ref());
-                                let mut paths: Vec<PathBuf> = self.git_panel.checked.iter().cloned().collect();
+                                let mut paths: Vec<PathBuf> =
+                                    self.git_panel.checked.iter().cloned().collect();
                                 paths.sort();
-                                let diff: String = git.map(|g| paths.iter().filter_map(|p| g.diff_file_to_head(p).ok().map(|d| format!("--- {}\n{d}", p.display()))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
-                                let recent: Vec<String> = git.and_then(|g| g.log(10).ok()).map(|l| l.into_iter().map(|c| c.summary).collect()).unwrap_or_default();
+                                let diff: String = git
+                                    .map(|g| {
+                                        paths
+                                            .iter()
+                                            .filter_map(|p| {
+                                                g.diff_file_to_head(p)
+                                                    .ok()
+                                                    .map(|d| format!("--- {}\n{d}", p.display()))
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join("\n")
+                                    })
+                                    .unwrap_or_default();
+                                let recent: Vec<String> = git
+                                    .and_then(|g| g.log(10).ok())
+                                    .map(|l| l.into_iter().map(|c| c.summary).collect())
+                                    .unwrap_or_default();
                                 (diff, recent)
                             };
                             if diff.trim().is_empty() {
                                 self.set_status("Check the files to commit first");
                             } else {
                                 let cfg = self.ai_config();
-                                self.ai_panel.redirect = Some(crate::ai_panel::Redirect::CommitMessage);
-                                self.ai_panel.start(&cfg, rustpy_ai::commit_message(&diff, &recent), String::new(), None);
+                                self.ai_panel.redirect =
+                                    Some(crate::ai_panel::Redirect::CommitMessage);
+                                self.ai_panel.start(
+                                    &cfg,
+                                    rustpy_ai::commit_message(&diff, &recent),
+                                    String::new(),
+                                    None,
+                                );
                                 self.ai_panel.visible = false;
                                 self.set_status("Generating a commit message…");
                             }
@@ -5928,12 +8834,17 @@ impl IdeApp {
                 }
             }
             BottomTool::Debug => {
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
                 let events = self.debug_panel.ui(ui, &theme, self.debug.as_mut(), mono);
                 for ev in events {
                     match ev {
                         DebugEvent::Navigate(path, line, column) => {
-                            if let Some(encoding) = self.debug.as_ref().map(DebugSession::column_encoding) {
+                            if let Some(encoding) =
+                                self.debug.as_ref().map(DebugSession::column_encoding)
+                            {
                                 self.navigate_debug_frame(&path, line, column, encoding);
                             }
                         }
@@ -5943,7 +8854,11 @@ impl IdeApp {
                             self.handle_action(a, &ctx);
                         }
                         DebugEvent::Evaluate(expr) => {
-                            if let Some(d) = self.debug.as_mut().filter(|d| d.is_stopped() && !expr.is_empty()) {
+                            if let Some(d) = self
+                                .debug
+                                .as_mut()
+                                .filter(|d| d.is_stopped() && !expr.is_empty())
+                            {
                                 d.evaluate_dialog(&expr);
                             }
                             self.dialog = Dialog::EvaluateExpression(expr);
@@ -5952,12 +8867,21 @@ impl IdeApp {
                 }
             }
             BottomTool::HttpClient => {
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
-                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
+                let root = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .unwrap_or_default();
                 if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
                     if tab.state.language == Language::Http {
                         if let Some(p) = tab.state.path.clone() {
-                            if self.http_panel.requests_path.as_deref() != Some(p.as_path()) || self.http_panel.requests.is_empty() {
+                            if self.http_panel.requests_path.as_deref() != Some(p.as_path())
+                                || self.http_panel.requests.is_empty()
+                            {
                                 let text = tab.state.doc.text();
                                 self.http_panel.set_file(&p, &text);
                             }
@@ -5971,7 +8895,10 @@ impl IdeApp {
                         HttpEvent::Navigate(p, line) => {
                             self.mark_nav_jump();
                             self.open_file(&p);
-                            if let Some(tab) = self.opened_editor_index(&p).and_then(|i| self.tabs.get_mut(i)) {
+                            if let Some(tab) = self
+                                .opened_editor_index(&p)
+                                .and_then(|i| self.tabs.get_mut(i))
+                            {
                                 tab.view.cancel_session_restore();
                                 tab.state.go_to_line(line, None);
                             }
@@ -5981,27 +8908,51 @@ impl IdeApp {
             }
             BottomTool::Endpoints => {
                 use crate::endpoints_panel::EndpointsEvent;
-                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let root = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .unwrap_or_default();
                 let events = self.endpoints_panel.ui(ui, &theme, &root);
                 for ev in events {
                     match ev {
                         EndpointsEvent::Refresh => self.scan_endpoints(),
                         EndpointsEvent::Navigate(p, line) => self.goto_file_line(&p, line),
                         EndpointsEvent::GenerateRequest(e) => {
-                            let req = rustpy_semantic::endpoints::http_request(&e, crate::endpoints_panel::base_url(e.framework));
-                            let path = Settings::config_dir().join("scratches").join("generated-requests.http");
-                            let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+                            let req = rustpy_semantic::endpoints::http_request(
+                                &e,
+                                crate::endpoints_panel::base_url(e.framework),
+                            );
+                            let path = Settings::config_dir()
+                                .join("scratches")
+                                .join("generated-requests.http");
+                            let _ =
+                                std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
                             // Already open: append to the editor buffer, keeping unsaved edits (and undo).
-                            if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+                            if let Some(i) = self
+                                .tabs
+                                .iter()
+                                .position(|t| t.state.path.as_deref() == Some(path.as_path()))
+                            {
                                 self.open_file(&path);
                                 let tab = &mut self.tabs[i];
                                 let end = tab.state.doc.len();
                                 let doc_text = tab.state.doc.text();
-                                let sep = if doc_text.is_empty() || doc_text.ends_with("\n\n") { "" } else if doc_text.ends_with('\n') { "\n" } else { "\n\n" };
-                                tab.state.apply_text_edits(vec![(TextRange::empty(end), format!("{sep}{req}"))], "Generate HTTP Request");
+                                let sep = if doc_text.is_empty() || doc_text.ends_with("\n\n") {
+                                    ""
+                                } else if doc_text.ends_with('\n') {
+                                    "\n"
+                                } else {
+                                    "\n\n"
+                                };
+                                tab.state.apply_text_edits(
+                                    vec![(TextRange::empty(end), format!("{sep}{req}"))],
+                                    "Generate HTTP Request",
+                                );
                                 let last = tab.state.doc.line_count().saturating_sub(1);
                                 tab.view.cancel_session_restore();
-                                tab.state.move_primary_to(rustpy_core::Position::new(last as u32, 0));
+                                tab.state
+                                    .move_primary_to(rustpy_core::Position::new(last as u32, 0));
                                 continue;
                             }
                             let mut text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -6011,29 +8962,55 @@ impl IdeApp {
                             text.push_str(&req);
                             match std::fs::write(&path, &text) {
                                 Ok(()) => {
-                                    if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+                                    if let Some(i) = self.tabs.iter().position(|t| {
+                                        t.state.path.as_deref() == Some(path.as_path())
+                                    }) {
                                         self.close_tab(i);
                                     }
                                     self.open_file(&path);
-                                    if let Some(tab) = self.opened_editor_index(&path).and_then(|i| self.tabs.get_mut(i)) {
+                                    if let Some(tab) = self
+                                        .opened_editor_index(&path)
+                                        .and_then(|i| self.tabs.get_mut(i))
+                                    {
                                         let last = tab.state.doc.line_count().saturating_sub(1);
                                         tab.view.cancel_session_restore();
-                                        tab.state.move_primary_to(rustpy_core::Position::new(last as u32, 0));
+                                        tab.state.move_primary_to(rustpy_core::Position::new(
+                                            last as u32,
+                                            0,
+                                        ));
                                     }
                                 }
-                                Err(e) => self.set_status(format!("Cannot write {}: {e}", path.display())),
+                                Err(e) => {
+                                    self.set_status(format!("Cannot write {}: {e}", path.display()))
+                                }
                             }
                         }
                         EndpointsEvent::OpenInBrowser(e) => {
-                            let url = format!("{}{}", crate::endpoints_panel::base_url(e.framework), e.path);
-                            let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+                            let url = format!(
+                                "{}{}",
+                                crate::endpoints_panel::base_url(e.framework),
+                                e.path
+                            );
+                            let opener = if cfg!(target_os = "macos") {
+                                "open"
+                            } else if cfg!(windows) {
+                                "explorer"
+                            } else {
+                                "xdg-open"
+                            };
                             match std::process::Command::new(opener).arg(&url).spawn() {
                                 Ok(_) => self.set_status(format!("Opened {url}")),
-                                Err(err) => self.set_status(format!("Cannot open a browser: {err}")),
+                                Err(err) => {
+                                    self.set_status(format!("Cannot open a browser: {err}"))
+                                }
                             }
                         }
                         EndpointsEvent::CopyUrl(e) => {
-                            let url = format!("{}{}", crate::endpoints_panel::base_url(e.framework), e.path);
+                            let url = format!(
+                                "{}{}",
+                                crate::endpoints_panel::base_url(e.framework),
+                                e.path
+                            );
                             ui.ctx().copy_text(url.clone());
                             self.set_status(format!("Copied {url}"));
                         }
@@ -6049,8 +9026,15 @@ impl IdeApp {
                 }
             }
             BottomTool::Database => {
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
-                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
+                let root = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .unwrap_or_default();
                 let events = self.db_panel.ui(ui, &theme, mono, &root);
                 for ev in events {
                     match ev {
@@ -6059,9 +9043,20 @@ impl IdeApp {
                 }
             }
             BottomTool::Coverage => {
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
-                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                self.coverage_panel.python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone());
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
+                let root = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .unwrap_or_default();
+                self.coverage_panel.python = self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.interpreter.as_ref())
+                    .map(|i| i.path.clone());
                 let events = self.coverage_panel.ui(ui, &theme, mono, &root);
                 for ev in events {
                     match ev {
@@ -6071,8 +9066,15 @@ impl IdeApp {
                 }
             }
             BottomTool::Profiler => {
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
-                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
+                let root = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .unwrap_or_default();
                 let events = self.profiler_panel.ui(ui, &theme, mono, &root);
                 for ev in events {
                     match ev {
@@ -6080,7 +9082,10 @@ impl IdeApp {
                             if path.is_file() {
                                 self.mark_nav_jump();
                                 self.open_file(&path);
-                                if let Some(tab) = self.opened_editor_index(&path).and_then(|i| self.tabs.get_mut(i)) {
+                                if let Some(tab) = self
+                                    .opened_editor_index(&path)
+                                    .and_then(|i| self.tabs.get_mut(i))
+                                {
                                     tab.view.cancel_session_restore();
                                     tab.state.go_to_line(line, None);
                                 }
@@ -6091,25 +9096,68 @@ impl IdeApp {
                 }
             }
             BottomTool::Services => {
-                let configs: Vec<RunConfig> = self.project.as_ref().map(|p| p.run_configs.configs.clone()).unwrap_or_default();
-                let selected = self.project.as_ref().and_then(|p| p.run_configs.selected.clone());
-                let processes: Vec<ProcessRow> = self.run_panel.sessions.iter().map(|s| ProcessRow { id: s.id, name: s.name.clone(), status: s.status.clone(), elapsed: s.elapsed() }).collect();
-                let debug_state = self.debug.as_ref().filter(|d| d.is_active()).map(|d| if d.is_stopped() { "suspended".to_string() } else { "running".to_string() });
+                let configs: Vec<RunConfig> = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.run_configs.configs.clone())
+                    .unwrap_or_default();
+                let selected = self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.run_configs.selected.clone());
+                let processes: Vec<ProcessRow> = self
+                    .run_panel
+                    .sessions
+                    .iter()
+                    .map(|s| ProcessRow {
+                        id: s.id,
+                        name: s.name.clone(),
+                        status: s.status.clone(),
+                        elapsed: s.elapsed(),
+                    })
+                    .collect();
+                let debug_state = self.debug.as_ref().filter(|d| d.is_active()).map(|d| {
+                    if d.is_stopped() {
+                        "suspended".to_string()
+                    } else {
+                        "running".to_string()
+                    }
+                });
                 let tests_running = self.test_panel.is_running();
-                let tests_summary = if self.test_panel.has_run() && !tests_running { Some("finished".to_string()) } else { None };
+                let tests_summary = if self.test_panel.has_run() && !tests_running {
+                    Some("finished".to_string())
+                } else {
+                    None
+                };
                 let terminals = self.terminal_panel.tab_count();
-                let input = ServicesInput { configs: &configs, selected: selected.as_deref(), processes, debug_state, tests_running, tests_summary, terminals };
+                let input = ServicesInput {
+                    configs: &configs,
+                    selected: selected.as_deref(),
+                    processes,
+                    debug_state,
+                    tests_running,
+                    tests_summary,
+                    terminals,
+                };
                 self.services_panel.docker.program = self.settings.docker_path.clone();
                 let events = self.services_panel.ui(ui, &theme, input);
                 for ev in events {
                     match ev {
                         ServicesEvent::Docker(args) => {
-                            let program = if self.settings.docker_path.is_empty() { "docker".to_string() } else { self.settings.docker_path.clone() };
+                            let program = if self.settings.docker_path.is_empty() {
+                                "docker".to_string()
+                            } else {
+                                self.settings.docker_path.clone()
+                            };
                             let label = args.join(" ");
                             let (tx, rx) = std::sync::mpsc::channel();
                             std::thread::spawn(move || {
                                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                                let msg = match rustpy_docker::run(&program, &refs, std::time::Duration::from_secs(120)) {
+                                let msg = match rustpy_docker::run(
+                                    &program,
+                                    &refs,
+                                    std::time::Duration::from_secs(120),
+                                ) {
                                     Ok(_) => format!("docker {label}: done"),
                                     Err(e) => format!("docker {label} failed: {e}"),
                                 };
@@ -6119,9 +9167,20 @@ impl IdeApp {
                             self.set_status("Running docker command…");
                         }
                         ServicesEvent::DockerTerminal(title, args) => {
-                            let program = if self.settings.docker_path.is_empty() { "docker".to_string() } else { self.settings.docker_path.clone() };
-                            let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                            if let Err(e) = self.terminal_panel.open_command(&title, &program, &args, &cwd, &[]) {
+                            let program = if self.settings.docker_path.is_empty() {
+                                "docker".to_string()
+                            } else {
+                                self.settings.docker_path.clone()
+                            };
+                            let cwd = self
+                                .project
+                                .as_ref()
+                                .map(|p| p.root.clone())
+                                .unwrap_or_default();
+                            if let Err(e) =
+                                self.terminal_panel
+                                    .open_command(&title, &program, &args, &cwd, &[])
+                            {
                                 self.set_status(format!("Cannot start docker: {e}"));
                             } else {
                                 self.bottom = Some(BottomTool::Terminal);
@@ -6146,7 +9205,8 @@ impl IdeApp {
                             }
                         }
                         ServicesEvent::StopSession(id) => {
-                            if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id) {
+                            if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id)
+                            {
                                 s.stop();
                             }
                         }
@@ -6171,14 +9231,22 @@ impl IdeApp {
                 for ev in events {
                     match ev {
                         HierarchyEvent::Navigate(path, range) => self.navigate_to(&path, range),
-                        HierarchyEvent::Expand(path, range, kind) => self.expand_call_node(&path, range, kind),
+                        HierarchyEvent::Expand(path, range, kind) => {
+                            self.expand_call_node(&path, range, kind)
+                        }
                         HierarchyEvent::SwitchKind(kind) => self.show_hierarchy(kind),
                     }
                 }
             }
             BottomTool::Packages => {
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
-                self.packages_panel.interpreter = self.project.as_ref().and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()));
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
+                self.packages_panel.interpreter = self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()));
                 let events = self.packages_panel.ui(ui, &theme, mono);
                 for ev in events {
                     match ev {
@@ -6187,7 +9255,10 @@ impl IdeApp {
                 }
             }
             BottomTool::Tests => {
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
                 let events = self.test_panel.ui(ui, &theme, mono);
                 for ev in events {
                     match ev {
@@ -6195,7 +9266,10 @@ impl IdeApp {
                             if path.is_file() {
                                 self.mark_nav_jump();
                                 self.open_file(&path);
-                                if let Some(tab) = self.opened_editor_index(&path).and_then(|i| self.tabs.get_mut(i)) {
+                                if let Some(tab) = self
+                                    .opened_editor_index(&path)
+                                    .and_then(|i| self.tabs.get_mut(i))
+                                {
                                     tab.view.cancel_session_restore();
                                     tab.state.go_to_line(line, None);
                                 }
@@ -6212,11 +9286,21 @@ impl IdeApp {
             BottomTool::Todo => self.todo_view(ui),
             BottomTool::Notifications => self.notifications_view(ui),
             BottomTool::PythonConsole => {
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
                 // The first start waits for interpreter discovery, so the console
                 // runs the project's Python rather than the fallback.
-                let discovering = self.project.as_ref().is_some_and(|p| p.interpreter_rx.is_some());
-                if !self.safe_mode && !discovering && self.py_console.take_start_request() && self.ensure_py_console() {
+                let discovering = self
+                    .project
+                    .as_ref()
+                    .is_some_and(|p| p.interpreter_rx.is_some());
+                if !self.safe_mode
+                    && !discovering
+                    && self.py_console.take_start_request()
+                    && self.ensure_py_console()
+                {
                     self.py_console.request_focus();
                 }
                 if self.safe_mode && !self.py_console.is_running() {
@@ -6225,10 +9309,22 @@ impl IdeApp {
                 self.py_console.ui(ui, &theme, mono);
             }
             BottomTool::Terminal => {
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
-                let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-                let env = crate::terminal_panel::terminal_env(self.settings.terminal.activate_virtualenv, self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
-                if (self.interpreter_discovery_pending() || self.terminal_on_start.is_some()) && self.terminal_panel.tab_count() == 0 {
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
+                let cwd = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let env = crate::terminal_panel::terminal_env(
+                    self.settings.terminal.activate_virtualenv,
+                    self.project.as_ref().and_then(|p| p.interpreter.as_ref()),
+                );
+                if (self.interpreter_discovery_pending() || self.terminal_on_start.is_some())
+                    && self.terminal_panel.tab_count() == 0
+                {
                     ui.label("Starting terminal…");
                     ui.ctx().request_repaint();
                 } else {
@@ -6247,22 +9343,29 @@ impl IdeApp {
                 let mut open = true;
                 let mut go = false;
                 let mut cancel = false;
-                egui::Window::new("Go to Line:Column").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label("[Line] [:column]");
-                    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0));
-                    r.request_focus();
-                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        go = true;
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() {
+                egui::Window::new("Go to Line:Column")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.label("[Line] [:column]");
+                        let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0));
+                        r.request_focus();
+                        if (r.lost_focus() || r.has_focus())
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
                             go = true;
                         }
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("OK").clicked() {
+                                go = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                        });
                     });
-                });
                 if cancel {
                     open = false;
                 }
@@ -6271,7 +9374,9 @@ impl IdeApp {
                     let mut parts = text.split(':');
                     let line = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
                     let col = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
-                    if let (Some(line), Some(tab)) = (line, self.active.and_then(|i| self.tabs.get_mut(i))) {
+                    if let (Some(line), Some(tab)) =
+                        (line, self.active.and_then(|i| self.tabs.get_mut(i)))
+                    {
                         tab.view.cancel_session_restore();
                         tab.state.go_to_line(line, col);
                     }
@@ -6282,64 +9387,106 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::FileStructure { mut query, mut selected } => {
+            Dialog::FileStructure {
+                mut query,
+                mut selected,
+            } => {
                 let Some(i) = self.active else { return };
                 let items = self.tabs[i].state.structure();
                 let q = query.to_lowercase();
-                let filtered: Vec<usize> = items.iter().enumerate().filter(|(_, it)| q.is_empty() || it.name.to_lowercase().contains(&q)).map(|(idx, _)| idx).collect();
+                let filtered: Vec<usize> = items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, it)| q.is_empty() || it.name.to_lowercase().contains(&q))
+                    .map(|(idx, _)| idx)
+                    .collect();
                 let mut open = true;
                 let mut jump: Option<rustpy_core::TextRange> = None;
                 let mut close = false;
                 let theme = self.theme.clone();
-                egui::Window::new("File Structure").collapsible(false).resizable(true).default_size([420.0, 480.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut query).hint_text("Type to filter").desired_width(f32::INFINITY));
-                    r.request_focus();
-                    if r.changed() {
-                        selected = 0;
-                    }
-                    let (up, down, enter, esc) = ui.input(|inp| (inp.key_pressed(egui::Key::ArrowUp), inp.key_pressed(egui::Key::ArrowDown), inp.key_pressed(egui::Key::Enter), inp.key_pressed(egui::Key::Escape)));
-                    if down && selected + 1 < filtered.len() {
-                        selected += 1;
-                    }
-                    if up && selected > 0 {
-                        selected -= 1;
-                    }
-                    if esc {
-                        close = true;
-                    }
-                    if enter {
-                        if let Some(&idx) = filtered.get(selected) {
-                            jump = Some(items[idx].name_range);
+                egui::Window::new("File Structure")
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_size([420.0, 480.0])
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut query)
+                                .hint_text("Type to filter")
+                                .desired_width(f32::INFINITY),
+                        );
+                        r.request_focus();
+                        if r.changed() {
+                            selected = 0;
                         }
-                    }
-                    ui.separator();
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        for (pos, &idx) in filtered.iter().enumerate() {
-                            let it = &items[idx];
-                            let (badge, color) = structure_badge(it.kind);
-                            let row = ui.horizontal(|ui| {
-                                ui.add_space(12.0 * it.depth as f32);
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                                ui.painter().rect_filled(r, 7.0, color);
-                                ui.painter().text(r.center(), Align2::CENTER_CENTER, badge, egui::FontId::proportional(9.0), Color32::WHITE);
-                                let sel = pos == selected;
-                                let resp = ui.selectable_label(sel, egui::RichText::new(format!("{}{}", it.name, it.detail)).color(theme.text));
-                                if sel {
-                                    resp.scroll_to_me(None);
-                                }
-                                resp
-                            });
-                            if row.inner.clicked() {
-                                jump = Some(it.name_range);
+                        let (up, down, enter, esc) = ui.input(|inp| {
+                            (
+                                inp.key_pressed(egui::Key::ArrowUp),
+                                inp.key_pressed(egui::Key::ArrowDown),
+                                inp.key_pressed(egui::Key::Enter),
+                                inp.key_pressed(egui::Key::Escape),
+                            )
+                        });
+                        if down && selected + 1 < filtered.len() {
+                            selected += 1;
+                        }
+                        if up && selected > 0 {
+                            selected -= 1;
+                        }
+                        if esc {
+                            close = true;
+                        }
+                        if enter {
+                            if let Some(&idx) = filtered.get(selected) {
+                                jump = Some(items[idx].name_range);
                             }
                         }
+                        ui.separator();
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for (pos, &idx) in filtered.iter().enumerate() {
+                                    let it = &items[idx];
+                                    let (badge, color) = structure_badge(it.kind);
+                                    let row = ui.horizontal(|ui| {
+                                        ui.add_space(12.0 * it.depth as f32);
+                                        let (r, _) = ui
+                                            .allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                        ui.painter().rect_filled(r, 7.0, color);
+                                        ui.painter().text(
+                                            r.center(),
+                                            Align2::CENTER_CENTER,
+                                            badge,
+                                            egui::FontId::proportional(9.0),
+                                            Color32::WHITE,
+                                        );
+                                        let sel = pos == selected;
+                                        let resp = ui.selectable_label(
+                                            sel,
+                                            egui::RichText::new(format!(
+                                                "{}{}",
+                                                it.name, it.detail
+                                            ))
+                                            .color(theme.text),
+                                        );
+                                        if sel {
+                                            resp.scroll_to_me(None);
+                                        }
+                                        resp
+                                    });
+                                    if row.inner.clicked() {
+                                        jump = Some(it.name_range);
+                                    }
+                                }
+                            });
                     });
-                });
                 if let Some(r) = jump {
                     self.mark_nav_jump();
                     let tab = &mut self.tabs[i];
                     tab.state.reveal_offset(r.start());
-                    tab.state.set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
+                    tab.state
+                        .set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
                     self.focus_editor = true;
                 } else if open && !close {
                     self.dialog = Dialog::FileStructure { query, selected };
@@ -6351,30 +9498,52 @@ impl IdeApp {
                 let mut open = true;
                 let mut evaluate = false;
                 let theme = self.theme.clone();
-                egui::Window::new("Evaluate Expression").collapsible(false).resizable(true).default_width(560.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut expr).desired_width(f32::INFINITY).hint_text("Expression"));
-                    r.request_focus();
-                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        evaluate = true;
-                    }
-                    let stopped = self.debug.as_ref().is_some_and(|d| d.is_stopped());
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(stopped, egui::Button::new("Evaluate")).clicked() {
+                egui::Window::new("Evaluate Expression")
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_width(560.0)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut expr)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Expression"),
+                        );
+                        r.request_focus();
+                        if (r.lost_focus() || r.has_focus())
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
                             evaluate = true;
                         }
-                        if !stopped {
-                            ui.label(egui::RichText::new("Program must be suspended at a breakpoint").color(theme.text_dim));
-                        }
+                        let stopped = self.debug.as_ref().is_some_and(|d| d.is_stopped());
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(stopped, egui::Button::new("Evaluate"))
+                                .clicked()
+                            {
+                                evaluate = true;
+                            }
+                            if !stopped {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Program must be suspended at a breakpoint",
+                                    )
+                                    .color(theme.text_dim),
+                                );
+                            }
+                        });
+                        ui.separator();
+                        // The result as an expandable tree (children load on demand).
+                        egui::ScrollArea::vertical()
+                            .max_height(320.0)
+                            .show(ui, |ui| {
+                                if let Some(next) = self.evaluate_dialog_result(ui) {
+                                    expr = next;
+                                    evaluate = true;
+                                }
+                            });
                     });
-                    ui.separator();
-                    // The result as an expandable tree (children load on demand).
-                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                        if let Some(next) = self.evaluate_dialog_result(ui) {
-                            expr = next;
-                            evaluate = true;
-                        }
-                    });
-                });
                 if evaluate && !expr.trim().is_empty() {
                     if let Some(d) = &mut self.debug {
                         d.evaluate_dialog(expr.trim());
@@ -6388,90 +9557,148 @@ impl IdeApp {
             }
             Dialog::Breakpoints(state) => self.breakpoints_dialog(ctx, state),
             Dialog::EditBreakpoint(popup) => self.edit_breakpoint_dialog(ctx, *popup),
-            Dialog::QuickDefinition { title, path, line, text } => {
+            Dialog::QuickDefinition {
+                title,
+                path,
+                line,
+                text,
+            } => {
                 let mut open = true;
                 let mut go = false;
                 let mut esc = false;
                 let theme = self.theme.clone();
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
-                egui::Window::new(format!("Quick Definition — {title}")).collapsible(false).resizable(true).default_width(640.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
-                        egui::Frame::new().fill(rgb(self.scheme.editor.background)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
-                            for (i, l) in text.lines().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(format!("{:>4}", line + i)).font(mono.clone()).color(theme.text_dim));
-                                    ui.label(egui::RichText::new(l).font(mono.clone()).color(rgb(self.scheme.editor.foreground)));
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
+                egui::Window::new(format!("Quick Definition — {title}"))
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_width(640.0)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
+                            egui::Frame::new()
+                                .fill(rgb(self.scheme.editor.background))
+                                .inner_margin(egui::Margin::same(6))
+                                .show(ui, |ui| {
+                                    for (i, l) in text.lines().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!("{:>4}", line + i))
+                                                    .font(mono.clone())
+                                                    .color(theme.text_dim),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(l)
+                                                    .font(mono.clone())
+                                                    .color(rgb(self.scheme.editor.foreground)),
+                                            );
+                                        });
+                                    }
                                 });
-                            }
                         });
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.button("Edit Source (F4)").clicked() || ui.input(|i| i.key_pressed(egui::Key::F4)) {
-                            go = true;
+                        ui.horizontal(|ui| {
+                            if ui.button("Edit Source (F4)").clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::F4))
+                            {
+                                go = true;
+                            }
+                            ui.label(
+                                egui::RichText::new(path.display().to_string())
+                                    .color(theme.text_dim)
+                                    .small(),
+                            );
+                        });
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            go = false;
+                            esc = true;
                         }
-                        ui.label(egui::RichText::new(path.display().to_string()).color(theme.text_dim).small());
                     });
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        go = false;
-                        esc = true;
-                    }
-                });
                 if esc {
                     open = false;
                 }
                 if go {
                     self.open_file(&path);
-                    if let Some(tab) = self.opened_editor_index(&path).and_then(|i| self.tabs.get_mut(i)) {
+                    if let Some(tab) = self
+                        .opened_editor_index(&path)
+                        .and_then(|i| self.tabs.get_mut(i))
+                    {
                         tab.view.cancel_session_restore();
                         tab.state.go_to_line(line, None);
                     }
                     self.focus_editor = true;
                 } else if open {
-                    self.dialog = Dialog::QuickDefinition { title, path, line, text };
+                    self.dialog = Dialog::QuickDefinition {
+                        title,
+                        path,
+                        line,
+                        text,
+                    };
                 } else {
                     self.focus_editor = true;
                 }
             }
-            Dialog::ExtractMethod { range, mut name, error } => {
+            Dialog::ExtractMethod {
+                range,
+                mut name,
+                error,
+            } => {
                 let mut open = true;
                 let mut go = false;
                 let mut esc = false;
                 let theme = self.theme.clone();
-                egui::Window::new("Extract Method").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label("Name:");
-                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
-                    r.request_focus();
-                    if let Some(e) = &error {
-                        ui.colored_label(theme.error, e);
-                    }
-                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        go = true;
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Refactor").clicked() {
+                egui::Window::new("Extract Method")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.label("Name:");
+                        let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
+                        r.request_focus();
+                        if let Some(e) = &error {
+                            ui.colored_label(theme.error, e);
+                        }
+                        if (r.lost_focus() || r.has_focus())
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
                             go = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        ui.horizontal(|ui| {
+                            if ui.button("Refactor").clicked() {
+                                go = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                esc = true;
+                            }
+                        });
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             esc = true;
                         }
                     });
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        esc = true;
-                    }
-                });
                 if esc {
                     open = false;
                 }
                 if go && open {
                     let Some(i) = self.active else { return };
                     match self.analysis_file(i) {
-                        Some((analysis, file)) => match refactor::extract_method(&analysis, &file, range, name.trim()) {
-                            Ok(r) => {
-                                self.apply_refactoring(Ok(r));
-                                open = false;
+                        Some((analysis, file)) => {
+                            match refactor::extract_method(&analysis, &file, range, name.trim()) {
+                                Ok(r) => {
+                                    self.apply_refactoring(Ok(r));
+                                    open = false;
+                                }
+                                Err(e) => {
+                                    self.dialog = Dialog::ExtractMethod {
+                                        range,
+                                        name,
+                                        error: Some(e),
+                                    }
+                                }
                             }
-                            Err(e) => self.dialog = Dialog::ExtractMethod { range, name, error: Some(e) },
-                        },
+                        }
                         None => open = false,
                     }
                     if !open {
@@ -6493,7 +9720,16 @@ impl IdeApp {
                 let mut done = false;
                 let mut esc = false;
                 let is_new = index == usize::MAX;
-                egui::Window::new(if is_new { "Add Mnemonic Bookmark" } else { "Bookmark Description" }).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                egui::Window::new(if is_new {
+                    "Add Mnemonic Bookmark"
+                } else {
+                    "Bookmark Description"
+                })
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .open(&mut open)
+                .show(ctx, |ui| {
                     if is_new {
                         ui.label("Type a digit or letter for the mnemonic bookmark:");
                     } else {
@@ -6504,7 +9740,9 @@ impl IdeApp {
                     if is_new && !text.is_empty() {
                         done = true;
                     }
-                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if (r.lost_focus() || r.has_focus())
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    {
                         done = true;
                     }
                     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -6516,7 +9754,11 @@ impl IdeApp {
                 }
                 if done {
                     if is_new {
-                        let m = text.chars().next().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase());
+                        let m = text
+                            .chars()
+                            .next()
+                            .filter(|c| c.is_ascii_alphanumeric())
+                            .map(|c| c.to_ascii_uppercase());
                         self.toggle_bookmark(m);
                     } else if let Some(b) = self.bookmarks.get_mut(index) {
                         b.description = text.trim().to_string();
@@ -6545,23 +9787,40 @@ impl IdeApp {
                 let mut open = true;
                 let theme = self.theme.clone();
                 let mut pick: Option<Interpreter> = None;
-                let interpreters = self.project.as_ref().map(|p| p.interpreters.clone()).unwrap_or_default();
+                let interpreters = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.interpreters.clone())
+                    .unwrap_or_default();
                 let current = self.project.as_ref().and_then(|p| p.interpreter.clone());
-                let discovering = self.project.as_ref().is_some_and(|p| p.interpreter_rx.is_some());
-                egui::Window::new("Python Interpreter").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    if discovering {
-                        ui.label("Discovering interpreters…");
-                    } else if interpreters.is_empty() {
-                        ui.label(egui::RichText::new("No Python interpreters found on this machine.").color(theme.warning));
-                    }
-                    for i in &interpreters {
-                        let sel = current.as_ref().map(|c| c.path == i.path).unwrap_or(false);
-                        let text = format!("{}    {}", i.label(), i.path.display());
-                        if ui.selectable_label(sel, text).clicked() {
-                            pick = Some(i.clone());
+                let discovering = self
+                    .project
+                    .as_ref()
+                    .is_some_and(|p| p.interpreter_rx.is_some());
+                egui::Window::new("Python Interpreter")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        if discovering {
+                            ui.label("Discovering interpreters…");
+                        } else if interpreters.is_empty() {
+                            ui.label(
+                                egui::RichText::new(
+                                    "No Python interpreters found on this machine.",
+                                )
+                                .color(theme.warning),
+                            );
                         }
-                    }
-                });
+                        for i in &interpreters {
+                            let sel = current.as_ref().map(|c| c.path == i.path).unwrap_or(false);
+                            let text = format!("{}    {}", i.label(), i.path.display());
+                            if ui.selectable_label(sel, text).clicked() {
+                                pick = Some(i.clone());
+                            }
+                        }
+                    });
                 if let Some(i) = pick {
                     self.select_interpreter(i);
                     self.set_status("Interpreter changed");
@@ -6570,29 +9829,41 @@ impl IdeApp {
                 }
             }
             Dialog::ConfirmClose { tab, then_exit } => {
-                let title = self.tabs.get(tab).map(|t| t.state.title()).unwrap_or_default();
+                let title = self
+                    .tabs
+                    .get(tab)
+                    .map(|t| t.state.title())
+                    .unwrap_or_default();
                 let mut decision: Option<layout::CloseAnswer> = None;
-                egui::Window::new("Unsaved Changes").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-                    ui.label(format!("Save changes to {title}?"));
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() {
-                            decision = Some(layout::CloseAnswer::Save);
-                        }
-                        if ui.button("Don't Save").clicked() {
-                            decision = Some(layout::CloseAnswer::Discard);
-                        }
-                        if ui.button("Cancel").clicked() {
-                            decision = Some(layout::CloseAnswer::Cancel);
-                        }
+                egui::Window::new("Unsaved Changes")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .show(ctx, |ui| {
+                        ui.label(format!("Save changes to {title}?"));
+                        ui.horizontal(|ui| {
+                            if ui.button("Save").clicked() {
+                                decision = Some(layout::CloseAnswer::Save);
+                            }
+                            if ui.button("Don't Save").clicked() {
+                                decision = Some(layout::CloseAnswer::Discard);
+                            }
+                            if ui.button("Cancel").clicked() {
+                                decision = Some(layout::CloseAnswer::Cancel);
+                            }
+                        });
                     });
-                });
                 match decision {
                     // During an exit: the next modified editor, or exit.
                     Some(answer) => self.answer_confirm_close(tab, then_exit, answer),
                     None => self.dialog = Dialog::ConfirmClose { tab, then_exit },
                 }
             }
-            Dialog::NewFileKind { dir, kind, mut name } => {
+            Dialog::NewFileKind {
+                dir,
+                kind,
+                mut name,
+            } => {
                 let mut open = true;
                 let mut create = false;
                 let mut cancel = false;
@@ -6602,43 +9873,65 @@ impl IdeApp {
                     "package" => "New Python Package",
                     _ => "New File",
                 };
-                egui::Window::new(title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label(egui::RichText::new(format!("in {}", dir.display())).color(theme.text_dim).small());
-                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
-                    if r.gained_focus() {
-                        // Typing replaces the suggested name (the extension stays for files).
-                        let stem = match kind {
-                            "directory" | "package" => name.chars().count(),
-                            _ => name.rfind('.').filter(|&i| i > 0).map(|i| name[..i].chars().count()).unwrap_or(name.chars().count()),
-                        };
-                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
-                            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(stem))));
-                            state.store(ui.ctx(), r.id);
+                egui::Window::new(title)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("in {}", dir.display()))
+                                .color(theme.text_dim)
+                                .small(),
+                        );
+                        let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
+                        if r.gained_focus() {
+                            // Typing replaces the suggested name (the extension stays for files).
+                            let stem = match kind {
+                                "directory" | "package" => name.chars().count(),
+                                _ => name
+                                    .rfind('.')
+                                    .filter(|&i| i > 0)
+                                    .map(|i| name[..i].chars().count())
+                                    .unwrap_or(name.chars().count()),
+                            };
+                            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                                state
+                                    .cursor
+                                    .set_char_range(Some(egui::text::CCursorRange::two(
+                                        egui::text::CCursor::new(0),
+                                        egui::text::CCursor::new(stem),
+                                    )));
+                                state.store(ui.ctx(), r.id);
+                            }
                         }
-                    }
-                    r.request_focus();
-                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        create = true;
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() {
+                        r.request_focus();
+                        if (r.lost_focus() || r.has_focus())
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
                             create = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        ui.horizontal(|ui| {
+                            if ui.button("OK").clicked() {
+                                create = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                        });
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             cancel = true;
                         }
                     });
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        cancel = true;
-                    }
-                });
                 if create && !name.trim().is_empty() {
                     let name = name.trim().to_string();
                     let result = git_workflows::file_change(&dir, "Creating file", || match kind {
                         "copy" => {
                             let target = dir.join(&name);
                             match self.copy_source.clone() {
-                                Some(src) if !target.exists() => std::fs::copy(&src, &target).map(|_| Some(target)),
+                                Some(src) if !target.exists() => {
+                                    std::fs::copy(&src, &target).map(|_| Some(target))
+                                }
                                 Some(_) => Ok(Some(target)),
                                 None => Ok(None),
                             }
@@ -6646,16 +9939,27 @@ impl IdeApp {
                         "directory" => std::fs::create_dir_all(dir.join(&name)).map(|_| None),
                         "package" => {
                             let p = dir.join(&name);
-                            std::fs::create_dir_all(&p).and_then(|_| std::fs::write(p.join("__init__.py"), "")).map(|_| Some(p.join("__init__.py")))
+                            std::fs::create_dir_all(&p)
+                                .and_then(|_| std::fs::write(p.join("__init__.py"), ""))
+                                .map(|_| Some(p.join("__init__.py")))
                         }
                         _ => {
-                            let file_name = crate::plugin_host::file_name_for(&name, kind).unwrap_or_else(|| ensure_extension(&name, kind));
+                            let file_name = crate::plugin_host::file_name_for(&name, kind)
+                                .unwrap_or_else(|| ensure_extension(&name, kind));
                             let path = dir.join(&file_name);
                             if path.exists() {
                                 Ok(Some(path))
                             } else {
-                                let project = self.project.as_ref().and_then(|p| p.root.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                let text = crate::plugin_host::render_file_template(kind, &file_name, &project).unwrap_or_else(|| file_template(kind, &file_name));
+                                let project = self
+                                    .project
+                                    .as_ref()
+                                    .and_then(|p| p.root.file_name())
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                let text = crate::plugin_host::render_file_template(
+                                    kind, &file_name, &project,
+                                )
+                                .unwrap_or_else(|| file_template(kind, &file_name));
                                 std::fs::write(&path, text).map(|_| Some(path))
                             }
                         }
@@ -6683,42 +9987,69 @@ impl IdeApp {
                 let mut open = true;
                 let mut go = false;
                 let mut cancel = false;
-                egui::Window::new("Rename").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label(format!("Rename {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
-                    r.request_focus();
-                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        go = true;
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Rename").clicked() {
+                egui::Window::new("Rename")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.label(format!(
+                            "Rename {}",
+                            path.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        ));
+                        let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
+                        r.request_focus();
+                        if (r.lost_focus() || r.has_focus())
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
                             go = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        ui.horizontal(|ui| {
+                            if ui.button("Rename").clicked() {
+                                go = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                        });
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             cancel = true;
                         }
                     });
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        cancel = true;
-                    }
-                });
                 if go && !name.trim().is_empty() {
                     let new_path = path.with_file_name(name.trim());
-                    let renamed = rustpy_vcs::RepositoryOperation::enter(&path, "Renaming file").and_then(|_operation| {
-                        std::fs::rename(&path, &new_path)?;
-                        if let Some(g) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
-                            let _ = g.track_move(&path, &new_path);
-                        }
-                        Ok(())
-                    });
+                    let renamed = rustpy_vcs::RepositoryOperation::enter(&path, "Renaming file")
+                        .and_then(|_operation| {
+                            std::fs::rename(&path, &new_path)?;
+                            if let Some(g) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
+                                let _ = g.track_move(&path, &new_path);
+                            }
+                            Ok(())
+                        });
                     match renamed {
                         Ok(()) => {
                             for t in &mut self.tabs {
-                                if let Some(rest) = t.state.path.as_ref().and_then(|p| p.strip_prefix(&path).ok()).map(Path::to_path_buf) {
-                                    t.state.path = Some(if rest.as_os_str().is_empty() { new_path.clone() } else { new_path.join(rest) });
+                                if let Some(rest) = t
+                                    .state
+                                    .path
+                                    .as_ref()
+                                    .and_then(|p| p.strip_prefix(&path).ok())
+                                    .map(Path::to_path_buf)
+                                {
+                                    t.state.path = Some(if rest.as_os_str().is_empty() {
+                                        new_path.clone()
+                                    } else {
+                                        new_path.join(rest)
+                                    });
                                     t.state.synced_version = None;
                                     // A new extension (`scratch.py` → `notes.md`) changes the language.
-                                    if t.state.path.as_deref() == Some(new_path.as_path()) && path.extension() != new_path.extension() && t.image.is_none() && t.notebook.is_none() {
+                                    if t.state.path.as_deref() == Some(new_path.as_path())
+                                        && path.extension() != new_path.extension()
+                                        && t.image.is_none()
+                                        && t.notebook.is_none()
+                                    {
                                         t.state.set_language(Language::from_path(&new_path));
                                     }
                                 }
@@ -6765,10 +10096,24 @@ impl IdeApp {
                 });
                 if go {
                     self.snapshot_before_delete(std::slice::from_ref(&path));
-                    let res = git_workflows::file_change(&path, "Deleting file", || if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) });
+                    let res = git_workflows::file_change(&path, "Deleting file", || {
+                        if path.is_dir() {
+                            std::fs::remove_dir_all(&path)
+                        } else {
+                            std::fs::remove_file(&path)
+                        }
+                    });
                     match res {
                         Ok(()) => {
-                            let idxs: Vec<usize> = self.tabs.iter().enumerate().filter(|(_, t)| t.state.path.as_ref().is_some_and(|p| p.starts_with(&path))).map(|(i, _)| i).collect();
+                            let idxs: Vec<usize> = self
+                                .tabs
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, t)| {
+                                    t.state.path.as_ref().is_some_and(|p| p.starts_with(&path))
+                                })
+                                .map(|(i, _)| i)
+                                .collect();
                             for i in idxs.into_iter().rev() {
                                 self.close_tab(i);
                             }
@@ -6792,19 +10137,34 @@ impl IdeApp {
                 let mut open = true;
                 let mut reload = false;
                 let mut keep = false;
-                egui::Window::new("File Changed on Disk").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label(format!("{} changed or was removed on disk. Choose which version to keep.", path.display()));
-                    ui.horizontal(|ui| {
-                        if ui.button("Reload from disk (lose editor changes)").clicked() {
-                            reload = true;
-                        }
-                        if ui.button("Keep editor version").clicked() {
-                            keep = true;
-                        }
+                egui::Window::new("File Changed on Disk")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.label(format!(
+                            "{} changed or was removed on disk. Choose which version to keep.",
+                            path.display()
+                        ));
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button("Reload from disk (lose editor changes)")
+                                .clicked()
+                            {
+                                reload = true;
+                            }
+                            if ui.button("Keep editor version").clicked() {
+                                keep = true;
+                            }
+                        });
                     });
-                });
                 if reload {
-                    if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+                    if let Some(i) = self
+                        .tabs
+                        .iter()
+                        .position(|t| t.state.path.as_deref() == Some(path.as_path()))
+                    {
                         self.snapshot(i, "Before reload from disk");
                         self.reload_tab_from_disk(i);
                     }
@@ -6813,11 +10173,16 @@ impl IdeApp {
                 } else if open {
                     self.dialog = Dialog::ExternalChange(path);
                 }
-                if !matches!(self.dialog, Dialog::ExternalChange(_)) && !self.external_changes.is_empty() {
+                if !matches!(self.dialog, Dialog::ExternalChange(_))
+                    && !self.external_changes.is_empty()
+                {
                     self.reconcile_external_changes();
                 }
             }
-            Dialog::Macros { mut selected, mut new_name } => {
+            Dialog::Macros {
+                mut selected,
+                mut new_name,
+            } => {
                 let mut open = true;
                 let theme = self.theme.clone();
                 let mut play: Option<Vec<String>> = None;
@@ -6877,9 +10242,19 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::CheckRegex { mut pattern, mut flags, mut sample, mut result, mut error, mut rx } => {
+            Dialog::CheckRegex {
+                mut pattern,
+                mut flags,
+                mut sample,
+                mut result,
+                mut error,
+                mut rx,
+            } => {
                 let theme = self.theme.clone();
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
                 let mut open = true;
                 let mut esc = false;
                 let mut run = false;
@@ -6897,67 +10272,141 @@ impl IdeApp {
                         Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
                     }
                 }
-                egui::Window::new("Check RegExp").collapsible(false).resizable(true).default_size([640.0, 420.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label("Pattern:");
-                    ui.add(egui::TextEdit::singleline(&mut pattern).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
-                    let errors = rustpy_regex::check(&pattern, flags.contains("VERBOSE") || flags.contains('X'));
-                    if let Some(e) = errors.first() {
-                        ui.colored_label(theme.error, format!("{} (at {})", e.message, usize::from(e.range.start())));
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label("Flags:");
-                        ui.add(egui::TextEdit::singleline(&mut flags).hint_text("IGNORECASE|MULTILINE|VERBOSE").desired_width(260.0));
-                        if ui.button("Test").clicked() {
-                            run = true;
+                egui::Window::new("Check RegExp")
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_size([640.0, 420.0])
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.label("Pattern:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut pattern)
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(f32::INFINITY),
+                        );
+                        let errors = rustpy_regex::check(
+                            &pattern,
+                            flags.contains("VERBOSE") || flags.contains('X'),
+                        );
+                        if let Some(e) = errors.first() {
+                            ui.colored_label(
+                                theme.error,
+                                format!("{} (at {})", e.message, usize::from(e.range.start())),
+                            );
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Flags:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut flags)
+                                    .hint_text("IGNORECASE|MULTILINE|VERBOSE")
+                                    .desired_width(260.0),
+                            );
+                            if ui.button("Test").clicked() {
+                                run = true;
+                            }
+                        });
+                        ui.label("Sample text:");
+                        ui.add(
+                            egui::TextEdit::multiline(&mut sample)
+                                .font(egui::TextStyle::Monospace)
+                                .desired_rows(5)
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.separator();
+                        if rx.is_some() {
+                            ui.label(egui::RichText::new("Running…").color(theme.text_dim));
+                        }
+                        if let Some(e) = &error {
+                            ui.colored_label(theme.error, e);
+                        }
+                        if let Some(m) = &result {
+                            if m.matched {
+                                ui.label(
+                                    egui::RichText::new(format!("Matches: {}", m.spans.len()))
+                                        .color(theme.success)
+                                        .strong(),
+                                );
+                                let mut job = egui::text::LayoutJob::default();
+                                let mut pos = 0usize;
+                                for (s, e) in &m.spans {
+                                    let (s, e) = ((*s).min(sample.len()), (*e).min(sample.len()));
+                                    if s > pos {
+                                        job.append(
+                                            &sample[pos..s],
+                                            0.0,
+                                            egui::text::TextFormat {
+                                                font_id: mono.clone(),
+                                                color: theme.text,
+                                                ..Default::default()
+                                            },
+                                        );
+                                    }
+                                    if e > s {
+                                        job.append(
+                                            &sample[s..e],
+                                            0.0,
+                                            egui::text::TextFormat {
+                                                font_id: mono.clone(),
+                                                color: Color32::BLACK,
+                                                background: Color32::from_rgb(0xF0, 0xD0, 0x50),
+                                                ..Default::default()
+                                            },
+                                        );
+                                    }
+                                    pos = e.max(pos);
+                                }
+                                if pos < sample.len() {
+                                    job.append(
+                                        &sample[pos..],
+                                        0.0,
+                                        egui::text::TextFormat {
+                                            font_id: mono.clone(),
+                                            color: theme.text,
+                                            ..Default::default()
+                                        },
+                                    );
+                                }
+                                ui.label(job);
+                                if !m.groups.is_empty() {
+                                    egui::Grid::new("regex_groups")
+                                        .striped(true)
+                                        .show(ui, |ui| {
+                                            for (name, value) in &m.groups {
+                                                ui.label(
+                                                    egui::RichText::new(name).color(theme.accent),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        value
+                                                            .clone()
+                                                            .unwrap_or_else(|| "None".into()),
+                                                    )
+                                                    .font(mono.clone()),
+                                                );
+                                                ui.end_row();
+                                            }
+                                        });
+                                }
+                            } else if error.is_none() {
+                                ui.label(
+                                    egui::RichText::new("No match")
+                                        .color(theme.warning)
+                                        .strong(),
+                                );
+                            }
+                        }
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            esc = true;
                         }
                     });
-                    ui.label("Sample text:");
-                    ui.add(egui::TextEdit::multiline(&mut sample).font(egui::TextStyle::Monospace).desired_rows(5).desired_width(f32::INFINITY));
-                    ui.separator();
-                    if rx.is_some() {
-                        ui.label(egui::RichText::new("Running…").color(theme.text_dim));
-                    }
-                    if let Some(e) = &error {
-                        ui.colored_label(theme.error, e);
-                    }
-                    if let Some(m) = &result {
-                        if m.matched {
-                            ui.label(egui::RichText::new(format!("Matches: {}", m.spans.len())).color(theme.success).strong());
-                            let mut job = egui::text::LayoutJob::default();
-                            let mut pos = 0usize;
-                            for (s, e) in &m.spans {
-                                let (s, e) = ((*s).min(sample.len()), (*e).min(sample.len()));
-                                if s > pos {
-                                    job.append(&sample[pos..s], 0.0, egui::text::TextFormat { font_id: mono.clone(), color: theme.text, ..Default::default() });
-                                }
-                                if e > s {
-                                    job.append(&sample[s..e], 0.0, egui::text::TextFormat { font_id: mono.clone(), color: Color32::BLACK, background: Color32::from_rgb(0xF0, 0xD0, 0x50), ..Default::default() });
-                                }
-                                pos = e.max(pos);
-                            }
-                            if pos < sample.len() {
-                                job.append(&sample[pos..], 0.0, egui::text::TextFormat { font_id: mono.clone(), color: theme.text, ..Default::default() });
-                            }
-                            ui.label(job);
-                            if !m.groups.is_empty() {
-                                egui::Grid::new("regex_groups").striped(true).show(ui, |ui| {
-                                    for (name, value) in &m.groups {
-                                        ui.label(egui::RichText::new(name).color(theme.accent));
-                                        ui.label(egui::RichText::new(value.clone().unwrap_or_else(|| "None".into())).font(mono.clone()));
-                                        ui.end_row();
-                                    }
-                                });
-                            }
-                        } else if error.is_none() {
-                            ui.label(egui::RichText::new("No match").color(theme.warning).strong());
-                        }
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        esc = true;
-                    }
-                });
                 if run {
-                    let interp = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
+                    let interp = self
+                        .project
+                        .as_ref()
+                        .and_then(|p| p.interpreter.as_ref())
+                        .map(|i| i.path.clone())
+                        .unwrap_or_else(|| PathBuf::from("python3"));
                     let (tx, r) = crossbeam_channel::unbounded();
                     let (p, f, s) = (pattern.clone(), flags.clone(), sample.clone());
                     std::thread::spawn(move || {
@@ -6968,12 +10417,27 @@ impl IdeApp {
                     error = None;
                 }
                 if open && !esc {
-                    self.dialog = Dialog::CheckRegex { pattern, flags, sample, result, error, rx };
+                    self.dialog = Dialog::CheckRegex {
+                        pattern,
+                        flags,
+                        sample,
+                        result,
+                        error,
+                        rx,
+                    };
                 } else {
                     self.focus_editor = true;
                 }
             }
-            Dialog::Members { kind, class_offset, mut members, bases, mut target, mut new_name, error } => {
+            Dialog::Members {
+                kind,
+                class_offset,
+                mut members,
+                bases,
+                mut target,
+                mut new_name,
+                error,
+            } => {
                 let theme = self.theme.clone();
                 let mut open = true;
                 let mut go = false;
@@ -7029,29 +10493,81 @@ impl IdeApp {
                     }
                 });
                 if go {
-                    let selected: Vec<String> = members.iter().filter(|(_, on)| *on).map(|(n, _)| n.clone()).collect();
+                    let selected: Vec<String> = members
+                        .iter()
+                        .filter(|(_, on)| *on)
+                        .map(|(n, _)| n.clone())
+                        .collect();
                     let Some(i) = self.active else { return };
                     if let Some((analysis, file)) = self.analysis_file(i) {
                         match kind {
                             MemberRefactoring::PullUp => {
-                                let r = rustpy_refactor::refactor2::pull_members_up(&analysis, &file, class_offset, &selected, &target);
+                                let r = rustpy_refactor::refactor2::pull_members_up(
+                                    &analysis,
+                                    &file,
+                                    class_offset,
+                                    &selected,
+                                    &target,
+                                );
                                 match r {
-                                    Err(e) => self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error: Some(e) },
+                                    Err(e) => {
+                                        self.dialog = Dialog::Members {
+                                            kind,
+                                            class_offset,
+                                            members,
+                                            bases,
+                                            target,
+                                            new_name,
+                                            error: Some(e),
+                                        }
+                                    }
                                     ok => self.apply_multi(ok),
                                 }
                             }
                             MemberRefactoring::PushDown => {
                                 let files = self.project_files();
-                                let r = rustpy_refactor::refactor2::push_members_down(&analysis, &file, class_offset, &selected, &files);
+                                let r = rustpy_refactor::refactor2::push_members_down(
+                                    &analysis,
+                                    &file,
+                                    class_offset,
+                                    &selected,
+                                    &files,
+                                );
                                 match r {
-                                    Err(e) => self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error: Some(e) },
+                                    Err(e) => {
+                                        self.dialog = Dialog::Members {
+                                            kind,
+                                            class_offset,
+                                            members,
+                                            bases,
+                                            target,
+                                            new_name,
+                                            error: Some(e),
+                                        }
+                                    }
                                     ok => self.apply_multi(ok),
                                 }
                             }
                             MemberRefactoring::ExtractSuperclass => {
-                                let r = rustpy_refactor::refactor2::extract_superclass(&analysis, &file, class_offset, new_name.trim(), &selected);
+                                let r = rustpy_refactor::refactor2::extract_superclass(
+                                    &analysis,
+                                    &file,
+                                    class_offset,
+                                    new_name.trim(),
+                                    &selected,
+                                );
                                 match r {
-                                    Err(e) => self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error: Some(e) },
+                                    Err(e) => {
+                                        self.dialog = Dialog::Members {
+                                            kind,
+                                            class_offset,
+                                            members,
+                                            bases,
+                                            target,
+                                            new_name,
+                                            error: Some(e),
+                                        }
+                                    }
                                     ok => self.apply_refactoring(ok),
                                 }
                             }
@@ -7061,7 +10577,15 @@ impl IdeApp {
                         self.focus_editor = true;
                     }
                 } else if open && !cancel {
-                    self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error };
+                    self.dialog = Dialog::Members {
+                        kind,
+                        class_offset,
+                        members,
+                        bases,
+                        target,
+                        new_name,
+                        error,
+                    };
                 } else {
                     self.focus_editor = true;
                 }
@@ -7093,9 +10617,15 @@ impl IdeApp {
                     self.sync_analysis_now();
                     if let Some((analysis, file)) = self.analysis_file(i) {
                         let caret = self.tabs[i].state.primary().head();
-                        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                        let root = self
+                            .project
+                            .as_ref()
+                            .map(|p| p.root.clone())
+                            .unwrap_or_default();
                         let files = self.project_files();
-                        match rustpy_refactor::refactor2::move_symbol(&analysis, &file, caret, &target, &root, &files) {
+                        match rustpy_refactor::refactor2::move_symbol(
+                            &analysis, &file, caret, &target, &root, &files,
+                        ) {
                             Ok(ops) => self.apply_file_ops(ops, "Move symbol"),
                             Err(e) => self.set_status(format!("Cannot move: {e}")),
                         }
@@ -7111,25 +10641,35 @@ impl IdeApp {
                 let mut open = true;
                 let mut go = false;
                 let mut cancel = false;
-                egui::Window::new("Rename Module").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label(format!("Rename {} and update imports across the project", path.display()));
-                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(300.0));
-                    r.request_focus();
-                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        go = true;
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Rename").clicked() {
+                egui::Window::new("Rename Module")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.label(format!(
+                            "Rename {} and update imports across the project",
+                            path.display()
+                        ));
+                        let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(300.0));
+                        r.request_focus();
+                        if (r.lost_focus() || r.has_focus())
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
                             go = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        ui.horizontal(|ui| {
+                            if ui.button("Rename").clicked() {
+                                go = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                        });
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             cancel = true;
                         }
                     });
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        cancel = true;
-                    }
-                });
                 if go && !name.trim().is_empty() {
                     if let Err(e) = self.rename_module_from_dialog(&path, &name) {
                         self.set_status(format!("Cannot rename: {e}"));
@@ -7144,9 +10684,17 @@ impl IdeApp {
             Dialog::OpenTask(st) => self.draw_open_task(ctx, st),
             Dialog::ToolPrompt(st) => self.tool_prompt_dialog(ctx, st),
             Dialog::NewFromTemplate(st) => self.new_from_template_dialog(ctx, st),
-            Dialog::ManageSettings { mode, mut path, mut result } => {
+            Dialog::ManageSettings {
+                mode,
+                mut path,
+                mut result,
+            } => {
                 let theme = self.theme.clone();
-                let title = ["Export Settings", "Import Settings", "Restore Default Settings"][mode.min(2) as usize];
+                let title = [
+                    "Export Settings",
+                    "Import Settings",
+                    "Restore Default Settings",
+                ][mode.min(2) as usize];
                 let mut open = true;
                 let mut close = false;
                 let mut reload = false;
@@ -7195,18 +10743,30 @@ impl IdeApp {
             }
             Dialog::SaveContext(mut name) => {
                 let mut done: Option<bool> = None;
-                egui::Window::new("Save Context").collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0)).show(ctx, |ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text("Context name").desired_width(320.0));
-                    r.request_focus();
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            done = Some(true);
-                        }
-                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            done = Some(false);
-                        }
+                egui::Window::new("Save Context")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0))
+                    .show(ctx, |ui| {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut name)
+                                .hint_text("Context name")
+                                .desired_width(320.0),
+                        );
+                        r.request_focus();
+                        ui.horizontal(|ui| {
+                            if ui.button("Save").clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                done = Some(true);
+                            }
+                            if ui.button("Cancel").clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                            {
+                                done = Some(false);
+                            }
+                        });
                     });
-                });
                 match done {
                     Some(true) if !name.trim().is_empty() => {
                         let c = self.current_context();
@@ -7248,60 +10808,136 @@ impl IdeApp {
                     None => self.dialog = Dialog::ConfirmPaste(text),
                 }
             }
-            Dialog::DataView { title, columns, rows, total, mut offset, mut filter } => {
+            Dialog::DataView {
+                title,
+                columns,
+                rows,
+                total,
+                mut offset,
+                mut filter,
+            } => {
                 let theme = self.theme.clone();
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
                 let mut open = true;
                 let mut esc = false;
                 const PAGE: usize = 200;
-                egui::Window::new(format!("Data: {title}")).collapsible(false).resizable(true).default_size([900.0, 560.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("{} row(s) × {} column(s){}", total, columns.len(), if rows.len() < total { " (first 1000 loaded)" } else { "" })).color(theme.text_dim));
-                        ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter rows").desired_width(160.0));
-                        if ui.add_enabled(offset > 0, egui::Button::new("◀")).clicked() {
-                            offset = offset.saturating_sub(PAGE);
-                        }
-                        if ui.add_enabled(offset + PAGE < rows.len(), egui::Button::new("▶")).clicked() {
-                            offset += PAGE;
-                        }
-                        if ui.button("Copy as CSV").clicked() {
-                            let mut csv = columns.join(",") + "\n";
-                            for r in &rows {
-                                csv.push_str(&r.iter().map(|c| if c.contains(',') || c.contains('"') { format!("\"{}\"", c.replace('"', "\"\"")) } else { c.clone() }).collect::<Vec<_>>().join(","));
-                                csv.push('\n');
+                egui::Window::new(format!("Data: {title}"))
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_size([900.0, 560.0])
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} row(s) × {} column(s){}",
+                                    total,
+                                    columns.len(),
+                                    if rows.len() < total {
+                                        " (first 1000 loaded)"
+                                    } else {
+                                        ""
+                                    }
+                                ))
+                                .color(theme.text_dim),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut filter)
+                                    .hint_text("Filter rows")
+                                    .desired_width(160.0),
+                            );
+                            if ui.add_enabled(offset > 0, egui::Button::new("◀")).clicked() {
+                                offset = offset.saturating_sub(PAGE);
                             }
-                            ui.ctx().copy_text(csv);
-                        }
-                    });
-                    ui.separator();
-                    let f = filter.trim().to_lowercase();
-                    let visible: Vec<&Vec<String>> = rows.iter().filter(|r| f.is_empty() || r.iter().any(|c| c.to_lowercase().contains(&f))).skip(offset).take(PAGE).collect();
-                    egui::ScrollArea::both().id_salt("dataview").auto_shrink([false, false]).show(ui, |ui| {
-                        egui::Grid::new("dataview_grid").striped(true).spacing([14.0, 2.0]).show(ui, |ui| {
-                            ui.label(egui::RichText::new("#").strong());
-                            for c in &columns {
-                                ui.label(egui::RichText::new(c).strong());
+                            if ui
+                                .add_enabled(offset + PAGE < rows.len(), egui::Button::new("▶"))
+                                .clicked()
+                            {
+                                offset += PAGE;
                             }
-                            ui.end_row();
-                            for (i, r) in visible.iter().enumerate() {
-                                ui.label(egui::RichText::new((offset + i).to_string()).color(theme.text_dim));
-                                for c in r.iter() {
-                                    let shown: String = c.chars().take(80).collect();
-                                    ui.label(egui::RichText::new(shown).font(mono.clone()));
+                            if ui.button("Copy as CSV").clicked() {
+                                let mut csv = columns.join(",") + "\n";
+                                for r in &rows {
+                                    csv.push_str(
+                                        &r.iter()
+                                            .map(|c| {
+                                                if c.contains(',') || c.contains('"') {
+                                                    format!("\"{}\"", c.replace('"', "\"\""))
+                                                } else {
+                                                    c.clone()
+                                                }
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join(","),
+                                    );
+                                    csv.push('\n');
                                 }
-                                ui.end_row();
+                                ui.ctx().copy_text(csv);
                             }
                         });
+                        ui.separator();
+                        let f = filter.trim().to_lowercase();
+                        let visible: Vec<&Vec<String>> = rows
+                            .iter()
+                            .filter(|r| {
+                                f.is_empty() || r.iter().any(|c| c.to_lowercase().contains(&f))
+                            })
+                            .skip(offset)
+                            .take(PAGE)
+                            .collect();
+                        egui::ScrollArea::both()
+                            .id_salt("dataview")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                egui::Grid::new("dataview_grid")
+                                    .striped(true)
+                                    .spacing([14.0, 2.0])
+                                    .show(ui, |ui| {
+                                        ui.label(egui::RichText::new("#").strong());
+                                        for c in &columns {
+                                            ui.label(egui::RichText::new(c).strong());
+                                        }
+                                        ui.end_row();
+                                        for (i, r) in visible.iter().enumerate() {
+                                            ui.label(
+                                                egui::RichText::new((offset + i).to_string())
+                                                    .color(theme.text_dim),
+                                            );
+                                            for c in r.iter() {
+                                                let shown: String = c.chars().take(80).collect();
+                                                ui.label(
+                                                    egui::RichText::new(shown).font(mono.clone()),
+                                                );
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            esc = true;
+                        }
                     });
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        esc = true;
-                    }
-                });
                 if open && !esc {
-                    self.dialog = Dialog::DataView { title, columns, rows, total, offset, filter };
+                    self.dialog = Dialog::DataView {
+                        title,
+                        columns,
+                        rows,
+                        total,
+                        offset,
+                        filter,
+                    };
                 }
             }
-            Dialog::RemoteInterpreter { mut kind, mut target, mut python, error } => {
+            Dialog::RemoteInterpreter {
+                mut kind,
+                mut target,
+                mut python,
+                error,
+            } => {
                 let theme = self.theme.clone();
                 let mut open = true;
                 let mut go = false;
@@ -7340,8 +10976,16 @@ impl IdeApp {
                     }
                 });
                 if go {
-                    let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                    let py = if python.trim().is_empty() { "python3".to_string() } else { python.trim().to_string() };
+                    let root = self
+                        .project
+                        .as_ref()
+                        .map(|p| p.root.clone())
+                        .unwrap_or_default();
+                    let py = if python.trim().is_empty() {
+                        "python3".to_string()
+                    } else {
+                        python.trim().to_string()
+                    };
                     let script = match kind.as_str() {
                         "ssh" => format!("#!/bin/sh\nexec ssh -o BatchMode=yes {} {} \"$@\"\n", target.trim(), py),
                         "docker" => format!("#!/bin/sh\nexec docker run --rm -i -v {}:/work -w /work {} {} \"$@\"\n", root.display(), target.trim(), py),
@@ -7349,13 +10993,18 @@ impl IdeApp {
                     };
                     let dir = Settings::config_dir().join("interpreters");
                     let _ = std::fs::create_dir_all(&dir);
-                    let safe: String = target.trim().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+                    let safe: String = target
+                        .trim()
+                        .chars()
+                        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+                        .collect();
                     let path = dir.join(format!("{kind}-{safe}.sh"));
                     let _ = std::fs::write(&path, script);
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;
-                        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+                        let _ =
+                            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
                     }
                     match rustpy_project::interpreter::probe(&path, &kind) {
                         Some(i) => {
@@ -7370,7 +11019,12 @@ impl IdeApp {
                         None => self.dialog = Dialog::RemoteInterpreter { kind, target, python, error: Some("The remote interpreter did not respond (check the host/image and that the tool is installed)".into()) },
                     }
                 } else if open && !cancel {
-                    self.dialog = Dialog::RemoteInterpreter { kind, target, python, error };
+                    self.dialog = Dialog::RemoteInterpreter {
+                        kind,
+                        target,
+                        python,
+                        error,
+                    };
                 } else {
                     self.focus_editor = true;
                 }
@@ -7408,28 +11062,52 @@ impl IdeApp {
                 let mut open = true;
                 let mut go = false;
                 let mut cancel = false;
-                egui::Window::new("Run manage.py Task").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label("Task (e.g. runserver, migrate, makemigrations, shell, test):");
-                    let r = ui.add(egui::TextEdit::singleline(&mut task).desired_width(360.0).hint_text("runserver 0.0.0.0:8000"));
-                    r.request_focus();
-                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        go = true;
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Run").clicked() {
+                egui::Window::new("Run manage.py Task")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.label("Task (e.g. runserver, migrate, makemigrations, shell, test):");
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut task)
+                                .desired_width(360.0)
+                                .hint_text("runserver 0.0.0.0:8000"),
+                        );
+                        r.request_focus();
+                        if (r.lost_focus() || r.has_focus())
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
                             go = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        ui.horizontal(|ui| {
+                            if ui.button("Run").clicked() {
+                                go = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                        });
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             cancel = true;
                         }
                     });
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        cancel = true;
-                    }
-                });
                 if go && !task.trim().is_empty() {
-                    let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                    let cfg = RunConfig { name: format!("manage.py {}", task.trim()), kind: rustpy_project::RunConfigKind::Python { script: root.join("manage.py") }, parameters: task.trim().to_string(), working_dir: Some(root), temporary: true, ..Default::default() };
+                    let root = self
+                        .project
+                        .as_ref()
+                        .map(|p| p.root.clone())
+                        .unwrap_or_default();
+                    let cfg = RunConfig {
+                        name: format!("manage.py {}", task.trim()),
+                        kind: rustpy_project::RunConfigKind::Python {
+                            script: root.join("manage.py"),
+                        },
+                        parameters: task.trim().to_string(),
+                        working_dir: Some(root),
+                        temporary: true,
+                        ..Default::default()
+                    };
                     self.run_config(cfg);
                     self.focus_editor = true;
                 } else if open && !cancel {
@@ -7441,21 +11119,33 @@ impl IdeApp {
             Dialog::KeymapReference => {
                 let mut open = true;
                 let theme = self.theme.clone();
-                egui::Window::new("Keyboard Shortcuts").collapsible(false).resizable(true).default_size([720.0, 560.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        egui::Grid::new("keymap_ref").num_columns(2).striped(true).spacing([24.0, 4.0]).show(ui, |ui| {
-                            for &a in Action::ALL {
-                                let sc = self.keymap.shortcut_text(a);
-                                if sc.is_empty() {
-                                    continue;
-                                }
-                                ui.label(egui::RichText::new(sc).monospace().color(theme.accent));
-                                ui.label(a.text());
-                                ui.end_row();
-                            }
+                egui::Window::new("Keyboard Shortcuts")
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_size([720.0, 560.0])
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            egui::Grid::new("keymap_ref")
+                                .num_columns(2)
+                                .striped(true)
+                                .spacing([24.0, 4.0])
+                                .show(ui, |ui| {
+                                    for &a in Action::ALL {
+                                        let sc = self.keymap.shortcut_text(a);
+                                        if sc.is_empty() {
+                                            continue;
+                                        }
+                                        ui.label(
+                                            egui::RichText::new(sc).monospace().color(theme.accent),
+                                        );
+                                        ui.label(a.text());
+                                        ui.end_row();
+                                    }
+                                });
                         });
                     });
-                });
                 if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                     self.dialog = Dialog::KeymapReference;
                 }
@@ -7463,11 +11153,17 @@ impl IdeApp {
             Dialog::HelpTopics => {
                 let mut open = true;
                 let theme = self.theme.clone();
-                egui::Window::new("Help").collapsible(false).resizable(true).default_size([760.0, 560.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        crate::markdown_view::render_markdown(ui, &theme, HELP_TEXT, 14.0);
+                egui::Window::new("Help")
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_size([760.0, 560.0])
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            crate::markdown_view::render_markdown(ui, &theme, HELP_TEXT, 14.0);
+                        });
                     });
-                });
                 if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                     self.dialog = Dialog::HelpTopics;
                 }
@@ -7477,21 +11173,33 @@ impl IdeApp {
                 let theme = self.theme.clone();
                 let tips = TIPS;
                 idx %= tips.len();
-                egui::Window::new("Tip of the Day").collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    crate::markdown_view::render_markdown(ui, &theme, tips[idx], 14.0);
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.settings.show_tips_on_startup, "Show tips on startup");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Next Tip").clicked() {
-                                idx = (idx + 1) % tips.len();
-                            }
-                            if ui.button("Previous Tip").clicked() {
-                                idx = (idx + tips.len() - 1) % tips.len();
-                            }
+                egui::Window::new("Tip of the Day")
+                    .collapsible(false)
+                    .resizable(false)
+                    .default_width(520.0)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        crate::markdown_view::render_markdown(ui, &theme, tips[idx], 14.0);
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.checkbox(
+                                &mut self.settings.show_tips_on_startup,
+                                "Show tips on startup",
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("Next Tip").clicked() {
+                                        idx = (idx + 1) % tips.len();
+                                    }
+                                    if ui.button("Previous Tip").clicked() {
+                                        idx = (idx + tips.len() - 1) % tips.len();
+                                    }
+                                },
+                            );
                         });
                     });
-                });
                 if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                     self.dialog = Dialog::TipOfTheDay(idx);
                 } else {
@@ -7500,12 +11208,20 @@ impl IdeApp {
             }
             Dialog::About => {
                 let mut open = true;
-                egui::Window::new("About RustPy").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.heading("RustPy");
-                    ui.label(format!("Version {} — a PyCharm-style Python IDE written in Rust", env!("CARGO_PKG_VERSION")));
-                    ui.label("Built with egui. Fonts: rustphp Mono (OFL).");
-                    ui.label("Progress is tracked in roadmap.md.");
-                });
+                egui::Window::new("About RustPy")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.heading("RustPy");
+                        ui.label(format!(
+                            "Version {} — a PyCharm-style Python IDE written in Rust",
+                            env!("CARGO_PKG_VERSION")
+                        ));
+                        ui.label("Built with egui. Fonts: rustphp Mono (OFL).");
+                        ui.label("Progress is tracked in roadmap.md.");
+                    });
                 if open {
                     self.dialog = Dialog::About;
                 }
@@ -7519,38 +11235,80 @@ impl IdeApp {
             Dialog::UndoHistory(st) => self.undo_history_dialog(ctx, st),
             Dialog::FolderHistory(st) => self.folder_history_dialog(ctx, st),
             Dialog::Structural(st) => self.structural_dialog(ctx, st),
-            Dialog::ResolveConflict { path, ours, theirs, base, diff } => {
+            Dialog::ResolveConflict {
+                path,
+                ours,
+                theirs,
+                base,
+                diff,
+            } => {
                 let theme = self.theme.clone();
-                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let mono = egui::FontId::new(
+                    self.settings.editor.font_size.max(10.0),
+                    crate::theme::mono_family(false, false),
+                );
                 let mut open = true;
                 let mut resolve: Option<String> = None;
                 let mut esc = false;
-                let title = format!("Resolve Conflict — {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                egui::Window::new(title).collapsible(false).resizable(true).default_size([1000.0, 620.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.button("Accept Yours (left)").clicked() {
-                            resolve = Some(ours.clone());
+                let title = format!(
+                    "Resolve Conflict — {}",
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                );
+                egui::Window::new(title)
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_size([1000.0, 620.0])
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.button("Accept Yours (left)").clicked() {
+                                resolve = Some(ours.clone());
+                            }
+                            if ui.button("Accept Theirs (right)").clicked() {
+                                resolve = Some(theirs.clone());
+                            }
+                            if ui.button("Accept Base").clicked() {
+                                resolve = Some(base.clone());
+                            }
+                            if ui.button("Keep file with markers and edit").clicked() {
+                                resolve = Some(std::fs::read_to_string(&path).unwrap_or_default());
+                            }
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} changed line(s) between yours and theirs",
+                                    diff.changes
+                                ))
+                                .color(theme.text_dim),
+                            );
+                        });
+                        ui.separator();
+                        diff.ui(
+                            ui,
+                            &theme,
+                            mono.clone(),
+                            "Yours (HEAD)",
+                            "Theirs (incoming)",
+                        );
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            esc = true;
                         }
-                        if ui.button("Accept Theirs (right)").clicked() {
-                            resolve = Some(theirs.clone());
-                        }
-                        if ui.button("Accept Base").clicked() {
-                            resolve = Some(base.clone());
-                        }
-                        if ui.button("Keep file with markers and edit").clicked() {
-                            resolve = Some(std::fs::read_to_string(&path).unwrap_or_default());
-                        }
-                        ui.label(egui::RichText::new(format!("{} changed line(s) between yours and theirs", diff.changes)).color(theme.text_dim));
                     });
-                    ui.separator();
-                    diff.ui(ui, &theme, mono.clone(), "Yours (HEAD)", "Theirs (incoming)");
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        esc = true;
-                    }
-                });
                 if let Some(content) = resolve {
-                    if let Some((git, root)) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g, &p.root))) {
-                        crate::history_store::snapshot_paths(&crate::history_store::base_dir(), Some(root), std::slice::from_ref(&path), "Before resolve", false);
+                    if let Some((git, root)) = self
+                        .project
+                        .as_ref()
+                        .and_then(|p| p.git.as_ref().map(|g| (g, &p.root)))
+                    {
+                        crate::history_store::snapshot_paths(
+                            &crate::history_store::base_dir(),
+                            Some(root),
+                            std::slice::from_ref(&path),
+                            "Before resolve",
+                            false,
+                        );
                         match git.resolve_conflict(&path, &content) {
                             Ok(()) => self.set_status(format!("Resolved {}", path.display())),
                             Err(e) => self.set_status(e.to_string()),
@@ -7563,42 +11321,95 @@ impl IdeApp {
                     self.git_panel.last_refresh = -100.0;
                     self.focus_editor = true;
                 } else if open && !esc {
-                    self.dialog = Dialog::ResolveConflict { path, ours, theirs, base, diff };
+                    self.dialog = Dialog::ResolveConflict {
+                        path,
+                        ours,
+                        theirs,
+                        base,
+                        diff,
+                    };
                 } else {
                     self.focus_editor = true;
                 }
             }
-            Dialog::CompareBranch { branch, diffs, mut selected } => {
+            Dialog::CompareBranch {
+                branch,
+                diffs,
+                mut selected,
+            } => {
                 let theme = self.theme.clone();
                 let mut open = true;
                 let mut esc = false;
-                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                egui::Window::new(format!("Compare with Branch '{branch}'")).collapsible(false).resizable(true).default_size([1000.0, 600.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    egui::Panel::left("cmp_branch_files").resizable(true).default_size(320.0).show(ui, |ui| {
-                        egui::ScrollArea::vertical().id_salt("cmp_branch_list").auto_shrink([false, false]).show(ui, |ui| {
-                            if diffs.is_empty() {
-                                ui.label(egui::RichText::new("No differences").color(theme.text_dim));
-                            }
-                            for (i, d) in diffs.iter().enumerate() {
-                                let rel = d.path.strip_prefix(&root).unwrap_or(&d.path).display().to_string();
-                                let color = crate::git_panel::status_color(d.status, &theme).unwrap_or(theme.text);
-                                if ui.selectable_label(i == selected, egui::RichText::new(format!("{rel}  +{} −{}", d.additions, d.deletions)).color(color)).clicked() {
-                                    selected = i;
+                let root = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .unwrap_or_default();
+                egui::Window::new(format!("Compare with Branch '{branch}'"))
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_size([1000.0, 600.0])
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        egui::Panel::left("cmp_branch_files")
+                            .resizable(true)
+                            .default_size(320.0)
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("cmp_branch_list")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        if diffs.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new("No differences")
+                                                    .color(theme.text_dim),
+                                            );
+                                        }
+                                        for (i, d) in diffs.iter().enumerate() {
+                                            let rel = d
+                                                .path
+                                                .strip_prefix(&root)
+                                                .unwrap_or(&d.path)
+                                                .display()
+                                                .to_string();
+                                            let color =
+                                                crate::git_panel::status_color(d.status, &theme)
+                                                    .unwrap_or(theme.text);
+                                            if ui
+                                                .selectable_label(
+                                                    i == selected,
+                                                    egui::RichText::new(format!(
+                                                        "{rel}  +{} −{}",
+                                                        d.additions, d.deletions
+                                                    ))
+                                                    .color(color),
+                                                )
+                                                .clicked()
+                                            {
+                                                selected = i;
+                                            }
+                                        }
+                                    });
+                            });
+                        egui::ScrollArea::both()
+                            .id_salt("cmp_branch_patch")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if let Some(d) = diffs.get(selected) {
+                                    crate::git_panel::diff_text_ui(ui, &theme, &d.patch);
                                 }
-                            }
-                        });
-                    });
-                    egui::ScrollArea::both().id_salt("cmp_branch_patch").auto_shrink([false, false]).show(ui, |ui| {
-                        if let Some(d) = diffs.get(selected) {
-                            crate::git_panel::diff_text_ui(ui, &theme, &d.patch);
+                            });
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            esc = true;
                         }
                     });
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        esc = true;
-                    }
-                });
                 if open && !esc {
-                    self.dialog = Dialog::CompareBranch { branch, diffs, selected };
+                    self.dialog = Dialog::CompareBranch {
+                        branch,
+                        diffs,
+                        selected,
+                    };
                 } else {
                     self.focus_editor = true;
                 }
@@ -7609,22 +11420,28 @@ impl IdeApp {
                 let mut open = true;
                 let mut chosen: Option<PathBuf> = None;
                 let mut cancel = false;
-                egui::Window::new("Compare File with…").collapsible(false).resizable(true).default_size([640.0, 460.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    if let Some(p) = b.ui(ui, &theme, true, 360.0) {
-                        chosen = Some(p);
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Compare").clicked() {
-                            chosen = b.selected.clone().filter(|p| p.is_file());
+                egui::Window::new("Compare File with…")
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_size([640.0, 460.0])
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        if let Some(p) = b.ui(ui, &theme, true, 360.0) {
+                            chosen = Some(p);
                         }
-                        if ui.button("Cancel").clicked() {
+                        ui.horizontal(|ui| {
+                            if ui.button("Compare").clicked() {
+                                chosen = b.selected.clone().filter(|p| p.is_file());
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                        });
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             cancel = true;
                         }
                     });
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        cancel = true;
-                    }
-                });
                 if let Some(p) = chosen {
                     self.compare_files(&p);
                 } else if open && !cancel {
@@ -7665,15 +11482,30 @@ impl eframe::App for IdeApp {
         crate::i18n::sync_language(ui.ctx(), &self.settings.appearance.language);
         // Freeze detector: this frame ends when the guard drops (end of `ui`).
         let mut frame_guard = self.bg.freeze.frame();
-        if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }))) {
+        if ui.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }
+                )
+            })
+        }) {
             frame_guard.set_had_input(true);
             if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_)))) {
                 self.bg.freeze.note_action("typing");
             }
         }
         {
-            let project = self.project.as_ref().map(|p| p.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-            let file = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.title());
+            let project = self.project.as_ref().map(|p| {
+                p.root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            let file = self
+                .active
+                .and_then(|i| self.tabs.get(i))
+                .map(|t| t.state.title());
             let title = match (project, file) {
                 (Some(p), Some(f)) => format!("{p} – {f} – RustPy"),
                 (Some(p), None) => format!("{p} – RustPy"),
@@ -7681,14 +11513,16 @@ impl eframe::App for IdeApp {
             };
             if self.window_title != title {
                 self.window_title = title.clone();
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title));
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Title(title));
             }
         }
         if !self.shortcuts_applied {
             self.shortcuts_applied = true;
             self.apply_custom_shortcuts();
             self.apply_ui_font_size(ui.ctx());
-            self.terminal_panel.shell = Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
+            self.terminal_panel.shell =
+                Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
             self.startup_notices();
         }
         let ctx = ui.ctx().clone();
@@ -7700,18 +11534,31 @@ impl eframe::App for IdeApp {
             if let Some(i) = self.tabs.iter().position(|t| t.has_unsaved_changes()) {
                 if !self.exit_requested {
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                    self.dialog = Dialog::ConfirmClose { tab: i, then_exit: true };
+                    self.dialog = Dialog::ConfirmClose {
+                        tab: i,
+                        then_exit: true,
+                    };
                 }
             }
         }
         // Apply the theme once per frame start (cheap) so toggles take effect.
-        static THEME_APPLIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static THEME_APPLIED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
         if !THEME_APPLIED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             self.theme.apply(&ctx);
         }
-        crate::fonts::update(&ctx, &crate::fonts::FontChoice::from_settings(&self.settings));
+        crate::fonts::update(
+            &ctx,
+            &crate::fonts::FontChoice::from_settings(&self.settings),
+        );
         // Dropped files open as tabs.
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
         for p in dropped {
             if p.is_dir() {
                 self.request_open_project(&p);
@@ -7752,7 +11599,11 @@ impl eframe::App for IdeApp {
         self.poll_failure_notifications(&ctx);
         self.poll_project_index(&ctx);
         {
-            let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+            let root = self
+                .project
+                .as_ref()
+                .map(|p| p.root.clone())
+                .unwrap_or_default();
             if self.http_panel.poll(&root) {
                 ctx.request_repaint();
             }
@@ -7763,15 +11614,48 @@ impl eframe::App for IdeApp {
         if let Some((name, json)) = self.py_console.table_json.take() {
             match serde_json::from_str::<serde_json::Value>(&json) {
                 Ok(v) => {
-                    let columns: Vec<String> = v["columns"].as_array().map(|a| a.iter().map(|c| c.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default();
-                    let rows: Vec<Vec<String>> = v["rows"].as_array().map(|a| a.iter().map(|r| r.as_array().map(|c| c.iter().map(|x| x.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default()).collect()).unwrap_or_default();
+                    let columns: Vec<String> = v["columns"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|c| c.as_str().unwrap_or_default().to_string())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let rows: Vec<Vec<String>> = v["rows"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|r| {
+                                    r.as_array()
+                                        .map(|c| {
+                                            c.iter()
+                                                .map(|x| x.as_str().unwrap_or_default().to_string())
+                                                .collect()
+                                        })
+                                        .unwrap_or_default()
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     let total = v["total"].as_u64().unwrap_or(rows.len() as u64) as usize;
-                    self.dialog = Dialog::DataView { title: name, columns, rows, total, offset: 0, filter: String::new() };
+                    self.dialog = Dialog::DataView {
+                        title: name,
+                        columns,
+                        rows,
+                        total,
+                        offset: 0,
+                        filter: String::new(),
+                    };
                 }
                 Err(e) => self.set_status(format!("Cannot view as table: {e}")),
             }
         }
-        if self.coverage_panel.poll() || self.profiler_panel.poll() || self.coverage_panel.is_running() || self.profiler_panel.is_running() {
+        if self.coverage_panel.poll()
+            || self.profiler_panel.poll()
+            || self.coverage_panel.is_running()
+            || self.profiler_panel.is_running()
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
         if self.test_panel.poll() || self.test_panel.is_running() {
@@ -7846,11 +11730,33 @@ impl eframe::App for IdeApp {
             }
         }
         // Startup tasks wait for interpreter discovery, so they run with the project's Python.
-        if !self.startup_tasks_done && !self.safe_mode && self.project.as_ref().is_some_and(|p| p.interpreter_rx.is_none()) && self.frame_count > 5 {
+        if !self.startup_tasks_done
+            && !self.safe_mode
+            && self
+                .project
+                .as_ref()
+                .is_some_and(|p| p.interpreter_rx.is_none())
+            && self.frame_count > 5
+        {
             self.startup_tasks_done = true;
-            let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+            let root = self
+                .project
+                .as_ref()
+                .map(|p| p.root.clone())
+                .unwrap_or_default();
             let tasks = Workspace::load(&root).startup_tasks;
-            let cfgs: Vec<RunConfig> = self.project.as_ref().map(|p| p.run_configs.configs.iter().filter(|c| tasks.contains(&c.name)).cloned().collect()).unwrap_or_default();
+            let cfgs: Vec<RunConfig> = self
+                .project
+                .as_ref()
+                .map(|p| {
+                    p.run_configs
+                        .configs
+                        .iter()
+                        .filter(|c| tasks.contains(&c.name))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
             for cfg in cfgs {
                 self.run_config(cfg);
             }
@@ -7867,11 +11773,30 @@ impl eframe::App for IdeApp {
                 // Breakpoints and bookmarks use Document-owned markers above.
                 if let Some(path) = tab.state.path.clone() {
                     let new_lines = tab.state.doc.line_count();
-                    let old_lines = self.last_line_counts.get(&path).copied().unwrap_or(new_lines);
+                    let old_lines = self
+                        .last_line_counts
+                        .get(&path)
+                        .copied()
+                        .unwrap_or(new_lines);
                     let delta = new_lines as i64 - old_lines as i64;
                     if delta != 0 {
-                        let first_edit_line = tab.state.doc.changes_since(self.last_seen_version).and_then(|chs| chs.iter().flat_map(|e| e.iter()).map(|e| e.range.start()).min()).map(|off| tab.state.doc.line_of(tab.state.doc.clamp(off)) + 1).unwrap_or(1);
-                        self.nav.history.shift_lines(&path, first_edit_line.saturating_sub(1), delta);
+                        let first_edit_line = tab
+                            .state
+                            .doc
+                            .changes_since(self.last_seen_version)
+                            .and_then(|chs| {
+                                chs.iter()
+                                    .flat_map(|e| e.iter())
+                                    .map(|e| e.range.start())
+                                    .min()
+                            })
+                            .map(|off| tab.state.doc.line_of(tab.state.doc.clamp(off)) + 1)
+                            .unwrap_or(1);
+                        self.nav.history.shift_lines(
+                            &path,
+                            first_edit_line.saturating_sub(1),
+                            delta,
+                        );
                     }
                     self.last_line_counts.insert(path, new_lines);
                 }
@@ -7894,7 +11819,10 @@ impl eframe::App for IdeApp {
         }
         if self.terminal_panel.poll() {
             ctx.request_repaint();
-        } else if matches!(self.bottom, Some(BottomTool::Terminal | BottomTool::PythonConsole)) {
+        } else if matches!(
+            self.bottom,
+            Some(BottomTool::Terminal | BottomTool::PythonConsole)
+        ) {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
         self.sync_runtime_types(now);
@@ -7904,13 +11832,17 @@ impl eframe::App for IdeApp {
         if self.shows_menu_bar() {
             egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
         }
-        if self.settings.appearance.show_main_toolbar && self.project.is_some() && self.shows_chrome() {
+        if self.settings.appearance.show_main_toolbar
+            && self.project.is_some()
+            && self.shows_chrome()
+        {
             egui::Panel::top("main_toolbar").show(ui, |ui| self.main_toolbar(ui));
         }
         if self.settings.appearance.show_status_bar && self.shows_chrome() {
             egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
         }
-        if let Some((crate::ai_panel::Redirect::CommitMessage, text)) = self.ai_panel.poll(ui.ctx()) {
+        if let Some((crate::ai_panel::Redirect::CommitMessage, text)) = self.ai_panel.poll(ui.ctx())
+        {
             self.git_panel.message = text;
             self.set_status("Commit message generated");
         }
@@ -7918,12 +11850,23 @@ impl eframe::App for IdeApp {
             let theme = self.theme.clone();
             let cfg = self.ai_config();
             let has_key = cfg.resolved_key().is_some();
-            let events = egui::Panel::right("ai_panel").resizable(true).default_size(380.0).min_size(260.0).show(ui, |ui| self.ai_panel.ui(ui, &theme, &cfg, has_key)).inner;
+            let events = egui::Panel::right("ai_panel")
+                .resizable(true)
+                .default_size(380.0)
+                .min_size(260.0)
+                .show(ui, |ui| self.ai_panel.ui(ui, &theme, &cfg, has_key))
+                .inner;
             for ev in events {
                 match ev {
                     crate::ai_panel::AiPanelEvent::Send(text) => {
                         let context = if self.ai_panel.include_context {
-                            self.ai_editor_context().map(|(code, file, language, _)| rustpy_ai::ContextSnippet { file, selection: code, language })
+                            self.ai_editor_context().map(|(code, file, language, _)| {
+                                rustpy_ai::ContextSnippet {
+                                    file,
+                                    selection: code,
+                                    language,
+                                }
+                            })
                         } else {
                             None
                         };
@@ -7957,7 +11900,12 @@ impl eframe::App for IdeApp {
         if self.learn.visible {
             let theme = self.theme.clone();
             let keymap = self.keymap.clone();
-            let ev = egui::Panel::right("learn_panel").resizable(true).default_size(340.0).min_size(240.0).show(ui, |ui| self.learn.ui(ui, &theme, &keymap)).inner;
+            let ev = egui::Panel::right("learn_panel")
+                .resizable(true)
+                .default_size(340.0)
+                .min_size(240.0)
+                .show(ui, |ui| self.learn.ui(ui, &theme, &keymap))
+                .inner;
             match ev {
                 Some(crate::learn_panel::LearnEvent::Start(i)) => self.start_lesson(i),
                 Some(crate::learn_panel::LearnEvent::Close) => self.learn.visible = false,
@@ -7966,7 +11914,13 @@ impl eframe::App for IdeApp {
             // Document-state expectations of the active lesson.
             if let Some(i) = self.active {
                 let tab = &self.tabs[i];
-                if tab.state.path.as_deref().is_some_and(|p| self.learn.is_lesson_file(p)) && self.learn_seen_version != Some(tab.state.doc.version()) {
+                if tab
+                    .state
+                    .path
+                    .as_deref()
+                    .is_some_and(|p| self.learn.is_lesson_file(p))
+                    && self.learn_seen_version != Some(tab.state.doc.version())
+                {
                     self.learn_seen_version = Some(tab.state.doc.version());
                     let text = tab.state.doc.text();
                     if self.learn.observe_text(&text) {
@@ -7977,120 +11931,192 @@ impl eframe::App for IdeApp {
         }
         if self.layout.left_visible && self.project.is_some() {
             let theme = self.theme.clone();
-            egui::Panel::left("project_panel").resizable(true).default_size(self.layout.left_width).min_size(140.0).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(self.left_tool == LeftTool::Project, egui::RichText::new(crate::i18n::tr_static("Project")).strong()).clicked() {
-                        self.left_tool = LeftTool::Project;
-                    }
-                    if ui.selectable_label(self.left_tool == LeftTool::Structure, egui::RichText::new(crate::i18n::tr_static("Structure")).strong()).clicked() {
-                        self.left_tool = LeftTool::Structure;
-                    }
-                    if ui.selectable_label(self.left_tool == LeftTool::Bookmarks, egui::RichText::new(crate::i18n::tr_static("Bookmarks")).strong()).clicked() {
-                        self.left_tool = LeftTool::Bookmarks;
-                    }
-                });
-                if self.left_tool == LeftTool::Project {
+            egui::Panel::left("project_panel")
+                .resizable(true)
+                .default_size(self.layout.left_width)
+                .min_size(140.0)
+                .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.add_space(4.0);
-                        if ui.small_button("⟳").icon_hint("Refresh").clicked() {
-                            if let Some(p) = &mut self.project {
-                                p.tree.invalidate_all();
-                            }
-                            self.refresh_project_files();
+                        if ui
+                            .selectable_label(
+                                self.left_tool == LeftTool::Project,
+                                egui::RichText::new(crate::i18n::tr_static("Project")).strong(),
+                            )
+                            .clicked()
+                        {
+                            self.left_tool = LeftTool::Project;
                         }
-                        if ui.small_button("⊙").icon_hint("Select Opened File (Alt+F1)").clicked() {
-                            let ctx2 = ui.ctx().clone();
-                            self.handle_action(Action::SelectInProjectView, &ctx2);
+                        if ui
+                            .selectable_label(
+                                self.left_tool == LeftTool::Structure,
+                                egui::RichText::new(crate::i18n::tr_static("Structure")).strong(),
+                            )
+                            .clicked()
+                        {
+                            self.left_tool = LeftTool::Structure;
                         }
-                        if ui.small_button("⊟").icon_hint("Collapse All").clicked() {
-                            if let Some(p) = &mut self.project {
-                                let root = p.root.clone();
-                                p.tree.expanded.clear();
-                                p.tree.expanded.insert(root);
-                            }
+                        if ui
+                            .selectable_label(
+                                self.left_tool == LeftTool::Bookmarks,
+                                egui::RichText::new(crate::i18n::tr_static("Bookmarks")).strong(),
+                            )
+                            .clicked()
+                        {
+                            self.left_tool = LeftTool::Bookmarks;
                         }
                     });
-                }
-                ui.separator();
-                if self.left_tool == LeftTool::Structure {
-                    self.structure_view(ui);
-                    return;
-                }
-                if self.left_tool == LeftTool::Bookmarks {
-                    self.bookmarks_view(ui);
-                    return;
-                }
-                let mut action = None;
-                let keyboard = self.editor_keyboard();
-                if let Some(p) = &mut self.project {
-                    action = p.tree.ui(ui, &theme, &self.keymap, keyboard);
-                }
-                match action {
-                    Some(TreeAction::OpenFile(path)) => {
-                        if self.settings.editor.open_in_preview_tab {
-                            self.open_preview(&path);
-                        } else {
+                    if self.left_tool == LeftTool::Project {
+                        ui.horizontal(|ui| {
+                            ui.add_space(4.0);
+                            if ui.small_button("⟳").icon_hint("Refresh").clicked() {
+                                if let Some(p) = &mut self.project {
+                                    p.tree.invalidate_all();
+                                }
+                                self.refresh_project_files();
+                            }
+                            if ui
+                                .small_button("⊙")
+                                .icon_hint("Select Opened File (Alt+F1)")
+                                .clicked()
+                            {
+                                let ctx2 = ui.ctx().clone();
+                                self.handle_action(Action::SelectInProjectView, &ctx2);
+                            }
+                            if ui.small_button("⊟").icon_hint("Collapse All").clicked() {
+                                if let Some(p) = &mut self.project {
+                                    let root = p.root.clone();
+                                    p.tree.expanded.clear();
+                                    p.tree.expanded.insert(root);
+                                }
+                            }
+                        });
+                    }
+                    ui.separator();
+                    if self.left_tool == LeftTool::Structure {
+                        self.structure_view(ui);
+                        return;
+                    }
+                    if self.left_tool == LeftTool::Bookmarks {
+                        self.bookmarks_view(ui);
+                        return;
+                    }
+                    let mut action = None;
+                    let keyboard = self.editor_keyboard();
+                    if let Some(p) = &mut self.project {
+                        action = p.tree.ui(ui, &theme, &self.keymap, keyboard);
+                    }
+                    match action {
+                        Some(TreeAction::OpenFile(path)) => {
+                            if self.settings.editor.open_in_preview_tab {
+                                self.open_preview(&path);
+                            } else {
+                                self.open_file(&path);
+                            }
+                            // A single click keeps the keyboard in the Project view.
+                            self.focus_editor = false;
+                        }
+                        Some(TreeAction::FocusEditor) => self.focus_editor = true,
+                        Some(TreeAction::OpenFileDoubleClick(path)) => {
                             self.open_file(&path);
-                        }
-                        // A single click keeps the keyboard in the Project view.
-                        self.focus_editor = false;
-                    }
-                    Some(TreeAction::FocusEditor) => self.focus_editor = true,
-                    Some(TreeAction::OpenFileDoubleClick(path)) => {
-                        self.open_file(&path);
-                        if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                            t.preview = false;
-                        }
-                    }
-                    Some(TreeAction::NewFile(dir, kind)) => self.dialog = Dialog::NewFileKind { dir, kind, name: crate::plugin_host::default_file_name(kind).unwrap_or_else(|| default_name_for(kind).into()) },
-                    Some(TreeAction::NewDirectory(dir)) => self.dialog = Dialog::NewFileKind { dir, kind: "directory", name: "new_dir".into() },
-                    Some(TreeAction::NewPackage(dir)) => self.dialog = Dialog::NewFileKind { dir, kind: "package", name: "new_package".into() },
-                    Some(TreeAction::Rename(path)) => self.open_tree_rename(path),
-                    Some(TreeAction::Delete(path)) => self.open_tree_delete(path),
-                    Some(TreeAction::LocalHistory(path)) => self.open_path_history(&path),
-                    Some(TreeAction::CopyPath(path)) => {
-                        self.pending_copy = Some(path.display().to_string());
-                        self.set_status(format!("Copied {}", path.display()));
-                    }
-                    Some(TreeAction::Run(path)) => self.launch_path(&path, crate::run_context::RunMode::Run),
-                    Some(TreeAction::Debug(path)) => self.launch_path(&path, crate::run_context::RunMode::Debug),
-                    Some(TreeAction::NewScratch) => self.dialog = Dialog::NewScratch(String::new(), 0),
-                    Some(TreeAction::ChangeScratchLanguage(path, ext)) => self.change_scratch_language(&path, ext),
-                    Some(TreeAction::OpenInTerminal(dir)) => {
-                        self.bottom = Some(BottomTool::Terminal);
-                        let env = crate::terminal_panel::terminal_env(self.settings.terminal.activate_virtualenv, self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
-                        if let Err(e) = self.terminal_panel.open(&dir, &env) {
-                            self.set_status(format!("Cannot open terminal: {e}"));
-                        }
-                    }
-                    Some(TreeAction::AddToGitignore(path)) => {
-                        if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
-                            let rel = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
-                            match rustpy_vcs::add_to_gitignore(&root, &rel) {
-                                Ok(()) => self.set_status(format!("Added '{rel}' to .gitignore")),
-                                Err(e) => self.set_status(e.to_string()),
-                            }
-                            if let Some(p) = &mut self.project {
-                                p.git_refreshed = -100.0;
+                            if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                t.preview = false;
                             }
                         }
-                    }
-                    Some(TreeAction::MarkAs(path, kind)) => self.mark_directory(&path, kind),
-                    Some(TreeAction::RevealInFiles(path)) => {
-                        let dir = if path.is_dir() { path.clone() } else { path.parent().map(Path::to_path_buf).unwrap_or(path.clone()) };
-                        let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
-                        match std::process::Command::new(opener).arg(&dir).spawn() {
-                            Ok(_) => self.set_status(format!("Opened {}", dir.display())),
-                            Err(e) => self.set_status(format!("Cannot open file manager: {e}")),
+                        Some(TreeAction::NewFile(dir, kind)) => {
+                            self.dialog = Dialog::NewFileKind {
+                                dir,
+                                kind,
+                                name: crate::plugin_host::default_file_name(kind)
+                                    .unwrap_or_else(|| default_name_for(kind).into()),
+                            }
                         }
+                        Some(TreeAction::NewDirectory(dir)) => {
+                            self.dialog = Dialog::NewFileKind {
+                                dir,
+                                kind: "directory",
+                                name: "new_dir".into(),
+                            }
+                        }
+                        Some(TreeAction::NewPackage(dir)) => {
+                            self.dialog = Dialog::NewFileKind {
+                                dir,
+                                kind: "package",
+                                name: "new_package".into(),
+                            }
+                        }
+                        Some(TreeAction::Rename(path)) => self.open_tree_rename(path),
+                        Some(TreeAction::Delete(path)) => self.open_tree_delete(path),
+                        Some(TreeAction::LocalHistory(path)) => self.open_path_history(&path),
+                        Some(TreeAction::CopyPath(path)) => {
+                            self.pending_copy = Some(path.display().to_string());
+                            self.set_status(format!("Copied {}", path.display()));
+                        }
+                        Some(TreeAction::Run(path)) => {
+                            self.launch_path(&path, crate::run_context::RunMode::Run)
+                        }
+                        Some(TreeAction::Debug(path)) => {
+                            self.launch_path(&path, crate::run_context::RunMode::Debug)
+                        }
+                        Some(TreeAction::NewScratch) => {
+                            self.dialog = Dialog::NewScratch(String::new(), 0)
+                        }
+                        Some(TreeAction::ChangeScratchLanguage(path, ext)) => {
+                            self.change_scratch_language(&path, ext)
+                        }
+                        Some(TreeAction::OpenInTerminal(dir)) => {
+                            self.bottom = Some(BottomTool::Terminal);
+                            let env = crate::terminal_panel::terminal_env(
+                                self.settings.terminal.activate_virtualenv,
+                                self.project.as_ref().and_then(|p| p.interpreter.as_ref()),
+                            );
+                            if let Err(e) = self.terminal_panel.open(&dir, &env) {
+                                self.set_status(format!("Cannot open terminal: {e}"));
+                            }
+                        }
+                        Some(TreeAction::AddToGitignore(path)) => {
+                            if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+                                let rel = path
+                                    .strip_prefix(&root)
+                                    .unwrap_or(&path)
+                                    .display()
+                                    .to_string();
+                                match rustpy_vcs::add_to_gitignore(&root, &rel) {
+                                    Ok(()) => {
+                                        self.set_status(format!("Added '{rel}' to .gitignore"))
+                                    }
+                                    Err(e) => self.set_status(e.to_string()),
+                                }
+                                if let Some(p) = &mut self.project {
+                                    p.git_refreshed = -100.0;
+                                }
+                            }
+                        }
+                        Some(TreeAction::MarkAs(path, kind)) => self.mark_directory(&path, kind),
+                        Some(TreeAction::RevealInFiles(path)) => {
+                            let dir = if path.is_dir() {
+                                path.clone()
+                            } else {
+                                path.parent().map(Path::to_path_buf).unwrap_or(path.clone())
+                            };
+                            let opener = if cfg!(target_os = "macos") {
+                                "open"
+                            } else if cfg!(windows) {
+                                "explorer"
+                            } else {
+                                "xdg-open"
+                            };
+                            match std::process::Command::new(opener).arg(&dir).spawn() {
+                                Ok(_) => self.set_status(format!("Opened {}", dir.display())),
+                                Err(e) => self.set_status(format!("Cannot open file manager: {e}")),
+                            }
+                        }
+                        Some(TreeAction::FindInDirectory(dir, replace)) => {
+                            let seed = self.selected_text_seed();
+                            self.find_in_files.open_in_directory(dir, replace, seed);
+                        }
+                        Some(TreeAction::SelectDir(_)) | None => {}
                     }
-                    Some(TreeAction::FindInDirectory(dir, replace)) => {
-                        let seed = self.selected_text_seed();
-                        self.find_in_files.open_in_directory(dir, replace, seed);
-                    }
-                    Some(TreeAction::SelectDir(_)) | None => {}
-                }
-            });
+                });
         }
         self.sync_tool_window_maximized();
         // A maximized docked tool window takes the editor's place.
@@ -8098,16 +12124,28 @@ impl eframe::App for IdeApp {
         self.tool_window_stripe(ui);
         if self.bottom.is_some() {
             if self.floating_bottom {
-                let title = self.bottom.map(|t| t.title().to_string()).unwrap_or_default();
+                let title = self
+                    .bottom
+                    .map(|t| t.title().to_string())
+                    .unwrap_or_default();
                 let mut dock = false;
                 let vp_id = egui::ViewportId::from_hash_of("floating_tool_window");
-                ui.ctx().show_viewport_immediate(vp_id, egui::ViewportBuilder::default().with_title(format!("{title} – RustPy")).with_inner_size([1000.0, 420.0]).with_maximized(self.bottom_maximized), |ctx, _class| {
-                    if ctx.input(|i| i.viewport().close_requested()) {
-                        dock = true;
-                    }
-                    let theme = self.theme.clone();
-                    egui::CentralPanel::default().frame(egui::Frame::new().fill(theme.panel_bg)).show(ctx, |ui| self.bottom_panel(ui));
-                });
+                ui.ctx().show_viewport_immediate(
+                    vp_id,
+                    egui::ViewportBuilder::default()
+                        .with_title(format!("{title} – RustPy"))
+                        .with_inner_size([1000.0, 420.0])
+                        .with_maximized(self.bottom_maximized),
+                    |ctx, _class| {
+                        if ctx.input(|i| i.viewport().close_requested()) {
+                            dock = true;
+                        }
+                        let theme = self.theme.clone();
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::new().fill(theme.panel_bg))
+                            .show(ctx, |ui| self.bottom_panel(ui));
+                    },
+                );
                 if dock {
                     self.floating_bottom = false;
                     self.bottom_maximized = false;
@@ -8117,11 +12155,13 @@ impl eframe::App for IdeApp {
                 bottom_dock::show_bottom_dock(ui, maximized, |ui| self.bottom_panel(ui));
             }
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(rgb(self.scheme.editor.background))).show(ui, |ui| {
-            if !editor_hidden {
-                self.editor_area_for_view_mode(ui);
-            }
-        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(rgb(self.scheme.editor.background)))
+            .show(ui, |ui| {
+                if !editor_hidden {
+                    self.editor_area_for_view_mode(ui);
+                }
+            });
         self.draw_choice_popup(&ctx);
         self.dialogs(&ctx);
         self.draw_exit_prompt(&ctx);
@@ -8129,13 +12169,34 @@ impl eframe::App for IdeApp {
         {
             let theme = self.theme.clone();
             let keymap = self.keymap.clone();
-            let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-            self.find_in_files.open_files = self.tabs.iter().filter_map(|t| t.state.path.clone()).collect();
-            self.find_in_files.current_dir = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.as_ref()).and_then(|p| p.parent().map(Path::to_path_buf));
-            self.find_in_files.excluded = self.project.as_ref().map(|p| p.tree.excluded.iter().cloned().collect()).unwrap_or_default();
+            let root = self
+                .project
+                .as_ref()
+                .map(|p| p.root.clone())
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+            self.find_in_files.open_files = self
+                .tabs
+                .iter()
+                .filter_map(|t| t.state.path.clone())
+                .collect();
+            self.find_in_files.current_dir = self
+                .active
+                .and_then(|i| self.tabs.get(i))
+                .and_then(|t| t.state.path.as_ref())
+                .and_then(|p| p.parent().map(Path::to_path_buf));
+            self.find_in_files.excluded = self
+                .project
+                .as_ref()
+                .map(|p| p.tree.excluded.iter().cloned().collect())
+                .unwrap_or_default();
             let tabs = &self.tabs;
             let buffer_text = |p: &Path| Self::buffer_text(tabs, p);
-            let evs: Vec<NavEvent> = self.everywhere.ui(&ctx, &theme, &root, &keymap).into_iter().chain(self.find_in_files.ui(&ctx, &theme, &root, &buffer_text)).collect();
+            let evs: Vec<NavEvent> = self
+                .everywhere
+                .ui(&ctx, &theme, &root, &keymap)
+                .into_iter()
+                .chain(self.find_in_files.ui(&ctx, &theme, &root, &buffer_text))
+                .collect();
             for ev in evs {
                 self.handle_nav_event(ev, &ctx);
             }
@@ -8159,8 +12220,15 @@ impl eframe::App for IdeApp {
             let start = *self.start_time.get_or_insert(now);
             now - start
         };
-        let debugger_busy = self.debug.as_ref().is_some_and(|d| d.is_active() && !d.is_stopped());
-        if !self.actions_on_start.is_empty() && elapsed > 1.2 && now - self.last_smoke_action > 0.25 && !debugger_busy {
+        let debugger_busy = self
+            .debug
+            .as_ref()
+            .is_some_and(|d| d.is_active() && !d.is_stopped());
+        if !self.actions_on_start.is_empty()
+            && elapsed > 1.2
+            && now - self.last_smoke_action > 0.25
+            && !debugger_busy
+        {
             self.last_smoke_action = now;
             let id = self.actions_on_start.remove(0);
             if let Some(a) = Action::ALL.iter().find(|a| a.id() == id).copied() {
@@ -8211,8 +12279,17 @@ impl eframe::App for IdeApp {
             }
             if let Some(code) = tool.strip_prefix("pyconsole:") {
                 self.bottom = Some(BottomTool::PythonConsole);
-                let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-                let python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
+                let cwd = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.root.clone())
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let python = self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.interpreter.as_ref())
+                    .map(|i| i.path.clone())
+                    .unwrap_or_else(|| PathBuf::from("python3"));
                 self.py_console.start(&python, &cwd, &[], &cwd);
                 for stmt in code.split(";;") {
                     if let Some(expr) = stmt.trim().strip_prefix("table:") {
@@ -8226,7 +12303,14 @@ impl eframe::App for IdeApp {
                 if let Some(i) = self.active {
                     let caret = self.tabs[i].state.primary().head();
                     let abbr = abbr.to_string();
-                    self.tabs[i].state.apply(vec![rustpy_text::Edit::insert(caret, abbr.clone())], vec![crate::editor::Caret::at(caret + TextSize::new(abbr.len() as u32))], rustpy_text::EditGroup::Separate, Some("type"));
+                    self.tabs[i].state.apply(
+                        vec![rustpy_text::Edit::insert(caret, abbr.clone())],
+                        vec![crate::editor::Caret::at(
+                            caret + TextSize::new(abbr.len() as u32),
+                        )],
+                        rustpy_text::EditGroup::Separate,
+                        Some("type"),
+                    );
                     let ok = self.try_expand_abbreviation();
                     log::info!("smoke: expand {abbr}: {ok}");
                 }
@@ -8277,11 +12361,15 @@ impl eframe::App for IdeApp {
         }
         if self.terminal_on_start.is_some() {
             ctx.request_repaint();
-            if let Some(StartupTerminalDispatch { cwd, env, command }) = self.take_startup_terminal(elapsed) {
+            if let Some(StartupTerminalDispatch { cwd, env, command }) =
+                self.take_startup_terminal(elapsed)
+            {
                 self.bottom = Some(BottomTool::Terminal);
                 match self.terminal_panel.open(&cwd, &env) {
                     Ok(()) => {
-                        if let Some(tab) = self.terminal_panel.tabs.get_mut(self.terminal_panel.active) {
+                        if let Some(tab) =
+                            self.terminal_panel.tabs.get_mut(self.terminal_panel.active)
+                        {
                             tab.terminal.write(format!("{command}\n").as_bytes());
                         }
                     }
@@ -8293,10 +12381,24 @@ impl eframe::App for IdeApp {
             ctx.request_repaint();
             // Capture once the UI has settled (semantic analysis is debounced,
             // and it and Find in Files run in the background).
-            if elapsed > std::env::var("RUSTPY_SMOKE_DELAY").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.5) && self.actions_on_start.is_empty() && self.frame_count % 7 == 0 && !self.screenshot_requested && !self.bg.analysis.has_job() && !self.find_in_files.is_searching() {
+            if elapsed
+                > std::env::var("RUSTPY_SMOKE_DELAY")
+                    .ok()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(2.5)
+                && self.actions_on_start.is_empty()
+                && self.frame_count % 7 == 0
+                && !self.screenshot_requested
+                && !self.bg.analysis.has_job()
+                && !self.find_in_files.is_searching()
+            {
                 self.screenshot_requested = true;
                 if self.find_in_files.visible {
-                    log::info!("smoke: find query = {:?} ({} matches)", self.find_in_files.query, self.find_in_files.results.matches.len());
+                    log::info!(
+                        "smoke: find query = {:?} ({} matches)",
+                        self.find_in_files.query,
+                        self.find_in_files.results.matches.len()
+                    );
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
             }
@@ -8308,7 +12410,11 @@ impl eframe::App for IdeApp {
             });
             if let Some(img) = shot {
                 let [w, h] = img.size;
-                let buf: Vec<u8> = img.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b(), 255u8]).collect();
+                let buf: Vec<u8> = img
+                    .pixels
+                    .iter()
+                    .flat_map(|c| [c.r(), c.g(), c.b(), 255u8])
+                    .collect();
                 match image::RgbaImage::from_raw(w as u32, h as u32, buf) {
                     Some(rgba) => {
                         if let Err(e) = rgba.save(&path) {
@@ -8374,8 +12480,19 @@ fn ensure_extension(name: &str, kind: &str) -> String {
 
 /// File and Code Templates (Settings › Editor › File and Code Templates equivalent).
 fn file_template(kind: &str, file_name: &str) -> String {
-    let stem = Path::new(file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let class_name: String = stem.split(['_', '-']).map(|p| { let mut c = p.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }).collect();
+    let stem = Path::new(file_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let class_name: String = stem
+        .split(['_', '-'])
+        .map(|p| {
+            let mut c = p.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        })
+        .collect();
     let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     match kind {
         "python" => format!("\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"),
@@ -8430,7 +12547,12 @@ const TIPS: &[&str] = &[
 ];
 
 fn preview_line(t: &str) -> String {
-    let first = t.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+    let first = t
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let n = t.lines().count();
     let mut p: String = first.chars().take(80).collect();
     if n > 1 {
@@ -8440,7 +12562,11 @@ fn preview_line(t: &str) -> String {
 }
 
 /// Exact prefix matches first, then names accepted more often (stable otherwise).
-fn rank_by_usage(items: Vec<CompletionItem>, prefix: &str, stats: &std::collections::HashMap<String, u32>) -> Vec<CompletionItem> {
+fn rank_by_usage(
+    items: Vec<CompletionItem>,
+    prefix: &str,
+    stats: &std::collections::HashMap<String, u32>,
+) -> Vec<CompletionItem> {
     if stats.is_empty() || items.len() < 2 {
         return items;
     }
@@ -8449,7 +12575,11 @@ fn rank_by_usage(items: Vec<CompletionItem>, prefix: &str, stats: &std::collecti
         .enumerate()
         .map(|(k, it)| {
             let exact = !prefix.is_empty() && it.label.as_str() == prefix;
-            let uses = if it.label.starts_with(prefix) { stats.get(it.label.as_str()).copied().unwrap_or(0) } else { 0 };
+            let uses = if it.label.starts_with(prefix) {
+                stats.get(it.label.as_str()).copied().unwrap_or(0)
+            } else {
+                0
+            };
             (!exact, u32::MAX - uses, k, it)
         })
         .collect();
@@ -8462,7 +12592,10 @@ fn completion_stats_path() -> PathBuf {
 }
 
 fn load_completion_stats() -> std::collections::HashMap<String, u32> {
-    std::fs::read_to_string(completion_stats_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    std::fs::read_to_string(completion_stats_path())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 fn save_completion_stats(stats: &std::collections::HashMap<String, u32>) {
@@ -8478,7 +12611,9 @@ fn save_completion_stats(stats: &std::collections::HashMap<String, u32>) {
 
 /// The spelling dictionary: bundled words plus `<config>/dictionary.txt` (loaded once).
 fn spell_dictionary() -> std::sync::Arc<rustpy_spell::Dictionary> {
-    static DICT: std::sync::OnceLock<std::sync::RwLock<Option<std::sync::Arc<rustpy_spell::Dictionary>>>> = std::sync::OnceLock::new();
+    static DICT: std::sync::OnceLock<
+        std::sync::RwLock<Option<std::sync::Arc<rustpy_spell::Dictionary>>>,
+    > = std::sync::OnceLock::new();
     let cell = DICT.get_or_init(Default::default);
     if !reload_marker().load(std::sync::atomic::Ordering::Relaxed) {
         if let Some(d) = cell.read().ok().and_then(|g| g.clone()) {
@@ -8509,20 +12644,33 @@ fn user_dictionary_path() -> PathBuf {
 }
 
 /// Typos as diagnostics with "Change to …" and "Save '…' to dictionary" fixes.
-fn spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
+fn spelling_diagnostics(
+    typos: &[rustpy_spell::Typo],
+) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
     use rustpy_analysis::file_analysis::{spelling_problems, DictionaryActionPolicy};
-    flatten_prose_problems(spelling_problems(typos, DictionaryActionPolicy::IncludeSaveWord))
+    flatten_prose_problems(spelling_problems(
+        typos,
+        DictionaryActionPolicy::IncludeSaveWord,
+    ))
 }
 
 /// Grammar issues as typo-style diagnostics plus "Replace with" quick fixes.
 type QuickFixes = Vec<(TextRange, Vec<rustpy_analysis::inspections::QuickFix>)>;
 
-fn grammar_diagnostics(issues: &[rustpy_grammar::Issue]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
+fn grammar_diagnostics(
+    issues: &[rustpy_grammar::Issue],
+) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
     flatten_prose_problems(rustpy_analysis::file_analysis::grammar_problems(issues))
 }
 
-fn flatten_prose_problems(problems: Vec<inspections::Problem>) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
-    let fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
+fn flatten_prose_problems(
+    problems: Vec<inspections::Problem>,
+) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
+    let fixes = problems
+        .iter()
+        .filter(|p| !p.fixes.is_empty())
+        .map(|p| (p.diagnostic.range, p.fixes.clone()))
+        .collect();
     let diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
     (diagnostics, fixes)
 }
@@ -8531,7 +12679,11 @@ fn flatten_prose_problems(problems: Vec<inspections::Problem>) -> (Vec<rustpy_co
 /// (a later one replaces an earlier one with the same abbreviation).
 fn load_templates() -> Vec<LiveTemplate> {
     let user = templates::load_user_templates(&Settings::config_dir().join("live_templates.json"));
-    crate::plugin_host::merge_live_templates(templates::builtin_templates(), &crate::plugin_host::contributions(), user)
+    crate::plugin_host::merge_live_templates(
+        templates::builtin_templates(),
+        &crate::plugin_host::contributions(),
+        user,
+    )
 }
 
 /// Shifts `range` through `edits` (applied together, sorted by position). `active` extends on insertion at its end.
@@ -8567,7 +12719,10 @@ fn remap_range(range: TextRange, edits: &[rustpy_text::Edit], active: bool) -> O
     if start < 0 || end < start {
         return None;
     }
-    Some(TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)))
+    Some(TextRange::new(
+        TextSize::new(start as u32),
+        TextSize::new(end as u32),
+    ))
 }
 
 fn completion_badge(kind: CompletionKind) -> (&'static str, Color32) {
@@ -8589,14 +12744,21 @@ fn completion_badge(kind: CompletionKind) -> (&'static str, Color32) {
 
 /// Renders hover / quick documentation content.
 fn doc_ui(ui: &mut egui::Ui, info: &HoverInfo, theme: &UiTheme) {
-    ui.label(egui::RichText::new(&info.signature).monospace().color(theme.text));
+    ui.label(
+        egui::RichText::new(&info.signature)
+            .monospace()
+            .color(theme.text),
+    );
     if let Some(origin) = &info.origin {
         ui.label(egui::RichText::new(origin).small().color(theme.text_dim));
     }
     if let Some(doc) = &info.docstring {
         ui.separator();
         let text = textwrap_docstring(doc);
-        let md = rustpy_semantic::docstrings::render_markdown(&text, rustpy_semantic::docstrings::DocstringFormat::Plain);
+        let md = rustpy_semantic::docstrings::render_markdown(
+            &text,
+            rustpy_semantic::docstrings::DocstringFormat::Plain,
+        );
         crate::markdown_view::render_markdown(ui, theme, &md, 13.0);
     }
 }
@@ -8604,18 +12766,33 @@ fn doc_ui(ui: &mut egui::Ui, info: &HoverInfo, theme: &UiTheme) {
 /// Dedents a docstring and trims blank edges for display.
 fn textwrap_docstring(doc: &str) -> String {
     let lines: Vec<&str> = doc.lines().collect();
-    let indent = lines.iter().skip(1).filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+    let indent = lines
+        .iter()
+        .skip(1)
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
     let mut out: Vec<String> = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         if i == 0 {
             out.push(l.trim().to_string());
         } else {
-            out.push(l.get(indent.min(l.len())..).unwrap_or("").trim_end().to_string());
+            out.push(
+                l.get(indent.min(l.len())..)
+                    .unwrap_or("")
+                    .trim_end()
+                    .to_string(),
+            );
         }
     }
     let joined = out.join("\n");
     let trimmed = joined.trim();
-    if trimmed.len() > 2000 { format!("{}…", &trimmed[..2000]) } else { trimmed.to_string() }
+    if trimmed.len() > 2000 {
+        format!("{}…", &trimmed[..2000])
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn structure_badge(kind: crate::editor::syntax_support::StructureKind) -> (&'static str, Color32) {
@@ -8634,7 +12811,14 @@ mod usage_rank_tests {
     use super::*;
 
     fn item(label: &str) -> CompletionItem {
-        CompletionItem { label: label.into(), kind: CompletionKind::Variable, detail: String::new(), insert: label.into(), caret_offset: None, priority: 100 }
+        CompletionItem {
+            label: label.into(),
+            kind: CompletionKind::Variable,
+            detail: String::new(),
+            insert: label.into(),
+            caret_offset: None,
+            priority: 100,
+        }
     }
 
     #[test]
@@ -8643,7 +12827,10 @@ mod usage_rank_tests {
         let mut stats = std::collections::HashMap::new();
         stats.insert("path".to_string(), 5);
         stats.insert("pathsep".to_string(), 1);
-        let ranked: Vec<String> = rank_by_usage(items, "pa", &stats).into_iter().map(|i| i.label.to_string()).collect();
+        let ranked: Vec<String> = rank_by_usage(items, "pa", &stats)
+            .into_iter()
+            .map(|i| i.label.to_string())
+            .collect();
         assert_eq!(ranked, vec!["pa", "path", "pathsep", "pardir"]);
     }
 }

@@ -18,8 +18,8 @@ use rustpy_syntax::{SyntaxKind, SyntaxNode};
 use smol_str::SmolStr;
 
 use super::Sink;
-use rustpy_semantic::deprecation::{deprecated_names, deprecation_message};
 use rustpy_semantic::db::{Analysis, FileInfo};
+use rustpy_semantic::deprecation::{deprecated_names, deprecation_message};
 use rustpy_semantic::infer::{Definition, Inferer};
 use rustpy_semantic::scope::BindingKind;
 use rustpy_semantic::types::{Signature, Type};
@@ -30,32 +30,65 @@ pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
     // Only names some `@deprecated` definition carries are resolved (type
     // inference for every name and attribute would double inspection time).
     let candidates = Candidates::new(db, file);
-    let mut check = Checker { db, inf: Inferer::new(db), file, cache: HashMap::new() };
+    let mut check = Checker {
+        db,
+        inf: Inferer::new(db),
+        file,
+        cache: HashMap::new(),
+    };
     let root = file.parse.syntax_node();
     for node in root.descendants() {
         match node.kind() {
             SyntaxKind::NAME_EXPR | SyntaxKind::ATTRIBUTE_EXPR => {
-                let Some(expr) = ast::Expr::cast(node.clone()) else { continue };
-                let Some((range, name)) = name_of(&expr) else { continue };
+                let Some(expr) = ast::Expr::cast(node.clone()) else {
+                    continue;
+                };
+                let Some((range, name)) = name_of(&expr) else {
+                    continue;
+                };
                 if !candidates.contains(&name) || is_store(&node) {
                     continue;
                 }
                 if let Some(message) = check.expr(&expr) {
-                    sink.push(range, Severity::WeakWarning, CODE, describe(&name, &message), Vec::new());
+                    sink.push(
+                        range,
+                        Severity::WeakWarning,
+                        CODE,
+                        describe(&name, &message),
+                        Vec::new(),
+                    );
                 }
             }
             SyntaxKind::IMPORT_FROM_STMT => {
-                let Some(imp) = ast::ImportFromStmt::cast(node.clone()) else { continue };
-                let Some(module) = db.module_relative(file, imp.level(), &imp.module().map(|m| m.path()).unwrap_or_default()) else { continue };
+                let Some(imp) = ast::ImportFromStmt::cast(node.clone()) else {
+                    continue;
+                };
+                let Some(module) = db.module_relative(
+                    file,
+                    imp.level(),
+                    &imp.module().map(|m| m.path()).unwrap_or_default(),
+                ) else {
+                    continue;
+                };
                 for alias in imp.aliases() {
-                    let Some(tok) = alias.name_token() else { continue };
+                    let Some(tok) = alias.name_token() else {
+                        continue;
+                    };
                     if !candidates.contains(tok.text()) {
                         continue;
                     }
-                    let Some(def) = check.inf.resolve_in_module(&module, tok.text(), 0) else { continue };
+                    let Some(def) = check.inf.resolve_in_module(&module, tok.text(), 0) else {
+                        continue;
+                    };
                     let def = check.inf.follow_imports(def);
                     if let Some(message) = check.imported(&def) {
-                        sink.push(tok.text_range(), Severity::WeakWarning, CODE, describe(tok.text(), &message), Vec::new());
+                        sink.push(
+                            tok.text_range(),
+                            Severity::WeakWarning,
+                            CODE,
+                            describe(tok.text(), &message),
+                            Vec::new(),
+                        );
                     }
                 }
             }
@@ -85,7 +118,10 @@ fn scan_stub<'t>(text: &'t str, out: &mut HashSet<&'t str>) {
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
         if let Some(decorator) = trimmed.strip_prefix('@') {
-            let name = decorator.split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
+            let name = decorator
+                .split(|c: char| c == '(' || c.is_whitespace())
+                .next()
+                .unwrap_or("");
             pending |= name == "deprecated" || name.ends_with(".deprecated");
             continue;
         }
@@ -95,7 +131,10 @@ fn scan_stub<'t>(text: &'t str, out: &mut HashSet<&'t str>) {
             (_, Some(r)) => (false, r),
             _ => continue,
         };
-        let name = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+        let name = rest
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or("");
         while classes.last().is_some_and(|(i, _)| *i >= indent) {
             classes.pop();
         }
@@ -157,7 +196,11 @@ impl Candidates {
 
 /// `'utcnow' is deprecated: Use timezone-aware objects …`
 fn describe(name: &str, message: &str) -> String {
-    if message.is_empty() { format!("'{name}' is deprecated") } else { format!("'{name}' is deprecated: {message}") }
+    if message.is_empty() {
+        format!("'{name}' is deprecated")
+    } else {
+        format!("'{name}' is deprecated: {message}")
+    }
 }
 
 /// The reported range and name: a name, or the attribute name of `a.b`.
@@ -171,11 +214,19 @@ fn name_of(expr: &ast::Expr) -> Option<(TextRange, String)> {
 
 /// Assignment and `del` targets are not uses.
 fn is_store(node: &SyntaxNode) -> bool {
-    let Some(parent) = node.parent() else { return false };
+    let Some(parent) = node.parent() else {
+        return false;
+    };
     match parent.kind() {
         SyntaxKind::ASSIGN_STMT | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::AUG_ASSIGN_STMT => {
             // Targets precede the `=`; the value follows it.
-            let eq = parent.children_with_tokens().filter_map(|e| e.into_token()).find(|t| matches!(t.kind(), SyntaxKind::EQ | SyntaxKind::COLON) || t.kind().is_augmented_assign_op());
+            let eq = parent
+                .children_with_tokens()
+                .filter_map(|e| e.into_token())
+                .find(|t| {
+                    matches!(t.kind(), SyntaxKind::EQ | SyntaxKind::COLON)
+                        || t.kind().is_augmented_assign_op()
+                });
             eq.is_none_or(|eq| node.text_range().end() <= eq.text_range().start())
         }
         SyntaxKind::DEL_STMT => true,
@@ -200,18 +251,32 @@ impl Checker<'_> {
 
     fn expr_by_type(&mut self, expr: &ast::Expr) -> Option<String> {
         let ty = self.inf.type_of_expr(self.file, expr);
-        let call = expr.syntax().parent().and_then(ast::CallExpr::cast).filter(|c| c.callee().is_some_and(|callee| callee.syntax() == expr.syntax()));
+        let call = expr
+            .syntax()
+            .parent()
+            .and_then(ast::CallExpr::cast)
+            .filter(|c| {
+                c.callee()
+                    .is_some_and(|callee| callee.syntax() == expr.syntax())
+            });
         match &ty {
             Type::Class(c, _) => {
                 if let Some(m) = self.node(c.file, c.range) {
                     return Some(m);
                 }
             }
-            Type::Function(s) | Type::BoundMethod(s, _) | Type::Callable(s) => return self.signature(s),
+            Type::Function(s) | Type::BoundMethod(s, _) | Type::Callable(s) => {
+                return self.signature(s)
+            }
             // Uncalled: deprecated only when every overload is.
             Type::Overloaded(sigs) if call.is_none() => {
-                let messages: Vec<Option<String>> = sigs.iter().map(|s| self.signature(s)).collect();
-                return messages.iter().all(Option::is_some).then(|| messages.into_iter().flatten().next()).flatten();
+                let messages: Vec<Option<String>> =
+                    sigs.iter().map(|s| self.signature(s)).collect();
+                return messages
+                    .iter()
+                    .all(Option::is_some)
+                    .then(|| messages.into_iter().flatten().next())
+                    .flatten();
             }
             _ => {}
         }
@@ -219,7 +284,8 @@ impl Checker<'_> {
             let sigs = rustpy_semantic::call_help::signatures_of(&self.inf, &ty);
             if sigs.len() > 1 {
                 let (pos, kw) = self.inf.call_args(self.file, &call);
-                let selected = rustpy_semantic::call_help::select_for_call(&self.inf, &sigs, &pos, &kw)?;
+                let selected =
+                    rustpy_semantic::call_help::select_for_call(&self.inf, &sigs, &pos, &kw)?;
                 return self.signature(&selected);
             }
             if let Some(sig) = sigs.first() {
@@ -230,9 +296,16 @@ impl Checker<'_> {
         }
         // Decorators that hide the function type (`@functools.cache`): the definition itself.
         if let ast::Expr::Name(n) = expr {
-            if !matches!(ty, Type::Function(_) | Type::Class(..) | Type::Overloaded(_) | Type::BoundMethod(..)) {
+            if !matches!(
+                ty,
+                Type::Function(_) | Type::Class(..) | Type::Overloaded(_) | Type::BoundMethod(..)
+            ) {
                 let scope = self.file.scopes.scope_at(n.syntax().text_range().start());
-                let def = self.inf.follow_imports(self.inf.resolve_name(self.file, scope, &n.name_text())?);
+                let def = self.inf.follow_imports(self.inf.resolve_name(
+                    self.file,
+                    scope,
+                    &n.name_text(),
+                )?);
                 return self.definition(&def.file, def.binding().range, &def.binding().kind);
             }
         }
@@ -258,25 +331,50 @@ impl Checker<'_> {
                 .iter()
                 .map(|id| def.file.scopes.binding(*id))
                 .filter(|x| matches!(x.kind, BindingKind::Function))
-                .filter_map(|x| rustpy_semantic::edit_helpers::node_with_range(&root, x.node_range).and_then(ast::FuncDef::cast))
-                .filter(|f| f.has_decorator("overload") || f.has_decorator("typing.overload") || f.has_decorator("typing_extensions.overload"))
+                .filter_map(|x| {
+                    rustpy_semantic::edit_helpers::node_with_range(&root, x.node_range)
+                        .and_then(ast::FuncDef::cast)
+                })
+                .filter(|f| {
+                    f.has_decorator("overload")
+                        || f.has_decorator("typing.overload")
+                        || f.has_decorator("typing_extensions.overload")
+                })
                 .map(|f| f.syntax().text_range())
                 .collect();
             if overloads.len() > 1 {
-                let messages: Vec<Option<String>> = overloads.iter().map(|r| self.node(def.file.id, *r)).collect();
-                return messages.iter().all(Option::is_some).then(|| messages.into_iter().flatten().next()).flatten();
+                let messages: Vec<Option<String>> = overloads
+                    .iter()
+                    .map(|r| self.node(def.file.id, *r))
+                    .collect();
+                return messages
+                    .iter()
+                    .all(Option::is_some)
+                    .then(|| messages.into_iter().flatten().next())
+                    .flatten();
             }
         }
         self.definition(&def.file, b.range, &b.kind)
     }
 
     /// A `def`/`class` binding's deprecation, located by its name range.
-    fn definition(&mut self, file: &Arc<FileInfo>, name_range: TextRange, kind: &BindingKind) -> Option<String> {
+    fn definition(
+        &mut self,
+        file: &Arc<FileInfo>,
+        name_range: TextRange,
+        kind: &BindingKind,
+    ) -> Option<String> {
         if !matches!(kind, BindingKind::Function | BindingKind::Class) {
             return None;
         }
-        let tok = file.parse.syntax_node().covering_element(name_range).into_token()?;
-        let def = tok.parent().filter(|p| matches!(p.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF))?;
+        let tok = file
+            .parse
+            .syntax_node()
+            .covering_element(name_range)
+            .into_token()?;
+        let def = tok
+            .parent()
+            .filter(|p| matches!(p.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF))?;
         self.node(file.id, def.text_range())
     }
 
@@ -291,7 +389,10 @@ impl Checker<'_> {
                 rustpy_syntax::rowan::NodeOrToken::Node(n) => n,
                 rustpy_syntax::rowan::NodeOrToken::Token(t) => t.parent()?,
             };
-            let def = start.ancestors().find(|n| matches!(n.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF) && n.text_range() == range)?;
+            let def = start.ancestors().find(|n| {
+                matches!(n.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF)
+                    && n.text_range() == range
+            })?;
             deprecation_message(&def)
         });
         self.cache.insert((file, range), found.clone());
@@ -311,7 +412,11 @@ mod tests {
         let db = Analysis::for_project(Path::new("/proj"));
         let id = db.set_file_text(Path::new("/proj/m.py"), src);
         let f = db.file(id).unwrap();
-        inspect(&db, &f, &InspectionOptions::default()).into_iter().filter(|p| p.diagnostic.code == "PyDeprecation").map(|p| (src[p.diagnostic.range].to_string(), p.diagnostic.message)).collect()
+        inspect(&db, &f, &InspectionOptions::default())
+            .into_iter()
+            .filter(|p| p.diagnostic.code == "PyDeprecation")
+            .map(|p| (src[p.diagnostic.range].to_string(), p.diagnostic.message))
+            .collect()
     }
 
     #[test]
@@ -332,7 +437,27 @@ mod tests {
     fn pep702_functions_and_classes() {
         let src = "from typing_extensions import deprecated\n\n\n@deprecated(\"Use g() instead\")\ndef f():\n    pass\n\n\n@deprecated(\"Old \" \"class\")\nclass Old:\n    pass\n\n\ndef g():\n    pass\n\n\nf()\ng()\nx = Old()\nisinstance(x, Old)\nh = f\n";
         let d = deprecations(src);
-        assert_eq!(d, vec![("f".to_string(), "'f' is deprecated: Use g() instead".to_string()), ("Old".to_string(), "'Old' is deprecated: Old class".to_string()), ("Old".to_string(), "'Old' is deprecated: Old class".to_string()), ("f".to_string(), "'f' is deprecated: Use g() instead".to_string())]);
+        assert_eq!(
+            d,
+            vec![
+                (
+                    "f".to_string(),
+                    "'f' is deprecated: Use g() instead".to_string()
+                ),
+                (
+                    "Old".to_string(),
+                    "'Old' is deprecated: Old class".to_string()
+                ),
+                (
+                    "Old".to_string(),
+                    "'Old' is deprecated: Old class".to_string()
+                ),
+                (
+                    "f".to_string(),
+                    "'f' is deprecated: Use g() instead".to_string()
+                )
+            ]
+        );
     }
 
     #[test]
@@ -340,17 +465,33 @@ mod tests {
         let src = "import datetime\nfrom datetime import datetime as dt\n\nnow = datetime.datetime.utcnow()\nlater = dt.utcnow()\nfine = dt.now()\n";
         let d = deprecations(src);
         assert_eq!(d.len(), 2, "{d:?}");
-        assert!(d.iter().all(|(t, m)| t == "utcnow" && m.starts_with("'utcnow' is deprecated: Use timezone-aware objects")), "{d:?}");
+        assert!(
+            d.iter().all(|(t, m)| t == "utcnow"
+                && m.starts_with("'utcnow' is deprecated: Use timezone-aware objects")),
+            "{d:?}"
+        );
         let src = "class Api:\n    from warnings import deprecated\n\n    @deprecated(\"use run()\")\n    def start(self):\n        pass\n\n    def run(self):\n        self.start()\n";
         let d = deprecations(src);
-        assert_eq!(d, vec![("start".to_string(), "'start' is deprecated: use run()".to_string())]);
+        assert_eq!(
+            d,
+            vec![(
+                "start".to_string(),
+                "'start' is deprecated: use run()".to_string()
+            )]
+        );
     }
 
     #[test]
     fn calls_check_the_selected_overload() {
         let src = "from typing import overload\nfrom typing_extensions import deprecated\n\n\n@overload\n@deprecated(\"int support is deprecated\")\ndef conv(x: int) -> str: ...\n@overload\ndef conv(x: str) -> str: ...\ndef conv(x):\n    return str(x)\n\n\nconv(1)\nconv('a')\nc = conv\n";
         let d = deprecations(src);
-        assert_eq!(d, vec![("conv".to_string(), "'conv' is deprecated: int support is deprecated".to_string())]);
+        assert_eq!(
+            d,
+            vec![(
+                "conv".to_string(),
+                "'conv' is deprecated: int support is deprecated".to_string()
+            )]
+        );
         // The keyword form of typing.NamedTuple (typeshed marks that constructor overload).
         let src = "from typing import NamedTuple\n\nP = NamedTuple('P', x=int)\nQ = NamedTuple('Q', [('x', int)])\n";
         let d = deprecations(src);
@@ -368,15 +509,30 @@ mod tests {
         // Python 3.12's layout: `datetime` re-exports `_pydatetime`'s classes.
         std::fs::write(lib.join("datetime.py"), "from _pydatetime import *\n").unwrap();
         std::fs::write(lib.join("_pydatetime.py"), "class datetime:\n    @classmethod\n    def utcnow(cls):\n        return cls()\n\n    @classmethod\n    def now(cls):\n        return cls()\n").unwrap();
-        std::fs::write(lib.join("threading.py"), "def currentThread():\n    return None\n\n\ndef current_thread():\n    return None\n").unwrap();
-        let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(vec![dir.join("proj")], vec![lib.clone()], (3, 12)));
+        std::fs::write(
+            lib.join("threading.py"),
+            "def currentThread():\n    return None\n\n\ndef current_thread():\n    return None\n",
+        )
+        .unwrap();
+        let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(
+            vec![dir.join("proj")],
+            vec![lib.clone()],
+            (3, 12),
+        ));
         let src = "import datetime\nfrom datetime import datetime as dt\nfrom threading import currentThread\nimport threading\n\nstamp = datetime.datetime.utcnow()\nnow = datetime.datetime.now()\nlater = dt.utcnow()\ncurrentThread()\nthreading.current_thread()\n";
         let id = db.set_file_text(&dir.join("proj/m.py"), src);
         let f = db.file(id).unwrap();
         assert!(db.module("datetime").is_some_and(|m| m.is_stub));
-        let d: Vec<String> = inspect(&db, &f, &InspectionOptions::default()).into_iter().filter(|p| p.diagnostic.code == "PyDeprecation").map(|p| src[p.diagnostic.range].to_string()).collect();
+        let d: Vec<String> = inspect(&db, &f, &InspectionOptions::default())
+            .into_iter()
+            .filter(|p| p.diagnostic.code == "PyDeprecation")
+            .map(|p| src[p.diagnostic.range].to_string())
+            .collect();
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(d, vec!["currentThread", "utcnow", "utcnow", "currentThread"]);
+        assert_eq!(
+            d,
+            vec!["currentThread", "utcnow", "utcnow", "currentThread"]
+        );
     }
 
     #[test]
@@ -392,8 +548,24 @@ mod tests {
         let user = "from lib import conv\nfrom contextlib import contextmanager\n\nf = conv\n";
         let id = db.set_file_text(Path::new("/proj/m.py"), user);
         let f = db.file(id).unwrap();
-        let d: Vec<(String, String)> = inspect(&db, &f, &InspectionOptions::default()).into_iter().filter(|p| p.diagnostic.code == "PyDeprecation").map(|p| (user[p.diagnostic.range].to_string(), p.diagnostic.message)).collect();
-        assert_eq!(d, vec![("conv".to_string(), "'conv' is deprecated: no ints".to_string()), ("conv".to_string(), "'conv' is deprecated: no ints".to_string())]);
+        let d: Vec<(String, String)> = inspect(&db, &f, &InspectionOptions::default())
+            .into_iter()
+            .filter(|p| p.diagnostic.code == "PyDeprecation")
+            .map(|p| (user[p.diagnostic.range].to_string(), p.diagnostic.message))
+            .collect();
+        assert_eq!(
+            d,
+            vec![
+                (
+                    "conv".to_string(),
+                    "'conv' is deprecated: no ints".to_string()
+                ),
+                (
+                    "conv".to_string(),
+                    "'conv' is deprecated: no ints".to_string()
+                )
+            ]
+        );
     }
 
     #[test]
@@ -401,25 +573,45 @@ mod tests {
         let stub = "import sys\nfrom typing_extensions import deprecated\n\nif sys.version_info >= (3, 15):\n    @deprecated(\"Deprecated since Python 3.15\")\n    class Old: ...\n    @deprecated(\"Deprecated since Python 3.15\")\n    def old() -> None: ...\nelse:\n    class Old: ...\n    def old() -> None: ...\n";
         let user = "from mylib import Old, old\n\nOld()\nold()\n";
         let run = |version: (u32, u32)| -> usize {
-            let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(vec![PathBuf::from("/proj")], Vec::new(), version));
+            let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(
+                vec![PathBuf::from("/proj")],
+                Vec::new(),
+                version,
+            ));
             db.set_file_text(Path::new("/proj/mylib.pyi"), stub);
             let id = db.set_file_text(Path::new("/proj/m.py"), user);
             let f = db.file(id).unwrap();
-            inspect(&db, &f, &InspectionOptions::default()).iter().filter(|p| p.diagnostic.code == "PyDeprecation").count()
+            inspect(&db, &f, &InspectionOptions::default())
+                .iter()
+                .filter(|p| p.diagnostic.code == "PyDeprecation")
+                .count()
         };
         assert_eq!(run((3, 12)), 0);
         assert_eq!(run((3, 15)), 4);
         // typeshed: `webbrowser.MacOSXOSAScript` is deprecated from 3.15 on, on macOS only.
         let user = "import webbrowser\n\nwebbrowser.MacOSXOSAScript\n";
         let run = |version: (u32, u32), platform: &str| -> Vec<String> {
-            let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(vec![PathBuf::from("/proj")], Vec::new(), version).with_platform(platform));
+            let db = Analysis::new(
+                rustpy_semantic::module::ModuleResolver::new(
+                    vec![PathBuf::from("/proj")],
+                    Vec::new(),
+                    version,
+                )
+                .with_platform(platform),
+            );
             let id = db.set_file_text(Path::new("/proj/m.py"), user);
             let f = db.file(id).unwrap();
-            inspect(&db, &f, &InspectionOptions::default()).into_iter().filter(|p| p.diagnostic.code == "PyDeprecation").map(|p| p.diagnostic.message).collect()
+            inspect(&db, &f, &InspectionOptions::default())
+                .into_iter()
+                .filter(|p| p.diagnostic.code == "PyDeprecation")
+                .map(|p| p.diagnostic.message)
+                .collect()
         };
         assert!(run((3, 12), "linux").is_empty());
         assert!(run((3, 12), "darwin").is_empty());
-        assert!(run((3, 15), "darwin").iter().any(|m| m.contains("Deprecated since Python 3.15")));
+        assert!(run((3, 15), "darwin")
+            .iter()
+            .any(|m| m.contains("Deprecated since Python 3.15")));
     }
 
     #[test]
@@ -427,17 +619,41 @@ mod tests {
         let db = Analysis::for_project(Path::new("/proj"));
         let lib = "from typing_extensions import deprecated\n\n\nclass Api:\n    @deprecated(\"use run()\")\n    def __init__(self):\n        pass\n\n    @deprecated(\"x\")\n    def start(self):\n        pass\n";
         let lib_id = db.set_file_text(Path::new("/proj/lib.py"), lib);
-        let id = db.set_file_text(Path::new("/proj/m.py"), "from lib import Api\n\nApi().start()\n");
+        let id = db.set_file_text(
+            Path::new("/proj/m.py"),
+            "from lib import Api\n\nApi().start()\n",
+        );
         let f = db.file(id).unwrap();
         let lib_file = db.file(lib_id).unwrap();
         let first = inspect(&db, &f, &InspectionOptions::default());
         // The scan's result stays with the file version and is reused.
-        assert_eq!(Some(deprecated_names(&lib_file).iter().map(|n| n.to_string()).collect::<Vec<_>>()), Some(vec!["Api".to_string(), "__init__".to_string(), "start".to_string()]));
+        assert_eq!(
+            Some(
+                deprecated_names(&lib_file)
+                    .iter()
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+            ),
+            Some(vec![
+                "Api".to_string(),
+                "__init__".to_string(),
+                "start".to_string()
+            ])
+        );
         assert_eq!(inspect(&db, &f, &InspectionOptions::default()), first);
-        assert_eq!(first.iter().filter(|p| p.diagnostic.code == "PyDeprecation").count(), 2);
+        assert_eq!(
+            first
+                .iter()
+                .filter(|p| p.diagnostic.code == "PyDeprecation")
+                .count(),
+            2
+        );
         // A new version starts empty.
         db.set_file_text(Path::new("/proj/lib.py"), &format!("{lib}\n"));
-        assert_eq!(deprecated_names(&db.file(lib_id).unwrap()), deprecated_names(&lib_file));
+        assert_eq!(
+            deprecated_names(&db.file(lib_id).unwrap()),
+            deprecated_names(&lib_file)
+        );
     }
 
     #[test]
@@ -448,9 +664,17 @@ mod tests {
         assert!(deprecations(src).is_empty());
         // Opt-out.
         let db = Analysis::for_project(Path::new("/proj"));
-        let id = db.set_file_text(Path::new("/proj/m.py"), "import datetime\ndatetime.datetime.utcnow()\n");
+        let id = db.set_file_text(
+            Path::new("/proj/m.py"),
+            "import datetime\ndatetime.datetime.utcnow()\n",
+        );
         let f = db.file(id).unwrap();
-        let opts = InspectionOptions { deprecation: false, ..Default::default() };
-        assert!(!inspect(&db, &f, &opts).iter().any(|p| p.diagnostic.code == "PyDeprecation"));
+        let opts = InspectionOptions {
+            deprecation: false,
+            ..Default::default()
+        };
+        assert!(!inspect(&db, &f, &opts)
+            .iter()
+            .any(|p| p.diagnostic.code == "PyDeprecation"));
     }
 }

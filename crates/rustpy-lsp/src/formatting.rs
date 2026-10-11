@@ -12,12 +12,21 @@ use crate::line_index::{Encoding, LineIndex};
 use crate::snapshot::{HResult, LspError, Snapshot};
 
 /// The formatter options for `path` (mirrors `IdeApp::reformat_code`).
-pub fn format_options(snap: &Snapshot, path: &Path, text: &str, client: &FormattingOptions) -> rustpy_format::FormatOptions {
+pub fn format_options(
+    snap: &Snapshot,
+    path: &Path,
+    text: &str,
+    client: &FormattingOptions,
+) -> rustpy_format::FormatOptions {
     let settings = &snap.config.settings;
     let cs = &settings.code_style;
     // Indentation layers: the editor's options (the client's tab size and
     // spaces), the file's detected indentation, then `.editorconfig`.
-    let mut indent = if client.tab_size > 0 { client.tab_size as usize } else { settings.editor.indent_size };
+    let mut indent = if client.tab_size > 0 {
+        client.tab_size as usize
+    } else {
+        settings.editor.indent_size
+    };
     let mut use_tabs = !client.insert_spaces;
     if settings.editor.detect_indents {
         match rustpy_text::util::detect_indent(text, true) {
@@ -58,7 +67,13 @@ pub fn format_options(snap: &Snapshot, path: &Path, text: &str, client: &Formatt
 }
 
 /// Edits reformatting `range` of `text` (`None`: the whole document).
-pub fn format(snap: &Snapshot, path: &Path, index: &LineIndex, range: Option<TextRange>, client: &FormattingOptions) -> HResult<Vec<TextEdit>> {
+pub fn format(
+    snap: &Snapshot,
+    path: &Path,
+    index: &LineIndex,
+    range: Option<TextRange>,
+    client: &FormattingOptions,
+) -> HResult<Vec<TextEdit>> {
     let text = index.text();
     let formatter = snap.config.settings.code_style.formatter.as_str();
     if formatter != "builtin" && !formatter.is_empty() && range.is_none() {
@@ -74,8 +89,12 @@ pub fn format(snap: &Snapshot, path: &Path, index: &LineIndex, range: Option<Tex
         let eol = if text.contains("\r\n") { "\r\n" } else { "\r" };
         if let Some(r) = range {
             // Only the lines of the range: map them through the normalized text.
-            let n_range = TextRange::new(normalize_offset(text, r.start()), normalize_offset(text, r.end()));
-            let edits = rustpy_format::format_range(&normalized, n_range, &opts).map_err(|e| LspError::failed(e.to_string()))?;
+            let n_range = TextRange::new(
+                normalize_offset(text, r.start()),
+                normalize_offset(text, r.end()),
+            );
+            let edits = rustpy_format::format_range(&normalized, n_range, &opts)
+                .map_err(|e| LspError::failed(e.to_string()))?;
             let n_index = LineIndex::new(normalized.as_str());
             return Ok(edits
                 .into_iter()
@@ -86,18 +105,31 @@ pub fn format(snap: &Snapshot, path: &Path, index: &LineIndex, range: Option<Tex
                 })
                 .collect());
         }
-        let formatted = rustpy_format::format_source(&normalized, &opts).map_err(|e| LspError::failed(e.to_string()))?;
-        return Ok(minimal_edits(text, &formatted.replace('\n', eol), index, snap.enc));
+        let formatted = rustpy_format::format_source(&normalized, &opts)
+            .map_err(|e| LspError::failed(e.to_string()))?;
+        return Ok(minimal_edits(
+            text,
+            &formatted.replace('\n', eol),
+            index,
+            snap.enc,
+        ));
     }
     let whole = TextRange::new(TextSize::new(0), index.len());
-    let edits = rustpy_format::format_range(text, range.unwrap_or(whole), &opts).map_err(|e| LspError::failed(e.to_string()))?;
-    Ok(edits.into_iter().map(|(r, new)| TextEdit::new(index.range(r, snap.enc), new)).collect())
+    let edits = rustpy_format::format_range(text, range.unwrap_or(whole), &opts)
+        .map_err(|e| LspError::failed(e.to_string()))?;
+    Ok(edits
+        .into_iter()
+        .map(|(r, new)| TextEdit::new(index.range(r, snap.enc), new))
+        .collect())
 }
 
 /// The offset in the `\n`-normalized text matching `off` of `text`.
 fn normalize_offset(text: &str, off: TextSize) -> TextSize {
     let off = usize::from(off).min(text.len());
-    let removed = text.as_bytes()[..off].windows(2).filter(|w| w == b"\r\n").count();
+    let removed = text.as_bytes()[..off]
+        .windows(2)
+        .filter(|w| w == b"\r\n")
+        .count();
     TextSize::new((off - removed) as u32)
 }
 
@@ -115,7 +147,9 @@ pub fn minimal_edits(old: &str, new: &str, index: &LineIndex, enc: Encoding) -> 
 fn external_format(snap: &Snapshot, formatter: &str, text: &str) -> HResult<Option<String>> {
     use std::io::Write;
     // `python -m <tool>` must not pick up a module of that name from an untrusted project.
-    let Some(python) = snap.interpreter.clone().filter(|_| snap.trusted) else { return Ok(None) };
+    let Some(python) = snap.interpreter.clone().filter(|_| snap.trusted) else {
+        return Ok(None);
+    };
     let mut args: Vec<String> = vec!["-m".into(), formatter.to_string()];
     match formatter {
         "black" => args.extend(["-q".into(), "-".into()]),
@@ -123,7 +157,14 @@ fn external_format(snap: &Snapshot, formatter: &str, text: &str) -> HResult<Opti
         "autopep8" => args.push("-".into()),
         _ => {}
     }
-    args.extend(snap.config.settings.code_style.formatter_args.split_whitespace().map(str::to_string));
+    args.extend(
+        snap.config
+            .settings
+            .code_style
+            .formatter_args
+            .split_whitespace()
+            .map(str::to_string),
+    );
     let mut child = std::process::Command::new(&python)
         .args(&args)
         .current_dir(std::env::temp_dir())
@@ -140,11 +181,16 @@ fn external_format(snap: &Snapshot, formatter: &str, text: &str) -> HResult<Opti
             let _ = s.write_all(input.as_bytes());
         }
     });
-    let out = child.wait_with_output().map_err(|e| LspError::failed(format!("{formatter} failed: {e}")))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| LspError::failed(format!("{formatter} failed: {e}")))?;
     let _ = writer.join();
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(LspError::failed(format!("{formatter} failed: {}", err.lines().last().unwrap_or("error"))));
+        return Err(LspError::failed(format!(
+            "{formatter} failed: {}",
+            err.lines().last().unwrap_or("error")
+        )));
     }
     let formatted = String::from_utf8_lossy(&out.stdout).into_owned();
     Ok((!formatted.is_empty()).then_some(formatted))
@@ -163,6 +209,12 @@ mod tests {
         let edits = minimal_edits(text, "a\r\nB\r\nc", &idx, Encoding::Utf16);
         assert_eq!(edits.len(), 1);
         assert_eq!(edits[0].new_text, "B");
-        assert_eq!(edits[0].range, lsp_types::Range::new(lsp_types::Position::new(1, 0), lsp_types::Position::new(1, 1)));
+        assert_eq!(
+            edits[0].range,
+            lsp_types::Range::new(
+                lsp_types::Position::new(1, 0),
+                lsp_types::Position::new(1, 1)
+            )
+        );
     }
 }

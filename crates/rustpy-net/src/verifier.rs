@@ -18,11 +18,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use ureq::rustls;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{CertificateError, DigitallySignedStruct, Error, SignatureScheme};
+use ureq::rustls;
 
 use crate::certs::{is_accepted_for, CertStore};
 use crate::x509::{format_time, sha256, CertificateInfo};
@@ -67,7 +67,15 @@ struct Prompts {
 
 fn prompts() -> MutexGuard<'static, Prompts> {
     static PROMPTS: OnceLock<Mutex<Prompts>> = OnceLock::new();
-    PROMPTS.get_or_init(|| Mutex::new(Prompts { next_id: 1, ..Default::default() })).lock().unwrap_or_else(|e| e.into_inner())
+    PROMPTS
+        .get_or_init(|| {
+            Mutex::new(Prompts {
+                next_id: 1,
+                ..Default::default()
+            })
+        })
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 static ANSWERED: Condvar = Condvar::new();
@@ -86,7 +94,10 @@ static HANDLER: RwLock<Option<Handler>> = RwLock::new(None);
 /// `ui_thread` never wait for an answer. Without a handler, untrusted
 /// certificates simply fail.
 pub fn set_prompt_handler(notify: impl Fn() + Send + Sync + 'static, ui_thread: Option<ThreadId>) {
-    *HANDLER.write().unwrap_or_else(|e| e.into_inner()) = Some(Handler { notify: Arc::new(notify), ui_thread });
+    *HANDLER.write().unwrap_or_else(|e| e.into_inner()) = Some(Handler {
+        notify: Arc::new(notify),
+        ui_thread,
+    });
 }
 
 /// Disables prompts; waiting connections fail.
@@ -96,7 +107,8 @@ pub fn clear_prompt_handler() {
     let ids: Vec<u64> = p.pending.iter().map(|x| x.prompt.id).collect();
     p.pending.clear();
     let now = Instant::now();
-    p.answered.extend(ids.into_iter().map(|id| (id, false, now)));
+    p.answered
+        .extend(ids.into_iter().map(|id| (id, false, now)));
     drop(p);
     ANSWERED.notify_all();
 }
@@ -109,10 +121,13 @@ pub fn pending_prompts() -> Vec<CertificatePrompt> {
 /// Accepts (stores the certificate) or rejects a prompt; waiting connections continue.
 pub fn answer_prompt(id: u64, accept: bool) {
     let mut p = prompts();
-    let Some(i) = p.pending.iter().position(|x| x.prompt.id == id) else { return };
+    let Some(i) = p.pending.iter().position(|x| x.prompt.id == id) else {
+        return;
+    };
     let entry = p.pending.remove(i);
     let now = Instant::now();
-    p.answered.retain(|(_, _, at)| now.duration_since(*at) < Duration::from_secs(600));
+    p.answered
+        .retain(|(_, _, at)| now.duration_since(*at) < Duration::from_secs(600));
     p.answered.push((id, accept, now));
     let rejection = (entry.fingerprint, entry.prompt.host.clone());
     if accept {
@@ -123,7 +138,10 @@ pub fn answer_prompt(id: u64, accept: bool) {
     drop(p);
     if accept {
         if let Err(e) = entry.store.add(&entry.der, &entry.prompt.host) {
-            log::warn!("cannot store the accepted certificate of {}: {e}", entry.prompt.host);
+            log::warn!(
+                "cannot store the accepted certificate of {}: {e}",
+                entry.prompt.host
+            );
         }
         log::info!("certificate of {} accepted by the user", entry.prompt.host);
     }
@@ -131,7 +149,13 @@ pub fn answer_prompt(id: u64, accept: bool) {
 }
 
 /// Queues a prompt for `ee` and waits for the answer (unless on the UI thread).
-fn ask(host: &str, problem: String, ee: &[u8], intermediates: &[CertificateDer<'_>], store: &CertStore) -> bool {
+fn ask(
+    host: &str,
+    problem: String,
+    ee: &[u8],
+    intermediates: &[CertificateDer<'_>],
+    store: &CertStore,
+) -> bool {
     let (notify, ui_thread) = match HANDLER.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
         Some(h) => (h.notify.clone(), h.ui_thread),
         None => return false,
@@ -148,7 +172,11 @@ fn ask(host: &str, problem: String, ee: &[u8], intermediates: &[CertificateDer<'
     }
     let mut created = false;
     // One question per certificate and host: the answer pins it to that host.
-    let id = match p.pending.iter_mut().find(|x| x.fingerprint == fingerprint && x.prompt.host == host) {
+    let id = match p
+        .pending
+        .iter_mut()
+        .find(|x| x.fingerprint == fingerprint && x.prompt.host == host)
+    {
         Some(x) => {
             if !on_ui_thread {
                 x.waiters += 1;
@@ -159,9 +187,24 @@ fn ask(host: &str, problem: String, ee: &[u8], intermediates: &[CertificateDer<'
         None => {
             let id = p.next_id;
             p.next_id += 1;
-            let chain = std::iter::once(ee).chain(intermediates.iter().map(|c| c.as_ref())).map(CertificateInfo::from_der).collect();
-            let prompt = CertificatePrompt { id, host: host.to_string(), problem, chain, waiting: !on_ui_thread };
-            p.pending.push(Pending { prompt, fingerprint, der: ee.to_vec(), store: store.clone(), waiters: usize::from(!on_ui_thread) });
+            let chain = std::iter::once(ee)
+                .chain(intermediates.iter().map(|c| c.as_ref()))
+                .map(CertificateInfo::from_der)
+                .collect();
+            let prompt = CertificatePrompt {
+                id,
+                host: host.to_string(),
+                problem,
+                chain,
+                waiting: !on_ui_thread,
+            };
+            p.pending.push(Pending {
+                prompt,
+                fingerprint,
+                der: ee.to_vec(),
+                store: store.clone(),
+                waiters: usize::from(!on_ui_thread),
+            });
             created = true;
             id
         }
@@ -179,7 +222,9 @@ fn ask(host: &str, problem: String, ee: &[u8], intermediates: &[CertificateDer<'
         if let Some((_, accepted, _)) = p.answered.iter().find(|(i, _, _)| *i == id) {
             return *accepted;
         }
-        let Some(entry) = p.pending.iter_mut().find(|x| x.prompt.id == id) else { return false };
+        let Some(entry) = p.pending.iter_mut().find(|x| x.prompt.id == id) else {
+            return false;
+        };
         let now = Instant::now();
         if now >= deadline {
             entry.waiters = entry.waiters.saturating_sub(1);
@@ -187,7 +232,10 @@ fn ask(host: &str, problem: String, ee: &[u8], intermediates: &[CertificateDer<'
             log::info!("no answer about the certificate of {host}; the connection fails");
             return false;
         }
-        p = ANSWERED.wait_timeout(p, deadline - now).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+        p = ANSWERED
+            .wait_timeout(p, deadline - now)
+            .map(|(g, _)| g)
+            .unwrap_or_else(|e| e.into_inner().0);
     }
 }
 
@@ -243,17 +291,35 @@ pub(crate) struct ConfirmingVerifier {
 
 impl fmt::Debug for ConfirmingVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ConfirmingVerifier").field("store", &self.store).field("accept_automatically", &self.accept_automatically).finish()
+        f.debug_struct("ConfirmingVerifier")
+            .field("store", &self.store)
+            .field("accept_automatically", &self.accept_automatically)
+            .finish()
     }
 }
 
 impl ServerCertVerifier for ConfirmingVerifier {
-    fn verify_server_cert(&self, end_entity: &CertificateDer<'_>, intermediates: &[CertificateDer<'_>], server_name: &ServerName<'_>, ocsp_response: &[u8], now: UnixTime) -> Result<ServerCertVerified, Error> {
-        let error = match self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now) {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        let error = match self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
             Ok(ok) => return Ok(ok),
             Err(e) => e,
         };
-        let Error::InvalidCertificate(cert_error) = &error else { return Err(error) };
+        let Error::InvalidCertificate(cert_error) = &error else {
+            return Err(error);
+        };
         let host = server_name.to_str().into_owned();
         if is_accepted_for(&sha256(end_entity.as_ref()), &host) {
             return Ok(ServerCertVerified::assertion());
@@ -266,18 +332,34 @@ impl ServerCertVerifier for ConfirmingVerifier {
             return Ok(ServerCertVerified::assertion());
         }
         let problem = describe_problem(cert_error, &host);
-        if ask(&host, problem, end_entity.as_ref(), intermediates, &self.store) {
+        if ask(
+            &host,
+            problem,
+            end_entity.as_ref(),
+            intermediates,
+            &self.store,
+        ) {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(error)
         }
     }
 
-    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
         self.inner.verify_tls12_signature(message, cert, dss)
     }
 
-    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
         self.inner.verify_tls13_signature(message, cert, dss)
     }
 
@@ -301,10 +383,26 @@ mod tests {
     #[test]
     fn problems_in_words() {
         assert!(describe_problem(&CertificateError::UnknownIssuer, "h").contains("self-signed"));
-        let ctx = CertificateError::NotValidForNameContext { expected: ServerName::try_from("a.test").unwrap(), presented: vec!["DnsName(\"b.test\")".into(), "c.test".into(), "IpAddress(10.0.0.1)".into()] };
-        assert_eq!(describe_problem(&ctx, "a.test"), "The certificate is issued for b.test, c.test, 10.0.0.1, not for a.test.");
-        let expired = CertificateError::ExpiredContext { time: UnixTime::since_unix_epoch(Duration::from_secs(2_000_000_000)), not_after: UnixTime::since_unix_epoch(Duration::from_secs(1_791_633_600)) };
-        assert_eq!(describe_problem(&expired, "h"), "The certificate expired on 2026-10-10.");
+        let ctx = CertificateError::NotValidForNameContext {
+            expected: ServerName::try_from("a.test").unwrap(),
+            presented: vec![
+                "DnsName(\"b.test\")".into(),
+                "c.test".into(),
+                "IpAddress(10.0.0.1)".into(),
+            ],
+        };
+        assert_eq!(
+            describe_problem(&ctx, "a.test"),
+            "The certificate is issued for b.test, c.test, 10.0.0.1, not for a.test."
+        );
+        let expired = CertificateError::ExpiredContext {
+            time: UnixTime::since_unix_epoch(Duration::from_secs(2_000_000_000)),
+            not_after: UnixTime::since_unix_epoch(Duration::from_secs(1_791_633_600)),
+        };
+        assert_eq!(
+            describe_problem(&expired, "h"),
+            "The certificate expired on 2026-10-10."
+        );
         // webpki errors that reach us wrapped in `Other`.
         #[derive(Debug)]
         struct Named(&'static str);
@@ -315,7 +413,11 @@ mod tests {
         }
         impl std::error::Error for Named {}
         let other = |name| CertificateError::Other(rustls::OtherError(Arc::new(Named(name))));
-        assert!(describe_problem(&other("CaUsedAsEndEntity"), "h").contains("certificate authority (CA) certificate as its own"));
-        assert_eq!(describe_problem(&other("Novel"), "h"), "The certificate cannot be verified (Novel).");
+        assert!(describe_problem(&other("CaUsedAsEndEntity"), "h")
+            .contains("certificate authority (CA) certificate as its own"));
+        assert_eq!(
+            describe_problem(&other("Novel"), "h"),
+            "The certificate cannot be verified (Novel)."
+        );
     }
 }

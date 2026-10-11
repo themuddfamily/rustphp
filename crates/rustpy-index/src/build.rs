@@ -16,7 +16,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::extract::{extract, FileSymbols};
 use crate::hash::ContentHash;
-use crate::index::{FileStamp, IndexBuilder, IndexMeta, Root, RootKind, SymbolIndex, FILE_EXTENSION};
+use crate::index::{
+    FileStamp, IndexBuilder, IndexMeta, Root, RootKind, SymbolIndex, FILE_EXTENSION,
+};
 
 /// A directory to index.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +55,10 @@ impl Progress {
 
     /// `(done, total)`.
     pub fn counts(&self) -> (usize, usize) {
-        (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed))
+        (
+            self.done.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        )
     }
 
     /// Completed fraction, `None` while the total is unknown.
@@ -78,8 +83,13 @@ pub struct BuildOptions {
 impl Default for BuildOptions {
     fn default() -> Self {
         // Half the cores at most: indexing runs in the background while the IDE is used.
-        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        BuildOptions { threads: (cores / 2).clamp(1, 6), max_file_size: 4 * 1024 * 1024 }
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2);
+        BuildOptions {
+            threads: (cores / 2).clamp(1, 6),
+            max_file_size: 4 * 1024 * 1024,
+        }
     }
 }
 
@@ -118,7 +128,15 @@ pub struct RefreshStats {
 impl RefreshStats {
     /// Whether the new index differs from the old one (it needs saving).
     pub fn changed(&self) -> bool {
-        self.roots_changed || self.rehashed + self.reused + self.from_shared + self.parsed + self.large + self.added + self.removed > 0
+        self.roots_changed
+            || self.rehashed
+                + self.reused
+                + self.from_shared
+                + self.parsed
+                + self.large
+                + self.added
+                + self.removed
+                > 0
     }
 
     pub fn summary(&self) -> String {
@@ -158,7 +176,8 @@ pub const MAX_FILES_PER_ROOT: usize = 200_000;
 
 fn is_identifier(s: &str) -> bool {
     let mut chars = s.chars();
-    matches!(chars.next(), Some(c) if c == '_' || c.is_alphabetic()) && chars.all(|c| c == '_' || c.is_alphanumeric())
+    matches!(chars.next(), Some(c) if c == '_' || c.is_alphabetic())
+        && chars.all(|c| c == '_' || c.is_alphanumeric())
 }
 
 /// The files of library roots that can be imported: `.py` and `.pyi`
@@ -173,7 +192,10 @@ pub fn walk_library_roots(roots: &[RootSpec], progress: &Progress) -> Vec<Source
         walk_dir(&r.path, r.kind, 0, &all_roots, &mut files, progress);
         files.sort();
         files.truncate(MAX_FILES_PER_ROOT);
-        out.extend(files.into_iter().map(|path| SourceFile { root: i as u32, path }));
+        out.extend(files.into_iter().map(|path| SourceFile {
+            root: i as u32,
+            path,
+        }));
         if progress.is_cancelled() {
             break;
         }
@@ -181,11 +203,20 @@ pub fn walk_library_roots(roots: &[RootSpec], progress: &Progress) -> Vec<Source
     out
 }
 
-fn walk_dir(dir: &Path, kind: RootKind, depth: usize, roots: &FxHashSet<&Path>, out: &mut Vec<PathBuf>, progress: &Progress) {
+fn walk_dir(
+    dir: &Path,
+    kind: RootKind,
+    depth: usize,
+    roots: &FxHashSet<&Path>,
+    out: &mut Vec<PathBuf>,
+    progress: &Progress,
+) {
     if depth > MAX_DEPTH || out.len() >= MAX_FILES_PER_ROOT || progress.is_cancelled() {
         return;
     }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in rd.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
@@ -199,13 +230,16 @@ fn walk_dir(dir: &Path, kind: RootKind, depth: usize, roots: &FxHashSet<&Path>, 
                 continue;
             }
             // PEP 561 stub-only packages (`requests-stubs`) sit directly in the root.
-            let package_like = is_identifier(name) || (depth == 0 && name.strip_suffix("-stubs").is_some_and(is_identifier));
+            let package_like = is_identifier(name)
+                || (depth == 0 && name.strip_suffix("-stubs").is_some_and(is_identifier));
             if !package_like || roots.contains(path.as_path()) {
                 continue;
             }
             walk_dir(&path, kind, depth + 1, roots, out, progress);
         } else if is_file {
-            let source = name.strip_suffix(".py").or_else(|| name.strip_suffix(".pyi"));
+            let source = name
+                .strip_suffix(".py")
+                .or_else(|| name.strip_suffix(".pyi"));
             if source.is_some_and(is_identifier) || extension_module_stem(name).is_some() {
                 out.push(path);
             }
@@ -228,8 +262,13 @@ fn extension_module_stem(file_name: &str) -> Option<&str> {
 /// `foo.x`. Empty when some part is not an identifier.
 pub fn module_name(rel: &str) -> String {
     let mut parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
-    let Some(last) = parts.pop() else { return String::new() };
-    let stem = if let Some(s) = last.strip_suffix(".pyi").or_else(|| last.strip_suffix(".py")) {
+    let Some(last) = parts.pop() else {
+        return String::new();
+    };
+    let stem = if let Some(s) = last
+        .strip_suffix(".pyi")
+        .or_else(|| last.strip_suffix(".py"))
+    {
         s
     } else if let Some(s) = extension_module_stem(last) {
         s
@@ -238,7 +277,11 @@ pub fn module_name(rel: &str) -> String {
     };
     let mut out: Vec<&str> = Vec::with_capacity(parts.len() + 1);
     for (i, p) in parts.iter().enumerate() {
-        let p = if i == 0 { p.strip_suffix("-stubs").unwrap_or(p) } else { p };
+        let p = if i == 0 {
+            p.strip_suffix("-stubs").unwrap_or(p)
+        } else {
+            p
+        };
         if !is_identifier(p) {
             return String::new();
         }
@@ -265,7 +308,10 @@ fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
 
 /// Unix seconds now.
 pub fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 enum Payload {
@@ -273,7 +319,9 @@ enum Payload {
     Shared(usize, u32),
     Fresh(FileSymbols),
     /// Recorded without symbols: an extension module or a file too large to parse.
-    Bare { extension: bool },
+    Bare {
+        extension: bool,
+    },
     Skip,
 }
 
@@ -302,24 +350,50 @@ struct Outcome {
 /// returns the new index, or `None` when `old` is still up to date. `files`
 /// lists what to index (see [`walk_library_roots`]; a project passes its own
 /// file list).
-pub fn refresh(old: Option<&SymbolIndex>, meta: IndexMeta, roots: &[RootSpec], files: Vec<SourceFile>, shared: &[Arc<SymbolIndex>], opts: &BuildOptions, progress: &Progress) -> Result<(Option<SymbolIndex>, RefreshStats), Cancelled> {
+pub fn refresh(
+    old: Option<&SymbolIndex>,
+    meta: IndexMeta,
+    roots: &[RootSpec],
+    files: Vec<SourceFile>,
+    shared: &[Arc<SymbolIndex>],
+    opts: &BuildOptions,
+    progress: &Progress,
+) -> Result<(Option<SymbolIndex>, RefreshStats), Cancelled> {
     let started = Instant::now();
     progress.total.store(files.len().max(1), Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
     // Relative paths, with `/` separators.
-    let rels: Vec<Option<String>> = files.iter().map(|f| roots.get(f.root as usize).and_then(|r| f.path.strip_prefix(&r.path).ok()).map(rel_string)).collect();
+    let rels: Vec<Option<String>> = files
+        .iter()
+        .map(|f| {
+            roots
+                .get(f.root as usize)
+                .and_then(|r| f.path.strip_prefix(&r.path).ok())
+                .map(rel_string)
+        })
+        .collect();
     // Old entries by (new root, rel path) and by content.
     let mut old_by_path: FxHashMap<(u32, &str), u32> = FxHashMap::default();
     let old_by_hash = old.map(SymbolIndex::files_by_hash).unwrap_or_default();
     if let Some(o) = old {
-        let root_map: Vec<Option<u32>> = o.roots.iter().map(|r| roots.iter().position(|n| n.path == r.path).map(|p| p as u32)).collect();
+        let root_map: Vec<Option<u32>> = o
+            .roots
+            .iter()
+            .map(|r| {
+                roots
+                    .iter()
+                    .position(|n| n.path == r.path)
+                    .map(|p| p as u32)
+            })
+            .collect();
         for (i, f) in o.files.iter().enumerate() {
             if let Some(Some(root)) = root_map.get(f.root as usize) {
                 old_by_path.insert((*root, o.strings.get(f.rel)), i as u32);
             }
         }
     }
-    let shared_by_hash: Vec<FxHashMap<ContentHash, u32>> = shared.iter().map(|s| s.files_by_hash()).collect();
+    let shared_by_hash: Vec<FxHashMap<ContentHash, u32>> =
+        shared.iter().map(|s| s.files_by_hash()).collect();
     let next = AtomicUsize::new(0);
     let threads = opts.threads.clamp(1, 64).min(files.len().max(1));
     let mut outcomes: Vec<(usize, Outcome)> = Vec::with_capacity(files.len());
@@ -337,15 +411,32 @@ pub fn refresh(old: Option<&SymbolIndex>, meta: IndexMeta, roots: &[RootSpec], f
                 progress.done.fetch_add(1, Ordering::Relaxed);
                 continue;
             };
-            let previous = old_by_path.get(&(files[i].root, rel)).map(|&j| (j, &old.expect("old index").files[j as usize]));
-            let outcome = process(&files[i].path, rel, previous, &old_by_hash, &shared_by_hash, opts);
+            let previous = old_by_path
+                .get(&(files[i].root, rel))
+                .map(|&j| (j, &old.expect("old index").files[j as usize]));
+            let outcome = process(
+                &files[i].path,
+                rel,
+                previous,
+                &old_by_hash,
+                &shared_by_hash,
+                opts,
+            );
             local.push((i, outcome));
             progress.done.fetch_add(1, Ordering::Relaxed);
         }
         local
     };
     std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads).filter_map(|_| std::thread::Builder::new().name("rustpy-index-worker".into()).stack_size(WORKER_STACK).spawn_scoped(scope, work).ok()).collect();
+        let workers: Vec<_> = (0..threads)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .name("rustpy-index-worker".into())
+                    .stack_size(WORKER_STACK)
+                    .spawn_scoped(scope, work)
+                    .ok()
+            })
+            .collect();
         if workers.is_empty() {
             // No thread could be started: do the work here.
             outcomes.extend(work());
@@ -364,7 +455,9 @@ pub fn refresh(old: Option<&SymbolIndex>, meta: IndexMeta, roots: &[RootSpec], f
     let mut present: FxHashSet<(u32, &str)> = FxHashSet::default();
     let mut keep: Vec<usize> = Vec::with_capacity(outcomes.len());
     for (k, (i, o)) in outcomes.iter().enumerate() {
-        let Some(rel) = rels[*i].as_deref() else { continue };
+        let Some(rel) = rels[*i].as_deref() else {
+            continue;
+        };
         let root = files[*i].root;
         match &o.how {
             How::Unchanged => stats.unchanged += 1,
@@ -375,7 +468,12 @@ pub fn refresh(old: Option<&SymbolIndex>, meta: IndexMeta, roots: &[RootSpec], f
             How::Extension => stats.extensions += 1,
             How::Bare => stats.large += 1,
             How::Skipped => stats.skipped += 1,
-            How::EncodingError(error) => { stats.skipped += 1; stats.encoding_errors.push((files[*i].path.clone(), error.clone())); },
+            How::EncodingError(error) => {
+                stats.skipped += 1;
+                stats
+                    .encoding_errors
+                    .push((files[*i].path.clone(), error.clone()));
+            }
         }
         if matches!(o.payload, Payload::Skip) || !present.insert((root, rel)) {
             continue;
@@ -387,17 +485,40 @@ pub fn refresh(old: Option<&SymbolIndex>, meta: IndexMeta, roots: &[RootSpec], f
     }
     stats.removed = old_by_path.keys().filter(|k| !present.contains(*k)).count();
     stats.files = keep.len();
-    stats.roots_changed = old.is_some_and(|o| o.roots.len() != roots.len() || o.roots.iter().zip(roots).any(|(a, b)| a.path != b.path || a.kind != b.kind));
+    stats.roots_changed = old.is_some_and(|o| {
+        o.roots.len() != roots.len()
+            || o.roots
+                .iter()
+                .zip(roots)
+                .any(|(a, b)| a.path != b.path || a.kind != b.kind)
+    });
     if old.is_some() && !stats.changed() {
         stats.elapsed_ms = started.elapsed().as_millis() as u64;
         return Ok((None, stats));
     }
-    let mut b = IndexBuilder::new(roots.iter().map(|r| Root { path: r.path.clone(), kind: r.kind }).collect());
+    let mut b = IndexBuilder::new(
+        roots
+            .iter()
+            .map(|r| Root {
+                path: r.path.clone(),
+                kind: r.kind,
+            })
+            .collect(),
+    );
     for k in keep {
         let (i, o) = &outcomes[k];
-        let Some(rel) = rels[*i].as_deref() else { continue };
+        let Some(rel) = rels[*i].as_deref() else {
+            continue;
+        };
         let module = module_name(rel);
-        let st = FileStamp { root: files[*i].root, rel, module: &module, size: o.size, mtime_ns: o.mtime_ns, hash: o.hash };
+        let st = FileStamp {
+            root: files[*i].root,
+            rel,
+            module: &module,
+            size: o.size,
+            mtime_ns: o.mtime_ns,
+            hash: o.hash,
+        };
         match &o.payload {
             Payload::Old(j) => b.add_copy(&st, old.expect("old index"), *j),
             Payload::Shared(k, j) => b.add_copy(&st, &shared[*k], *j),
@@ -407,8 +528,15 @@ pub fn refresh(old: Option<&SymbolIndex>, meta: IndexMeta, roots: &[RootSpec], f
         }
     }
     let now = now_unix();
-    let created = old.map(|o| o.meta.created).filter(|c| *c > 0).unwrap_or(now);
-    let index = b.finish(IndexMeta { created, updated: now, ..meta });
+    let created = old
+        .map(|o| o.meta.created)
+        .filter(|c| *c > 0)
+        .unwrap_or(now);
+    let index = b.finish(IndexMeta {
+        created,
+        updated: now,
+        ..meta
+    });
     stats.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok((Some(index), stats))
 }
@@ -512,12 +640,22 @@ fn process(
     let size = bytes.len() as u64;
     let text = match rustpy_text::Encoding::decode_python_source(&bytes) {
         Ok(text) => text,
-        Err(error) => { log::warn!("index: cannot decode {}: {error}", path.display()); return Outcome { how: How::EncodingError(error.to_string()), ..skip() }; }
+        Err(error) => {
+            log::warn!("index: cannot decode {}: {error}", path.display());
+            return Outcome {
+                how: How::EncodingError(error.to_string()),
+                ..skip()
+            };
+        }
     };
     // Older index entries were extracted as UTF-8. Re-extract transcoded
     // sources rather than reusing their raw-byte hash with different text.
     let previous = previous.filter(|_| text.as_bytes() == bytes);
-    let old_by_hash = if text.as_bytes() == bytes { old_by_hash } else { &FxHashMap::default() };
+    let old_by_hash = if text.as_bytes() == bytes {
+        old_by_hash
+    } else {
+        &FxHashMap::default()
+    };
     if let Some((j, f)) = previous {
         if f.hash == hash {
             return Outcome {
@@ -542,7 +680,11 @@ fn process(
             how: How::Reused,
         };
     }
-    for (k, map) in shared.iter().enumerate().filter(|_| text.as_bytes() == bytes) {
+    for (k, map) in shared
+        .iter()
+        .enumerate()
+        .filter(|_| text.as_bytes() == bytes)
+    {
         if let Some(&j) = map.get(&hash) {
             return Outcome {
                 size,
@@ -585,10 +727,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = dir.path();
         write(r, "site/pkg/__init__.py", "from .core import Engine\n");
-        write(r, "site/pkg/core.py", "class Engine:\n    def start(self):\n        pass\n");
-        write(r, "site/pkg/tests/test_core.py", "def test_engine():\n    pass\n");
+        write(
+            r,
+            "site/pkg/core.py",
+            "class Engine:\n    def start(self):\n        pass\n",
+        );
+        write(
+            r,
+            "site/pkg/tests/test_core.py",
+            "def test_engine():\n    pass\n",
+        );
         write(r, "site/pkg/__pycache__/core.cpython-312.pyc", "junk");
-        write(r, "site/pkg/_speedups.cpython-312-x86_64-linux-gnu.so", "\x7fELF");
+        write(
+            r,
+            "site/pkg/_speedups.cpython-312-x86_64-linux-gnu.so",
+            "\x7fELF",
+        );
         write(r, "site/pkg-1.0.dist-info/METADATA", "Name: pkg");
         write(r, "site/.hidden/x.py", "X = 1\n");
         write(r, "site/single.py", "def helper():\n    pass\n");
@@ -602,20 +756,56 @@ mod tests {
     }
 
     fn roots(dir: &Path) -> Vec<RootSpec> {
-        vec![RootSpec { path: dir.join("stdlib"), kind: RootKind::Stdlib }, RootSpec { path: dir.join("site"), kind: RootKind::Site }]
+        vec![
+            RootSpec {
+                path: dir.join("stdlib"),
+                kind: RootKind::Stdlib,
+            },
+            RootSpec {
+                path: dir.join("site"),
+                kind: RootKind::Site,
+            },
+        ]
     }
 
     fn opts() -> BuildOptions {
-        BuildOptions { threads: 3, ..Default::default() }
+        BuildOptions {
+            threads: 3,
+            ..Default::default()
+        }
     }
 
-    fn build(old: Option<&SymbolIndex>, dir: &Path, shared: &[Arc<SymbolIndex>]) -> (SymbolIndex, RefreshStats) {
+    fn build(
+        old: Option<&SymbolIndex>,
+        dir: &Path,
+        shared: &[Arc<SymbolIndex>],
+    ) -> (SymbolIndex, RefreshStats) {
         let roots = roots(dir);
         let progress = Progress::default();
         let files = walk_library_roots(&roots, &progress);
-        let (new, stats) = refresh(old, IndexMeta { kind: IndexKind::Libraries, label: "test".into(), ..Default::default() }, &roots, files, shared, &opts(), &progress).unwrap();
-        assert_eq!(new.is_none(), old.is_some() && !stats.changed(), "an index is returned exactly when something changed");
-        (new.unwrap_or_else(|| old.expect("unchanged without an old index").clone()), stats)
+        let (new, stats) = refresh(
+            old,
+            IndexMeta {
+                kind: IndexKind::Libraries,
+                label: "test".into(),
+                ..Default::default()
+            },
+            &roots,
+            files,
+            shared,
+            &opts(),
+            &progress,
+        )
+        .unwrap();
+        assert_eq!(
+            new.is_none(),
+            old.is_some() && !stats.changed(),
+            "an index is returned exactly when something changed"
+        );
+        (
+            new.unwrap_or_else(|| old.expect("unchanged without an old index").clone()),
+            stats,
+        )
     }
 
     fn score(name: &str, q: &str) -> Option<i32> {
@@ -624,17 +814,26 @@ mod tests {
 
     #[test]
     fn source_encodings_are_decoded_and_errors_are_reported() {
-        let dir = lib_tree(); let path = dir.path().join("site/encoded.py");
-        std::fs::write(&path, b"# coding: latin-1\r\ndef caf\xe9():\r\n    pass\r\n").unwrap();
+        let dir = lib_tree();
+        let path = dir.path().join("site/encoded.py");
+        std::fs::write(
+            &path,
+            b"# coding: latin-1\r\ndef caf\xe9():\r\n    pass\r\n",
+        )
+        .unwrap();
         let (index, stats) = build(None, dir.path(), &[]);
         assert!(stats.encoding_errors.is_empty());
-        assert!(!index.search("café", &crate::SearchOptions::default(), &score).is_empty());
+        assert!(!index
+            .search("café", &crate::SearchOptions::default(), &score)
+            .is_empty());
         std::fs::write(&path, b"# coding: utf-8\n\xff").unwrap();
         let (index, stats) = build(Some(&index), dir.path(), &[]);
         assert_eq!(stats.encoding_errors.len(), 1);
         assert_eq!(stats.encoding_errors[0].0, path);
         assert!(stats.encoding_errors[0].1.contains("UTF-8"));
-        assert!(index.search("café", &crate::SearchOptions::default(), &score).is_empty());
+        assert!(index
+            .search("café", &crate::SearchOptions::default(), &score)
+            .is_empty());
     }
 
     #[test]
@@ -656,14 +855,29 @@ mod tests {
         let dir = lib_tree();
         let progress = Progress::default();
         let files = walk_library_roots(&roots(dir.path()), &progress);
-        let rels: Vec<(u32, String)> = files.iter().map(|f| (f.root, rel_string(f.path.strip_prefix(&roots(dir.path())[f.root as usize].path).unwrap()))).collect();
+        let rels: Vec<(u32, String)> = files
+            .iter()
+            .map(|f| {
+                (
+                    f.root,
+                    rel_string(
+                        f.path
+                            .strip_prefix(&roots(dir.path())[f.root as usize].path)
+                            .unwrap(),
+                    ),
+                )
+            })
+            .collect();
         assert_eq!(
             rels,
             vec![
                 (0, "json/__init__.py".to_string()),
                 (0, "os.py".to_string()),
                 (1, "pkg/__init__.py".to_string()),
-                (1, "pkg/_speedups.cpython-312-x86_64-linux-gnu.so".to_string()),
+                (
+                    1,
+                    "pkg/_speedups.cpython-312-x86_64-linux-gnu.so".to_string()
+                ),
                 (1, "pkg/core.py".to_string()),
                 (1, "single.py".to_string()),
                 (1, "types-stubs/__init__.pyi".to_string()),
@@ -675,36 +889,92 @@ mod tests {
     fn incremental_refresh_reuses_unchanged_files() {
         let dir = lib_tree();
         let (first, stats) = build(None, dir.path(), &[]);
-        assert_eq!((stats.files, stats.parsed, stats.added, stats.extensions, stats.unchanged), (7, 6, 7, 1, 0), "{stats:?}");
+        assert_eq!(
+            (
+                stats.files,
+                stats.parsed,
+                stats.added,
+                stats.extensions,
+                stats.unchanged
+            ),
+            (7, 6, 7, 1, 0),
+            "{stats:?}"
+        );
         assert!(first.module_path("pkg._speedups").is_some());
-        assert_eq!(first.module_path("types"), Some(dir.path().join("site/types-stubs/__init__.pyi")));
+        assert_eq!(
+            first.module_path("types"),
+            Some(dir.path().join("site/types-stubs/__init__.pyi"))
+        );
         // Nothing changed: validated content is reused without parsing.
         let (second, stats) = build(Some(&first), dir.path(), &[]);
-        assert_eq!((stats.unchanged, stats.parsed, stats.added, stats.removed), (6, 0, 0, 0), "{stats:?}");
+        assert_eq!(
+            (stats.unchanged, stats.parsed, stats.added, stats.removed),
+            (6, 0, 0, 0),
+            "{stats:?}"
+        );
         assert!(!stats.changed());
         assert!(second.same_content(&first));
         // Edit one file, add one, delete one, and touch one without changing it.
         std::thread::sleep(std::time::Duration::from_millis(20));
-        write(dir.path(), "site/single.py", "def helper():\n    pass\n\ndef helper_two():\n    pass\n");
+        write(
+            dir.path(),
+            "site/single.py",
+            "def helper():\n    pass\n\ndef helper_two():\n    pass\n",
+        );
         write(dir.path(), "site/extra.py", "EXTRA = 1\n");
         std::fs::remove_file(dir.path().join("stdlib/os.py")).unwrap();
         let json = dir.path().join("stdlib/json/__init__.py");
         let text = std::fs::read(&json).unwrap();
         std::fs::write(&json, text).unwrap();
         let f = std::fs::File::options().write(true).open(&json).unwrap();
-        f.set_modified(SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+        f.set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
         let (third, stats) = build(Some(&second), dir.path(), &[]);
-        assert_eq!((stats.parsed, stats.added, stats.removed, stats.rehashed), (2, 1, 1, 1), "{stats:?}");
+        assert_eq!(
+            (stats.parsed, stats.added, stats.removed, stats.rehashed),
+            (2, 1, 1, 1),
+            "{stats:?}"
+        );
         assert!(stats.changed());
         let hits = third.search("helper", &SearchOptions::default(), &score);
-        assert_eq!(hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), vec!["helper", "helper_two"]);
-        assert!(third.search("getcwd", &SearchOptions::default(), &score).is_empty());
-        assert_eq!(third.search("EXTRA", &SearchOptions::default(), &score).len(), 1);
+        assert_eq!(
+            hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+            vec!["helper", "helper_two"]
+        );
+        assert!(third
+            .search("getcwd", &SearchOptions::default(), &score)
+            .is_empty());
+        assert_eq!(
+            third
+                .search("EXTRA", &SearchOptions::default(), &score)
+                .len(),
+            1
+        );
         // A copy of a file elsewhere is reused by content.
-        write(dir.path(), "site/copy_of_core.py", "class Engine:\n    def start(self):\n        pass\n");
+        write(
+            dir.path(),
+            "site/copy_of_core.py",
+            "class Engine:\n    def start(self):\n        pass\n",
+        );
         let (fourth, stats) = build(Some(&third), dir.path(), &[]);
-        assert_eq!((stats.parsed, stats.reused, stats.added), (0, 1, 1), "{stats:?}");
-        assert_eq!(fourth.search("Engine", &SearchOptions { classes_only: true, ..Default::default() }, &score).len(), 2);
+        assert_eq!(
+            (stats.parsed, stats.reused, stats.added),
+            (0, 1, 1),
+            "{stats:?}"
+        );
+        assert_eq!(
+            fourth
+                .search(
+                    "Engine",
+                    &SearchOptions {
+                        classes_only: true,
+                        ..Default::default()
+                    },
+                    &score
+                )
+                .len(),
+            2
+        );
     }
 
     #[test]
@@ -752,10 +1022,29 @@ mod tests {
     fn fifo_sources_and_index_loads_do_not_block() {
         let dir = tempfile::tempdir().unwrap();
         let fifo = dir.path().join("pipe.py");
-        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
         assert!(crate::IndexStore::load(&fifo).is_err());
-        let roots = [RootSpec { path: dir.path().to_path_buf(), kind: RootKind::Project }];
-        let (_, stats) = refresh(None, IndexMeta::default(), &roots, vec![SourceFile { root: 0, path: fifo }], &[], &opts(), &Progress::default()).unwrap();
+        let roots = [RootSpec {
+            path: dir.path().to_path_buf(),
+            kind: RootKind::Project,
+        }];
+        let (_, stats) = refresh(
+            None,
+            IndexMeta::default(),
+            &roots,
+            vec![SourceFile {
+                root: 0,
+                path: fifo,
+            }],
+            &[],
+            &opts(),
+            &Progress::default(),
+        )
+        .unwrap();
         assert_eq!((stats.files, stats.skipped), (0, 1));
     }
 
@@ -785,12 +1074,24 @@ mod tests {
     fn shared_bundles_replace_parsing_wherever_the_files_are() {
         let a = lib_tree();
         let (index_a, _) = build(None, a.path(), &[]);
-        let bundle = Arc::new(index_a.to_bundle(&[RootKind::Stdlib, RootKind::Site], IndexMeta::default()));
+        let bundle =
+            Arc::new(index_a.to_bundle(&[RootKind::Stdlib, RootKind::Site], IndexMeta::default()));
         // The same files at another location: nothing needs parsing.
         let b = lib_tree();
         let (index_b, stats) = build(None, b.path(), &[bundle]);
-        assert_eq!((stats.parsed, stats.from_shared, stats.added), (0, 6, 7), "{stats:?}");
-        let hit = &index_b.search("Engine", &SearchOptions { classes_only: true, ..Default::default() }, &score)[0];
+        assert_eq!(
+            (stats.parsed, stats.from_shared, stats.added),
+            (0, 6, 7),
+            "{stats:?}"
+        );
+        let hit = &index_b.search(
+            "Engine",
+            &SearchOptions {
+                classes_only: true,
+                ..Default::default()
+            },
+            &score,
+        )[0];
         assert_eq!(hit.path, b.path().join("site/pkg/core.py"));
         assert_eq!(hit.module, "pkg.core");
     }
@@ -802,7 +1103,19 @@ mod tests {
         let progress = Progress::default();
         let files = walk_library_roots(&roots, &progress);
         progress.cancel();
-        assert_eq!(refresh(None, IndexMeta::default(), &roots, files, &[], &opts(), &progress).err(), Some(Cancelled));
+        assert_eq!(
+            refresh(
+                None,
+                IndexMeta::default(),
+                &roots,
+                files,
+                &[],
+                &opts(),
+                &progress
+            )
+            .err(),
+            Some(Cancelled)
+        );
     }
 
     #[test]
@@ -810,27 +1123,61 @@ mod tests {
         let dir = lib_tree();
         let r = dir.path();
         write(r, "site/django/__init__.py", "");
-        write(r, "site/django/test/__init__.py", "from django.test.testcases import TestCase\nfrom django.test.client import Client\n");
-        write(r, "site/django/test/testcases.py", "class TestCase:\n    pass\n");
+        write(
+            r,
+            "site/django/test/__init__.py",
+            "from django.test.testcases import TestCase\nfrom django.test.client import Client\n",
+        );
+        write(
+            r,
+            "site/django/test/testcases.py",
+            "class TestCase:\n    pass\n",
+        );
         write(r, "site/django/test/client.py", "class Client:\n    pass\n");
-        write(r, "site/django/tests/test_views.py", "class ViewTests:\n    pass\n");
+        write(
+            r,
+            "site/django/tests/test_views.py",
+            "class ViewTests:\n    pass\n",
+        );
         write(r, "site/twisted/__init__.py", "");
         write(r, "site/twisted/test/__init__.py", "");
-        write(r, "site/twisted/test/proto_helpers.py", "class StringTransport:\n    pass\n");
+        write(
+            r,
+            "site/twisted/test/proto_helpers.py",
+            "class StringTransport:\n    pass\n",
+        );
         write(r, "site/tests/__init__.py", "class StrayTests:\n    pass\n");
         write(r, "stdlib/encodings/__init__.py", "");
         write(r, "stdlib/test/test_os.py", "class OSTests:\n    pass\n");
-        write(r, "stdlib/ctypes/test/test_x.py", "class CtypesTests:\n    pass\n");
+        write(
+            r,
+            "stdlib/ctypes/test/test_x.py",
+            "class CtypesTests:\n    pass\n",
+        );
         let (index, _) = build(None, r, &[]);
-        let modules = |name: &str| index.exact_import_candidates(name, 5).into_iter().map(|c| c.module).collect::<Vec<_>>();
+        let modules = |name: &str| {
+            index
+                .exact_import_candidates(name, 5)
+                .into_iter()
+                .map(|c| c.module)
+                .collect::<Vec<_>>()
+        };
         // Public API in packages named `test` (singular) outside the stdlib.
         assert_eq!(modules("TestCase"), vec!["django.test"]);
         assert_eq!(modules("Client"), vec!["django.test"]);
-        assert_eq!(modules("StringTransport"), vec!["twisted.test.proto_helpers"]);
+        assert_eq!(
+            modules("StringTransport"),
+            vec!["twisted.test.proto_helpers"]
+        );
         // Test suites: `tests` anywhere, `test` in the standard library.
         for suite in ["ViewTests", "StrayTests", "OSTests", "CtypesTests"] {
             assert!(modules(suite).is_empty(), "{suite}");
-            assert!(index.search(suite, &SearchOptions::default(), &score).is_empty(), "{suite}");
+            assert!(
+                index
+                    .search(suite, &SearchOptions::default(), &score)
+                    .is_empty(),
+                "{suite}"
+            );
         }
     }
 
@@ -839,12 +1186,25 @@ mod tests {
         // A library module with an 11,000-term `__all__` sum (valid Python):
         // indexing it overflowed the stack and aborted the IDE.
         let dir = lib_tree();
-        write(dir.path(), "site/generated.py", &crate::extract::tests::dunder_all_sum(11_000));
+        write(
+            dir.path(),
+            "site/generated.py",
+            &crate::extract::tests::dunder_all_sum(11_000),
+        );
         let (index, stats) = build(None, dir.path(), &[]);
         assert_eq!(stats.parsed, 7, "{stats:?}");
         assert!(index.module_path("generated").is_some());
-        assert_eq!(index.exact_import_candidates("after", 5).len(), 0, "an exact __all__ without it");
-        assert_eq!(index.search("after", &SearchOptions::default(), &score).len(), 1);
+        assert_eq!(
+            index.exact_import_candidates("after", 5).len(),
+            0,
+            "an exact __all__ without it"
+        );
+        assert_eq!(
+            index
+                .search("after", &SearchOptions::default(), &score)
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -853,17 +1213,43 @@ mod tests {
         let roots = roots(dir.path());
         let progress = Progress::default();
         let mut files = walk_library_roots(&roots, &progress);
-        files.push(SourceFile { root: 1, path: dir.path().join("site/missing.py") });
-        let small = BuildOptions { threads: 1, max_file_size: 30 };
-        let (index, stats) = refresh(None, IndexMeta::default(), &roots, files, &[], &small, &progress).unwrap();
+        files.push(SourceFile {
+            root: 1,
+            path: dir.path().join("site/missing.py"),
+        });
+        let small = BuildOptions {
+            threads: 1,
+            max_file_size: 30,
+        };
+        let (index, stats) = refresh(
+            None,
+            IndexMeta::default(),
+            &roots,
+            files,
+            &[],
+            &small,
+            &progress,
+        )
+        .unwrap();
         let index = index.unwrap();
         assert_eq!((stats.skipped, stats.large), (1, 1), "{stats:?}");
         // `pkg/core.py` (60 bytes) is recorded without symbols; its module is still known.
         assert!(index.module_path("pkg.core").is_some());
-        assert!(index.search("Engine", &SearchOptions::default(), &score).is_empty());
+        assert!(index
+            .search("Engine", &SearchOptions::default(), &score)
+            .is_empty());
         // Unchanged large files are not re-read on the next refresh.
         let files = walk_library_roots(&roots, &progress);
-        let (same, again) = refresh(Some(&index), IndexMeta::default(), &roots, files, &[], &small, &progress).unwrap();
+        let (same, again) = refresh(
+            Some(&index),
+            IndexMeta::default(),
+            &roots,
+            files,
+            &[],
+            &small,
+            &progress,
+        )
+        .unwrap();
         assert!(!again.changed() && same.is_none(), "{again:?}");
     }
 }

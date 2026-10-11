@@ -9,7 +9,9 @@ impl IdeApp {
     pub(super) fn install_package(&mut self, dist: &str) {
         // The interpreter may be a project-local environment.
         if self.safe_mode {
-            self.set_status("Safe mode: installing packages is disabled until the project is trusted");
+            self.set_status(
+                "Safe mode: installing packages is disabled until the project is trusted",
+            );
             return;
         }
         if self.packages_panel.is_running() {
@@ -17,7 +19,10 @@ impl IdeApp {
             self.bottom = Some(BottomTool::Packages);
             return;
         }
-        self.packages_panel.interpreter = self.project.as_ref().and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()));
+        self.packages_panel.interpreter = self
+            .project
+            .as_ref()
+            .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()));
         match self.packages_panel.install(dist) {
             Some(e) => self.set_status(e),
             None => {

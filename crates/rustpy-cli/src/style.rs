@@ -13,11 +13,22 @@ use rustpy_settings::Settings;
 use crate::mini_xml::{self, Tag};
 
 /// Files or folders that make a folder a project root for `rustpy format`.
-pub const PROJECT_MARKERS: &[&str] = &[".rustpy", ".idea", ".git", "pyproject.toml", "setup.py", "setup.cfg"];
+pub const PROJECT_MARKERS: &[&str] = &[
+    ".rustpy",
+    ".idea",
+    ".git",
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+];
 
 /// The nearest folder at or above `path` with a [`PROJECT_MARKERS`] entry.
 pub fn project_root_of(path: &Path) -> Option<PathBuf> {
-    let mut dir = if path.is_dir() { Some(path) } else { path.parent() };
+    let mut dir = if path.is_dir() {
+        Some(path)
+    } else {
+        path.parent()
+    };
     while let Some(d) = dir {
         if PROJECT_MARKERS.iter().any(|m| d.join(m).exists()) {
             return Some(d.to_path_buf());
@@ -31,14 +42,26 @@ pub fn project_root_of(path: &Path) -> Option<PathBuf> {
 /// File › Manage IDE Settings › Export.
 pub fn load_settings_file(path: &Path) -> Result<Settings, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: not valid JSON: {e}", path.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{}: not valid JSON: {e}", path.display()))?;
     let value = if value.get("format").and_then(|f| f.as_str()) == Some("rustpy-settings") {
-        let inner = value.get("files").and_then(|f| f.get("settings.json")).and_then(|s| s.as_str()).ok_or_else(|| format!("{}: the settings bundle has no settings.json", path.display()))?;
-        serde_json::from_str(inner).map_err(|e| format!("{}: settings.json in the bundle: {e}", path.display()))?
+        let inner = value
+            .get("files")
+            .and_then(|f| f.get("settings.json"))
+            .and_then(|s| s.as_str())
+            .ok_or_else(|| {
+                format!(
+                    "{}: the settings bundle has no settings.json",
+                    path.display()
+                )
+            })?;
+        serde_json::from_str(inner)
+            .map_err(|e| format!("{}: settings.json in the bundle: {e}", path.display()))?
     } else {
         value
     };
-    serde_json::from_value(value).map_err(|e| format!("{}: not RustPy settings: {e}", path.display()))
+    serde_json::from_value(value)
+        .map_err(|e| format!("{}: not RustPy settings: {e}", path.display()))
 }
 
 fn quote_style(name: &str) -> QuoteStyle {
@@ -52,13 +75,22 @@ fn quote_style(name: &str) -> QuoteStyle {
 /// The options of the built-in formatter for `file`, layered like the IDE's
 /// Reformat Code: code style settings, then the detected indentation (when
 /// "Detect and use existing file indents" is on), then `.editorconfig`.
-pub fn builtin_options(settings: &Settings, file: &Path, text: &str, use_editorconfig: bool) -> FormatOptions {
+pub fn builtin_options(
+    settings: &Settings,
+    file: &Path,
+    text: &str,
+    use_editorconfig: bool,
+) -> FormatOptions {
     let e = &settings.editor;
     let mut tab_size = e.tab_size.max(1);
     let mut indent = e.indent_size;
     let mut use_tabs = e.use_tab_character;
     let mut margin = e.right_margin;
-    let ec = if use_editorconfig { rustpy_settings::editorconfig::resolve(file) } else { Default::default() };
+    let ec = if use_editorconfig {
+        rustpy_settings::editorconfig::resolve(file)
+    } else {
+        Default::default()
+    };
     if let Some(n) = ec.tab_width {
         tab_size = n.clamp(1, 16);
     }
@@ -98,11 +130,16 @@ pub fn builtin_options(settings: &Settings, file: &Path, text: &str, use_editorc
 }
 
 fn toml_int(t: &toml::Table, keys: &[&str]) -> Option<usize> {
-    keys.iter().find_map(|k| t.get(*k)).and_then(|v| v.as_integer()).and_then(|n| usize::try_from(n).ok())
+    keys.iter()
+        .find_map(|k| t.get(*k))
+        .and_then(|v| v.as_integer())
+        .and_then(|n| usize::try_from(n).ok())
 }
 
 fn toml_bool(t: &toml::Table, keys: &[&str]) -> Option<bool> {
-    keys.iter().find_map(|k| t.get(*k)).and_then(|v| v.as_bool())
+    keys.iter()
+        .find_map(|k| t.get(*k))
+        .and_then(|v| v.as_bool())
 }
 
 fn toml_str<'a>(t: &'a toml::Table, keys: &[&str]) -> Option<&'a str> {
@@ -122,10 +159,18 @@ pub fn black_options(black: Option<&toml::Table>) -> FormatOptions {
         if let Some(n) = toml_int(t, &["line-length", "line_length"]) {
             o.max_line_length = n.max(1);
         }
-        if toml_bool(t, &["skip-string-normalization", "skip_string_normalization"]) == Some(true) {
+        if toml_bool(
+            t,
+            &["skip-string-normalization", "skip_string_normalization"],
+        ) == Some(true)
+        {
             o.quote = QuoteStyle::Preserve;
         }
-        if toml_bool(t, &["skip-magic-trailing-comma", "skip_magic_trailing_comma"]) == Some(true) {
+        if toml_bool(
+            t,
+            &["skip-magic-trailing-comma", "skip_magic_trailing_comma"],
+        ) == Some(true)
+        {
             o.magic_trailing_comma = false;
         }
     }
@@ -151,7 +196,11 @@ pub fn ruff_options(ruff: Option<&toml::Table>) -> FormatOptions {
                 Some("double") => o.quote = QuoteStyle::Double,
                 _ => {}
             }
-            if toml_bool(f, &["skip-magic-trailing-comma", "skip_magic_trailing_comma"]) == Some(true) {
+            if toml_bool(
+                f,
+                &["skip-magic-trailing-comma", "skip_magic_trailing_comma"],
+            ) == Some(true)
+            {
                 o.magic_trailing_comma = false;
             }
         }
@@ -177,7 +226,9 @@ pub fn intellij_scheme_options(xml: &str) -> Result<FormatOptions, String> {
                     scheme = true;
                 }
                 if name == "option" {
-                    let (Some(key), Some(value)) = (tag.attr("name"), tag.attr("value")) else { continue };
+                    let (Some(key), Some(value)) = (tag.attr("name"), tag.attr("value")) else {
+                        continue;
+                    };
                     let n = value.trim().parse::<usize>().ok();
                     let parent = stack.last().map(String::as_str).unwrap_or("");
                     let in_python = stack.iter().any(|s| s == "codeStyleSettings:Python");
@@ -194,7 +245,10 @@ pub fn intellij_scheme_options(xml: &str) -> Result<FormatOptions, String> {
                                 o.blank_lines_in_class = n;
                             }
                         }
-                        ("BLANK_LINES_AROUND_TOP_LEVEL_CLASSES_FUNCTIONS", "Python" | "PyCodeStyleSettings") => {
+                        (
+                            "BLANK_LINES_AROUND_TOP_LEVEL_CLASSES_FUNCTIONS",
+                            "Python" | "PyCodeStyleSettings",
+                        ) => {
                             if let Some(n) = n {
                                 o.blank_lines_top_level = n;
                             }
@@ -203,7 +257,11 @@ pub fn intellij_scheme_options(xml: &str) -> Result<FormatOptions, String> {
                     }
                 }
                 if !empty {
-                    let entry = if name == "codeStyleSettings" { format!("codeStyleSettings:{}", tag.attr("language").unwrap_or("")) } else { name.clone() };
+                    let entry = if name == "codeStyleSettings" {
+                        format!("codeStyleSettings:{}", tag.attr("language").unwrap_or(""))
+                    } else {
+                        name.clone()
+                    };
                     stack.push(entry);
                 }
             }
@@ -233,15 +291,25 @@ pub enum StyleFile {
 /// Reads the `-s` file: `.xml` (PyCharm scheme), `.toml` (pyproject.toml with
 /// `[tool.black]` or `[tool.ruff]`, or a ruff.toml), anything else RustPy settings.
 pub fn load_style_file(path: &Path) -> Result<StyleFile, String> {
-    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
     match ext.as_str() {
         "xml" => {
-            let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            intellij_scheme_options(&text).map(StyleFile::Options).map_err(|e| format!("{}: {e}", path.display()))
+            let text =
+                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            intellij_scheme_options(&text)
+                .map(StyleFile::Options)
+                .map_err(|e| format!("{}: {e}", path.display()))
         }
         "toml" => {
-            let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let table: toml::Table = text.parse().map_err(|e| format!("{}: {e}", path.display()))?;
+            let text =
+                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let table: toml::Table = text
+                .parse()
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if name == "ruff.toml" || name == ".ruff.toml" {
                 return Ok(StyleFile::Options(ruff_options(Some(&table))));
@@ -252,7 +320,10 @@ pub fn load_style_file(path: &Path) -> Result<StyleFile, String> {
             if let Some(ruff) = tool_table(&table, "ruff") {
                 return Ok(StyleFile::Options(ruff_options(Some(ruff))));
             }
-            Err(format!("{}: no [tool.black] or [tool.ruff] table", path.display()))
+            Err(format!(
+                "{}: no [tool.black] or [tool.ruff] table",
+                path.display()
+            ))
         }
         _ => load_settings_file(path).map(|s| StyleFile::Settings(Box::new(s))),
     }
@@ -277,7 +348,12 @@ pub struct StyleResolver {
 
 impl StyleResolver {
     pub fn new(settings: Settings, style_file: Option<StyleFile>, allow_defaults: bool) -> Self {
-        Self { settings, style_file, allow_defaults, tool_configs: HashMap::new() }
+        Self {
+            settings,
+            style_file,
+            allow_defaults,
+            tool_configs: HashMap::new(),
+        }
     }
 
     /// The formatter options for `file` with contents `text`.
@@ -306,11 +382,19 @@ impl StyleResolver {
         match settings.code_style.formatter.clone().as_str() {
             "black" => {
                 let config = self.tool_config(file, "black");
-                Decision::Format(black_options(config.as_ref().and_then(|(_, t)| tool_table(t, "black"))))
+                Decision::Format(black_options(
+                    config.as_ref().and_then(|(_, t)| tool_table(t, "black")),
+                ))
             }
             "ruff" => {
                 let config = self.tool_config(file, "ruff");
-                let table = config.as_ref().map(|(path, t)| if path.file_name().is_some_and(|n| n != "pyproject.toml") { Some(t) } else { tool_table(t, "ruff") });
+                let table = config.as_ref().map(|(path, t)| {
+                    if path.file_name().is_some_and(|n| n != "pyproject.toml") {
+                        Some(t)
+                    } else {
+                        tool_table(t, "ruff")
+                    }
+                });
                 Decision::Format(ruff_options(table.flatten()))
             }
             _ => Decision::Format(builtin_options(settings, file, text, true)),
@@ -321,7 +405,11 @@ impl StyleResolver {
     /// `pyproject.toml` (Black stops at the first one), or for Ruff also a
     /// `ruff.toml` / `.ruff.toml`.
     pub fn tool_config(&mut self, file: &Path, tool: &str) -> Option<(PathBuf, toml::Table)> {
-        let mut dir = if file.is_dir() { Some(file.to_path_buf()) } else { file.parent().map(Path::to_path_buf) };
+        let mut dir = if file.is_dir() {
+            Some(file.to_path_buf())
+        } else {
+            file.parent().map(Path::to_path_buf)
+        };
         while let Some(d) = dir {
             let key = (d.clone(), tool.to_string());
             if let Some(hit) = self.tool_configs.get(&key) {
@@ -337,11 +425,16 @@ impl StyleResolver {
                 let mut found = None;
                 for name in names {
                     let path = d.join(name);
-                    let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
                     match text.parse::<toml::Table>() {
                         Ok(t) => {
                             // A pyproject.toml without [tool.ruff] does not stop Ruff's search.
-                            if tool == "ruff" && name == "pyproject.toml" && tool_table(&t, "ruff").is_none() {
+                            if tool == "ruff"
+                                && name == "pyproject.toml"
+                                && tool_table(&t, "ruff").is_none()
+                            {
                                 continue;
                             }
                             found = Some((path, t));
@@ -366,14 +459,30 @@ impl StyleResolver {
         if self.style_file.is_some() || self.settings.code_style.formatter != "black" {
             return Vec::new();
         }
-        let Some((config, table)) = self.tool_config(path, "black") else { return Vec::new() };
-        let Some(black) = tool_table(&table, "black") else { return Vec::new() };
+        let Some((config, table)) = self.tool_config(path, "black") else {
+            return Vec::new();
+        };
+        let Some(black) = tool_table(&table, "black") else {
+            return Vec::new();
+        };
         let root = config.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut out = Vec::new();
-        for key in ["exclude", "extend-exclude", "extend_exclude", "force-exclude", "force_exclude"] {
-            let Some(pattern) = black.get(key).and_then(|v| v.as_str()) else { continue };
+        for key in [
+            "exclude",
+            "extend-exclude",
+            "extend_exclude",
+            "force-exclude",
+            "force_exclude",
+        ] {
+            let Some(pattern) = black.get(key).and_then(|v| v.as_str()) else {
+                continue;
+            };
             // Black compiles multi-line patterns in verbose mode.
-            let source = if pattern.contains('\n') { format!("(?x){pattern}") } else { pattern.to_string() };
+            let source = if pattern.contains('\n') {
+                format!("(?x){pattern}")
+            } else {
+                pattern.to_string()
+            };
             match regex::Regex::new(&source) {
                 Ok(re) => out.push((root.clone(), re)),
                 Err(e) => log::warn!("{}: [tool.black] {key}: {e}", config.display()),
@@ -387,7 +496,9 @@ impl StyleResolver {
 /// root, with a leading `/` and a trailing `/` for folders, like Black).
 pub fn black_excluded(excludes: &[(PathBuf, regex::Regex)], path: &Path) -> bool {
     excludes.iter().any(|(root, re)| {
-        let Ok(rel) = path.strip_prefix(root) else { return false };
+        let Ok(rel) = path.strip_prefix(root) else {
+            return false;
+        };
         let mut s = format!("/{}", rel.to_string_lossy().replace('\\', "/"));
         if path.is_dir() {
             s.push('/');
@@ -409,30 +520,58 @@ mod tests {
         s.code_style.quote_style = "single".into();
         s.code_style.blank_lines_top_level = 3;
         let o = builtin_options(&s, &file, "def f():\n    pass\n", true);
-        assert_eq!((o.indent, o.max_line_length, o.quote, o.blank_lines_top_level), (4, 100, QuoteStyle::Single, 3));
+        assert_eq!(
+            (
+                o.indent,
+                o.max_line_length,
+                o.quote,
+                o.blank_lines_top_level
+            ),
+            (4, 100, QuoteStyle::Single, 3)
+        );
         // A file indented with two spaces keeps them (detect_indents is on by default).
         let o = builtin_options(&s, &file, "def f():\n  if x:\n    pass\n", true);
         assert_eq!(o.indent, 2);
         s.editor.detect_indents = false;
-        assert_eq!(builtin_options(&s, &file, "def f():\n  if x:\n    pass\n", true).indent, 4);
+        assert_eq!(
+            builtin_options(&s, &file, "def f():\n  if x:\n    pass\n", true).indent,
+            4
+        );
         // .editorconfig wins over both.
-        std::fs::write(dir.path().join(".editorconfig"), "root = true\n[*.py]\nindent_size = 3\nmax_line_length = 79\n").unwrap();
+        std::fs::write(
+            dir.path().join(".editorconfig"),
+            "root = true\n[*.py]\nindent_size = 3\nmax_line_length = 79\n",
+        )
+        .unwrap();
         let o = builtin_options(&s, &file, "", true);
         assert_eq!((o.indent, o.max_line_length), (3, 79));
         let o = builtin_options(&s, &file, "", false);
-        assert_eq!((o.indent, o.max_line_length), (4, 100), "-s settings ignore .editorconfig");
+        assert_eq!(
+            (o.indent, o.max_line_length),
+            (4, 100),
+            "-s settings ignore .editorconfig"
+        );
     }
 
     #[test]
     fn black_and_ruff_configuration() {
         let t: toml::Table = "[tool.black]\nline-length = 100\nskip-string-normalization = true\nskip-magic-trailing-comma = true\n".parse().unwrap();
         let o = black_options(tool_table(&t, "black"));
-        assert_eq!((o.max_line_length, o.quote, o.magic_trailing_comma), (100, QuoteStyle::Preserve, false));
+        assert_eq!(
+            (o.max_line_length, o.quote, o.magic_trailing_comma),
+            (100, QuoteStyle::Preserve, false)
+        );
         let o = black_options(None);
-        assert_eq!((o.max_line_length, o.quote, o.magic_trailing_comma), (88, QuoteStyle::Double, true));
+        assert_eq!(
+            (o.max_line_length, o.quote, o.magic_trailing_comma),
+            (88, QuoteStyle::Double, true)
+        );
         let t: toml::Table = "[tool.ruff]\nline-length = 110\nindent-width = 2\n[tool.ruff.format]\nquote-style = \"single\"\n".parse().unwrap();
         let o = ruff_options(tool_table(&t, "ruff"));
-        assert_eq!((o.max_line_length, o.indent, o.quote), (110, 2, QuoteStyle::Single));
+        assert_eq!(
+            (o.max_line_length, o.indent, o.quote),
+            (110, 2, QuoteStyle::Single)
+        );
     }
 
     #[test]
@@ -457,8 +596,19 @@ mod tests {
   </code_scheme>
 </component>"#;
         let o = intellij_scheme_options(xml).unwrap();
-        assert_eq!((o.max_line_length, o.indent, o.blank_lines_top_level, o.blank_lines_in_class), (99, 2, 3, 2));
-        let o = intellij_scheme_options(r#"<code_scheme name="x"><option name="RIGHT_MARGIN" value="100"/></code_scheme>"#).unwrap();
+        assert_eq!(
+            (
+                o.max_line_length,
+                o.indent,
+                o.blank_lines_top_level,
+                o.blank_lines_in_class
+            ),
+            (99, 2, 3, 2)
+        );
+        let o = intellij_scheme_options(
+            r#"<code_scheme name="x"><option name="RIGHT_MARGIN" value="100"/></code_scheme>"#,
+        )
+        .unwrap();
         assert_eq!((o.max_line_length, o.indent), (100, 4));
         assert!(intellij_scheme_options("<profile/>").is_err());
     }
@@ -467,20 +617,34 @@ mod tests {
     fn settings_files_and_bundles() {
         let dir = tempfile::tempdir().unwrap();
         let plain = dir.path().join("settings.json");
-        std::fs::write(&plain, r#"{"editor": {"right_margin": 90}, "code_style": {"quote_style": "double"}}"#).unwrap();
+        std::fs::write(
+            &plain,
+            r#"{"editor": {"right_margin": 90}, "code_style": {"quote_style": "double"}}"#,
+        )
+        .unwrap();
         let s = load_settings_file(&plain).unwrap();
-        assert_eq!((s.editor.right_margin, s.code_style.quote_style.as_str()), (90, "double"));
+        assert_eq!(
+            (s.editor.right_margin, s.code_style.quote_style.as_str()),
+            (90, "double")
+        );
         let bundle = dir.path().join("export.json");
-        let inner = serde_json::to_string(&serde_json::json!({"editor": {"right_margin": 77}})).unwrap();
+        let inner =
+            serde_json::to_string(&serde_json::json!({"editor": {"right_margin": 77}})).unwrap();
         std::fs::write(&bundle, serde_json::to_string(&serde_json::json!({"format": "rustpy-settings", "version": 1, "files": {"settings.json": inner}})).unwrap()).unwrap();
         assert_eq!(load_settings_file(&bundle).unwrap().editor.right_margin, 77);
         std::fs::write(&plain, "{ not json").unwrap();
-        assert!(load_settings_file(&plain).unwrap_err().contains("not valid JSON"));
+        assert!(load_settings_file(&plain)
+            .unwrap_err()
+            .contains("not valid JSON"));
         let toml_file = dir.path().join("pyproject.toml");
         std::fs::write(&toml_file, "[project]\nname = 'x'\n").unwrap();
-        assert!(load_style_file(&toml_file).unwrap_err().contains("no [tool.black]"));
+        assert!(load_style_file(&toml_file)
+            .unwrap_err()
+            .contains("no [tool.black]"));
         std::fs::write(&toml_file, "[tool.black]\nline-length = 70\n").unwrap();
-        assert!(matches!(load_style_file(&toml_file).unwrap(), StyleFile::Options(o) if o.max_line_length == 70));
+        assert!(
+            matches!(load_style_file(&toml_file).unwrap(), StyleFile::Options(o) if o.max_line_length == 70)
+        );
     }
 
     #[test]
@@ -489,7 +653,11 @@ mod tests {
         let loose = dir.path().join("loose.py");
         let proj = dir.path().join("proj");
         std::fs::create_dir_all(proj.join("pkg")).unwrap();
-        std::fs::write(proj.join("pyproject.toml"), "[tool.black]\nline-length = 72\n").unwrap();
+        std::fs::write(
+            proj.join("pyproject.toml"),
+            "[tool.black]\nline-length = 72\n",
+        )
+        .unwrap();
         let in_proj = proj.join("pkg/m.py");
         let mut s = Settings::default();
         s.editor.right_margin = 111;
@@ -497,18 +665,31 @@ mod tests {
         let loose_outside = project_root_of(&loose).is_none();
         let mut r = StyleResolver::new(s.clone(), None, false);
         if loose_outside {
-            assert!(matches!(r.decide(&loose, ""), Decision::Skip(m) if m.contains("-allowDefaults")));
+            assert!(
+                matches!(r.decide(&loose, ""), Decision::Skip(m) if m.contains("-allowDefaults"))
+            );
         }
-        assert!(matches!(r.decide(&in_proj, ""), Decision::Format(o) if o.max_line_length == 111), "the IDE's style, pyproject ignored by the built-in formatter");
+        assert!(
+            matches!(r.decide(&in_proj, ""), Decision::Format(o) if o.max_line_length == 111),
+            "the IDE's style, pyproject ignored by the built-in formatter"
+        );
         let mut r = StyleResolver::new(s.clone(), None, true);
         if loose_outside {
-            assert!(matches!(r.decide(&loose, ""), Decision::Format(o) if o.max_line_length == 120), "factory defaults outside projects");
+            assert!(
+                matches!(r.decide(&loose, ""), Decision::Format(o) if o.max_line_length == 120),
+                "factory defaults outside projects"
+            );
         }
         s.code_style.formatter = "black".into();
         let mut r = StyleResolver::new(s.clone(), None, false);
-        assert!(matches!(r.decide(&in_proj, ""), Decision::Format(o) if o.max_line_length == 72 && o.quote == QuoteStyle::Double));
+        assert!(
+            matches!(r.decide(&in_proj, ""), Decision::Format(o) if o.max_line_length == 72 && o.quote == QuoteStyle::Double)
+        );
         let mut r = StyleResolver::new(s, Some(StyleFile::Options(FormatOptions::pep8())), false);
-        assert!(matches!(r.decide(&loose, ""), Decision::Format(o) if o == FormatOptions::pep8()), "-s applies everywhere");
+        assert!(
+            matches!(r.decide(&loose, ""), Decision::Format(o) if o == FormatOptions::pep8()),
+            "-s applies everywhere"
+        );
     }
 
     #[test]
@@ -523,9 +704,17 @@ mod tests {
         let ex = r.black_excludes(dir.path());
         assert_eq!(ex.len(), 1);
         assert!(black_excluded(&ex, &dir.path().join("migrations")));
-        assert!(black_excluded(&ex, &dir.path().join("pkg/generated_api.py")));
+        assert!(black_excluded(
+            &ex,
+            &dir.path().join("pkg/generated_api.py")
+        ));
         assert!(!black_excluded(&ex, &dir.path().join("pkg/api.py")));
-        assert!(StyleResolver::new(Settings::default(), None, false).black_excludes(dir.path()).is_empty(), "only for the Black formatter");
+        assert!(
+            StyleResolver::new(Settings::default(), None, false)
+                .black_excludes(dir.path())
+                .is_empty(),
+            "only for the Black formatter"
+        );
     }
 
     #[test]
@@ -533,7 +722,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("p/.rustpy")).unwrap();
         std::fs::create_dir_all(dir.path().join("p/src/pkg")).unwrap();
-        assert_eq!(project_root_of(&dir.path().join("p/src/pkg/m.py")), Some(dir.path().join("p")));
-        assert_eq!(project_root_of(&dir.path().join("p/src")), Some(dir.path().join("p")));
+        assert_eq!(
+            project_root_of(&dir.path().join("p/src/pkg/m.py")),
+            Some(dir.path().join("p"))
+        );
+        assert_eq!(
+            project_root_of(&dir.path().join("p/src")),
+            Some(dir.path().join("p"))
+        );
     }
 }

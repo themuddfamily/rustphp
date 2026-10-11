@@ -24,7 +24,9 @@ pub use events::EventBus;
 pub use tasks::{ProgressReporter, TaskError, TaskHandle, TaskManager, TaskResult};
 
 /// Stable identifier of a file known to the IDE (open document, indexed file, …).
-#[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct FileId(pub u32);
 
 impl fmt::Debug for FileId {
@@ -41,7 +43,9 @@ pub struct FileIdAllocator {
 
 impl FileIdAllocator {
     pub fn new() -> Self {
-        Self { next: AtomicU32::new(1) }
+        Self {
+            next: AtomicU32::new(1),
+        }
     }
     pub fn alloc(&self) -> FileId {
         FileId(self.next.fetch_add(1, Ordering::Relaxed))
@@ -50,7 +54,19 @@ impl FileIdAllocator {
 
 /// A line/column position. `line` is zero-based; `column` is a zero-based
 /// **character** (Unicode scalar value) index within the line.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct Position {
     pub line: u32,
     pub column: u32,
@@ -69,7 +85,9 @@ impl fmt::Display for Position {
 }
 
 /// Severity of a diagnostic, mirroring PyCharm's inspection severities.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Severity {
     Info,
     Typo,
@@ -101,8 +119,18 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    pub fn new(range: TextRange, severity: Severity, code: impl Into<smol_str::SmolStr>, message: impl Into<String>) -> Self {
-        Self { range, severity, message: message.into(), code: code.into() }
+    pub fn new(
+        range: TextRange,
+        severity: Severity,
+        code: impl Into<smol_str::SmolStr>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            range,
+            severity,
+            message: message.into(),
+            code: code.into(),
+        }
     }
     pub fn error(range: TextRange, code: &str, message: impl Into<String>) -> Self {
         Self::new(range, Severity::Error, code, message)

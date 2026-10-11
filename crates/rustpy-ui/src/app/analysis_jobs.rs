@@ -58,12 +58,52 @@ impl AnalysisInputs {
     /// and dictionary are compared by identity ([`SharedId`]).
     pub fn fingerprint(&self) -> u64 {
         // No `..`: a new option must be added here (or knowingly ignored).
-        let InspectionOptions { max_line_length, pep8, unused_imports, unused_variables, project_symbols: _, type_checker, security, compatibility, code_smells, naming, missing_docstrings, incorrect_docstrings, deprecation, probable_bugs, python_version } = &self.inspections;
+        let InspectionOptions {
+            max_line_length,
+            pep8,
+            unused_imports,
+            unused_variables,
+            project_symbols: _,
+            type_checker,
+            security,
+            compatibility,
+            code_smells,
+            naming,
+            missing_docstrings,
+            incorrect_docstrings,
+            deprecation,
+            probable_bugs,
+            python_version,
+        } = &self.inspections;
         let mut h = DefaultHasher::new();
-        (max_line_length, pep8, unused_imports, unused_variables, type_checker, security, compatibility).hash(&mut h);
-        (code_smells, naming, missing_docstrings, incorrect_docstrings, deprecation, probable_bugs, python_version).hash(&mut h);
+        (
+            max_line_length,
+            pep8,
+            unused_imports,
+            unused_variables,
+            type_checker,
+            security,
+            compatibility,
+        )
+            .hash(&mut h);
+        (
+            code_smells,
+            naming,
+            missing_docstrings,
+            incorrect_docstrings,
+            deprecation,
+            probable_bugs,
+            python_version,
+        )
+            .hash(&mut h);
         self.index.generation.hash(&mut h);
-        (self.grammar, self.dictionary.is_some(), self.parameter_hints, self.type_hints).hash(&mut h);
+        (
+            self.grammar,
+            self.dictionary.is_some(),
+            self.parameter_hints,
+            self.type_hints,
+        )
+            .hash(&mut h);
         h.finish()
     }
 }
@@ -97,28 +137,55 @@ impl<T> Hash for SharedId<T> {
 
 /// Runs every per-file check on `file`, stopping with `Err(Cancelled)` at
 /// the next check of `token` once it is cancelled.
-pub(super) fn analyze_file(analysis: &Analysis, file: &Arc<FileInfo>, inputs: &AnalysisInputs, token: &CancellationToken) -> Result<FileAnalysis, Cancelled> {
-    use rustpy_analysis::file_analysis::{self, DictionaryActionPolicy, FileAnalysisOptions, StubSupplementPolicy};
-    let mut problems = file_analysis::analyze_python(analysis, file, &FileAnalysisOptions {
-        inspections: &inputs.inspections,
-        grammar: inputs.grammar,
-        dictionary: inputs.dictionary.as_deref(),
-        stub_supplements: StubSupplementPolicy::Include,
-        dictionary_actions: DictionaryActionPolicy::IncludeSaveWord,
-    }, token)?;
+pub(super) fn analyze_file(
+    analysis: &Analysis,
+    file: &Arc<FileInfo>,
+    inputs: &AnalysisInputs,
+    token: &CancellationToken,
+) -> Result<FileAnalysis, Cancelled> {
+    use rustpy_analysis::file_analysis::{
+        self, DictionaryActionPolicy, FileAnalysisOptions, StubSupplementPolicy,
+    };
+    let mut problems = file_analysis::analyze_python(
+        analysis,
+        file,
+        &FileAnalysisOptions {
+            inspections: &inputs.inspections,
+            grammar: inputs.grammar,
+            dictionary: inputs.dictionary.as_deref(),
+            stub_supplements: StubSupplementPolicy::Include,
+            dictionary_actions: DictionaryActionPolicy::IncludeSaveWord,
+        },
+        token,
+    )?;
     super::index_ui::add_library_import_fixes(&mut problems, file, &inputs.index);
-    let quick_fixes: QuickFixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
-    let diagnostics: Vec<rustpy_core::Diagnostic> = problems.into_iter().map(|p| p.diagnostic).collect();
+    let quick_fixes: QuickFixes = problems
+        .iter()
+        .filter(|p| !p.fixes.is_empty())
+        .map(|p| (p.diagnostic.range, p.fixes.clone()))
+        .collect();
+    let diagnostics: Vec<rustpy_core::Diagnostic> =
+        problems.into_iter().map(|p| p.diagnostic).collect();
     token.check()?;
     let (ph, th) = (inputs.parameter_hints, inputs.type_hints);
-    let inlay_hints = if ph || th { features::inlay_hints(analysis, file, ph, th) } else { Vec::new() };
-    Ok(FileAnalysis { diagnostics, quick_fixes, inlay_hints })
+    let inlay_hints = if ph || th {
+        features::inlay_hints(analysis, file, ph, th)
+    } else {
+        Vec::new()
+    };
+    Ok(FileAnalysis {
+        diagnostics,
+        quick_fixes,
+        inlay_hints,
+    })
 }
 
 /// The quick fixes of `state` when they were computed for its current text.
 /// After an edit their ranges point at other text (applying one would
 /// corrupt the file); in Power Save Mode nothing recomputes them at all.
-pub(super) fn current_quick_fixes(state: &crate::editor::EditorState) -> &[(TextRange, Vec<inspections::QuickFix>)] {
+pub(super) fn current_quick_fixes(
+    state: &crate::editor::EditorState,
+) -> &[(TextRange, Vec<inspections::QuickFix>)] {
     if state.semantic_version == Some(state.doc.version()) {
         &state.quick_fixes
     } else {
@@ -141,7 +208,11 @@ pub(super) struct LruCache<K, V> {
 
 impl<K: Hash + Eq, V: Clone> LruCache<K, V> {
     pub fn new(capacity: usize) -> Self {
-        Self { map: HashMap::new(), tick: 0, capacity: capacity.max(1) }
+        Self {
+            map: HashMap::new(),
+            tick: 0,
+            capacity: capacity.max(1),
+        }
     }
 
     pub fn get(&mut self, key: &K) -> Option<V> {
@@ -223,14 +294,23 @@ pub(super) struct AnalysisScheduler {
 
 impl Default for AnalysisScheduler {
     fn default() -> Self {
-        Self { cache: LruCache::new(CACHE_CAPACITY), db: Weak::new(), job: None, failed: None, runs: 0, cache_hits: 0 }
+        Self {
+            cache: LruCache::new(CACHE_CAPACITY),
+            db: Weak::new(),
+            job: None,
+            failed: None,
+            runs: 0,
+            cache_hits: 0,
+        }
     }
 }
 
 impl AnalysisScheduler {
     /// Whether a run for `path` at `version` is in flight.
     pub fn is_running(&self, path: &Path, version: u64) -> bool {
-        self.job.as_ref().is_some_and(|j| j.path == path && j.version == version)
+        self.job
+            .as_ref()
+            .is_some_and(|j| j.path == path && j.version == version)
     }
 
     pub fn has_job(&self) -> bool {
@@ -246,14 +326,24 @@ impl AnalysisScheduler {
 
     /// `path` changed to `version`: a run for another version of it is obsolete.
     pub fn cancel_obsolete(&mut self, path: &Path, version: u64) {
-        if self.job.as_ref().is_some_and(|j| j.path == path && j.version != version) {
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|j| j.path == path && j.version != version)
+        {
             self.cancel();
         }
     }
 
     /// The cached result for `file` in its current state, or a background
     /// run computing it (replacing any other run).
-    pub fn request(&mut self, analysis: &Arc<Analysis>, file: Arc<FileInfo>, version: u64, inputs: AnalysisInputs) -> Request {
+    pub fn request(
+        &mut self,
+        analysis: &Arc<Analysis>,
+        file: Arc<FileInfo>,
+        version: u64,
+        inputs: AnalysisInputs,
+    ) -> Request {
         if !Weak::ptr_eq(&self.db, &Arc::downgrade(analysis)) {
             // Holding the `Weak` keeps the old allocation, so a new database never reuses its address.
             // Results of the old database, cached or in flight, do not apply to the new one.
@@ -263,13 +353,26 @@ impl AnalysisScheduler {
             self.db = Arc::downgrade(analysis);
         }
         let content = content_hash(&file.text);
-        let key = CacheKey { path: file.path.clone(), content, inputs: inputs.fingerprint(), symbols: Some(&inputs.inspections.project_symbols).filter(|s| !s.is_empty()).map(SharedId::of), dictionary: inputs.dictionary.as_ref().map(SharedId::of), revision: analysis.revision_excluding(&file.path) };
+        let key = CacheKey {
+            path: file.path.clone(),
+            content,
+            inputs: inputs.fingerprint(),
+            symbols: Some(&inputs.inspections.project_symbols)
+                .filter(|s| !s.is_empty())
+                .map(SharedId::of),
+            dictionary: inputs.dictionary.as_ref().map(SharedId::of),
+            revision: analysis.revision_excluding(&file.path),
+        };
         if let Some(hit) = self.cache.get(&key) {
             self.cache_hits += 1;
             self.cancel_obsolete(&file.path, version);
             return Request::Cached(hit);
         }
-        if self.failed.as_ref().is_some_and(|(p, c)| *p == file.path && *c == content) {
+        if self
+            .failed
+            .as_ref()
+            .is_some_and(|(p, c)| *p == file.path && *c == content)
+        {
             return Request::Failed;
         }
         if let Some(job) = &mut self.job {
@@ -280,11 +383,26 @@ impl AnalysisScheduler {
         }
         self.cancel();
         self.runs += 1;
-        let name = file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = file
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let db = analysis.clone();
         let path = file.path.clone();
-        let handle = TaskManager::global().task(format!("Analyzing {name}")).hidden().spawn(move |progress| analyze_file(&db, &file, &inputs, progress.token()).map_err(TaskError::from));
-        self.job = Some(Job { path, version, key, handle, started: Instant::now() });
+        let handle = TaskManager::global()
+            .task(format!("Analyzing {name}"))
+            .hidden()
+            .spawn(move |progress| {
+                analyze_file(&db, &file, &inputs, progress.token()).map_err(TaskError::from)
+            });
+        self.job = Some(Job {
+            path,
+            version,
+            key,
+            handle,
+            started: Instant::now(),
+        });
         Request::Running
     }
 
@@ -332,18 +450,39 @@ impl IdeApp {
             code_smells: s.inspections.code_smells,
             naming: s.inspections.naming,
             missing_docstrings: s.inspections.missing_docstrings,
-            python_version: self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12)),
+            python_version: self
+                .project
+                .as_ref()
+                .and_then(|p| p.interpreter.as_ref())
+                .map(|i| i.major_minor())
+                .unwrap_or((3, 12)),
             project_symbols: self.bg.project_symbols.clone(),
             probable_bugs: s.inspections.probable_bugs,
             ..InspectionOptions::default()
         };
-        AnalysisInputs { inspections, grammar: s.inspections.grammar, dictionary: s.inspections.spelling.then(spell_dictionary), parameter_hints: s.editor.inlay_parameter_hints, type_hints: s.editor.inlay_type_hints, index: self.everywhere.index.clone() }
+        AnalysisInputs {
+            inspections,
+            grammar: s.inspections.grammar,
+            dictionary: s.inspections.spelling.then(spell_dictionary),
+            parameter_hints: s.editor.inlay_parameter_hints,
+            type_hints: s.editor.inlay_type_hints,
+            index: self.everywhere.index.clone(),
+        }
     }
 
     /// Whether editor `i` gets the background analysis: a Python file, not
     /// in large-file mode or read-only, and not in Power Save Mode.
     fn analyzed_in_background(&self, i: usize) -> bool {
-        self.background_features().code_analysis && self.tabs.get(i).is_some_and(|t| t.state.language == Language::Python && t.state.path.as_ref().is_some_and(|p| !p.starts_with("<typeshed>")) && !t.state.is_large_file() && !t.state.doc.is_read_only())
+        self.background_features().code_analysis
+            && self.tabs.get(i).is_some_and(|t| {
+                t.state.language == Language::Python
+                    && t.state
+                        .path
+                        .as_ref()
+                        .is_some_and(|p| !p.starts_with("<typeshed>"))
+                    && !t.state.is_large_file()
+                    && !t.state.doc.is_read_only()
+            })
     }
 
     /// Analysis of the active Python editor `i` (called by `sync_analysis`
@@ -354,7 +493,9 @@ impl IdeApp {
         if !self.analyzed_in_background(i) {
             return;
         }
-        let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else { return };
+        let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else {
+            return;
+        };
         let v = self.tabs[i].state.doc.version();
         match self.tabs[i].state.semantic_version {
             Some(sv) if sv == v => return,
@@ -364,7 +505,9 @@ impl IdeApp {
         if now - self.last_edit_time <= DEBOUNCE {
             return;
         }
-        let Some(file) = analysis.file_for_path(&path) else { return };
+        let Some(file) = analysis.file_for_path(&path) else {
+            return;
+        };
         let inputs = self.analysis_inputs();
         match self.bg.analysis.request(analysis, file, v, inputs) {
             Request::Cached(r) => self.apply_analysis(i, v, &r),
@@ -379,13 +522,23 @@ impl IdeApp {
     /// actions open when it finishes: true then. False when they can open
     /// now (analysed, cached, or no background analysis for this editor).
     pub(super) fn defer_intentions_until_analyzed(&mut self, i: usize) -> bool {
-        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return false };
-        if !self.analyzed_in_background(i) || self.tabs[i].state.semantic_version == Some(self.tabs[i].state.doc.version()) {
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
+            return false;
+        };
+        if !self.analyzed_in_background(i)
+            || self.tabs[i].state.semantic_version == Some(self.tabs[i].state.doc.version())
+        {
             return false;
         }
-        let Some((_, file)) = self.analysis_file(i) else { return false };
+        let Some((_, file)) = self.analysis_file(i) else {
+            return false;
+        };
         let v = self.tabs[i].state.doc.version();
-        match self.bg.analysis.request(&analysis, file, v, self.analysis_inputs()) {
+        match self
+            .bg
+            .analysis
+            .request(&analysis, file, v, self.analysis_inputs())
+        {
             Request::Cached(r) => {
                 self.apply_analysis(i, v, &r);
                 false
@@ -393,7 +546,8 @@ impl IdeApp {
             Request::Running => {
                 let tab = &mut self.tabs[i];
                 tab.state.semantic_version = Some(PENDING);
-                self.bg.intentions_after_analysis = Some((tab.view.id, v, tab.state.primary().head()));
+                self.bg.intentions_after_analysis =
+                    Some((tab.view.id, v, tab.state.primary().head()));
                 self.set_status("Analyzing the file: context actions open when it finishes");
                 true
             }
@@ -406,9 +560,12 @@ impl IdeApp {
     /// or forgets them when the editor moved on (another editor, an edit or
     /// a caret move).
     pub(super) fn poll_deferred_intentions(&mut self) {
-        let Some(at) = self.bg.intentions_after_analysis else { return };
+        let Some(at) = self.bg.intentions_after_analysis else {
+            return;
+        };
         let active = self.active.and_then(|i| self.tabs.get(i));
-        if active.map(|t| (t.view.id, t.state.doc.version(), t.state.primary().head())) != Some(at) {
+        if active.map(|t| (t.view.id, t.state.doc.version(), t.state.primary().head())) != Some(at)
+        {
             self.bg.intentions_after_analysis = None;
         } else if active.is_some_and(|t| t.state.semantic_version == Some(at.1)) {
             self.bg.intentions_after_analysis = None;
@@ -419,8 +576,14 @@ impl IdeApp {
     /// Shows a finished background run in its editor, unless the editor
     /// changed or its analysis was invalidated since the run started.
     pub(super) fn poll_analysis(&mut self) -> bool {
-        let Some((path, version, result)) = self.bg.analysis.poll() else { return false };
-        if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+        let Some((path, version, result)) = self.bg.analysis.poll() else {
+            return false;
+        };
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.state.path.as_deref() == Some(path.as_path()))
+        {
             let st = &self.tabs[i].state;
             if st.doc.version() == version && st.semantic_version == Some(PENDING) {
                 self.apply_analysis(i, version, &result);
@@ -456,7 +619,14 @@ mod tests {
     }
 
     fn inputs() -> AnalysisInputs {
-        AnalysisInputs { inspections: InspectionOptions::default(), grammar: false, dictionary: None, parameter_hints: true, type_hints: true, index: Default::default() }
+        AnalysisInputs {
+            inspections: InspectionOptions::default(),
+            grammar: false,
+            dictionary: None,
+            parameter_hints: true,
+            type_hints: true,
+            index: Default::default(),
+        }
     }
 
     fn wait(s: &mut AnalysisScheduler) -> (PathBuf, u64, Arc<FileAnalysis>) {
@@ -476,65 +646,140 @@ mod tests {
     /// covers part of the new line ("value = compute_total(1)" became
     /// "mpute_total(1)" and the import stayed).
     // Frozen pre-service UI composition, used only for independent output parity.
-fn legacy_analyze_file(analysis: &Analysis, file: &Arc<FileInfo>, inputs: &AnalysisInputs, token: &CancellationToken) -> Result<FileAnalysis, Cancelled> {
-    let mut problems = inspections::inspect_cancellable(analysis, file, &inputs.inspections, token)?;
-    super::super::index_ui::add_library_import_fixes(&mut problems, file, &inputs.index);
-    let mut quick_fixes: QuickFixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
-    let mut diagnostics: Vec<rustpy_core::Diagnostic> = problems.into_iter().map(|p| p.diagnostic).collect();
-    let text: &str = &file.text;
-    if inputs.grammar {
-        token.check()?;
-        let (d, f) = legacy_grammar_diagnostics(&rustpy_grammar::check_python(text));
-        diagnostics.extend(d);
-        quick_fixes.extend(f);
-    }
-    if let Some(dictionary) = &inputs.dictionary {
-        token.check()?;
-        let typos = rustpy_spell::check_text(text, dictionary, rustpy_spell::CheckOptions::default());
-        let (d, f) = legacy_spelling_diagnostics(&typos);
-        diagnostics.extend(d);
-        quick_fixes.extend(f);
-    }
-    token.check()?;
-    // Docstring / signature mismatches (weak warnings).
-    for (range, message) in rustpy_semantic::docstrings::docstring_problems(analysis, file) {
-        diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::WeakWarning, message, code: "PyDocstring".into() });
-    }
-    // Regex injection errors.
-    for inj in rustpy_regex::injections(text, &file.parse) {
-        for e in rustpy_regex::check(&inj.pattern, inj.verbose) {
-            let range = if text[usize::from(inj.string_range.start())..].starts_with(['r', 'R']) { TextRange::new(inj.value_range.start() + e.range.start(), (inj.value_range.start() + e.range.end()).min(inj.value_range.end())) } else { inj.value_range };
-            diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Error, message: format!("Regular expression: {}", e.message), code: "PyRegex".into() });
+    fn legacy_analyze_file(
+        analysis: &Analysis,
+        file: &Arc<FileInfo>,
+        inputs: &AnalysisInputs,
+        token: &CancellationToken,
+    ) -> Result<FileAnalysis, Cancelled> {
+        let mut problems =
+            inspections::inspect_cancellable(analysis, file, &inputs.inspections, token)?;
+        super::super::index_ui::add_library_import_fixes(&mut problems, file, &inputs.index);
+        let mut quick_fixes: QuickFixes = problems
+            .iter()
+            .filter(|p| !p.fixes.is_empty())
+            .map(|p| (p.diagnostic.range, p.fixes.clone()))
+            .collect();
+        let mut diagnostics: Vec<rustpy_core::Diagnostic> =
+            problems.into_iter().map(|p| p.diagnostic).collect();
+        let text: &str = &file.text;
+        if inputs.grammar {
+            token.check()?;
+            let (d, f) = legacy_grammar_diagnostics(&rustpy_grammar::check_python(text));
+            diagnostics.extend(d);
+            quick_fixes.extend(f);
         }
-    }
-    token.check()?;
-    let (ph, th) = (inputs.parameter_hints, inputs.type_hints);
-    let inlay_hints = if ph || th { features::inlay_hints(analysis, file, ph, th) } else { Vec::new() };
-    Ok(FileAnalysis { diagnostics, quick_fixes, inlay_hints })
-}
-fn legacy_grammar_diagnostics(issues: &[rustpy_grammar::Issue]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
-    let mut diags = Vec::new();
-    let mut fixes = Vec::new();
-    for i in issues {
-        let range = TextRange::new(TextSize::new(i.range.start as u32), TextSize::new(i.range.end as u32));
-        diags.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Typo, message: format!("Grammar: {}", i.message), code: "Grammar".into() });
-        if !i.replacements.is_empty() {
-            fixes.push((range, i.replacements.iter().map(|r| rustpy_analysis::inspections::QuickFix { title: format!("Replace with '{r}'"), edits: vec![(range, r.clone())] }).collect()));
+        if let Some(dictionary) = &inputs.dictionary {
+            token.check()?;
+            let typos =
+                rustpy_spell::check_text(text, dictionary, rustpy_spell::CheckOptions::default());
+            let (d, f) = legacy_spelling_diagnostics(&typos);
+            diagnostics.extend(d);
+            quick_fixes.extend(f);
         }
+        token.check()?;
+        // Docstring / signature mismatches (weak warnings).
+        for (range, message) in rustpy_semantic::docstrings::docstring_problems(analysis, file) {
+            diagnostics.push(rustpy_core::Diagnostic {
+                range,
+                severity: rustpy_core::Severity::WeakWarning,
+                message,
+                code: "PyDocstring".into(),
+            });
+        }
+        // Regex injection errors.
+        for inj in rustpy_regex::injections(text, &file.parse) {
+            for e in rustpy_regex::check(&inj.pattern, inj.verbose) {
+                let range = if text[usize::from(inj.string_range.start())..].starts_with(['r', 'R'])
+                {
+                    TextRange::new(
+                        inj.value_range.start() + e.range.start(),
+                        (inj.value_range.start() + e.range.end()).min(inj.value_range.end()),
+                    )
+                } else {
+                    inj.value_range
+                };
+                diagnostics.push(rustpy_core::Diagnostic {
+                    range,
+                    severity: rustpy_core::Severity::Error,
+                    message: format!("Regular expression: {}", e.message),
+                    code: "PyRegex".into(),
+                });
+            }
+        }
+        token.check()?;
+        let (ph, th) = (inputs.parameter_hints, inputs.type_hints);
+        let inlay_hints = if ph || th {
+            features::inlay_hints(analysis, file, ph, th)
+        } else {
+            Vec::new()
+        };
+        Ok(FileAnalysis {
+            diagnostics,
+            quick_fixes,
+            inlay_hints,
+        })
     }
-    (diags, fixes)
-}
-fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
-    let mut diags = Vec::new();
-    let mut fixes = Vec::new();
-    for t in typos {
-        diags.push(rustpy_core::Diagnostic { range: t.range, severity: rustpy_core::Severity::Typo, message: format!("Typo: In word '{}'", t.word), code: "SpellCheckingInspection".into() });
-        let mut fx: Vec<rustpy_analysis::inspections::QuickFix> = t.suggestions.iter().take(5).map(|s| rustpy_analysis::inspections::QuickFix { title: format!("Change to '{s}'"), edits: vec![(t.range, s.clone())] }).collect();
-        fx.push(rustpy_analysis::inspections::QuickFix { title: format!("Save '{}' to dictionary", t.word.to_lowercase()), edits: Vec::new() });
-        fixes.push((t.range, fx));
+    fn legacy_grammar_diagnostics(
+        issues: &[rustpy_grammar::Issue],
+    ) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
+        let mut diags = Vec::new();
+        let mut fixes = Vec::new();
+        for i in issues {
+            let range = TextRange::new(
+                TextSize::new(i.range.start as u32),
+                TextSize::new(i.range.end as u32),
+            );
+            diags.push(rustpy_core::Diagnostic {
+                range,
+                severity: rustpy_core::Severity::Typo,
+                message: format!("Grammar: {}", i.message),
+                code: "Grammar".into(),
+            });
+            if !i.replacements.is_empty() {
+                fixes.push((
+                    range,
+                    i.replacements
+                        .iter()
+                        .map(|r| rustpy_analysis::inspections::QuickFix {
+                            title: format!("Replace with '{r}'"),
+                            edits: vec![(range, r.clone())],
+                        })
+                        .collect(),
+                ));
+            }
+        }
+        (diags, fixes)
     }
-    (diags, fixes)
-}
+    fn legacy_spelling_diagnostics(
+        typos: &[rustpy_spell::Typo],
+    ) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
+        let mut diags = Vec::new();
+        let mut fixes = Vec::new();
+        for t in typos {
+            diags.push(rustpy_core::Diagnostic {
+                range: t.range,
+                severity: rustpy_core::Severity::Typo,
+                message: format!("Typo: In word '{}'", t.word),
+                code: "SpellCheckingInspection".into(),
+            });
+            let mut fx: Vec<rustpy_analysis::inspections::QuickFix> = t
+                .suggestions
+                .iter()
+                .take(5)
+                .map(|s| rustpy_analysis::inspections::QuickFix {
+                    title: format!("Change to '{s}'"),
+                    edits: vec![(t.range, s.clone())],
+                })
+                .collect();
+            fx.push(rustpy_analysis::inspections::QuickFix {
+                title: format!("Save '{}' to dictionary", t.word.to_lowercase()),
+                edits: Vec::new(),
+            });
+            fixes.push((t.range, fx));
+        }
+        (diags, fixes)
+    }
 
     #[test]
     fn shared_analysis_bridge_preserves_complete_legacy_ui_results() {
@@ -563,18 +808,36 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
     #[test]
     fn shared_prose_converters_preserve_empty_replacements_and_save_word_actions() {
         let issues = vec![
-            rustpy_grammar::Issue { range: 2..5, rule: "empty", message: "No replacement".into(), replacements: vec![] },
-            rustpy_grammar::Issue { range: 6..10, rule: "replace", message: "Replace".into(), replacements: vec!["first".into(), "second".into()] },
+            rustpy_grammar::Issue {
+                range: 2..5,
+                rule: "empty",
+                message: "No replacement".into(),
+                replacements: vec![],
+            },
+            rustpy_grammar::Issue {
+                range: 6..10,
+                rule: "replace",
+                message: "Replace".into(),
+                replacements: vec!["first".into(), "second".into()],
+            },
         ];
-        assert_eq!(grammar_diagnostics(&issues), legacy_grammar_diagnostics(&issues));
+        assert_eq!(
+            grammar_diagnostics(&issues),
+            legacy_grammar_diagnostics(&issues)
+        );
         let (diagnostics, fixes) = grammar_diagnostics(&issues);
         assert_eq!(diagnostics.len(), 2);
         assert_eq!(fixes.len(), 1);
         let dictionary = rustpy_spell::Dictionary::bundled();
         let typos = rustpy_spell::check_plain_text("Recieve", &dictionary);
         assert!(!typos.is_empty());
-        assert_eq!(spelling_diagnostics(&typos), legacy_spelling_diagnostics(&typos));
-        assert!(spelling_diagnostics(&typos).1.iter().all(|(_, f)| f.last().is_some_and(|q| q.title.starts_with("Save '") && q.edits.is_empty())));
+        assert_eq!(
+            spelling_diagnostics(&typos),
+            legacy_spelling_diagnostics(&typos)
+        );
+        assert!(spelling_diagnostics(&typos).1.iter().all(|(_, f)| f
+            .last()
+            .is_some_and(|q| q.title.starts_with("Save '") && q.edits.is_empty())));
     }
     #[test]
     fn quick_fixes_apply_only_to_the_text_they_were_computed_for() {
@@ -586,8 +849,15 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
         state.quick_fixes = result.quick_fixes.clone();
         state.extra_diagnostics = result.diagnostics.clone();
         state.semantic_version = Some(state.doc.version());
-        let unused_os = |fixes: &[(TextRange, Vec<inspections::QuickFix>)]| fixes.iter().flat_map(|(_, f)| f.iter()).find(|q| q.title == "Remove unused import 'os'").cloned();
-        let fix = unused_os(current_quick_fixes(&state)).expect("the fix is offered for the analysed text");
+        let unused_os = |fixes: &[(TextRange, Vec<inspections::QuickFix>)]| {
+            fixes
+                .iter()
+                .flat_map(|(_, f)| f.iter())
+                .find(|q| q.title == "Remove unused import 'os'")
+                .cloned()
+        };
+        let fix = unused_os(current_quick_fixes(&state))
+            .expect("the fix is offered for the analysed text");
         // Applied to the text it was computed for, it removes the import.
         let mut fresh = EditorState::from_text(src, Language::Python);
         fresh.apply_text_edits(fix.edits.clone(), &fix.title);
@@ -596,12 +866,23 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
         // analysis of the new text is still running): the fix is withheld.
         state.set_carets(vec![Caret::at(TextSize::new(0))]);
         state.insert_text("value = compute_total(1)\n", &EditOptions::default());
-        assert!(unused_os(&state.quick_fixes).is_some(), "the old fixes are still stored");
-        assert!(current_quick_fixes(&state).is_empty(), "but none is offered for the new text");
+        assert!(
+            unused_os(&state.quick_fixes).is_some(),
+            "the old fixes are still stored"
+        );
+        assert!(
+            current_quick_fixes(&state).is_empty(),
+            "but none is offered for the new text"
+        );
         // What applying it would have done.
         let mut stale = EditorState::from_text(&state.doc.text(), Language::Python);
         stale.apply_text_edits(fix.edits, &fix.title);
-        assert!(!stale.doc.text().starts_with("value = compute_total(1)\n") && stale.doc.text().contains("import os"), "{:?}", stale.doc.text());
+        assert!(
+            !stale.doc.text().starts_with("value = compute_total(1)\n")
+                && stale.doc.text().contains("import os"),
+            "{:?}",
+            stale.doc.text()
+        );
         // Analysed again: offered again.
         state.semantic_version = Some(state.doc.version());
         assert!(!current_quick_fixes(&state).is_empty());
@@ -615,13 +896,38 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
         let direct = analyze_file(&db, &files[0], &inputs(), &CancellationToken::new()).unwrap();
         // The same checks the UI thread used to run, in the same order.
         let problems = inspections::inspect(&db, &files[0], &InspectionOptions::default());
-        assert_eq!(direct.diagnostics[..problems.len()], problems.iter().map(|p| p.diagnostic.clone()).collect::<Vec<_>>()[..]);
-        assert!(direct.diagnostics.iter().any(|d| d.code == "PyRegex"), "{:?}", direct.diagnostics);
-        assert!(direct.diagnostics.iter().any(|d| d.message.contains("missing_name")));
-        assert!(direct.quick_fixes.iter().any(|(_, f)| f.iter().any(|q| q.title.contains("Remove unused import"))) || direct.quick_fixes.iter().any(|(_, f)| !f.is_empty()));
-        assert_eq!(direct.inlay_hints, features::inlay_hints(&db, &files[0], true, true));
+        assert_eq!(
+            direct.diagnostics[..problems.len()],
+            problems
+                .iter()
+                .map(|p| p.diagnostic.clone())
+                .collect::<Vec<_>>()[..]
+        );
+        assert!(
+            direct.diagnostics.iter().any(|d| d.code == "PyRegex"),
+            "{:?}",
+            direct.diagnostics
+        );
+        assert!(direct
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("missing_name")));
+        assert!(
+            direct
+                .quick_fixes
+                .iter()
+                .any(|(_, f)| f.iter().any(|q| q.title.contains("Remove unused import")))
+                || direct.quick_fixes.iter().any(|(_, f)| !f.is_empty())
+        );
+        assert_eq!(
+            direct.inlay_hints,
+            features::inlay_hints(&db, &files[0], true, true)
+        );
         let mut s = AnalysisScheduler::default();
-        assert!(matches!(s.request(&db, files[0].clone(), 7, inputs()), Request::Running));
+        assert!(matches!(
+            s.request(&db, files[0].clone(), 7, inputs()),
+            Request::Running
+        ));
         assert!(s.is_running(&files[0].path, 7));
         let (path, version, result) = wait(&mut s);
         assert_eq!((path, version), (files[0].path.clone(), 7));
@@ -630,7 +936,10 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
 
     #[test]
     fn results_are_cached_by_content_and_invalidated_by_other_changes() {
-        let (db, files) = db_with(&[("a.py", "from b import thing\n\nprint(thing)\n"), ("b.py", "thing = 1\n")]);
+        let (db, files) = db_with(&[
+            ("a.py", "from b import thing\n\nprint(thing)\n"),
+            ("b.py", "thing = 1\n"),
+        ]);
         let a = files[0].path.clone();
         let mut s = AnalysisScheduler::default();
         s.request(&db, files[0].clone(), 1, inputs());
@@ -638,7 +947,10 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
         assert!(first.diagnostics.is_empty(), "{:?}", first.diagnostics);
         // Edit and undo: back to analysed content, served from the cache.
         db.set_file_text(&a, "from b import thing\n\nprint(thing))\n");
-        assert!(matches!(s.request(&db, db.file_for_path(&a).unwrap(), 2, inputs()), Request::Running));
+        assert!(matches!(
+            s.request(&db, db.file_for_path(&a).unwrap(), 2, inputs()),
+            Request::Running
+        ));
         db.set_file_text(&a, "from b import thing\n\nprint(thing)\n");
         match s.request(&db, db.file_for_path(&a).unwrap(), 3, inputs()) {
             Request::Cached(r) => assert!(Arc::ptr_eq(&r, &first)),
@@ -648,14 +960,27 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
         assert_eq!(s.cache_hits, 1);
         // Another file changes: the cached result may be wrong now.
         db.set_file_text(&files[1].path, "other = 1\n");
-        assert!(matches!(s.request(&db, db.file_for_path(&a).unwrap(), 3, inputs()), Request::Running));
+        assert!(matches!(
+            s.request(&db, db.file_for_path(&a).unwrap(), 3, inputs()),
+            Request::Running
+        ));
         let after = wait(&mut s).2;
-        assert!(after.diagnostics.iter().any(|d| d.message.contains("thing")), "{:?}", after.diagnostics);
+        assert!(
+            after
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("thing")),
+            "{:?}",
+            after.diagnostics
+        );
         // Different settings: a different key.
         let mut no_hints = inputs();
         no_hints.type_hints = false;
         no_hints.parameter_hints = false;
-        assert!(matches!(s.request(&db, db.file_for_path(&a).unwrap(), 3, no_hints), Request::Running));
+        assert!(matches!(
+            s.request(&db, db.file_for_path(&a).unwrap(), 3, no_hints),
+            Request::Running
+        ));
         assert!(wait(&mut s).2.inlay_hints.is_empty());
         // A new database starts with an empty cache, and a run in flight for
         // the old one is dropped rather than adopted.
@@ -663,7 +988,10 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
         s.request(&db, db.file_for_path(&a).unwrap(), 4, inputs());
         assert!(s.has_job());
         let (db2, files2) = db_with(&[("a.py", "from b import thing\n\nprint(thing)\n")]);
-        assert!(matches!(s.request(&db2, files2[0].clone(), 1, inputs()), Request::Running));
+        assert!(matches!(
+            s.request(&db2, files2[0].clone(), 1, inputs()),
+            Request::Running
+        ));
         assert!(s.is_running(&files2[0].path, 1) && !s.is_running(&a, 4));
         wait(&mut s);
         assert_eq!(s.cached_results(), 1);
@@ -671,15 +999,23 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
 
     #[test]
     fn edits_cancel_obsolete_runs_and_requests_replace_them() {
-        let big: String = (0..400).map(|i| format!("def f{i}(x):\n    return undefined_{i} + x\n\n\n")).collect();
+        let big: String = (0..400)
+            .map(|i| format!("def f{i}(x):\n    return undefined_{i} + x\n\n\n"))
+            .collect();
         let (db, files) = db_with(&[("big.py", &big), ("small.py", "x = 1\n")]);
         let mut s = AnalysisScheduler::default();
         s.request(&db, files[0].clone(), 1, inputs());
         assert!(s.is_running(&files[0].path, 1));
         s.cancel_obsolete(&files[0].path, 1);
-        assert!(s.is_running(&files[0].path, 1), "same version: still useful");
+        assert!(
+            s.is_running(&files[0].path, 1),
+            "same version: still useful"
+        );
         s.cancel_obsolete(&files[1].path, 5);
-        assert!(s.is_running(&files[0].path, 1), "another file's edit does not cancel it");
+        assert!(
+            s.is_running(&files[0].path, 1),
+            "another file's edit does not cancel it"
+        );
         s.cancel_obsolete(&files[0].path, 2);
         assert!(!s.has_job());
         // A request for another file replaces the run in flight.
@@ -692,7 +1028,10 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
         // Cancelled runs stop early and report nothing.
         let token = CancellationToken::new();
         token.cancel();
-        assert_eq!(analyze_file(&db, &files[0], &inputs(), &token), Err(Cancelled));
+        assert_eq!(
+            analyze_file(&db, &files[0], &inputs(), &token),
+            Err(Cancelled)
+        );
     }
 
     /// A realistic module of about `lines` lines: classes, methods, calls,
@@ -712,7 +1051,12 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
     fn percentiles(mut ms: Vec<f64>) -> String {
         ms.sort_by(|a, b| a.total_cmp(b));
         let at = |p: usize| ms[(ms.len() - 1) * p / 100];
-        format!("p50 {:>7.2} ms   p95 {:>7.2} ms   max {:>7.2} ms", at(50), at(95), ms[ms.len() - 1])
+        format!(
+            "p50 {:>7.2} ms   p95 {:>7.2} ms   max {:>7.2} ms",
+            at(50),
+            at(95),
+            ms[ms.len() - 1]
+        )
     }
 
     /// Typing latency in a 5,000-line file (roadmap §8: "typing latency
@@ -737,11 +1081,16 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
         state.fold_regions();
         // Type a statement into a method in the middle of the file.
         let lines: Vec<&str> = src.lines().collect();
-        let line = (lines.len() / 2..lines.len()).find(|&l| lines[l].trim_start().starts_with("return sum(values)")).expect("a method in the second half");
-        let caret = state.doc.position_to_offset(rustpy_core::Position::new(line as u32, 0));
+        let line = (lines.len() / 2..lines.len())
+            .find(|&l| lines[l].trim_start().starts_with("return sum(values)"))
+            .expect("a method in the second half");
+        let caret = state
+            .doc
+            .position_to_offset(rustpy_core::Position::new(line as u32, 0));
         state.set_carets(vec![Caret::at(caret)]);
         let opts = EditOptions::default();
-        let (mut edit, mut sync, mut parse, mut highlight, mut total) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut edit, mut sync, mut parse, mut highlight, mut total) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
         for c in "        extra = compute(alpha, beta) + undefined_name\n".chars() {
             let start = Instant::now();
@@ -778,13 +1127,21 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
         s.cancel_obsolete(&path, 3);
         assert!(!s.has_job());
         let cancel_ms = ms(t);
-        println!("typing into a {}-line file ({} keystrokes, per keystroke):", src.lines().count(), total.len());
+        println!(
+            "typing into a {}-line file ({} keystrokes, per keystroke):",
+            src.lines().count(),
+            total.len()
+        );
         println!("  edit                      {}", percentiles(edit));
         println!("  analysis db sync          {}", percentiles(sync));
         println!("  editor reparse + folds    {}", percentiles(parse));
         println!("  editor highlighting       {}", percentiles(highlight));
         println!("  UI thread total           {}", percentiles(total));
-        println!("full analysis (background): {full_ms:.1} ms, {} problems, {} hints", full.diagnostics.len(), full.inlay_hints.len());
+        println!(
+            "full analysis (background): {full_ms:.1} ms, {} problems, {} hints",
+            full.diagnostics.len(),
+            full.inlay_hints.len()
+        );
         println!("cached result:              {hit_ms:.3} ms");
         println!("cancel obsolete run:        {cancel_ms:.3} ms");
         assert!(!full.diagnostics.is_empty());
@@ -797,7 +1154,10 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
         c.insert("b", 2);
         assert_eq!(c.get(&"a"), Some(1));
         c.insert("c", 3);
-        assert_eq!((c.get(&"a"), c.get(&"b"), c.get(&"c")), (Some(1), None, Some(3)));
+        assert_eq!(
+            (c.get(&"a"), c.get(&"b"), c.get(&"c")),
+            (Some(1), None, Some(3))
+        );
         assert_eq!(c.len(), 2);
         c.clear();
         assert_eq!(c.len(), 0);
@@ -817,19 +1177,41 @@ fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core
         let (db, files) = db_with(&[("s.py", "x = undefined_thing\n")]);
         let mut s = AnalysisScheduler::default();
         let mut first = inputs();
-        first.inspections.project_symbols = Arc::new(vec![("undefined_thing".into(), "pkg.things".into())]);
+        first.inspections.project_symbols =
+            Arc::new(vec![("undefined_thing".into(), "pkg.things".into())]);
         s.request(&db, files[0].clone(), 1, first.clone());
         wait(&mut s);
-        assert!(matches!(s.request(&db, files[0].clone(), 1, first.clone()), Request::Cached(_)));
+        assert!(matches!(
+            s.request(&db, files[0].clone(), 1, first.clone()),
+            Request::Cached(_)
+        ));
         let mut rebuilt = first.clone();
         rebuilt.inspections.project_symbols = Arc::new(first.inspections.project_symbols.to_vec());
-        assert!(matches!(s.request(&db, files[0].clone(), 1, rebuilt), Request::Running), "a new symbol list is a cache miss");
+        assert!(
+            matches!(
+                s.request(&db, files[0].clone(), 1, rebuilt),
+                Request::Running
+            ),
+            "a new symbol list is a cache miss"
+        );
         wait(&mut s);
-        assert!(matches!(s.request(&db, files[0].clone(), 1, first), Request::Cached(_)), "the old one is still cached");
+        assert!(
+            matches!(
+                s.request(&db, files[0].clone(), 1, first),
+                Request::Cached(_)
+            ),
+            "the old one is still cached"
+        );
         // Empty lists are all alike.
-        assert!(matches!(s.request(&db, files[0].clone(), 1, inputs()), Request::Running));
+        assert!(matches!(
+            s.request(&db, files[0].clone(), 1, inputs()),
+            Request::Running
+        ));
         wait(&mut s);
-        assert!(matches!(s.request(&db, files[0].clone(), 1, inputs()), Request::Cached(_)));
+        assert!(matches!(
+            s.request(&db, files[0].clone(), 1, inputs()),
+            Request::Cached(_)
+        ));
     }
 
     #[test]

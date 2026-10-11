@@ -121,13 +121,21 @@ struct ApiAsset {
 /// Parses a GitHub `GET /repos/{owner}/{repo}/releases` answer (a list) or a single release
 /// object. Releases whose tag is not a version (`nightly`) are left out.
 pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
-    let value: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("not JSON: {e}"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("not JSON: {e}"))?;
     let items: Vec<ApiRelease> = match value {
-        serde_json::Value::Array(_) => serde_json::from_value(value).map_err(|e| format!("unexpected release list: {e}"))?,
-        serde_json::Value::Object(ref o) if o.contains_key("tag_name") => vec![serde_json::from_value(value).map_err(|e| format!("unexpected release: {e}"))?],
+        serde_json::Value::Array(_) => {
+            serde_json::from_value(value).map_err(|e| format!("unexpected release list: {e}"))?
+        }
+        serde_json::Value::Object(ref o) if o.contains_key("tag_name") => {
+            vec![serde_json::from_value(value).map_err(|e| format!("unexpected release: {e}"))?]
+        }
         serde_json::Value::Object(o) => {
             // An API error such as {"message": "Not Found", ...}.
-            let message = o.get("message").and_then(|m| m.as_str()).unwrap_or("no releases in the answer");
+            let message = o
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("no releases in the answer");
             return Err(message.to_string());
         }
         _ => return Err("unexpected answer".into()),
@@ -137,24 +145,56 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
         .filter_map(|r| {
             // Only the tag counts: titles such as "Nightly 2026.09.30" are not versions.
             let version = Version::parse(&r.tag_name)?;
-            let name = r.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| r.tag_name.clone());
-            let assets = r.assets.into_iter().filter(|a| !a.name.is_empty() && !a.browser_download_url.is_empty()).map(|a| Asset { name: a.name, url: a.browser_download_url, size: a.size }).collect();
-            Some(Release { version, tag: r.tag_name, name, notes: r.body.unwrap_or_default(), page_url: r.html_url, prerelease: r.prerelease, draft: r.draft, published_at: r.published_at.unwrap_or_default(), assets })
+            let name = r
+                .name
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| r.tag_name.clone());
+            let assets = r
+                .assets
+                .into_iter()
+                .filter(|a| !a.name.is_empty() && !a.browser_download_url.is_empty())
+                .map(|a| Asset {
+                    name: a.name,
+                    url: a.browser_download_url,
+                    size: a.size,
+                })
+                .collect();
+            Some(Release {
+                version,
+                tag: r.tag_name,
+                name,
+                notes: r.body.unwrap_or_default(),
+                page_url: r.html_url,
+                prerelease: r.prerelease,
+                draft: r.draft,
+                published_at: r.published_at.unwrap_or_default(),
+                assets,
+            })
         })
         .collect())
 }
 
 /// The newest release on `channel`, whatever the running version.
 pub fn newest(releases: &[Release], channel: Channel) -> Option<&Release> {
-    releases.iter().filter(|r| channel.accepts(r)).max_by(|a, b| a.version.cmp(&b.version))
+    releases
+        .iter()
+        .filter(|r| channel.accepts(r))
+        .max_by(|a, b| a.version.cmp(&b.version))
 }
 
 /// The update to offer: the newest release on `channel` when it is newer than `current`
 /// and not one of the `ignored` versions ("Ignore This Update"). An ignored newest
 /// release means nothing is offered until a newer one appears.
-pub fn update_for<'a>(current: &Version, releases: &'a [Release], channel: Channel, ignored: &[String]) -> Option<&'a Release> {
+pub fn update_for<'a>(
+    current: &Version,
+    releases: &'a [Release],
+    channel: Channel,
+    ignored: &[String],
+) -> Option<&'a Release> {
     let candidate = newest(releases, channel).filter(|r| r.version > *current)?;
-    let is_ignored = ignored.iter().any(|i| i.trim() == candidate.tag || Version::parse(i).is_some_and(|v| v == candidate.version));
+    let is_ignored = ignored.iter().any(|i| {
+        i.trim() == candidate.tag || Version::parse(i).is_some_and(|v| v == candidate.version)
+    });
     (!is_ignored).then_some(candidate)
 }
 
@@ -229,7 +269,9 @@ impl Platform {
             Os::Linux if exe.as_ref().is_some_and(|e| e.starts_with("/usr")) => {
                 if std::path::Path::new("/var/lib/dpkg/info/rustpy.list").exists() {
                     InstallKind::Deb
-                } else if std::path::Path::new("/var/lib/rpm").exists() || std::path::Path::new("/usr/lib/sysimage/rpm").exists() {
+                } else if std::path::Path::new("/var/lib/rpm").exists()
+                    || std::path::Path::new("/usr/lib/sysimage/rpm").exists()
+                {
                     InstallKind::Rpm
                 } else {
                     InstallKind::Archive
@@ -239,7 +281,13 @@ impl Platform {
                 Some(dir) if dir.join("unins000.exe").exists() => InstallKind::Installer,
                 _ => InstallKind::Portable,
             },
-            Os::MacOs if exe.as_ref().is_some_and(|e| e.to_string_lossy().contains(".app/Contents/MacOS/")) => InstallKind::AppBundle,
+            Os::MacOs
+                if exe
+                    .as_ref()
+                    .is_some_and(|e| e.to_string_lossy().contains(".app/Contents/MacOS/")) =>
+            {
+                InstallKind::AppBundle
+            }
             _ => InstallKind::Archive,
         };
         Platform { os, arch, install }
@@ -257,7 +305,11 @@ pub fn asset_for<'a>(release: &'a Release, platform: &Platform) -> Option<&'a As
         Arch::Aarch64 => &["aarch64", "arm64"],
         Arch::Other => &[],
     };
-    let lower: Vec<(String, &Asset)> = release.assets.iter().map(|a| (a.name.to_ascii_lowercase(), a)).collect();
+    let lower: Vec<(String, &Asset)> = release
+        .assets
+        .iter()
+        .map(|a| (a.name.to_ascii_lowercase(), a))
+        .collect();
     let find = |pred: &dyn Fn(&str) -> bool| lower.iter().find(|(n, _)| pred(n)).map(|(_, a)| *a);
     let for_arch = |n: &str| arch_words.iter().any(|w| n.contains(w));
     let linux_tarball = |n: &str| n.contains("linux") && n.ends_with(".tar.gz") && for_arch(n);
@@ -279,7 +331,15 @@ pub fn asset_for<'a>(release: &'a Release, platform: &Platform) -> Option<&'a As
                 find(&setup).or_else(|| find(&portable))
             }
         }
-        Os::MacOs => find(&|n| n.ends_with(".dmg") && n.contains("universal")).or_else(|| find(&|n| n.ends_with(".dmg") && for_arch(n))).or_else(|| find(&|n| n.contains("macos") && n.ends_with(".tar.gz") && (n.contains("universal") || for_arch(n)))),
+        Os::MacOs => find(&|n| n.ends_with(".dmg") && n.contains("universal"))
+            .or_else(|| find(&|n| n.ends_with(".dmg") && for_arch(n)))
+            .or_else(|| {
+                find(&|n| {
+                    n.contains("macos")
+                        && n.ends_with(".tar.gz")
+                        && (n.contains("universal") || for_arch(n))
+                })
+            }),
         Os::Other => None,
     }
 }
@@ -289,22 +349,58 @@ mod tests {
     use super::*;
 
     fn release(tag: &str, prerelease: bool, draft: bool) -> Release {
-        Release { version: Version::parse(tag).unwrap(), tag: tag.into(), name: tag.into(), notes: String::new(), page_url: format!("https://github.com/o/r/releases/tag/{tag}"), prerelease, draft, published_at: String::new(), assets: Vec::new() }
+        Release {
+            version: Version::parse(tag).unwrap(),
+            tag: tag.into(),
+            name: tag.into(),
+            notes: String::new(),
+            page_url: format!("https://github.com/o/r/releases/tag/{tag}"),
+            prerelease,
+            draft,
+            published_at: String::new(),
+            assets: Vec::new(),
+        }
     }
 
     #[test]
     fn channels_filter_prereleases_and_drafts() {
-        let list = vec![release("v0.2.0", false, false), release("v0.3.0-eap.1", true, false), release("v0.3.0-beta.1", false, false), release("v0.4.0", false, true)];
-        assert_eq!(newest(&list, Channel::Stable).map(|r| r.tag.as_str()), Some("v0.2.0"));
+        let list = vec![
+            release("v0.2.0", false, false),
+            release("v0.3.0-eap.1", true, false),
+            release("v0.3.0-beta.1", false, false),
+            release("v0.4.0", false, true),
+        ];
+        assert_eq!(
+            newest(&list, Channel::Stable).map(|r| r.tag.as_str()),
+            Some("v0.2.0")
+        );
         // EAP: the beta tag sorts after the EAP one ("beta" > "eap" is false: b < e).
-        assert_eq!(newest(&list, Channel::Eap).map(|r| r.tag.as_str()), Some("v0.3.0-eap.1"));
+        assert_eq!(
+            newest(&list, Channel::Eap).map(|r| r.tag.as_str()),
+            Some("v0.3.0-eap.1")
+        );
         // A GitHub pre-release flag on a plain version still counts as early access.
-        let flagged = vec![release("v0.5.0", true, false), release("v0.4.1", false, false)];
-        assert_eq!(newest(&flagged, Channel::Stable).map(|r| r.tag.as_str()), Some("v0.4.1"));
-        assert_eq!(newest(&flagged, Channel::Eap).map(|r| r.tag.as_str()), Some("v0.5.0"));
+        let flagged = vec![
+            release("v0.5.0", true, false),
+            release("v0.4.1", false, false),
+        ];
+        assert_eq!(
+            newest(&flagged, Channel::Stable).map(|r| r.tag.as_str()),
+            Some("v0.4.1")
+        );
+        assert_eq!(
+            newest(&flagged, Channel::Eap).map(|r| r.tag.as_str()),
+            Some("v0.5.0")
+        );
         // A final release newer than every EAP build is offered on the EAP channel too.
-        let mixed = vec![release("v1.0.0", false, false), release("v1.0.0-eap.3", true, false)];
-        assert_eq!(newest(&mixed, Channel::Eap).map(|r| r.tag.as_str()), Some("v1.0.0"));
+        let mixed = vec![
+            release("v1.0.0", false, false),
+            release("v1.0.0-eap.3", true, false),
+        ];
+        assert_eq!(
+            newest(&mixed, Channel::Eap).map(|r| r.tag.as_str()),
+            Some("v1.0.0")
+        );
         assert!(newest(&[], Channel::Eap).is_none());
     }
 
@@ -321,22 +417,51 @@ mod tests {
 
     #[test]
     fn offers_only_newer_and_not_ignored_releases() {
-        let list = vec![release("v0.2.0", false, false), release("v0.1.5", false, false), release("v0.3.0-eap.2", true, false)];
+        let list = vec![
+            release("v0.2.0", false, false),
+            release("v0.1.5", false, false),
+            release("v0.3.0-eap.2", true, false),
+        ];
         let current = Version::parse("0.1.5").unwrap();
-        assert_eq!(update_for(&current, &list, Channel::Stable, &[]).map(|r| r.tag.as_str()), Some("v0.2.0"));
-        assert_eq!(update_for(&current, &list, Channel::Eap, &[]).map(|r| r.tag.as_str()), Some("v0.3.0-eap.2"));
+        assert_eq!(
+            update_for(&current, &list, Channel::Stable, &[]).map(|r| r.tag.as_str()),
+            Some("v0.2.0")
+        );
+        assert_eq!(
+            update_for(&current, &list, Channel::Eap, &[]).map(|r| r.tag.as_str()),
+            Some("v0.3.0-eap.2")
+        );
         // Ignoring the newest offers nothing (not the older release).
         assert!(update_for(&current, &list, Channel::Stable, &["0.2.0".into()]).is_none());
         assert!(update_for(&current, &list, Channel::Stable, &["v0.2.0".into()]).is_none());
         assert!(update_for(&current, &list, Channel::Eap, &["0.3.0-eap.2".into()]).is_none());
-        assert_eq!(update_for(&current, &list, Channel::Eap, &["0.3.0-eap.1".into()]).map(|r| r.tag.as_str()), Some("v0.3.0-eap.2"));
+        assert_eq!(
+            update_for(&current, &list, Channel::Eap, &["0.3.0-eap.1".into()])
+                .map(|r| r.tag.as_str()),
+            Some("v0.3.0-eap.2")
+        );
         // Up to date, or ahead of every release (a development build).
-        assert!(update_for(&Version::parse("0.2.0").unwrap(), &list, Channel::Stable, &[]).is_none());
-        assert!(update_for(&Version::parse("0.4.0-dev").unwrap(), &list, Channel::Eap, &[]).is_none());
+        assert!(update_for(
+            &Version::parse("0.2.0").unwrap(),
+            &list,
+            Channel::Stable,
+            &[]
+        )
+        .is_none());
+        assert!(update_for(
+            &Version::parse("0.4.0-dev").unwrap(),
+            &list,
+            Channel::Eap,
+            &[]
+        )
+        .is_none());
         // An EAP user is offered the final release of the same version.
         let current = Version::parse("0.3.0-eap.2").unwrap();
         let list = vec![release("v0.3.0", false, false)];
-        assert_eq!(update_for(&current, &list, Channel::Stable, &[]).map(|r| r.tag.as_str()), Some("v0.3.0"));
+        assert_eq!(
+            update_for(&current, &list, Channel::Stable, &[]).map(|r| r.tag.as_str()),
+            Some("v0.3.0")
+        );
     }
 
     #[test]
@@ -347,17 +472,30 @@ mod tests {
         assert_eq!(r[0].name, "v1.0.0");
         assert_eq!(r[0].notes, "");
         assert_eq!(r[0].date(), "");
-        assert_eq!(parse_releases(r#"{"message": "Not Found", "documentation_url": "x"}"#), Err("Not Found".to_string()));
+        assert_eq!(
+            parse_releases(r#"{"message": "Not Found", "documentation_url": "x"}"#),
+            Err("Not Found".to_string())
+        );
         assert!(parse_releases("<html>").is_err());
         assert!(parse_releases("42").is_err());
         let odd = r#"[{"tag_name": "nightly", "name": "Nightly 2026.09.30"}, {"tag_name": "release-2", "name": "RustPy 0.9.1"}, {"tag_name": "v0.9.0"}]"#;
         let r = parse_releases(odd).unwrap();
-        assert_eq!(r.iter().map(|r| r.version.to_string()).collect::<Vec<_>>(), vec!["0.9.0"]);
+        assert_eq!(
+            r.iter().map(|r| r.version.to_string()).collect::<Vec<_>>(),
+            vec!["0.9.0"]
+        );
     }
 
     fn with_assets(names: &[&str]) -> Release {
         let mut r = release("v0.2.0", false, false);
-        r.assets = names.iter().map(|n| Asset { name: n.to_string(), url: format!("https://dl/{n}"), size: 1 }).collect();
+        r.assets = names
+            .iter()
+            .map(|n| Asset {
+                name: n.to_string(),
+                url: format!("https://dl/{n}"),
+                size: 1,
+            })
+            .collect();
         r
     }
 
@@ -379,37 +517,87 @@ mod tests {
             "rustpy-0.2.0-windows-arm64-portable.zip",
             "RustPy-0.2.0-universal.dmg",
         ]);
-        let pick = |os, arch, install| asset_for(&r, &Platform { os, arch, install }).map(|a| a.name.as_str());
+        let pick = |os, arch, install| {
+            asset_for(&r, &Platform { os, arch, install }).map(|a| a.name.as_str())
+        };
         use Arch::{Aarch64, X86_64};
         use InstallKind::*;
         use Os::{Linux, MacOs, Windows};
-        assert_eq!(pick(Linux, X86_64, AppImage), Some("RustPy-0.2.0-x86_64.AppImage"));
-        assert_eq!(pick(Linux, Aarch64, AppImage), Some("RustPy-0.2.0-aarch64.AppImage"));
+        assert_eq!(
+            pick(Linux, X86_64, AppImage),
+            Some("RustPy-0.2.0-x86_64.AppImage")
+        );
+        assert_eq!(
+            pick(Linux, Aarch64, AppImage),
+            Some("RustPy-0.2.0-aarch64.AppImage")
+        );
         assert_eq!(pick(Linux, X86_64, Deb), Some("rustpy_0.2.0-1_amd64.deb"));
         assert_eq!(pick(Linux, Aarch64, Deb), Some("rustpy_0.2.0-1_arm64.deb"));
         assert_eq!(pick(Linux, X86_64, Rpm), Some("rustpy-0.2.0-1.x86_64.rpm"));
-        assert_eq!(pick(Linux, Aarch64, Rpm), Some("rustpy-0.2.0-1.aarch64.rpm"));
-        assert_eq!(pick(Linux, X86_64, Archive), Some("rustpy-0.2.0-linux-x86_64.tar.gz"));
-        assert_eq!(pick(Linux, Aarch64, Archive), Some("rustpy-0.2.0-linux-aarch64.tar.gz"));
+        assert_eq!(
+            pick(Linux, Aarch64, Rpm),
+            Some("rustpy-0.2.0-1.aarch64.rpm")
+        );
+        assert_eq!(
+            pick(Linux, X86_64, Archive),
+            Some("rustpy-0.2.0-linux-x86_64.tar.gz")
+        );
+        assert_eq!(
+            pick(Linux, Aarch64, Archive),
+            Some("rustpy-0.2.0-linux-aarch64.tar.gz")
+        );
         assert_eq!(pick(Linux, X86_64, Flatpak), None);
         assert_eq!(pick(Linux, X86_64, Snap), None);
-        assert_eq!(pick(Windows, X86_64, Installer), Some("rustpy-0.2.0-windows-x86_64-setup.exe"));
-        assert_eq!(pick(Windows, Aarch64, Installer), Some("rustpy-0.2.0-windows-arm64-setup.exe"));
-        assert_eq!(pick(Windows, X86_64, Portable), Some("rustpy-0.2.0-windows-x86_64-portable.zip"));
-        assert_eq!(pick(Windows, Aarch64, Portable), Some("rustpy-0.2.0-windows-arm64-portable.zip"));
-        assert_eq!(pick(MacOs, Aarch64, AppBundle), Some("RustPy-0.2.0-universal.dmg"));
-        assert_eq!(pick(MacOs, X86_64, Archive), Some("RustPy-0.2.0-universal.dmg"));
+        assert_eq!(
+            pick(Windows, X86_64, Installer),
+            Some("rustpy-0.2.0-windows-x86_64-setup.exe")
+        );
+        assert_eq!(
+            pick(Windows, Aarch64, Installer),
+            Some("rustpy-0.2.0-windows-arm64-setup.exe")
+        );
+        assert_eq!(
+            pick(Windows, X86_64, Portable),
+            Some("rustpy-0.2.0-windows-x86_64-portable.zip")
+        );
+        assert_eq!(
+            pick(Windows, Aarch64, Portable),
+            Some("rustpy-0.2.0-windows-arm64-portable.zip")
+        );
+        assert_eq!(
+            pick(MacOs, Aarch64, AppBundle),
+            Some("RustPy-0.2.0-universal.dmg")
+        );
+        assert_eq!(
+            pick(MacOs, X86_64, Archive),
+            Some("RustPy-0.2.0-universal.dmg")
+        );
         assert_eq!(pick(Linux, Arch::Other, Archive), None);
         assert_eq!(pick(Os::Other, X86_64, Archive), None);
         // Older releases: an arch-specific .dmg, or only the cross-built Windows zip.
-        let old = with_assets(&["RustPy-0.1.0-arm64.dmg", "rustpy-windows-x86_64.zip", "rustpy-linux-x86_64.tar.gz"]);
-        let pick = |os, arch, install| asset_for(&old, &Platform { os, arch, install }).map(|a| a.name.as_str());
-        assert_eq!(pick(MacOs, Aarch64, AppBundle), Some("RustPy-0.1.0-arm64.dmg"));
+        let old = with_assets(&[
+            "RustPy-0.1.0-arm64.dmg",
+            "rustpy-windows-x86_64.zip",
+            "rustpy-linux-x86_64.tar.gz",
+        ]);
+        let pick = |os, arch, install| {
+            asset_for(&old, &Platform { os, arch, install }).map(|a| a.name.as_str())
+        };
+        assert_eq!(
+            pick(MacOs, Aarch64, AppBundle),
+            Some("RustPy-0.1.0-arm64.dmg")
+        );
         assert_eq!(pick(MacOs, X86_64, AppBundle), None);
-        assert_eq!(pick(Windows, X86_64, Installer), Some("rustpy-windows-x86_64.zip"));
+        assert_eq!(
+            pick(Windows, X86_64, Installer),
+            Some("rustpy-windows-x86_64.zip")
+        );
         assert_eq!(pick(Linux, X86_64, AppImage), None);
         assert_eq!(pick(Linux, X86_64, Deb), None);
-        assert_eq!(pick(Linux, X86_64, Archive), Some("rustpy-linux-x86_64.tar.gz"));
+        assert_eq!(
+            pick(Linux, X86_64, Archive),
+            Some("rustpy-linux-x86_64.tar.gz")
+        );
     }
 
     #[test]

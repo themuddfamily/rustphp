@@ -16,8 +16,16 @@ const MAX_SHOWN: usize = 10;
 fn label_sections(sig: &SignatureLabel) -> Vec<(Range<usize>, bool)> {
     let len = sig.label.len();
     match sig.active.and_then(|a| sig.params.get(a).copied()) {
-        Some((s, e)) if s <= e && e <= len && sig.label.is_char_boundary(s) && sig.label.is_char_boundary(e) => {
-            [(0..s, false), (s..e, true), (e..len, false)].into_iter().filter(|(r, _)| !r.is_empty()).collect()
+        Some((s, e))
+            if s <= e
+                && e <= len
+                && sig.label.is_char_boundary(s)
+                && sig.label.is_char_boundary(e) =>
+        {
+            [(0..s, false), (s..e, true), (e..len, false)]
+                .into_iter()
+                .filter(|(r, _)| !r.is_empty())
+                .collect()
         }
         _ => vec![(0..len, false)],
     }
@@ -63,12 +71,29 @@ impl IdeApp {
                 let selected = i == h.active_signature;
                 let mut job = egui::text::LayoutJob::default();
                 job.wrap.max_width = max_width;
-                let color = if selected { theme.text } else { theme.text_disabled };
+                let color = if selected {
+                    theme.text
+                } else {
+                    theme.text_disabled
+                };
                 for (r, active) in label_sections(sig) {
                     let format = match (active, selected) {
-                        (true, true) => egui::text::TextFormat { font_id: bold.clone(), color: theme.accent, background: theme.hover_bg, ..Default::default() },
-                        (true, false) => egui::text::TextFormat { font_id: bold.clone(), color, ..Default::default() },
-                        _ => egui::text::TextFormat { font_id: font.clone(), color, ..Default::default() },
+                        (true, true) => egui::text::TextFormat {
+                            font_id: bold.clone(),
+                            color: theme.accent,
+                            background: theme.hover_bg,
+                            ..Default::default()
+                        },
+                        (true, false) => egui::text::TextFormat {
+                            font_id: bold.clone(),
+                            color,
+                            ..Default::default()
+                        },
+                        _ => egui::text::TextFormat {
+                            font_id: font.clone(),
+                            color,
+                            ..Default::default()
+                        },
                     };
                     job.append(&sig.label[r], 0.0, format);
                 }
@@ -79,25 +104,39 @@ impl IdeApp {
         let separator = 6.0 + gap;
         let small_line = 16.0 + gap;
         let extra_lines = usize::from(hidden > 0) + usize::from(h.docstring.is_some());
-        let height = galleys.iter().map(|g| g.size().y + gap).sum::<f32>() + separator * galleys.len().saturating_sub(1) as f32 + small_line * extra_lines as f32 + 12.0;
+        let height = galleys.iter().map(|g| g.size().y + gap).sum::<f32>()
+            + separator * galleys.len().saturating_sub(1) as f32
+            + small_line * extra_lines as f32
+            + 12.0;
         let (pos, pivot) = placement(caret, height, screen);
-        egui::Area::new(ui.id().with("param_info")).order(egui::Order::Foreground).fixed_pos(pos).pivot(pivot).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = gap;
-                for (n, galley) in galleys.into_iter().enumerate() {
-                    if n > 0 {
-                        ui.separator();
-                    }
-                    ui.label(galley);
-                }
-                if hidden > 0 {
-                    ui.label(egui::RichText::new(format!("+{hidden} more")).color(theme.text_dim).small());
-                }
-                if let Some(d) = &h.docstring {
-                    ui.label(egui::RichText::new(d).color(theme.text_dim).small());
-                }
+        egui::Area::new(ui.id().with("param_info"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .pivot(pivot)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(theme.panel_bg)
+                    .inner_margin(egui::Margin::symmetric(8, 5))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = gap;
+                        for (n, galley) in galleys.into_iter().enumerate() {
+                            if n > 0 {
+                                ui.separator();
+                            }
+                            ui.label(galley);
+                        }
+                        if hidden > 0 {
+                            ui.label(
+                                egui::RichText::new(format!("+{hidden} more"))
+                                    .color(theme.text_dim)
+                                    .small(),
+                            );
+                        }
+                        if let Some(d) = &h.docstring {
+                            ui.label(egui::RichText::new(d).color(theme.text_dim).small());
+                        }
+                    });
             });
-        });
     }
 }
 
@@ -107,12 +146,26 @@ mod tests {
 
     #[test]
     fn sections_mark_the_caret_parameter() {
-        let sig = SignatureLabel { label: "f(a, b) -> int".into(), params: vec![(2, 3), (5, 6)], active: Some(1) };
-        assert_eq!(label_sections(&sig), vec![(0..5, false), (5..6, true), (6..14, false)]);
-        let none = SignatureLabel { active: None, ..sig.clone() };
+        let sig = SignatureLabel {
+            label: "f(a, b) -> int".into(),
+            params: vec![(2, 3), (5, 6)],
+            active: Some(1),
+        };
+        assert_eq!(
+            label_sections(&sig),
+            vec![(0..5, false), (5..6, true), (6..14, false)]
+        );
+        let none = SignatureLabel {
+            active: None,
+            ..sig.clone()
+        };
         assert_eq!(label_sections(&none), vec![(0..14, false)]);
         // Out-of-range parameter ranges never panic.
-        let bad = SignatureLabel { params: vec![(2, 99)], active: Some(0), ..sig };
+        let bad = SignatureLabel {
+            params: vec![(2, 99)],
+            active: Some(0),
+            ..sig
+        };
         assert_eq!(label_sections(&bad), vec![(0..14, false)]);
     }
 
@@ -120,8 +173,14 @@ mod tests {
     fn popup_goes_above_the_caret_line_unless_only_below_fits() {
         let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(1400.0, 900.0));
         let caret = Rect::from_min_max(Pos2::new(500.0, 240.0), Pos2::new(502.0, 258.0));
-        assert_eq!(placement(caret, 100.0, screen), (Pos2::new(492.0, 236.0), Align2::LEFT_BOTTOM));
-        assert_eq!(placement(caret, 450.0, screen), (Pos2::new(492.0, 262.0), Align2::LEFT_TOP));
+        assert_eq!(
+            placement(caret, 100.0, screen),
+            (Pos2::new(492.0, 236.0), Align2::LEFT_BOTTOM)
+        );
+        assert_eq!(
+            placement(caret, 450.0, screen),
+            (Pos2::new(492.0, 262.0), Align2::LEFT_TOP)
+        );
         // Too tall for either side: the roomier one.
         assert_eq!(placement(caret, 2000.0, screen).1, Align2::LEFT_TOP);
         let low = Rect::from_min_max(Pos2::new(500.0, 800.0), Pos2::new(502.0, 818.0));

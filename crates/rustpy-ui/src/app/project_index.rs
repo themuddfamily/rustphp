@@ -35,7 +35,12 @@ pub(super) struct ProjectIndex {
 impl ProjectIndex {
     /// Notes a file-system event; creations, deletions and renames change the file list.
     pub(super) fn note_fs_event(&mut self, kind: &notify::EventKind) {
-        if matches!(kind, notify::EventKind::Create(_) | notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))) {
+        if matches!(
+            kind,
+            notify::EventKind::Create(_)
+                | notify::EventKind::Remove(_)
+                | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+        ) {
             self.structure_changed = true;
         }
     }
@@ -43,7 +48,13 @@ impl ProjectIndex {
     /// Notes the paths of a file-system event; true when `.rustpy/project.json`
     /// is among them (the caller schedules the debounced refresh).
     pub(super) fn note_project_file(&mut self, paths: &[PathBuf]) -> bool {
-        let hit = paths.iter().any(|p| p.file_name().is_some_and(|n| n == rustpy_project::project::PROJECT_FILE) && p.parent().and_then(Path::file_name).is_some_and(|d| d == rustpy_settings::PROJECT_DIR_NAME));
+        let hit = paths.iter().any(|p| {
+            p.file_name()
+                .is_some_and(|n| n == rustpy_project::project::PROJECT_FILE)
+                && p.parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|d| d == rustpy_settings::PROJECT_DIR_NAME)
+        });
         self.project_file_changed |= hit;
         hit
     }
@@ -77,14 +88,20 @@ impl IdeApp {
     /// folder. Otherwise a change may be missing from it.
     fn cached_list_is_current(&self, scope: &ProjectScope) -> bool {
         let idx = &self.project_index;
-        self.fs_watcher.is_some() && idx.unwatched.is_empty() && !idx.structure_changed && !idx.files.is_building() && idx.files.scope().as_ref() == Some(scope)
+        self.fs_watcher.is_some()
+            && idx.unwatched.is_empty()
+            && !idx.structure_changed
+            && !idx.files.is_building()
+            && idx.files.scope().as_ref() == Some(scope)
     }
 
     /// The files of the project scope (Find Usages, refactorings, Structural
     /// Search, …): the cached list while it is current, else a walk of the disk
     /// now, so they never work from a list that misses a file.
     pub(super) fn scoped_project_files(&self) -> Vec<PathBuf> {
-        let Some(scope) = self.project_scope() else { return Vec::new() };
+        let Some(scope) = self.project_scope() else {
+            return Vec::new();
+        };
         if self.cached_list_is_current(&scope) {
             if let Some(files) = self.project_index.files.files() {
                 return files.as_ref().clone();
@@ -111,7 +128,9 @@ impl IdeApp {
         self.queue_open_file_reconciliation();
         self.reconcile_external_changes();
         let root = self.project.as_ref().map(|p| p.root.clone());
-        self.project_index.unwatched.retain(|d| Some(d) == root.as_ref());
+        self.project_index
+            .unwatched
+            .retain(|d| Some(d) == root.as_ref());
         self.reload_project_structure();
         self.rebuild_file_index();
     }
@@ -141,21 +160,41 @@ impl IdeApp {
     /// there update the list; detached roots are no longer watched.
     fn sync_content_root_watches(&mut self) {
         use notify::Watcher;
-        let Some(scope) = self.project_scope() else { return };
-        let wanted: Vec<PathBuf> = scope.walk_roots().into_iter().filter(|r| *r != scope.root).collect();
-        for gone in self.project_index.watched_roots.iter().filter(|r| !wanted.contains(r)) {
+        let Some(scope) = self.project_scope() else {
+            return;
+        };
+        let wanted: Vec<PathBuf> = scope
+            .walk_roots()
+            .into_iter()
+            .filter(|r| *r != scope.root)
+            .collect();
+        for gone in self
+            .project_index
+            .watched_roots
+            .iter()
+            .filter(|r| !wanted.contains(r))
+        {
             if let Some(w) = &mut self.fs_watcher {
                 let _ = w.unwatch(gone);
             }
         }
-        self.project_index.watched_roots.retain(|r| wanted.contains(r));
-        self.project_index.unwatched.retain(|r| *r == scope.root || wanted.contains(r));
+        self.project_index
+            .watched_roots
+            .retain(|r| wanted.contains(r));
+        self.project_index
+            .unwatched
+            .retain(|r| *r == scope.root || wanted.contains(r));
         for dir in wanted {
-            if self.project_index.watched_roots.contains(&dir) || self.project_index.unwatched.contains(&dir) || !dir.is_dir() {
+            if self.project_index.watched_roots.contains(&dir)
+                || self.project_index.unwatched.contains(&dir)
+                || !dir.is_dir()
+            {
                 continue;
             }
             let watched = match &mut self.fs_watcher {
-                Some(w) => w.watch(&dir, notify::RecursiveMode::Recursive).map_err(|e| e.to_string()),
+                Some(w) => w
+                    .watch(&dir, notify::RecursiveMode::Recursive)
+                    .map_err(|e| e.to_string()),
                 None => Err("the file watcher is not running".to_string()),
             };
             match watched {
@@ -178,7 +217,13 @@ impl IdeApp {
         self.project_index.unwatched.push(dir.to_path_buf());
         if first {
             let body = format!("{} cannot be watched ({error}). Search, navigation and refactorings read the project from disk each time; File › Reload All from Disk refreshes the Project view and open editors.", dir.display());
-            self.notify(crate::notifications::NotificationKind::Warning, "File Watcher", "Changes made outside RustPy may be missed", body, Vec::new());
+            self.notify(
+                crate::notifications::NotificationKind::Warning,
+                "File Watcher",
+                "Changes made outside RustPy may be missed",
+                body,
+                Vec::new(),
+            );
         }
     }
 
@@ -186,8 +231,16 @@ impl IdeApp {
     /// current, else a walk on that thread.
     fn files_for_worker(&self) -> Option<impl FnOnce() -> Vec<PathBuf> + Send + 'static> {
         let scope = self.project_scope()?;
-        let cached = if self.cached_list_is_current(&scope) { self.project_index.files.files() } else { None };
-        Some(move || cached.map(|f| f.as_ref().clone()).unwrap_or_else(|| rustpy_project::files::project_files_in(&scope)))
+        let cached = if self.cached_list_is_current(&scope) {
+            self.project_index.files.files()
+        } else {
+            None
+        };
+        Some(move || {
+            cached
+                .map(|f| f.as_ref().clone())
+                .unwrap_or_else(|| rustpy_project::files::project_files_in(&scope))
+        })
     }
 
     /// TODO tool window: rescans on a worker thread at most every 15 s while it is shown.
@@ -195,7 +248,9 @@ impl IdeApp {
         if self.project_index.todos_rx.is_some() || now - self.todo_refreshed <= 15.0 {
             return;
         }
-        let Some(files) = self.files_for_worker() else { return };
+        let Some(files) = self.files_for_worker() else {
+            return;
+        };
         let (tx, rx) = crossbeam_channel::bounded(1);
         std::thread::spawn(move || {
             let _ = tx.send(scan_todos(&files()));
@@ -215,7 +270,10 @@ impl IdeApp {
     /// Windows programs writing to WSL's /mnt), so the project structure and the
     /// file list are reread as after file-system events.
     pub(super) fn poll_project_index(&mut self, ctx: &egui::Context) {
-        if self.project_index.note_window_focus(ctx.input(|i| i.viewport().focused)) {
+        if self
+            .project_index
+            .note_window_focus(ctx.input(|i| i.viewport().focused))
+        {
             self.queue_open_file_reconciliation();
             self.reconcile_external_changes();
             self.reload_analysis_from_disk();
@@ -229,14 +287,21 @@ impl IdeApp {
                     self.todo_items = items;
                     self.project_index.todos_rx = None;
                 }
-                Err(crossbeam_channel::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
-                Err(crossbeam_channel::TryRecvError::Disconnected) => self.project_index.todos_rx = None,
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100))
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    self.project_index.todos_rx = None
+                }
             }
         }
         let scope = self.project_scope();
-        self.everywhere.set_index(self.project_index.files.clone(), scope.clone());
+        self.everywhere
+            .set_index(self.project_index.files.clone(), scope.clone());
         self.find_in_files.set_project_scope(scope);
-        if self.project_index.files.is_building() && (self.everywhere.visible || self.find_in_files.visible) {
+        if self.project_index.files.is_building()
+            && (self.everywhere.visible || self.find_in_files.visible)
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
         }
     }
@@ -250,7 +315,11 @@ fn todo_marker(line: &str) -> Option<usize> {
     ["TODO", "FIXME", "XXX", "HACK"]
         .iter()
         .filter_map(|m| {
-            upper.match_indices(m).map(|(p, _)| p).find(|&p| (p == 0 || !b[p - 1].is_ascii_alphanumeric()) && b.get(p + m.len()).is_none_or(|c| !c.is_ascii_alphanumeric()))
+            upper.match_indices(m).map(|(p, _)| p).find(|&p| {
+                (p == 0 || !b[p - 1].is_ascii_alphanumeric())
+                    && b.get(p + m.len())
+                        .is_none_or(|c| !c.is_ascii_alphanumeric())
+            })
         })
         .min()
 }
@@ -260,14 +329,36 @@ pub(super) fn scan_todos(files: &[PathBuf]) -> TodoList {
     let mut out = Vec::new();
     for path in files {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if !matches!(ext, "py" | "pyi" | "md" | "txt" | "rst" | "toml" | "cfg" | "ini" | "yaml" | "yml" | "sh" | "js" | "ts" | "html" | "css") {
+        if !matches!(
+            ext,
+            "py" | "pyi"
+                | "md"
+                | "txt"
+                | "rst"
+                | "toml"
+                | "cfg"
+                | "ini"
+                | "yaml"
+                | "yml"
+                | "sh"
+                | "js"
+                | "ts"
+                | "html"
+                | "css"
+        ) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
         for (i, line) in text.lines().enumerate() {
             if let Some(pos) = todo_marker(line) {
                 let before = &line[..pos];
-                if before.contains('#') || before.contains("//") || before.contains("<!--") || ext != "py" {
+                if before.contains('#')
+                    || before.contains("//")
+                    || before.contains("<!--")
+                    || ext != "py"
+                {
                     out.push((path.to_path_buf(), i, line[pos..].trim().to_string()));
                 }
             }
@@ -288,24 +379,39 @@ mod tests {
     fn todo_scan_reads_only_the_given_files() {
         let dir = std::env::temp_dir().join(format!("rustpy-todo-scan-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("vendor")).unwrap();
-        std::fs::write(dir.join("a.py"), "x = 1  # TODO: fix\ns = 'TODO in a string'\n").unwrap();
+        std::fs::write(
+            dir.join("a.py"),
+            "x = 1  # TODO: fix\ns = 'TODO in a string'\n",
+        )
+        .unwrap();
         std::fs::write(dir.join("notes.md"), "FIXME later\n").unwrap();
         std::fs::write(dir.join("vendor/b.py"), "# TODO vendored\n").unwrap();
         let scope = ProjectScope::new(&dir).with_excluded([dir.join("vendor")]);
         let todos = scan_todos(&rustpy_project::files::project_files_in(&scope));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(todos, vec![(dir.join("a.py"), 0, "TODO: fix".to_string()), (dir.join("notes.md"), 0, "FIXME later".to_string())]);
+        assert_eq!(
+            todos,
+            vec![
+                (dir.join("a.py"), 0, "TODO: fix".to_string()),
+                (dir.join("notes.md"), 0, "FIXME later".to_string())
+            ]
+        );
     }
 
     #[test]
     fn creations_and_deletions_change_the_file_list() {
         use notify::event::{CreateKind, DataChange, ModifyKind, RemoveKind, RenameMode};
         let mut idx = ProjectIndex::default();
-        idx.note_fs_event(&notify::EventKind::Modify(ModifyKind::Data(DataChange::Content)));
+        idx.note_fs_event(&notify::EventKind::Modify(ModifyKind::Data(
+            DataChange::Content,
+        )));
         assert!(!idx.structure_changed, "saving a file keeps the list");
         idx.note_fs_event(&notify::EventKind::Create(CreateKind::File));
         assert!(idx.structure_changed);
-        for kind in [notify::EventKind::Remove(RemoveKind::Folder), notify::EventKind::Modify(ModifyKind::Name(RenameMode::Both))] {
+        for kind in [
+            notify::EventKind::Remove(RemoveKind::Folder),
+            notify::EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+        ] {
             let mut idx = ProjectIndex::default();
             idx.note_fs_event(&kind);
             assert!(idx.structure_changed, "{kind:?}");
@@ -319,7 +425,8 @@ mod tests {
         fn new() -> Self {
             static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let dir = std::env::temp_dir().join(format!("rustpy-index-test-{}-{n}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("rustpy-index-test-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir.canonicalize().unwrap())
@@ -341,11 +448,25 @@ mod tests {
     /// discovery, Git, `settings.json`).
     fn app_with_project(root: &Path) -> IdeApp {
         let mut app = IdeApp::new(Settings::default(), None);
-        app.project = Some(Project { root: root.to_path_buf(), tree: ProjectTree::new(root.to_path_buf()), analysis: Arc::new(Analysis::for_project(root)), run_configs: RunConfigStore::load(root), interpreters: Vec::new(), interpreter: None, interpreter_rx: None, git: None, git_refreshed: -100.0, git_branch: None });
+        app.project = Some(Project {
+            root: root.to_path_buf(),
+            tree: ProjectTree::new(root.to_path_buf()),
+            analysis: Arc::new(Analysis::for_project(root)),
+            run_configs: RunConfigStore::load(root),
+            interpreters: Vec::new(),
+            interpreter: None,
+            interpreter_rx: None,
+            git: None,
+            git_refreshed: -100.0,
+            git_branch: None,
+        });
         app.start_fs_watcher(root);
         app.load_project_structure(root);
         app.rebuild_file_index();
-        assert!(app.project_index.files.wait_idle(std::time::Duration::from_secs(20)));
+        assert!(app
+            .project_index
+            .files
+            .wait_idle(std::time::Duration::from_secs(20)));
         app
     }
 
@@ -363,7 +484,12 @@ mod tests {
     }
 
     fn indexed(app: &IdeApp, path: &Path) -> bool {
-        !app.project_index.files.is_building() && app.project_index.files.files().is_some_and(|f| f.iter().any(|p| p == path))
+        !app.project_index.files.is_building()
+            && app
+                .project_index
+                .files
+                .files()
+                .is_some_and(|f| f.iter().any(|p| p == path))
     }
 
     #[test]
@@ -373,17 +499,41 @@ mod tests {
         let (root, shared) = (base.join("app"), base.join("shared"));
         std::fs::create_dir_all(root.join(".rustpy")).unwrap();
         std::fs::create_dir_all(shared.join("pkg")).unwrap();
-        std::fs::write(root.join("main.py"), "from pkg.needle_shared import needle_shared\n").unwrap();
-        std::fs::write(shared.join("pkg/needle_shared.py"), "def needle_shared(): pass\n").unwrap();
-        std::fs::write(root.join(".rustpy/project.json"), r#"{"content_roots": ["../shared"]}"#).unwrap();
+        std::fs::write(
+            root.join("main.py"),
+            "from pkg.needle_shared import needle_shared\n",
+        )
+        .unwrap();
+        std::fs::write(
+            shared.join("pkg/needle_shared.py"),
+            "def needle_shared(): pass\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".rustpy/project.json"),
+            r#"{"content_roots": ["../shared"]}"#,
+        )
+        .unwrap();
         let mut app = app_with_project(&root);
-        assert_eq!(app.project_index.watched_roots, vec![shared.clone()], "the content root is watched");
-        assert!(app.scoped_project_files().contains(&shared.join("pkg/needle_shared.py")));
+        assert_eq!(
+            app.project_index.watched_roots,
+            vec![shared.clone()],
+            "the content root is watched"
+        );
+        assert!(app
+            .scoped_project_files()
+            .contains(&shared.join("pkg/needle_shared.py")));
         // A file added to the content root while the IDE runs: Go to File and
         // refactorings (rename would otherwise miss this importer) see it.
         let late = shared.join("pkg/late_user.py");
-        std::fs::write(&late, "from pkg.needle_shared import needle_shared\nneedle_shared()\n").unwrap();
-        pump_until(&mut app, "the new file never reached the list", |app| indexed(app, &late));
+        std::fs::write(
+            &late,
+            "from pkg.needle_shared import needle_shared\nneedle_shared()\n",
+        )
+        .unwrap();
+        pump_until(&mut app, "the new file never reached the list", |app| {
+            indexed(app, &late)
+        });
         assert!(app.scoped_project_files().contains(&late));
         // Detaching the content root stops watching it.
         let mut model = app.project.as_ref().unwrap().tree.model();
@@ -409,14 +559,27 @@ mod tests {
         // every project-wide feature reads the disk, and the user is told once.
         app.note_unwatched(&root, "inotify watch limit reached");
         app.note_unwatched(&root.join("sub"), "inotify watch limit reached");
-        assert_eq!(app.notifications.items().iter().filter(|n| n.group == "File Watcher").count(), 1);
+        assert_eq!(
+            app.notifications
+                .items()
+                .iter()
+                .filter(|n| n.group == "File Watcher")
+                .count(),
+            1
+        );
         let b = root.join("b.py");
         std::fs::write(&b, "b = 2\n").unwrap();
         assert!(!indexed(&app, &b));
-        assert!(app.scoped_project_files().contains(&b), "read from disk, not from the stale list");
+        assert!(
+            app.scoped_project_files().contains(&b),
+            "read from disk, not from the stale list"
+        );
         // Search Everywhere / Go to File rebuild the list when they open.
         app.refresh_unwatched_file_index();
-        assert!(app.project_index.files.wait_idle(std::time::Duration::from_secs(20)));
+        assert!(app
+            .project_index
+            .files
+            .wait_idle(std::time::Duration::from_secs(20)));
         assert!(indexed(&app, &b));
         // Without a running watcher the list is never trusted either.
         app.project_index.forget_watches();
@@ -433,8 +596,21 @@ mod tests {
         let ctx = egui::Context::default();
         let frame = |app: &mut IdeApp, focused: bool| {
             let mut viewports = egui::ViewportIdMap::default();
-            viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { focused: Some(focused), ..Default::default() });
-            ctx.run_ui(egui::RawInput { viewports, ..Default::default() }, |ui| app.poll_project_index(ui.ctx())).drop_without_applying_deltas();
+            viewports.insert(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    focused: Some(focused),
+                    ..Default::default()
+                },
+            );
+            ctx.run_ui(
+                egui::RawInput {
+                    viewports,
+                    ..Default::default()
+                },
+                |ui| app.poll_project_index(ui.ctx()),
+            )
+            .drop_without_applying_deltas();
         };
         frame(&mut app, true);
         assert!(!app.project_index.structure_changed && app.fs_dirty_since.is_none());
@@ -442,16 +618,26 @@ mod tests {
         assert!(!app.project_index.structure_changed);
         // Back from another program (that may have changed files unreported).
         frame(&mut app, true);
-        assert!(app.project_index.structure_changed && app.project_index.project_file_changed && app.fs_dirty_since.is_some());
+        assert!(
+            app.project_index.structure_changed
+                && app.project_index.project_file_changed
+                && app.fs_dirty_since.is_some()
+        );
         // Changes the watcher missed: Reload All from Disk, Invalidate Caches and
         // the Project view's Refresh rebuild the list.
         app.fs_watcher = None;
         app.fs_events = None;
-        for (i, action) in [Action::Synchronize, Action::InvalidateCaches].into_iter().enumerate() {
+        for (i, action) in [Action::Synchronize, Action::InvalidateCaches]
+            .into_iter()
+            .enumerate()
+        {
             let missed = root.join(format!("missed_{i}.py"));
             std::fs::write(&missed, "x = 1\n").unwrap();
             app.handle_action(action, &ctx);
-            assert!(app.project_index.files.wait_idle(std::time::Duration::from_secs(20)));
+            assert!(app
+                .project_index
+                .files
+                .wait_idle(std::time::Duration::from_secs(20)));
             assert!(indexed(&app, &missed), "{action:?}");
         }
     }
@@ -470,26 +656,54 @@ mod tests {
         assert!(app.project_index.structure_error.is_some());
         // Project view › src › Mark Directory as › Test Sources Root: refused.
         app.mark_directory(&root.join("src"), Some(RootKind::Tests));
-        assert_eq!(std::fs::read_to_string(ProjectModel::path_for(&root)).unwrap(), conflicted, "both sides of the conflict are kept");
-        assert!(app.notifications.items().iter().any(|n| n.title == "The project structure was not changed"));
-        assert!(app.project.as_ref().unwrap().tree.test_roots.is_empty(), "nothing changed in memory either");
-        assert!(!app.apply_project_model(ProjectModel::default()), "the Project Structure page is refused too");
+        assert_eq!(
+            std::fs::read_to_string(ProjectModel::path_for(&root)).unwrap(),
+            conflicted,
+            "both sides of the conflict are kept"
+        );
+        assert!(app
+            .notifications
+            .items()
+            .iter()
+            .any(|n| n.title == "The project structure was not changed"));
+        assert!(
+            app.project.as_ref().unwrap().tree.test_roots.is_empty(),
+            "nothing changed in memory either"
+        );
+        assert!(
+            !app.apply_project_model(ProjectModel::default()),
+            "the Project Structure page is refused too"
+        );
         // The user resolves the conflict, unnoticed by the watcher: the next mark
         // reads the fixed file first and adds to it.
-        std::fs::write(ProjectModel::path_for(&root), r#"{"source_roots": ["lib"], "test_roots": ["tests"]}"#).unwrap();
+        std::fs::write(
+            ProjectModel::path_for(&root),
+            r#"{"source_roots": ["lib"], "test_roots": ["tests"]}"#,
+        )
+        .unwrap();
         app.mark_directory(&root.join("src"), Some(RootKind::Tests));
         assert!(app.project_index.structure_error.is_none());
         let saved = ProjectModel::load(&root);
-        assert_eq!(saved.source_roots, vec![root.join("lib")], "the resolved file's marks are kept");
+        assert_eq!(
+            saved.source_roots,
+            vec![root.join("lib")],
+            "the resolved file's marks are kept"
+        );
         assert_eq!(saved.test_roots, vec![root.join("src"), root.join("tests")]);
     }
 
     #[test]
     fn project_file_changes_are_noticed() {
         let mut idx = ProjectIndex::default();
-        assert!(!idx.note_project_file(&[PathBuf::from("/p/.rustpy/workspace.json"), PathBuf::from("/p/project.json")]));
+        assert!(!idx.note_project_file(&[
+            PathBuf::from("/p/.rustpy/workspace.json"),
+            PathBuf::from("/p/project.json")
+        ]));
         assert!(!idx.project_file_changed);
-        assert!(idx.note_project_file(&[PathBuf::from("/p/.rustpy/project.json.tmp"), PathBuf::from("/p/.rustpy/project.json")]));
+        assert!(idx.note_project_file(&[
+            PathBuf::from("/p/.rustpy/project.json.tmp"),
+            PathBuf::from("/p/.rustpy/project.json")
+        ]));
         assert!(idx.project_file_changed);
     }
 }

@@ -27,7 +27,13 @@ pub fn look(d: &Diagnostic) -> Look {
 
 /// Messages of the problems at `offset` (as the editor's hover tooltip lists them).
 pub fn messages_at(diags: &[Diagnostic], offset: rustpy_core::TextSize) -> Vec<String> {
-    diags.iter().filter(|d| d.range.contains_inclusive(offset) && (!d.range.is_empty() || d.range.start() == offset)).map(|d| d.message.clone()).collect()
+    diags
+        .iter()
+        .filter(|d| {
+            d.range.contains_inclusive(offset) && (!d.range.is_empty() || d.range.start() == offset)
+        })
+        .map(|d| d.message.clone())
+        .collect()
 }
 
 /// The text to gray out, sorted and disjoint: unused locals, and unused
@@ -36,19 +42,40 @@ pub fn messages_at(diags: &[Diagnostic], offset: rustpy_core::TextSize) -> Vec<S
 pub fn unused_ranges(diags: &[Diagnostic], parse: &Parse) -> Vec<TextRange> {
     let root = parse.syntax_node();
     let end = root.text_range().end();
-    let unused_imports: Vec<TextRange> = diags.iter().filter(|d| d.code == "PyUnusedImports").map(|d| d.range).collect();
+    let unused_imports: Vec<TextRange> = diags
+        .iter()
+        .filter(|d| d.code == "PyUnusedImports")
+        .map(|d| d.range)
+        .collect();
     let mut ranges: Vec<TextRange> = Vec::new();
-    for d in diags.iter().filter(|d| look(d) == Look::Unused && d.range.end() <= end) {
+    for d in diags
+        .iter()
+        .filter(|d| look(d) == Look::Unused && d.range.end() <= end)
+    {
         let mut range = d.range;
         if d.code == "PyUnusedImports" {
             let node = match root.covering_element(d.range) {
                 NodeOrToken::Node(n) => Some(n),
                 NodeOrToken::Token(t) => t.parent(),
             };
-            if let Some(alias) = node.and_then(|n| n.ancestors().find(|a| a.kind() == SyntaxKind::IMPORT_ALIAS)) {
+            if let Some(alias) =
+                node.and_then(|n| n.ancestors().find(|a| a.kind() == SyntaxKind::IMPORT_ALIAS))
+            {
                 range = alias.text_range();
-                if let Some(stmt) = alias.parent().filter(|p| matches!(p.kind(), SyntaxKind::IMPORT_STMT | SyntaxKind::IMPORT_FROM_STMT)) {
-                    let all_unused = stmt.children().filter(|c| c.kind() == SyntaxKind::IMPORT_ALIAS).all(|a| unused_imports.iter().any(|r| a.text_range().contains_range(*r)));
+                if let Some(stmt) = alias.parent().filter(|p| {
+                    matches!(
+                        p.kind(),
+                        SyntaxKind::IMPORT_STMT | SyntaxKind::IMPORT_FROM_STMT
+                    )
+                }) {
+                    let all_unused = stmt
+                        .children()
+                        .filter(|c| c.kind() == SyntaxKind::IMPORT_ALIAS)
+                        .all(|a| {
+                            unused_imports
+                                .iter()
+                                .any(|r| a.text_range().contains_range(*r))
+                        });
                     if all_unused {
                         range = stmt.text_range();
                     }
@@ -81,17 +108,29 @@ pub fn with_unused(spans: Vec<Span>, ranges: &[TextRange]) -> Vec<Span> {
             first += 1;
         }
         let mut cursor = s.range.start();
-        for r in ranges[first..].iter().take_while(|r| r.start() < s.range.end()) {
+        for r in ranges[first..]
+            .iter()
+            .take_while(|r| r.start() < s.range.end())
+        {
             if r.start() > cursor {
-                out.push(Span { range: TextRange::new(cursor, r.start()), tag: s.tag });
+                out.push(Span {
+                    range: TextRange::new(cursor, r.start()),
+                    tag: s.tag,
+                });
             }
             cursor = cursor.max(r.end());
         }
         if cursor < s.range.end() {
-            out.push(Span { range: TextRange::new(cursor, s.range.end()), tag: s.tag });
+            out.push(Span {
+                range: TextRange::new(cursor, s.range.end()),
+                tag: s.tag,
+            });
         }
     }
-    out.extend(ranges.iter().map(|r| Span { range: *r, tag: HighlightTag::Unused }));
+    out.extend(ranges.iter().map(|r| Span {
+        range: *r,
+        tag: HighlightTag::Unused,
+    }));
     out.sort_by_key(|s| s.range.start());
     out
 }
@@ -104,7 +143,12 @@ mod tests {
     /// A problem on the first `len` bytes of `needle` in `src`.
     fn diag(src: &str, needle: &str, len: usize, code: &str) -> Diagnostic {
         let start = src.find(needle).unwrap();
-        Diagnostic::new(TextRange::at(TextSize::new(start as u32), TextSize::new(len as u32)), Severity::Warning, code, "")
+        Diagnostic::new(
+            TextRange::at(TextSize::new(start as u32), TextSize::new(len as u32)),
+            Severity::Warning,
+            code,
+            "",
+        )
     }
 
     fn texts<'a>(src: &'a str, ranges: &[TextRange]) -> Vec<&'a str> {
@@ -120,10 +164,19 @@ mod tests {
         let x = diag(src, "x =", 1, "PyUnusedLocal");
         let other = diag(src, "path", 4, "PyTypeChecker");
         // `os` is its statement's only name; `argv as a` is one of two.
-        assert_eq!(texts(src, &unused_ranges(&[a.clone(), os.clone(), x, other.clone()], &parse)), vec!["import os", "argv as a", "x"]);
+        assert_eq!(
+            texts(
+                src,
+                &unused_ranges(&[a.clone(), os.clone(), x, other.clone()], &parse)
+            ),
+            vec!["import os", "argv as a", "x"]
+        );
         // Every name unused: the whole statement.
         let path = diag(src, "path", 4, "PyUnusedImports");
-        assert_eq!(texts(src, &unused_ranges(&[a, path], &parse)), vec!["from sys import argv as a, path"]);
+        assert_eq!(
+            texts(src, &unused_ranges(&[a, path], &parse)),
+            vec!["from sys import argv as a, path"]
+        );
         assert_eq!(look(&other), Look::Wave);
         assert_eq!(look(&diag(src, "os", 2, "PyDeprecation")), Look::StrikeOut);
         assert_eq!(look(&os), Look::Unused);
@@ -131,10 +184,30 @@ mod tests {
 
     #[test]
     fn unused_ranges_retag_spans() {
-        let sp = |a: u32, b: u32, tag| Span { range: TextRange::new(TextSize::new(a), TextSize::new(b)), tag };
-        let spans = vec![sp(0, 6, HighlightTag::Keyword), sp(10, 20, HighlightTag::String)];
-        let ranges = [TextRange::new(TextSize::new(0), TextSize::new(9)), TextRange::new(TextSize::new(12), TextSize::new(14))];
-        let got: Vec<(u32, u32, HighlightTag)> = with_unused(spans, &ranges).iter().map(|s| (s.range.start().into(), s.range.end().into(), s.tag)).collect();
-        assert_eq!(got, vec![(0, 9, HighlightTag::Unused), (10, 12, HighlightTag::String), (12, 14, HighlightTag::Unused), (14, 20, HighlightTag::String)]);
+        let sp = |a: u32, b: u32, tag| Span {
+            range: TextRange::new(TextSize::new(a), TextSize::new(b)),
+            tag,
+        };
+        let spans = vec![
+            sp(0, 6, HighlightTag::Keyword),
+            sp(10, 20, HighlightTag::String),
+        ];
+        let ranges = [
+            TextRange::new(TextSize::new(0), TextSize::new(9)),
+            TextRange::new(TextSize::new(12), TextSize::new(14)),
+        ];
+        let got: Vec<(u32, u32, HighlightTag)> = with_unused(spans, &ranges)
+            .iter()
+            .map(|s| (s.range.start().into(), s.range.end().into(), s.tag))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, 9, HighlightTag::Unused),
+                (10, 12, HighlightTag::String),
+                (12, 14, HighlightTag::Unused),
+                (14, 20, HighlightTag::String)
+            ]
+        );
     }
 }

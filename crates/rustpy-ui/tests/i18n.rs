@@ -32,7 +32,11 @@ fn the_language_setting_switches_the_ui_language() {
     i18n::sync_language(&ctx, "ja");
     assert_eq!(rustpy_i18n::locale(), "ja");
     assert_eq!(Action::FindAction.text(), "アクションの検索…");
-    assert_eq!(Action::FindAction.english_text(), "Find Action…", "the English text stays the key");
+    assert_eq!(
+        Action::FindAction.english_text(),
+        "Find Action…",
+        "the English text stays the key"
+    );
     assert_eq!(Action::SortLines.to_string(), "行のソート");
     // Any spelling `set_locale` accepts; an unchanged setting is not applied again.
     i18n::sync_language(&ctx, "de_DE.UTF-8");
@@ -66,8 +70,14 @@ fn menus_check_boxes_and_actions_render_in_the_ui_language() {
     out.textures_delta.clear();
     let texts = painted_texts(&out);
     for expected in ["文件", "编辑", "状态栏", "设置…", "not a catalog key"] {
-        assert!(texts.iter().any(|t| t == expected), "{expected} in {texts:?}");
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "{expected} in {texts:?}"
+        );
     }
-    assert!(!texts.iter().any(|t| t == "File" || t == "Status Bar"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|t| t == "File" || t == "Status Bar"),
+        "{texts:?}"
+    );
     i18n::sync_language(&ctx, "en");
 }

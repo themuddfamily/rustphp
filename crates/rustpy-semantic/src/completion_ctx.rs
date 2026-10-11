@@ -47,7 +47,10 @@ impl CompletionContext {
     /// Whether the lookup may open by itself while typing: in code, and after
     /// `def` (where only overridable base-class methods are offered).
     pub fn allows_auto_popup(self) -> bool {
-        matches!(self, CompletionContext::Code | CompletionContext::DefinitionName)
+        matches!(
+            self,
+            CompletionContext::Code | CompletionContext::DefinitionName
+        )
     }
 }
 
@@ -64,7 +67,9 @@ pub fn completion_context(text: &str, offset: TextSize) -> CompletionContext {
     // Lexing only the text before the caret is enough: a literal or comment
     // that continues past the caret shows up as an unterminated one.
     let (tokens, diags) = rustpy_syntax::tokenize(&text[..end]);
-    let Some(idx) = tokens.iter().rposition(|t| !t.range.is_empty()) else { return CompletionContext::Code };
+    let Some(idx) = tokens.iter().rposition(|t| !t.range.is_empty()) else {
+        return CompletionContext::Code;
+    };
     let tok = tokens[idx];
     if usize::from(tok.range.end()) != end {
         return CompletionContext::Code;
@@ -72,12 +77,20 @@ pub fn completion_context(text: &str, offset: TextSize) -> CompletionContext {
     match tok.kind {
         COMMENT => CompletionContext::Comment,
         STRING => {
-            let unterminated = diags.iter().any(|d| d.range.start() == tok.range.start() && d.message.starts_with("unterminated"));
+            let unterminated = diags.iter().any(|d| {
+                d.range.start() == tok.range.start() && d.message.starts_with("unterminated")
+            });
             // A complete literal that ends at the caret: the caret is after the closing quote.
-            if unterminated { CompletionContext::StringLiteral } else { CompletionContext::Code }
+            if unterminated {
+                CompletionContext::StringLiteral
+            } else {
+                CompletionContext::Code
+            }
         }
         // `f"…` (caret right after the opening quote) and literal text / format specs.
-        FSTRING_START | FSTRING_MIDDLE | TSTRING_START | TSTRING_MIDDLE => CompletionContext::StringLiteral,
+        FSTRING_START | FSTRING_MIDDLE | TSTRING_START | TSTRING_MIDDLE => {
+            CompletionContext::StringLiteral
+        }
         INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER => CompletionContext::Number,
         _ => name_position(text, &tokens, idx),
     }
@@ -90,15 +103,21 @@ fn name_position(text: &str, tokens: &[Token], idx: usize) -> CompletionContext 
     let mut j = idx;
     // Step over the word being typed, then the spaces before it.
     if tok.kind == IDENT || tok.kind.is_keyword() {
-        let Some(prev) = j.checked_sub(1) else { return CompletionContext::Code };
+        let Some(prev) = j.checked_sub(1) else {
+            return CompletionContext::Code;
+        };
         j = prev;
         // Letters glued to a number are part of a literal being typed (`1e`, `2j`).
-        if matches!(tokens[j].kind, INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER) && tokens[j].range.end() == tok.range.start() {
+        if matches!(tokens[j].kind, INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER)
+            && tokens[j].range.end() == tok.range.start()
+        {
             return CompletionContext::Number;
         }
     }
     while tokens[j].kind == WHITESPACE {
-        let Some(prev) = j.checked_sub(1) else { return CompletionContext::Code };
+        let Some(prev) = j.checked_sub(1) else {
+            return CompletionContext::Code;
+        };
         j = prev;
     }
     let anchor = tokens[j];
@@ -106,7 +125,9 @@ fn name_position(text: &str, tokens: &[Token], idx: usize) -> CompletionContext 
         DEF_KW | CLASS_KW => CompletionContext::DefinitionName,
         AS_KW => CompletionContext::AliasName,
         // PEP 695 `type Alias = ...` (`type` is a soft keyword, lexed as a name).
-        IDENT if &text[anchor.range] == "type" && at_statement_start(tokens, j) => CompletionContext::DefinitionName,
+        IDENT if &text[anchor.range] == "type" && at_statement_start(tokens, j) => {
+            CompletionContext::DefinitionName
+        }
         _ => CompletionContext::Code,
     }
 }
@@ -115,7 +136,9 @@ fn at_statement_start(tokens: &[Token], idx: usize) -> bool {
     use SyntaxKind::*;
     let mut j = idx;
     loop {
-        let Some(prev) = j.checked_sub(1) else { return true };
+        let Some(prev) = j.checked_sub(1) else {
+            return true;
+        };
         j = prev;
         match tokens[j].kind {
             WHITESPACE => continue,
@@ -129,7 +152,16 @@ fn at_statement_start(tokens: &[Token], idx: usize) -> bool {
 fn typed_prefix(text: &str, offset: TextSize) -> (usize, &str) {
     let off = usize::from(offset).min(text.len());
     let before = &text[..off];
-    let start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|i| i + before[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)).unwrap_or(0);
+    let start = before
+        .rfind(|c: char| !rustpy_core::is_ident_continue(c))
+        .map(|i| {
+            i + before[i..]
+                .chars()
+                .next()
+                .map(|c| c.len_utf8())
+                .unwrap_or(1)
+        })
+        .unwrap_or(0);
     (start, &before[start..])
 }
 
@@ -138,7 +170,13 @@ fn class_of_def(def_kw: &rustpy_syntax::SyntaxToken) -> Option<ast::ClassDef> {
     for anc in def_kw.parent_ancestors() {
         match anc.kind() {
             // The (possibly incomplete) definition being typed.
-            SyntaxKind::FUNC_DEF if anc.children_with_tokens().any(|e| e.as_token() == Some(def_kw)) => continue,
+            SyntaxKind::FUNC_DEF
+                if anc
+                    .children_with_tokens()
+                    .any(|e| e.as_token() == Some(def_kw)) =>
+            {
+                continue
+            }
             SyntaxKind::CLASS_DEF => return ast::ClassDef::cast(anc),
             SyntaxKind::FUNC_DEF | SyntaxKind::LAMBDA_EXPR | SyntaxKind::MODULE => return None,
             _ => continue,
@@ -150,14 +188,22 @@ fn class_of_def(def_kw: &rustpy_syntax::SyntaxToken) -> Option<ast::ClassDef> {
 /// Parameter list of `f` as source text without annotations: names,
 /// defaults and the `/` and `*` markers (`self, key, default=None, *, strict`).
 pub fn override_params_text(f: &ast::FuncDef) -> String {
-    let Some(list) = f.params() else { return String::new() };
+    let Some(list) = f.params() else {
+        return String::new();
+    };
     let mut parts: Vec<String> = Vec::new();
     for p in list.params() {
         let part = match &p {
             ast::AnyParam::Slash(_) => "/".to_string(),
             ast::AnyParam::StarSep(_) => "*".to_string(),
-            ast::AnyParam::Star(s) => format!("*{}", s.name().map(|t| t.text().to_string()).unwrap_or_default()),
-            ast::AnyParam::StarStar(s) => format!("**{}", s.name().map(|t| t.text().to_string()).unwrap_or_default()),
+            ast::AnyParam::Star(s) => format!(
+                "*{}",
+                s.name().map(|t| t.text().to_string()).unwrap_or_default()
+            ),
+            ast::AnyParam::StarStar(s) => format!(
+                "**{}",
+                s.name().map(|t| t.text().to_string()).unwrap_or_default()
+            ),
             ast::AnyParam::Plain(plain) => {
                 let mut s = plain.name_text();
                 if let Some(d) = plain.default() {
@@ -175,36 +221,65 @@ pub fn override_params_text(f: &ast::FuncDef) -> String {
 fn func_def_named(file: &FileInfo, name_range: rustpy_core::TextRange) -> Option<ast::FuncDef> {
     let root: SyntaxNode = file.parse.syntax_node();
     let tok = root.token_at_offset(name_range.start()).right_biased()?;
-    tok.parent_ancestors().find_map(ast::FuncDef::cast).filter(|f| f.name().is_some_and(|n| n.text_range() == name_range))
+    tok.parent_ancestors()
+        .find_map(ast::FuncDef::cast)
+        .filter(|f| f.name().is_some_and(|n| n.text_range() == name_range))
 }
 
 /// `def <caret>` inside a class body: the base-class methods not yet defined
 /// in the class, inserted as `name(params):`.
-pub fn override_completions(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<CompletionItem> {
+pub fn override_completions(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+) -> Vec<CompletionItem> {
     let offset = crate::clamp_offset(file, offset);
     let text: &str = &file.text;
     let (prefix_start, prefix) = typed_prefix(text, offset);
     let root = file.parse.syntax_node();
     let anchor = TextSize::new(prefix_start as u32);
-    let Some(mut kw) = root.token_at_offset(anchor).left_biased() else { return Vec::new() };
-    while kw.kind() == SyntaxKind::WHITESPACE || (kw.kind() == SyntaxKind::IDENT && kw.text_range().start() >= anchor) {
-        let Some(prev) = kw.prev_token() else { return Vec::new() };
+    let Some(mut kw) = root.token_at_offset(anchor).left_biased() else {
+        return Vec::new();
+    };
+    while kw.kind() == SyntaxKind::WHITESPACE
+        || (kw.kind() == SyntaxKind::IDENT && kw.text_range().start() >= anchor)
+    {
+        let Some(prev) = kw.prev_token() else {
+            return Vec::new();
+        };
         kw = prev;
     }
     if kw.kind() != SyntaxKind::DEF_KW {
         return Vec::new();
     }
-    let Some(class) = class_of_def(&kw) else { return Vec::new() };
-    let Some(name) = class.name() else { return Vec::new() };
-    let cref = ClassRef { file: file.id, range: class.syntax().text_range(), name: SmolStr::new(name.text()) };
+    let Some(class) = class_of_def(&kw) else {
+        return Vec::new();
+    };
+    let Some(name) = class.name() else {
+        return Vec::new();
+    };
+    let cref = ClassRef {
+        file: file.id,
+        range: class.syntax().text_range(),
+        name: SmolStr::new(name.text()),
+    };
     let inf = Inferer::new(db);
-    let Some(info) = inf.class_info(&cref) else { return Vec::new() };
+    let Some(info) = inf.class_info(&cref) else {
+        return Vec::new();
+    };
     // Methods the class already has (except the name being typed right now).
-    let own: HashSet<SmolStr> = info.members.values().filter(|m| m.range.start() != anchor).map(|m| m.name.clone()).collect();
+    let own: HashSet<SmolStr> = info
+        .members
+        .values()
+        .filter(|m| m.range.start() != anchor)
+        .map(|m| m.name.clone())
+        .collect();
     let mut seen: HashSet<SmolStr> = HashSet::new();
     let mut items = Vec::new();
     for base in inf.mro(&cref).iter().skip(1) {
-        let (Some(binfo), Some(bfile)) = (inf.class_info(base), db.file(base.file)) else { continue };
+        let (Some(binfo), Some(bfile)) = (inf.class_info(base), db.file(base.file)) else {
+            continue;
+        };
         for m in binfo.members.values() {
             let overridable = match m.kind {
                 MemberKind::Method | MemberKind::ClassMethod | MemberKind::StaticMethod => true,
@@ -215,9 +290,18 @@ pub fn override_completions(db: &Analysis, file: &Arc<FileInfo>, offset: TextSiz
             if !overridable || mangled || own.contains(&m.name) || !seen.insert(m.name.clone()) {
                 continue;
             }
-            let Some(func) = func_def_named(&bfile, m.range) else { continue };
+            let Some(func) = func_def_named(&bfile, m.range) else {
+                continue;
+            };
             let insert = format!("{}({}):", m.name, override_params_text(&func));
-            items.push(CompletionItem { label: m.name.clone(), kind: CompletionKind::Method, detail: base.name.to_string(), insert, caret_offset: None, priority: if base.name == "object" { 20 } else { 10 } });
+            items.push(CompletionItem {
+                label: m.name.clone(),
+                kind: CompletionKind::Method,
+                detail: base.name.to_string(),
+                insert,
+                caret_offset: None,
+                priority: if base.name == "object" { 20 } else { 10 },
+            });
         }
     }
     crate::features::finish(items, prefix)
@@ -227,11 +311,21 @@ pub fn override_completions(db: &Analysis, file: &Arc<FileInfo>, offset: TextSiz
 /// completion appends to function and method names is dropped when
 /// "Insert parentheses when completing callables" is off, or when the text
 /// after the caret already starts with `(` (the caret then ends up before it).
-pub fn insert_text_for(item: &CompletionItem, insert_parentheses: bool, next_char: Option<char>) -> (String, Option<usize>) {
-    let appended_parens = item.insert.strip_suffix("()").is_some_and(|name| name == item.label.as_str());
+pub fn insert_text_for(
+    item: &CompletionItem,
+    insert_parentheses: bool,
+    next_char: Option<char>,
+) -> (String, Option<usize>) {
+    let appended_parens = item
+        .insert
+        .strip_suffix("()")
+        .is_some_and(|name| name == item.label.as_str());
     // With `(` already after the caret only the name goes in: also for an
     // override's `name(params):` when renaming an existing `def sa|(self):`.
-    let has_arguments = item.insert.strip_prefix(item.label.as_str()).is_some_and(|rest| rest.starts_with('('));
+    let has_arguments = item
+        .insert
+        .strip_prefix(item.label.as_str())
+        .is_some_and(|rest| rest.starts_with('('));
     if (appended_parens && !insert_parentheses) || (has_arguments && next_char == Some('(')) {
         return (item.label.to_string(), None);
     }
@@ -246,13 +340,36 @@ mod tests {
 
     #[test]
     fn override_completion_before_existing_parentheses_inserts_the_name() {
-        let item = CompletionItem { label: "save".into(), kind: CompletionKind::Method, detail: "Model".into(), insert: "save(self, commit=True):".into(), caret_offset: None, priority: 10 };
+        let item = CompletionItem {
+            label: "save".into(),
+            kind: CompletionKind::Method,
+            detail: "Model".into(),
+            insert: "save(self, commit=True):".into(),
+            caret_offset: None,
+            priority: 10,
+        };
         assert_eq!(insert_text_for(&item, true, Some('(')).0, "save");
-        assert_eq!(insert_text_for(&item, true, None).0, "save(self, commit=True):");
-        let call = CompletionItem { label: "run".into(), kind: CompletionKind::Function, detail: String::new(), insert: "run()".into(), caret_offset: Some(4), priority: 0 };
-        assert_eq!(insert_text_for(&call, true, Some('(')), ("run".into(), None));
+        assert_eq!(
+            insert_text_for(&item, true, None).0,
+            "save(self, commit=True):"
+        );
+        let call = CompletionItem {
+            label: "run".into(),
+            kind: CompletionKind::Function,
+            detail: String::new(),
+            insert: "run()".into(),
+            caret_offset: Some(4),
+            priority: 0,
+        };
+        assert_eq!(
+            insert_text_for(&call, true, Some('(')),
+            ("run".into(), None)
+        );
         assert_eq!(insert_text_for(&call, false, None), ("run".into(), None));
-        assert_eq!(insert_text_for(&call, true, None), ("run()".into(), Some(4)));
+        assert_eq!(
+            insert_text_for(&call, true, None),
+            ("run()".into(), Some(4))
+        );
     }
 
     /// Context at the `|` marker.
@@ -269,7 +386,10 @@ mod tests {
         assert_eq!(ctx("#|"), Comment);
         assert_eq!(ctx("s = 'some value|'\n"), StringLiteral);
         assert_eq!(ctx("s = \"unterminated pri|\n"), StringLiteral);
-        assert_eq!(ctx("def f():\n    \"\"\"Return the list|\n    of values.\"\"\"\n"), StringLiteral);
+        assert_eq!(
+            ctx("def f():\n    \"\"\"Return the list|\n    of values.\"\"\"\n"),
+            StringLiteral
+        );
         assert_eq!(ctx("b = b'raw byt|'"), StringLiteral);
         assert_eq!(ctx("f\"hello wor|ld {name}\""), StringLiteral);
         assert_eq!(ctx("f\"{name} and val|\""), StringLiteral);
@@ -330,49 +450,110 @@ mod tests {
     fn def_in_class_body_offers_base_methods() {
         let src = "class Base:\n    def save(self, commit=True, *, using=None):\n        pass\n\n    def _hook(self, x, /):\n        pass\n\n    def __private(self):\n        pass\n\n\nclass Child(Base):\n    def _hook(self, x, /):\n        pass\n\n    def sa\n";
         let (db, f) = setup(src);
-        let items = override_completions(&db, &f, TextSize::new(src.rfind("sa\n").unwrap() as u32 + 2));
-        let save = items.iter().find(|i| i.label == "save").expect("save offered");
+        let items = override_completions(
+            &db,
+            &f,
+            TextSize::new(src.rfind("sa\n").unwrap() as u32 + 2),
+        );
+        let save = items
+            .iter()
+            .find(|i| i.label == "save")
+            .expect("save offered");
         assert_eq!(save.insert, "save(self, commit=True, *, using=None):");
         assert_eq!(save.detail, "Base");
         assert_eq!(save.kind, CompletionKind::Method);
         // Already overridden and name-mangled methods are not offered.
-        assert!(!items.iter().any(|i| i.label == "_hook" || i.label == "__private"));
+        assert!(!items
+            .iter()
+            .any(|i| i.label == "_hook" || i.label == "__private"));
         // `object` dunders are offered with their stub parameters.
         let src2 = src.replace("    def sa\n", "    def __in\n");
         let (db, f) = setup(&src2);
-        let items = override_completions(&db, &f, TextSize::new(src2.rfind("__in\n").unwrap() as u32 + 4));
-        let init = items.iter().find(|i| i.label == "__init__").expect("__init__ offered");
+        let items = override_completions(
+            &db,
+            &f,
+            TextSize::new(src2.rfind("__in\n").unwrap() as u32 + 4),
+        );
+        let init = items
+            .iter()
+            .find(|i| i.label == "__init__")
+            .expect("__init__ offered");
         assert_eq!(init.insert, "__init__(self):");
         assert_eq!(init.detail, "object");
     }
 
     #[test]
     fn parentheses_follow_the_setting_and_the_next_character() {
-        let item = |label: &str, insert: &str, caret: Option<usize>| CompletionItem { label: label.into(), kind: CompletionKind::Function, detail: String::new(), insert: insert.into(), caret_offset: caret, priority: 0 };
+        let item = |label: &str, insert: &str, caret: Option<usize>| CompletionItem {
+            label: label.into(),
+            kind: CompletionKind::Function,
+            detail: String::new(),
+            insert: insert.into(),
+            caret_offset: caret,
+            priority: 0,
+        };
         let print = item("print", "print()", Some(6));
-        assert_eq!(insert_text_for(&print, true, None), ("print()".to_string(), Some(6)));
-        assert_eq!(insert_text_for(&print, true, Some(' ')), ("print()".to_string(), Some(6)));
-        assert_eq!(insert_text_for(&print, false, None), ("print".to_string(), None));
-        assert_eq!(insert_text_for(&print, true, Some('(')), ("print".to_string(), None));
+        assert_eq!(
+            insert_text_for(&print, true, None),
+            ("print()".to_string(), Some(6))
+        );
+        assert_eq!(
+            insert_text_for(&print, true, Some(' ')),
+            ("print()".to_string(), Some(6))
+        );
+        assert_eq!(
+            insert_text_for(&print, false, None),
+            ("print".to_string(), None)
+        );
+        assert_eq!(
+            insert_text_for(&print, true, Some('(')),
+            ("print".to_string(), None)
+        );
         // Items whose parentheses are part of the label (smart `Point()`) or of
         // an override signature keep their text.
         let ctor = item("Point()", "Point()", Some(6));
-        assert_eq!(insert_text_for(&ctor, false, Some('(')), ("Point()".to_string(), Some(6)));
+        assert_eq!(
+            insert_text_for(&ctor, false, Some('(')),
+            ("Point()".to_string(), Some(6))
+        );
         let over = item("save", "save(self):", None);
-        assert_eq!(insert_text_for(&over, false, None), ("save(self):".to_string(), None));
+        assert_eq!(
+            insert_text_for(&over, false, None),
+            ("save(self):".to_string(), None)
+        );
         let var = item("value", "value", None);
-        assert_eq!(insert_text_for(&var, false, Some('(')), ("value".to_string(), None));
+        assert_eq!(
+            insert_text_for(&var, false, Some('(')),
+            ("value".to_string(), None)
+        );
     }
 
     #[test]
     fn completion_is_empty_in_comments_strings_and_new_names() {
-        let cases = ["value = 1\nx = 2  # va", "value = 1\ns = 'va", "value = 1\ndef f():\n    \"\"\"Return va", "value = 1\nimport os as va", "value = 1\ndef va", "value = 1\nclass Va", "value = 1\nn = 1e5"];
+        let cases = [
+            "value = 1\nx = 2  # va",
+            "value = 1\ns = 'va",
+            "value = 1\ndef f():\n    \"\"\"Return va",
+            "value = 1\nimport os as va",
+            "value = 1\ndef va",
+            "value = 1\nclass Va",
+            "value = 1\nn = 1e5",
+        ];
         for src in cases {
             let (db, f) = setup(src);
             let off = TextSize::new(src.len() as u32);
-            assert!(crate::features::complete(&db, &f, off).is_empty(), "{src:?}");
-            assert!(crate::completion2::smart_complete(&db, &f, off).is_empty(), "{src:?}");
-            assert!(crate::completion2::second_press_complete(&db, &f, off, &[]).is_empty(), "{src:?}");
+            assert!(
+                crate::features::complete(&db, &f, off).is_empty(),
+                "{src:?}"
+            );
+            assert!(
+                crate::completion2::smart_complete(&db, &f, off).is_empty(),
+                "{src:?}"
+            );
+            assert!(
+                crate::completion2::second_press_complete(&db, &f, off, &[]).is_empty(),
+                "{src:?}"
+            );
         }
         // Code positions (also inside f-string replacement fields) still complete.
         for src in ["value = 1\nx = va", "value = 1\ns = f\"{va"] {

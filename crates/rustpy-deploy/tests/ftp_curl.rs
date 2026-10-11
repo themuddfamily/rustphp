@@ -56,7 +56,12 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 fn ftp_time(t: i64) -> String {
     let (y, m, d) = civil_from_days(t.div_euclid(86_400));
     let s = t.rem_euclid(86_400);
-    format!("{y:04}{m:02}{d:02}{:02}{:02}{:02}", s / 3600, s % 3600 / 60, s % 60)
+    format!(
+        "{y:04}{m:02}{d:02}{:02}{:02}{:02}",
+        s / 3600,
+        s % 3600 / 60,
+        s % 60
+    )
 }
 
 fn parse_ftp_time(s: &str) -> Option<i64> {
@@ -64,12 +69,19 @@ fn parse_ftp_time(s: &str) -> Option<i64> {
         return None;
     }
     let n = |r: std::ops::Range<usize>| s[r].parse::<i64>().unwrap();
-    Some(days_from_civil(n(0..4), n(4..6), n(6..8)) * 86_400 + n(8..10) * 3600 + n(10..12) * 60 + n(12..14))
+    Some(
+        days_from_civil(n(0..4), n(4..6), n(6..8)) * 86_400
+            + n(8..10) * 3600
+            + n(10..12) * 60
+            + n(12..14),
+    )
 }
 
 /// The date column of `ls -l`: `Nov 14 22:13` for recent files, `Nov 14  2023` otherwise.
 fn ls_time(t: i64, now: i64) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
     let (y, m, d) = civil_from_days(t.div_euclid(86_400));
     let month = MONTHS[(m - 1) as usize];
     if (now - t).abs() < 180 * 86_400 {
@@ -81,7 +93,11 @@ fn ls_time(t: i64, now: i64) -> String {
 }
 
 fn secs(meta: &std::fs::Metadata) -> i64 {
-    meta.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
+    meta.modified()
+        .unwrap()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
 }
 
 // ---------------------------------------------------------------------------
@@ -104,7 +120,11 @@ impl FtpServer {
     fn start(root: &Path, mlsd: bool) -> FtpServer {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let config = Arc::new(Config { root: root.to_path_buf(), mlsd, log: Mutex::new(Vec::new()) });
+        let config = Arc::new(Config {
+            root: root.to_path_buf(),
+            mlsd,
+            log: Mutex::new(Vec::new()),
+        });
         let shared = config.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -125,7 +145,11 @@ impl FtpServer {
 
 /// Resolves an FTP path argument against the working directory (both `/`-rooted).
 fn resolve(cwd: &str, arg: &str) -> String {
-    let mut parts: Vec<&str> = if arg.starts_with('/') { Vec::new() } else { cwd.split('/').filter(|s| !s.is_empty()).collect() };
+    let mut parts: Vec<&str> = if arg.starts_with('/') {
+        Vec::new()
+    } else {
+        cwd.split('/').filter(|s| !s.is_empty()).collect()
+    };
     for seg in arg.split('/') {
         match seg {
             "" | "." => {}
@@ -153,16 +177,32 @@ fn send(out: &mut TcpStream, text: &str) -> std::io::Result<()> {
 fn listing(dir: &Path, mlsd: bool) -> String {
     let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
     entries.sort_by_key(|e| e.file_name());
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-    let mut out = if mlsd { format!("type=cdir;modify={}; .\r\n", ftp_time(now)) } else { String::new() };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let mut out = if mlsd {
+        format!("type=cdir;modify={}; .\r\n", ftp_time(now))
+    } else {
+        String::new()
+    };
     for e in entries {
         let meta = e.metadata().unwrap();
         let name = e.file_name().to_string_lossy().into_owned();
         let t = secs(&meta);
         out += &match (mlsd, meta.is_dir()) {
             (true, true) => format!("type=dir;modify={};perm=flcdmpe; {name}\r\n", ftp_time(t)),
-            (true, false) => format!("type=file;size={};modify={};UNIX.mode=0644; {name}\r\n", meta.len(), ftp_time(t)),
-            (false, is_dir) => format!("{} 1 ftp ftp {:>10} {} {name}\r\n", if is_dir { "drwxr-xr-x" } else { "-rw-r--r--" }, meta.len(), ls_time(t, now)),
+            (true, false) => format!(
+                "type=file;size={};modify={};UNIX.mode=0644; {name}\r\n",
+                meta.len(),
+                ftp_time(t)
+            ),
+            (false, is_dir) => format!(
+                "{} 1 ftp ftp {:>10} {} {name}\r\n",
+                if is_dir { "drwxr-xr-x" } else { "-rw-r--r--" },
+                meta.len(),
+                ls_time(t, now)
+            ),
         };
     }
     out
@@ -196,7 +236,14 @@ fn session(stream: TcpStream, config: &Config) -> std::io::Result<()> {
             }
             "PASS" => {
                 logged_in = user == USER && arg == PASSWORD;
-                send(&mut out, if logged_in { "230 Logged in" } else { "530 Login incorrect" })?;
+                send(
+                    &mut out,
+                    if logged_in {
+                        "230 Logged in"
+                    } else {
+                        "530 Login incorrect"
+                    },
+                )?;
             }
             "QUIT" => {
                 send(&mut out, "221 Goodbye")?;
@@ -229,18 +276,40 @@ fn session(stream: TcpStream, config: &Config) -> std::io::Result<()> {
                 let port = data.local_addr()?.port();
                 passive = Some(data);
                 if cmd == "EPSV" {
-                    send(&mut out, &format!("229 Entering Extended Passive Mode (|||{port}|)"))?;
+                    send(
+                        &mut out,
+                        &format!("229 Entering Extended Passive Mode (|||{port}|)"),
+                    )?;
                 } else {
-                    send(&mut out, &format!("227 Entering Passive Mode (127,0,0,1,{},{})", port / 256, port % 256))?;
+                    send(
+                        &mut out,
+                        &format!(
+                            "227 Entering Passive Mode (127,0,0,1,{},{})",
+                            port / 256,
+                            port % 256
+                        ),
+                    )?;
                 }
             }
             "SIZE" | "MDTM" if file.is_file() => {
                 let meta = std::fs::metadata(&file)?;
-                send(&mut out, &format!("213 {}", if cmd == "SIZE" { meta.len().to_string() } else { ftp_time(secs(&meta)) }))?;
+                send(
+                    &mut out,
+                    &format!(
+                        "213 {}",
+                        if cmd == "SIZE" {
+                            meta.len().to_string()
+                        } else {
+                            ftp_time(secs(&meta))
+                        }
+                    ),
+                )?;
             }
             "SIZE" | "MDTM" => send(&mut out, "550 No such file")?,
             "MFMT" => {
-                let target = arg.split_once(' ').and_then(|(ts, name)| Some((parse_ftp_time(ts)?, real(config, &resolve(&cwd, name)))));
+                let target = arg.split_once(' ').and_then(|(ts, name)| {
+                    Some((parse_ftp_time(ts)?, real(config, &resolve(&cwd, name))))
+                });
                 match target {
                     Some((t, p)) if p.is_file() => {
                         set_mtime(&p, t);
@@ -254,7 +323,11 @@ fn session(stream: TcpStream, config: &Config) -> std::io::Result<()> {
                     send(&mut out, "425 Use EPSV or PASV first")?;
                     continue;
                 };
-                let listed = if arg.is_empty() { real(config, &cwd) } else { file.clone() };
+                let listed = if arg.is_empty() {
+                    real(config, &cwd)
+                } else {
+                    file.clone()
+                };
                 let refusal = match cmd.as_str() {
                     "MLSD" if !config.mlsd => Some("500 Unknown command"),
                     "RETR" if !file.is_file() => Some("550 No such file"),
@@ -298,7 +371,12 @@ fn ftp_transport_against_a_loopback_server() {
     let fsroot = tmp.path().join("ftproot");
     std::fs::create_dir_all(fsroot.join("home/deploy")).unwrap();
     let server = FtpServer::start(&fsroot, true);
-    let t = FtpTransport::new(FtpTarget::new("127.0.0.1", server.port, USER, Some(PASSWORD.into())), "/srv/my site").unwrap().with_timeouts(Duration::from_secs(30), Duration::from_secs(60));
+    let t = FtpTransport::new(
+        FtpTarget::new("127.0.0.1", server.port, USER, Some(PASSWORD.into())),
+        "/srv/my site",
+    )
+    .unwrap()
+    .with_timeouts(Duration::from_secs(30), Duration::from_secs(60));
     let root = fsroot.join("srv/my site");
 
     // The root path does not exist yet; mkdirs creates it with all parents.
@@ -310,12 +388,21 @@ fn ftp_transport_against_a_loopback_server() {
 
     // Uploads with URL-special names keep the modification time (MFMT); missing directories
     // are created; relative paths start at the login directory.
-    let names = ["a b.py", "it's \"q\" $HOME.py", "x[1].py", "star*?.txt", "semi;type=a.txt", "pct%41 #1.txt", "é ü.py"];
+    let names = [
+        "a b.py",
+        "it's \"q\" $HOME.py",
+        "x[1].py",
+        "star*?.txt",
+        "semi;type=a.txt",
+        "pct%41 #1.txt",
+        "é ü.py",
+    ];
     let src = tmp.path().join("src");
     for (i, name) in names.iter().enumerate() {
         let local = src.join(name);
         write(&local, &format!("content of {name}"), T + i as i64);
-        t.upload(&local, &format!("/srv/my site/{name}")).unwrap_or_else(|e| panic!("upload {name}: {e:#}"));
+        t.upload(&local, &format!("/srv/my site/{name}"))
+            .unwrap_or_else(|e| panic!("upload {name}: {e:#}"));
         assert_eq!(read(&root.join(name)), format!("content of {name}"));
         assert_eq!(mtime(&root.join(name)), T + i as i64, "mtime of {name}");
     }
@@ -333,17 +420,29 @@ fn ftp_transport_against_a_loopback_server() {
     expected.sort();
     assert_eq!(got, expected);
     let a = entries.iter().find(|e| e.name == "a b.py").unwrap();
-    assert_eq!((a.is_dir, a.size, a.mtime), (false, "content of a b.py".len() as u64, Some(T)));
-    let all = t.list_recursive("/srv/my site", &["*.txt".to_string()]).unwrap();
-    assert!(all.iter().any(|e| e.name == "new dir/sub/deep.py"), "{all:?}");
+    assert_eq!(
+        (a.is_dir, a.size, a.mtime),
+        (false, "content of a b.py".len() as u64, Some(T))
+    );
+    let all = t
+        .list_recursive("/srv/my site", &["*.txt".to_string()])
+        .unwrap();
+    assert!(
+        all.iter().any(|e| e.name == "new dir/sub/deep.py"),
+        "{all:?}"
+    );
     assert!(all.iter().any(|e| e.name == "pkg/[x] dir" && e.is_dir));
     assert!(!all.iter().any(|e| e.name.ends_with(".txt")));
-    assert!(t.list_recursive("/srv/missing", &[]).unwrap().is_empty(), "a missing directory lists as empty");
+    assert!(
+        t.list_recursive("/srv/missing", &[]).unwrap().is_empty(),
+        "a missing directory lists as empty"
+    );
 
     // Downloads get the server's modification time; a failed one leaves nothing behind.
     for (i, name) in names.iter().enumerate() {
         let local = tmp.path().join("down").join(name);
-        t.download(&format!("/srv/my site/{name}"), &local).unwrap_or_else(|e| panic!("download {name}: {e:#}"));
+        t.download(&format!("/srv/my site/{name}"), &local)
+            .unwrap_or_else(|e| panic!("download {name}: {e:#}"));
         assert_eq!(read(&local), format!("content of {name}"));
         assert_eq!(mtime(&local), T + i as i64, "mtime of downloaded {name}");
     }
@@ -362,11 +461,18 @@ fn ftp_transport_against_a_loopback_server() {
 
     // curl delivered the password exactly (it travels in a config on stdin, not in argv).
     let commands = server.commands();
-    assert!(commands.contains(&format!("PASS {PASSWORD}")), "{commands:?}");
+    assert!(
+        commands.contains(&format!("PASS {PASSWORD}")),
+        "{commands:?}"
+    );
     assert!(commands.iter().any(|c| c.starts_with("MFMT ")));
     assert!(commands.iter().any(|c| c == "MLSD"));
 
-    let wrong = FtpTransport::new(FtpTarget::new("127.0.0.1", server.port, USER, Some("wrong".into())), "/").unwrap();
+    let wrong = FtpTransport::new(
+        FtpTarget::new("127.0.0.1", server.port, USER, Some("wrong".into())),
+        "/",
+    )
+    .unwrap();
     let err = format!("{:#}", wrong.list("/").unwrap_err());
     assert!(err.contains("Login denied"), "{err}");
 }
@@ -382,13 +488,27 @@ fn ftp_listing_falls_back_to_list_without_mlsd() {
     write(&fsroot.join("home/deploy/www/a b.py"), "12345", T);
     std::fs::create_dir_all(fsroot.join("home/deploy/www/sub dir")).unwrap();
     let server = FtpServer::start(&fsroot, false);
-    let t = FtpTransport::new(FtpTarget::new("127.0.0.1", server.port, USER, Some(PASSWORD.into())), "www").unwrap();
+    let t = FtpTransport::new(
+        FtpTarget::new("127.0.0.1", server.port, USER, Some(PASSWORD.into())),
+        "www",
+    )
+    .unwrap();
 
     let entries = t.list("www").unwrap();
     assert_eq!(entries.len(), 2, "{entries:?}");
-    assert_eq!((entries[0].name.as_str(), entries[0].is_dir, entries[0].size), ("a b.py", false, 5));
-    assert_eq!(entries[0].mtime, Some(T - T.rem_euclid(86_400)), "LIST shows only the day of old files");
-    assert_eq!((entries[1].name.as_str(), entries[1].is_dir), ("sub dir", true));
+    assert_eq!(
+        (entries[0].name.as_str(), entries[0].is_dir, entries[0].size),
+        ("a b.py", false, 5)
+    );
+    assert_eq!(
+        entries[0].mtime,
+        Some(T - T.rem_euclid(86_400)),
+        "LIST shows only the day of old files"
+    );
+    assert_eq!(
+        (entries[1].name.as_str(), entries[1].is_dir),
+        ("sub dir", true)
+    );
     t.list("www").unwrap();
     let mlsd = server.commands().iter().filter(|c| *c == "MLSD").count();
     assert_eq!(mlsd, 1, "after one failure LIST is used directly");
@@ -397,7 +517,16 @@ fn ftp_listing_falls_back_to_list_without_mlsd() {
     let local = tmp.path().join("local");
     write(&local.join("a b.py"), "12345", T);
     std::fs::create_dir_all(local.join("sub dir")).unwrap();
-    let opts = rustpy_deploy::SyncOptions { coarse_remote_times: t.coarse_times(), ..rustpy_deploy::SyncOptions::default() };
-    let plan = rustpy_deploy::plan_sync_with(&local, &[], &t.list_recursive("www", &[]).unwrap(), SyncDirection::Both, &opts);
+    let opts = rustpy_deploy::SyncOptions {
+        coarse_remote_times: t.coarse_times(),
+        ..rustpy_deploy::SyncOptions::default()
+    };
+    let plan = rustpy_deploy::plan_sync_with(
+        &local,
+        &[],
+        &t.list_recursive("www", &[]).unwrap(),
+        SyncDirection::Both,
+        &opts,
+    );
     assert!(plan.is_empty(), "{plan:?}");
 }

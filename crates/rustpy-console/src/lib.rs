@@ -71,13 +71,27 @@ pub enum ConsoleEvent {
     Stderr(String),
     /// An `exec` request finished. `more` means the input is incomplete and the
     /// UI should keep collecting lines (`...` prompt) and resend the whole buffer.
-    Result { id: u64, value: Option<String>, error: Option<String>, more: bool },
+    Result {
+        id: u64,
+        value: Option<String>,
+        error: Option<String>,
+        more: bool,
+    },
     /// Answer to `complete`; `prefix` is the already-typed last segment.
-    Completions { id: u64, items: Vec<Completion>, prefix: String },
+    Completions {
+        id: u64,
+        items: Vec<Completion>,
+        prefix: String,
+    },
     /// Answer to `request_vars`.
     Vars { id: u64, items: Vec<VarInfo> },
     /// Answer to `inspect`; `error` is set when the expression cannot be evaluated.
-    Children { id: u64, name: String, items: Vec<VarInfo>, error: Option<String> },
+    Children {
+        id: u64,
+        name: String,
+        items: Vec<VarInfo>,
+        error: Option<String>,
+    },
     /// The helper started (interpreter version and executable).
     Ready { version: String, executable: String },
     /// The helper process exited.
@@ -119,8 +133,18 @@ pub struct ConsoleSession {
 impl ConsoleSession {
     /// Starts `interpreter` with the helper script in `cwd`; `startup_code` runs
     /// silently first (e.g. `import sys; sys.path.insert(0, "/project")`).
-    pub fn start(interpreter: &Path, cwd: &Path, env: &[(String, String)], startup_code: &str) -> anyhow::Result<ConsoleSession> {
-        let params = StartParams { interpreter: interpreter.to_path_buf(), cwd: cwd.to_path_buf(), env: env.to_vec(), startup_code: startup_code.to_string() };
+    pub fn start(
+        interpreter: &Path,
+        cwd: &Path,
+        env: &[(String, String)],
+        startup_code: &str,
+    ) -> anyhow::Result<ConsoleSession> {
+        let params = StartParams {
+            interpreter: interpreter.to_path_buf(),
+            cwd: cwd.to_path_buf(),
+            env: env.to_vec(),
+            startup_code: startup_code.to_string(),
+        };
         Self::spawn(params)
     }
 
@@ -132,7 +156,14 @@ impl ConsoleSession {
         std::fs::write(&helper_path, HELPER_SOURCE)?;
 
         let mut cmd = Command::new(&params.interpreter);
-        cmd.arg("-u").arg(&helper_path).current_dir(&params.cwd).env("PYTHONUNBUFFERED", "1").env("PYTHONIOENCODING", "utf-8").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.arg("-u")
+            .arg(&helper_path)
+            .current_dir(&params.cwd)
+            .env("PYTHONUNBUFFERED", "1")
+            .env("PYTHONIOENCODING", "utf-8")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         for (k, v) in &params.env {
             cmd.env(k, v);
         }
@@ -153,7 +184,18 @@ impl ConsoleSession {
         if let Some(err) = child.stderr.take() {
             spawn_stderr_reader(err, tx);
         }
-        let mut session = ConsoleSession { params, child: Some(child), stdin, rx, next_id: 1, helper_path, pending: Vec::new(), exited: false, stdout_closed: false, started: Instant::now() };
+        let mut session = ConsoleSession {
+            params,
+            child: Some(child),
+            stdin,
+            rx,
+            next_id: 1,
+            helper_path,
+            pending: Vec::new(),
+            exited: false,
+            stdout_closed: false,
+            started: Instant::now(),
+        };
         let startup = session.params.startup_code.clone();
         if !startup.trim().is_empty() {
             session.send(&serde_json::json!({ "op": "startup", "code": startup }));
@@ -164,11 +206,16 @@ impl ConsoleSession {
     fn send(&mut self, msg: &serde_json::Value) {
         let line = format!("{msg}\n");
         let ok = match &mut self.stdin {
-            Some(stdin) => stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).is_ok(),
+            Some(stdin) => stdin
+                .write_all(line.as_bytes())
+                .and_then(|_| stdin.flush())
+                .is_ok(),
             None => false,
         };
         if !ok {
-            self.pending.push(ConsoleEvent::Failed("the console process is not accepting input (restart the console)".into()));
+            self.pending.push(ConsoleEvent::Failed(
+                "the console process is not accepting input (restart the console)".into(),
+            ));
         }
     }
 
@@ -200,14 +247,25 @@ impl ConsoleSession {
     /// `__file__` and `sys.argv` (`[path, args…]`) are set for the run, `wdir`
     /// becomes the working directory and `env` is applied to `os.environ`.
     /// The variables the script defines stay in the console.
-    pub fn run_file(&mut self, path: &Path, args: &[String], wdir: Option<&Path>, env: &[(String, String)]) -> u64 {
-        let env: serde_json::Map<String, serde_json::Value> = env.iter().map(|(k, v)| (k.clone(), serde_json::Value::from(v.as_str()))).collect();
+    pub fn run_file(
+        &mut self,
+        path: &Path,
+        args: &[String],
+        wdir: Option<&Path>,
+        env: &[(String, String)],
+    ) -> u64 {
+        let env: serde_json::Map<String, serde_json::Value> = env
+            .iter()
+            .map(|(k, v)| (k.clone(), serde_json::Value::from(v.as_str())))
+            .collect();
         self.request(serde_json::json!({ "op": "runfile", "path": path.to_string_lossy(), "args": args, "wdir": wdir.map(|w| w.to_string_lossy()), "env": env }))
     }
 
     /// Requests completions for the dotted name ending at byte `cursor` of `code`.
     pub fn complete(&mut self, code: &str, cursor: usize) -> u64 {
-        self.request(serde_json::json!({ "op": "complete", "code": code, "cursor": cursor.min(code.len()) }))
+        self.request(
+            serde_json::json!({ "op": "complete", "code": code, "cursor": cursor.min(code.len()) }),
+        )
     }
 
     /// Requests a snapshot of the user namespace (modules excluded).
@@ -291,7 +349,9 @@ impl ConsoleSession {
             loop {
                 match child.try_wait() {
                     Ok(Some(_)) => break,
-                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(20))
+                    }
                     _ => {
                         let _ = child.kill();
                         let _ = child.wait();
@@ -333,14 +393,16 @@ fn spawn_stdout_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<
                 Ok(_) => {
                     let line = String::from_utf8_lossy(&buf);
                     match line.strip_prefix(PROTOCOL_PREFIX) {
-                        Some(json) => match serde_json::from_str::<serde_json::Value>(json.trim_end()) {
-                            Ok(v) => {
-                                let _ = tx.send(Raw::Protocol(v));
+                        Some(json) => {
+                            match serde_json::from_str::<serde_json::Value>(json.trim_end()) {
+                                Ok(v) => {
+                                    let _ = tx.send(Raw::Protocol(v));
+                                }
+                                Err(_) => {
+                                    let _ = tx.send(Raw::Stdout(line.into_owned()));
+                                }
                             }
-                            Err(_) => {
-                                let _ = tx.send(Raw::Stdout(line.into_owned()));
-                            }
-                        },
+                        }
                         None => {
                             let _ = tx.send(Raw::Stdout(line.into_owned()));
                         }
@@ -374,20 +436,49 @@ fn protocol_event(v: &serde_json::Value) -> Option<ConsoleEvent> {
     match v.get("event").and_then(|e| e.as_str())? {
         "stdout" => Some(ConsoleEvent::Stdout(text("text").unwrap_or_default())),
         "stderr" => Some(ConsoleEvent::Stderr(text("text").unwrap_or_default())),
-        "result" => Some(ConsoleEvent::Result { id, value: text("value"), error: text("error"), more: v.get("more").and_then(|m| m.as_bool()).unwrap_or(false) }),
+        "result" => Some(ConsoleEvent::Result {
+            id,
+            value: text("value"),
+            error: text("error"),
+            more: v.get("more").and_then(|m| m.as_bool()).unwrap_or(false),
+        }),
         "completions" => {
-            let items: Vec<Completion> = v.get("items").cloned().and_then(|i| serde_json::from_value(i).ok()).unwrap_or_default();
-            Some(ConsoleEvent::Completions { id, items, prefix: text("prefix").unwrap_or_default() })
+            let items: Vec<Completion> = v
+                .get("items")
+                .cloned()
+                .and_then(|i| serde_json::from_value(i).ok())
+                .unwrap_or_default();
+            Some(ConsoleEvent::Completions {
+                id,
+                items,
+                prefix: text("prefix").unwrap_or_default(),
+            })
         }
         "vars" => {
-            let items: Vec<VarInfo> = v.get("items").cloned().and_then(|i| serde_json::from_value(i).ok()).unwrap_or_default();
+            let items: Vec<VarInfo> = v
+                .get("items")
+                .cloned()
+                .and_then(|i| serde_json::from_value(i).ok())
+                .unwrap_or_default();
             Some(ConsoleEvent::Vars { id, items })
         }
         "children" => {
-            let items: Vec<VarInfo> = v.get("items").cloned().and_then(|i| serde_json::from_value(i).ok()).unwrap_or_default();
-            Some(ConsoleEvent::Children { id, name: text("name").unwrap_or_default(), items, error: text("error") })
+            let items: Vec<VarInfo> = v
+                .get("items")
+                .cloned()
+                .and_then(|i| serde_json::from_value(i).ok())
+                .unwrap_or_default();
+            Some(ConsoleEvent::Children {
+                id,
+                name: text("name").unwrap_or_default(),
+                items,
+                error: text("error"),
+            })
         }
-        "ready" => Some(ConsoleEvent::Ready { version: text("version").unwrap_or_default(), executable: text("executable").unwrap_or_default() }),
+        "ready" => Some(ConsoleEvent::Ready {
+            version: text("version").unwrap_or_default(),
+            executable: text("executable").unwrap_or_default(),
+        }),
         _ => None,
     }
 }
@@ -398,11 +489,26 @@ mod tests {
 
     #[test]
     fn parses_protocol_events() {
-        let v: serde_json::Value = serde_json::from_str(r#"{"id":3,"event":"result","value":"2","error":null,"more":false}"#).unwrap();
-        assert_eq!(protocol_event(&v), Some(ConsoleEvent::Result { id: 3, value: Some("2".into()), error: None, more: false }));
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"id":3,"event":"result","value":"2","error":null,"more":false}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            protocol_event(&v),
+            Some(ConsoleEvent::Result {
+                id: 3,
+                value: Some("2".into()),
+                error: None,
+                more: false
+            })
+        );
         let v: serde_json::Value = serde_json::from_str(r#"{"id":4,"event":"completions","items":[{"name":"join","kind":"method"}],"prefix":"jo"}"#).unwrap();
         match protocol_event(&v) {
-            Some(ConsoleEvent::Completions { id: 4, items, prefix }) => {
+            Some(ConsoleEvent::Completions {
+                id: 4,
+                items,
+                prefix,
+            }) => {
                 assert_eq!(items[0].name, "join");
                 assert_eq!(prefix, "jo");
             }
@@ -422,8 +528,19 @@ mod tests {
         // No other test in this binary starts a session, so the next helper directory is known.
         let seq = HELPER_SEQ.load(Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("rustpy-console-{}-{seq}", std::process::id()));
-        let err = ConsoleSession::start(Path::new("/nonexistent/python-xyz"), &std::env::temp_dir(), &[], "").err().expect("no such interpreter");
-        assert!(err.to_string().contains("cannot start /nonexistent/python-xyz"), "{err}");
+        let err = ConsoleSession::start(
+            Path::new("/nonexistent/python-xyz"),
+            &std::env::temp_dir(),
+            &[],
+            "",
+        )
+        .err()
+        .expect("no such interpreter");
+        assert!(
+            err.to_string()
+                .contains("cannot start /nonexistent/python-xyz"),
+            "{err}"
+        );
         assert!(!dir.exists(), "{} was left behind", dir.display());
     }
 }

@@ -20,7 +20,10 @@ use anyhow::{bail, Context as _};
 use crate::config::has_control_chars;
 use crate::exec::{self, CommandSpec, ExecError, Output};
 use crate::listing::{ftp_timestamp, parse_ls_output, parse_mlsd_output};
-use crate::paths::{is_root_like, join_remote, normalize_remote, percent_encode_segment, remote_file_name, remote_parent};
+use crate::paths::{
+    is_root_like, join_remote, normalize_remote, percent_encode_segment, remote_file_name,
+    remote_parent,
+};
 use crate::ssh::{DEFAULT_COMMAND_TIMEOUT, DEFAULT_TRANSFER_TIMEOUT};
 use crate::{download_via_temp, mtime_secs, unix_now, walk_with_root, RemoteEntry, Transport};
 
@@ -37,22 +40,42 @@ pub struct FtpTarget {
 
 impl fmt::Debug for FtpTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FtpTarget").field("host", &self.host).field("port", &self.port).field("user", &self.user).field("password", &self.password.as_ref().map(|_| "<redacted>")).finish()
+        f.debug_struct("FtpTarget")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
     }
 }
 
 impl FtpTarget {
     /// Brackets around an IPv6 address are removed.
-    pub fn new(host: impl Into<String>, port: u16, user: impl Into<String>, password: Option<String>) -> Self {
+    pub fn new(
+        host: impl Into<String>,
+        port: u16,
+        user: impl Into<String>,
+        password: Option<String>,
+    ) -> Self {
         let host: String = host.into();
         let host = host.trim();
-        let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host).to_string();
-        Self { host, port, user: user.into().trim().to_string(), password }
+        let host = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host)
+            .to_string();
+        Self {
+            host,
+            port,
+            user: user.into().trim().to_string(),
+            password,
+        }
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
         check_host(&self.host).map_err(anyhow::Error::msg)?;
-        if has_control_chars(&self.user) || self.password.as_deref().is_some_and(has_control_chars) {
+        if has_control_chars(&self.user) || self.password.as_deref().is_some_and(has_control_chars)
+        {
             bail!("FTP user name and password must not contain control characters");
         }
         if self.user.contains(':') {
@@ -66,7 +89,11 @@ impl FtpTarget {
 
     /// `user@host:port`
     pub fn label(&self) -> String {
-        let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
         if self.user.is_empty() {
             format!("{host}:{}", self.port)
         } else {
@@ -83,10 +110,24 @@ pub(crate) fn check_host(host: &str) -> Result<(), String> {
 /// `%2F`; directories end with `/`. The user is only part of the URL when no password is
 /// configured (so `--netrc-optional` can find it).
 pub fn ftp_url(target: &FtpTarget, remote: &str, is_dir: bool) -> String {
-    let host = if target.host.contains(':') { format!("[{}]", target.host) } else { target.host.clone() };
-    let userinfo = if target.password.is_none() && !target.user.is_empty() { format!("{}@", percent_encode_userinfo(&target.user)) } else { String::new() };
+    let host = if target.host.contains(':') {
+        format!("[{}]", target.host)
+    } else {
+        target.host.clone()
+    };
+    let userinfo = if target.password.is_none() && !target.user.is_empty() {
+        format!("{}@", percent_encode_userinfo(&target.user))
+    } else {
+        String::new()
+    };
     let p = normalize_remote(remote);
-    let encode = |s: &str| s.split('/').filter(|seg| !seg.is_empty()).map(percent_encode_segment).collect::<Vec<_>>().join("/");
+    let encode = |s: &str| {
+        s.split('/')
+            .filter(|seg| !seg.is_empty())
+            .map(percent_encode_segment)
+            .collect::<Vec<_>>()
+            .join("/")
+    };
     let mut path = if let Some(rest) = p.strip_prefix('/') {
         let rest = encode(rest);
         if rest.is_empty() {
@@ -138,7 +179,11 @@ fn curl_config_escape(s: &str) -> String {
 fn curl_base(target: &FtpTarget) -> CommandSpec {
     let spec = CommandSpec::new("curl").args(["-sS", "--globoff", "--connect-timeout", "10"]);
     match (&target.password, target.user.is_empty()) {
-        (Some(pw), false) => spec.args(["--config", "-"]).with_stdin(format!("user = \"{}:{}\"\n", curl_config_escape(&target.user), curl_config_escape(pw))),
+        (Some(pw), false) => spec.args(["--config", "-"]).with_stdin(format!(
+            "user = \"{}:{}\"\n",
+            curl_config_escape(&target.user),
+            curl_config_escape(pw)
+        )),
         (None, false) => spec.arg("--netrc-optional"),
         _ => spec,
     }
@@ -152,30 +197,57 @@ fn ftp_arg(s: &str) -> String {
 /// `curl -sS --ftp-create-dirs -T <local> [-Q "-*MFMT <time> <name>" -Q "-*MDTM <time> <name>"] <url>`.
 /// The post-transfer commands keep `mtime` (Unix seconds) on servers supporting them; the
 /// `*` prefix makes curl ignore their failure.
-pub fn curl_upload_command(target: &FtpTarget, local: &Path, remote: &str, mtime: Option<i64>) -> CommandSpec {
-    let mut spec = curl_base(target).args(["--speed-time", "60", "--speed-limit", "1", "--ftp-create-dirs", "-T"]).arg(local.to_string_lossy());
+pub fn curl_upload_command(
+    target: &FtpTarget,
+    local: &Path,
+    remote: &str,
+    mtime: Option<i64>,
+) -> CommandSpec {
+    let mut spec = curl_base(target)
+        .args([
+            "--speed-time",
+            "60",
+            "--speed-limit",
+            "1",
+            "--ftp-create-dirs",
+            "-T",
+        ])
+        .arg(local.to_string_lossy());
     if let Some(t) = mtime {
         let (ts, name) = (ftp_timestamp(t), ftp_arg(&remote_file_name(remote)));
-        spec = spec.arg("-Q").arg(format!("-*MFMT {ts} {name}")).arg("-Q").arg(format!("-*MDTM {ts} {name}"));
+        spec = spec
+            .arg("-Q")
+            .arg(format!("-*MFMT {ts} {name}"))
+            .arg("-Q")
+            .arg(format!("-*MDTM {ts} {name}"));
     }
     spec.arg(ftp_url(target, remote, false))
 }
 
 /// `curl -sS -R -o <local> <url>` (`-R` keeps the server's modification time).
 pub fn curl_download_command(target: &FtpTarget, remote: &str, local: &Path) -> CommandSpec {
-    curl_base(target).args(["--speed-time", "60", "--speed-limit", "1", "-R", "-o"]).arg(local.to_string_lossy()).arg(ftp_url(target, remote, false))
+    curl_base(target)
+        .args(["--speed-time", "60", "--speed-limit", "1", "-R", "-o"])
+        .arg(local.to_string_lossy())
+        .arg(ftp_url(target, remote, false))
 }
 
 /// Directory listing: `MLSD` (machine-readable, UTC times) or the default `LIST`.
 pub fn curl_list_command(target: &FtpTarget, dir: &str, mlsd: bool) -> CommandSpec {
     let spec = curl_base(target);
-    let spec = if mlsd { spec.args(["-X", "MLSD"]) } else { spec };
+    let spec = if mlsd {
+        spec.args(["-X", "MLSD"])
+    } else {
+        spec
+    };
     spec.arg(ftp_url(target, dir, true))
 }
 
 /// Creates `dir` and its parents (curl creates missing directories while changing into them).
 pub fn curl_mkdirs_command(target: &FtpTarget, dir: &str) -> CommandSpec {
-    curl_base(target).arg("--ftp-create-dirs").arg(ftp_url(target, dir, true))
+    curl_base(target)
+        .arg("--ftp-create-dirs")
+        .arg(ftp_url(target, dir, true))
 }
 
 /// `DELE <path>` (or `RMD <path>` for an empty directory), sent right after login, followed by
@@ -184,7 +256,10 @@ pub fn curl_delete_command(target: &FtpTarget, path: &str, is_dir: bool) -> Comm
     let p = normalize_remote(path);
     let parent = remote_parent(&p).unwrap_or_else(|| ".".to_string());
     let verb = if is_dir { "RMD" } else { "DELE" };
-    curl_base(target).arg("-Q").arg(format!("{verb} {}", ftp_arg(&p))).arg(ftp_url(target, &parent, true))
+    curl_base(target)
+        .arg("-Q")
+        .arg(format!("{verb} {}", ftp_arg(&p)))
+        .arg(ftp_url(target, &parent, true))
 }
 
 /// A user-facing hint for a curl exit code.
@@ -231,7 +306,14 @@ impl FtpTransport {
         target.validate()?;
         let root_path = root_path.into();
         check_path(&root_path)?;
-        Ok(Self { target, root_path, curl_program: "curl".into(), timeout: DEFAULT_COMMAND_TIMEOUT, transfer_timeout: DEFAULT_TRANSFER_TIMEOUT, mlsd: AtomicU8::new(MLSD_UNKNOWN) })
+        Ok(Self {
+            target,
+            root_path,
+            curl_program: "curl".into(),
+            timeout: DEFAULT_COMMAND_TIMEOUT,
+            transfer_timeout: DEFAULT_TRANSFER_TIMEOUT,
+            mlsd: AtomicU8::new(MLSD_UNKNOWN),
+        })
     }
 
     /// Uses another `curl` executable.
@@ -251,7 +333,9 @@ impl FtpTransport {
     }
 
     fn run(&self, spec: CommandSpec, timeout: Duration) -> Result<Output, ExecError> {
-        exec::run_checked(&spec.with_program(&self.curl_program), timeout, |o| curl_hint(o.code))
+        exec::run_checked(&spec.with_program(&self.curl_program), timeout, |o| {
+            curl_hint(o.code)
+        })
     }
 
     fn list_unsorted(&self, dir: &str) -> Result<Vec<RemoteEntry>, ExecError> {
@@ -264,7 +348,12 @@ impl FtpTransport {
                 Err(e) if is_definitive(&e) => return Err(e),
                 Err(e) => {
                     log::debug!("deployment: MLSD failed, using LIST: {e}");
-                    let _ = self.mlsd.compare_exchange(MLSD_UNKNOWN, MLSD_NO, Ordering::Relaxed, Ordering::Relaxed);
+                    let _ = self.mlsd.compare_exchange(
+                        MLSD_UNKNOWN,
+                        MLSD_NO,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    );
                 }
             }
         }
@@ -280,9 +369,15 @@ impl FtpTransport {
             let child = join_remote(dir, &e.name);
             if e.is_dir {
                 self.delete_dir_contents(&child, depth + 1)?;
-                self.run(curl_delete_command(&self.target, &child, true), self.timeout)?;
+                self.run(
+                    curl_delete_command(&self.target, &child, true),
+                    self.timeout,
+                )?;
             } else {
-                self.run(curl_delete_command(&self.target, &child, false), self.timeout)?;
+                self.run(
+                    curl_delete_command(&self.target, &child, false),
+                    self.timeout,
+                )?;
             }
         }
         Ok(())
@@ -303,14 +398,18 @@ impl Transport for FtpTransport {
 
     fn upload(&self, local: &Path, remote: &str) -> anyhow::Result<()> {
         check_path(remote)?;
-        let meta = std::fs::metadata(local).with_context(|| format!("cannot read {}", local.display()))?;
+        let meta =
+            std::fs::metadata(local).with_context(|| format!("cannot read {}", local.display()))?;
         if meta.is_dir() {
             bail!("{} is a directory", local.display());
         }
         if is_root_like(remote) {
             bail!("{remote:?} is not a file path");
         }
-        self.run(curl_upload_command(&self.target, local, remote, mtime_secs(&meta)), self.transfer_timeout)?;
+        self.run(
+            curl_upload_command(&self.target, local, remote, mtime_secs(&meta)),
+            self.transfer_timeout,
+        )?;
         Ok(())
     }
 
@@ -320,7 +419,10 @@ impl Transport for FtpTransport {
             bail!("{remote:?} is not a file path");
         }
         download_via_temp(local, |tmp| {
-            self.run(curl_download_command(&self.target, remote, tmp), self.transfer_timeout)?;
+            self.run(
+                curl_download_command(&self.target, remote, tmp),
+                self.transfer_timeout,
+            )?;
             Ok(())
         })
     }
@@ -338,7 +440,10 @@ impl Transport for FtpTransport {
             bail!("refusing to delete {remote:?}");
         }
         let path = normalize_remote(remote);
-        let dele_err = match self.run(curl_delete_command(&self.target, &path, false), self.timeout) {
+        let dele_err = match self.run(
+            curl_delete_command(&self.target, &path, false),
+            self.timeout,
+        ) {
             Ok(_) => return Ok(()),
             Err(e) if is_definitive(&e) && e.exit_code() != Some(9) => return Err(e.into()),
             Err(e) => e,
@@ -349,7 +454,9 @@ impl Transport for FtpTransport {
             // (the parent itself may be missing too).
             let mut child = path.clone();
             for _ in 0..64 {
-                let Some(parent) = remote_parent(&child) else { break };
+                let Some(parent) = remote_parent(&child) else {
+                    break;
+                };
                 match self.list(&parent) {
                     Ok(entries) => {
                         let name = remote_file_name(&child);
@@ -380,16 +487,29 @@ impl Transport for FtpTransport {
     }
 
     fn test_connection(&self) -> anyhow::Result<String> {
-        let entries = self.list(&self.root_path).with_context(|| format!("FTP connection to {} failed", self.target.label()))?;
-        Ok(format!("Connected to ftp://{}; root path {} has {} entries", self.target.label(), normalize_remote(&self.root_path), entries.len()))
+        let entries = self
+            .list(&self.root_path)
+            .with_context(|| format!("FTP connection to {} failed", self.target.label()))?;
+        Ok(format!(
+            "Connected to ftp://{}; root path {} has {} entries",
+            self.target.label(),
+            normalize_remote(&self.root_path),
+            entries.len()
+        ))
     }
 
-    fn list_recursive(&self, remote_dir: &str, excluded: &[String]) -> anyhow::Result<Vec<RemoteEntry>> {
+    fn list_recursive(
+        &self,
+        remote_dir: &str,
+        excluded: &[String],
+    ) -> anyhow::Result<Vec<RemoteEntry>> {
         check_path(remote_dir)?;
         let first = match self.list(remote_dir) {
             Ok(entries) => entries,
             // CWD failed: the directory does not exist (yet).
-            Err(e) if e.downcast_ref::<ExecError>().and_then(ExecError::exit_code) == Some(9) => return Ok(Vec::new()),
+            Err(e) if e.downcast_ref::<ExecError>().and_then(ExecError::exit_code) == Some(9) => {
+                return Ok(Vec::new())
+            }
             Err(e) => return Err(e),
         };
         walk_with_root(self, remote_dir, excluded, first)
@@ -419,15 +539,33 @@ mod tests {
     #[test]
     fn urls() {
         let t = with_password();
-        assert_eq!(ftp_url(&t, "/var/www/a b#1?.py", false), "ftp://ftp.example.com:21/%2Fvar/www/a%20b%231%3F.py");
-        assert_eq!(ftp_url(&t, "/var/www/", true), "ftp://ftp.example.com:21/%2Fvar/www/");
+        assert_eq!(
+            ftp_url(&t, "/var/www/a b#1?.py", false),
+            "ftp://ftp.example.com:21/%2Fvar/www/a%20b%231%3F.py"
+        );
+        assert_eq!(
+            ftp_url(&t, "/var/www/", true),
+            "ftp://ftp.example.com:21/%2Fvar/www/"
+        );
         assert_eq!(ftp_url(&t, "/", true), "ftp://ftp.example.com:21/%2F/");
-        assert_eq!(ftp_url(&t, "htdocs/it's [x]%.txt", false), "ftp://ftp.example.com:21/htdocs/it%27s%20%5Bx%5D%25.txt");
+        assert_eq!(
+            ftp_url(&t, "htdocs/it's [x]%.txt", false),
+            "ftp://ftp.example.com:21/htdocs/it%27s%20%5Bx%5D%25.txt"
+        );
         assert_eq!(ftp_url(&t, ".", true), "ftp://ftp.example.com:21/");
-        assert_eq!(ftp_url(&t, "~/site", true), "ftp://ftp.example.com:21/site/");
-        assert_eq!(ftp_url(&t, "/café/ü.py", false), "ftp://ftp.example.com:21/%2Fcaf%C3%A9/%C3%BC.py");
+        assert_eq!(
+            ftp_url(&t, "~/site", true),
+            "ftp://ftp.example.com:21/site/"
+        );
+        assert_eq!(
+            ftp_url(&t, "/café/ü.py", false),
+            "ftp://ftp.example.com:21/%2Fcaf%C3%A9/%C3%BC.py"
+        );
         let netrc = FtpTarget::new("[2001:db8::2]", 2121, "us er@x", None);
-        assert_eq!(ftp_url(&netrc, "a", false), "ftp://us%20er%40x@[2001:db8::2]:2121/a");
+        assert_eq!(
+            ftp_url(&netrc, "a", false),
+            "ftp://us%20er%40x@[2001:db8::2]:2121/a"
+        );
         let anon = FtpTarget::new("h", 21, "", None);
         assert_eq!(ftp_url(&anon, "pub/x", false), "ftp://h:21/pub/x");
     }
@@ -436,16 +574,46 @@ mod tests {
     fn credentials_stay_off_the_command_line() {
         let spec = curl_list_command(&with_password(), "/www", false);
         assert_eq!(spec.program, "curl");
-        assert_eq!(strs(&spec.args), ["-sS", "--globoff", "--connect-timeout", "10", "--config", "-", "ftp://ftp.example.com:21/%2Fwww/"]);
+        assert_eq!(
+            strs(&spec.args),
+            [
+                "-sS",
+                "--globoff",
+                "--connect-timeout",
+                "10",
+                "--config",
+                "-",
+                "ftp://ftp.example.com:21/%2Fwww/"
+            ]
+        );
         assert_eq!(spec.stdin.as_deref(), Some("user = \"bob:p\\\"w\\\\d\"\n"));
         assert!(!spec.display().contains("p\"w"));
 
         let netrc = curl_list_command(&FtpTarget::new("h", 21, "bob", None), "www", true);
-        assert_eq!(strs(&netrc.args), ["-sS", "--globoff", "--connect-timeout", "10", "--netrc-optional", "-X", "MLSD", "ftp://bob@h:21/www/"]);
+        assert_eq!(
+            strs(&netrc.args),
+            [
+                "-sS",
+                "--globoff",
+                "--connect-timeout",
+                "10",
+                "--netrc-optional",
+                "-X",
+                "MLSD",
+                "ftp://bob@h:21/www/"
+            ]
+        );
         assert_eq!(netrc.stdin, None);
 
-        let anon = curl_list_command(&FtpTarget::new("h", 21, "", Some("ignored".into())), ".", false);
-        assert_eq!(strs(&anon.args), ["-sS", "--globoff", "--connect-timeout", "10", "ftp://h:21/"]);
+        let anon = curl_list_command(
+            &FtpTarget::new("h", 21, "", Some("ignored".into())),
+            ".",
+            false,
+        );
+        assert_eq!(
+            strs(&anon.args),
+            ["-sS", "--globoff", "--connect-timeout", "10", "ftp://h:21/"]
+        );
         assert_eq!(anon.stdin, None);
         assert!(!format!("{:?}", with_password()).contains("p\"w"));
     }
@@ -453,37 +621,100 @@ mod tests {
     #[test]
     fn transfer_commands() {
         let t = with_password();
-        let up = curl_upload_command(&t, Path::new("/home/me/proj/a b.py"), "/www/a b.py", Some(1_705_314_600));
+        let up = curl_upload_command(
+            &t,
+            Path::new("/home/me/proj/a b.py"),
+            "/www/a b.py",
+            Some(1_705_314_600),
+        );
         assert_eq!(
             strs(&up.args[6..]),
-            ["--speed-time", "60", "--speed-limit", "1", "--ftp-create-dirs", "-T", "/home/me/proj/a b.py", "-Q", "-*MFMT 20240115103000 a b.py", "-Q", "-*MDTM 20240115103000 a b.py", "ftp://ftp.example.com:21/%2Fwww/a%20b.py"]
+            [
+                "--speed-time",
+                "60",
+                "--speed-limit",
+                "1",
+                "--ftp-create-dirs",
+                "-T",
+                "/home/me/proj/a b.py",
+                "-Q",
+                "-*MFMT 20240115103000 a b.py",
+                "-Q",
+                "-*MDTM 20240115103000 a b.py",
+                "ftp://ftp.example.com:21/%2Fwww/a%20b.py"
+            ]
         );
         let up = curl_upload_command(&t, Path::new("/p/x"), "rel/x", None);
         assert!(!up.args.iter().any(|a| a == "-Q"));
         assert_eq!(up.args.last().unwrap(), "ftp://ftp.example.com:21/rel/x");
         let evil = curl_upload_command(&t, Path::new("/p/x"), "/www/a\r\nDELE b", Some(0));
-        assert!(evil.args.iter().all(|a| !a.contains('\n') && !a.contains('\r')), "{:?}", evil.args);
+        assert!(
+            evil.args
+                .iter()
+                .all(|a| !a.contains('\n') && !a.contains('\r')),
+            "{:?}",
+            evil.args
+        );
 
         let down = curl_download_command(&t, "/www/it's.py", Path::new("/tmp/x y.py"));
-        assert_eq!(strs(&down.args[6..]), ["--speed-time", "60", "--speed-limit", "1", "-R", "-o", "/tmp/x y.py", "ftp://ftp.example.com:21/%2Fwww/it%27s.py"]);
+        assert_eq!(
+            strs(&down.args[6..]),
+            [
+                "--speed-time",
+                "60",
+                "--speed-limit",
+                "1",
+                "-R",
+                "-o",
+                "/tmp/x y.py",
+                "ftp://ftp.example.com:21/%2Fwww/it%27s.py"
+            ]
+        );
 
         let mk = curl_mkdirs_command(&t, "/www/new dir/sub");
-        assert_eq!(strs(&mk.args[6..]), ["--ftp-create-dirs", "ftp://ftp.example.com:21/%2Fwww/new%20dir/sub/"]);
+        assert_eq!(
+            strs(&mk.args[6..]),
+            [
+                "--ftp-create-dirs",
+                "ftp://ftp.example.com:21/%2Fwww/new%20dir/sub/"
+            ]
+        );
 
         let rm = curl_delete_command(&t, "/www/old file.py", false);
-        assert_eq!(strs(&rm.args[6..]), ["-Q", "DELE /www/old file.py", "ftp://ftp.example.com:21/%2Fwww/"]);
+        assert_eq!(
+            strs(&rm.args[6..]),
+            [
+                "-Q",
+                "DELE /www/old file.py",
+                "ftp://ftp.example.com:21/%2Fwww/"
+            ]
+        );
         let rmd = curl_delete_command(&t, "old dir/", true);
-        assert_eq!(strs(&rmd.args[6..]), ["-Q", "RMD old dir", "ftp://ftp.example.com:21/"]);
+        assert_eq!(
+            strs(&rmd.args[6..]),
+            ["-Q", "RMD old dir", "ftp://ftp.example.com:21/"]
+        );
     }
 
     #[test]
     fn validation_and_hints() {
-        assert!(FtpTarget::new("ftp.example.com", 21, "u", None).validate().is_ok());
-        assert!(FtpTarget::new("ftp.example.com/x", 21, "u", None).validate().is_err());
+        assert!(FtpTarget::new("ftp.example.com", 21, "u", None)
+            .validate()
+            .is_ok());
+        assert!(FtpTarget::new("ftp.example.com/x", 21, "u", None)
+            .validate()
+            .is_err());
         assert!(FtpTarget::new("-x", 21, "u", None).validate().is_err());
-        assert!(FtpTarget::new("h", 21, "u", Some("a\nb".into())).validate().is_err());
+        assert!(FtpTarget::new("h", 21, "u", Some("a\nb".into()))
+            .validate()
+            .is_err());
         assert!(FtpTarget::new("h", 0, "u", None).validate().is_err());
-        assert!(FtpTarget::new("h", 21, "a:b", Some("pw".into())).validate().is_err(), "curl splits user:password at the first ':'");
+        assert!(
+            FtpTarget::new("h", 21, "a:b", Some("pw".into()))
+                .validate()
+                .is_err(),
+            "curl splits user:password at the first ':'"
+        );
         assert!(FtpTransport::new(FtpTarget::new("h", 21, "u", None), "/www\r\n").is_err());
         assert!(curl_hint(Some(67)).unwrap().contains("Login denied"));
         assert_eq!(curl_hint(Some(0)), None);
@@ -494,7 +725,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn missing_curl_is_reported() {
-        let t = FtpTransport::new(FtpTarget::new("h", 21, "u", None), "/").unwrap().with_program("rustpy-deploy-no-such-curl");
+        let t = FtpTransport::new(FtpTarget::new("h", 21, "u", None), "/")
+            .unwrap()
+            .with_program("rustpy-deploy-no-such-curl");
         let err = t.list("/").unwrap_err();
         assert!(format!("{err:#}").contains("was not found"), "{err:#}");
     }

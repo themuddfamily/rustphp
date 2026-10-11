@@ -64,7 +64,12 @@ impl Signature {
                 parts.push("/".to_string());
                 seen_pos_only = false;
             }
-            if p.kind == ParamKind::KeywordOnly && !seen_kw_only && !self.params[..i].iter().any(|q| q.kind == ParamKind::VarArgs) {
+            if p.kind == ParamKind::KeywordOnly
+                && !seen_kw_only
+                && !self.params[..i]
+                    .iter()
+                    .any(|q| q.kind == ParamKind::VarArgs)
+            {
                 parts.push("*".to_string());
                 seen_kw_only = true;
             }
@@ -77,7 +82,11 @@ impl Signature {
                 s.push_str(&format!(": {}", p.ty));
             }
             if let Some(d) = &p.default_text {
-                s.push_str(if matches!(p.ty, Type::Unknown) { "=" } else { " = " });
+                s.push_str(if matches!(p.ty, Type::Unknown) {
+                    "="
+                } else {
+                    " = "
+                });
                 s.push_str(d);
             }
             parts.push(s);
@@ -127,7 +136,10 @@ pub enum Type {
     /// The proxy returned by `super()` / `super(after, receiver)`: attribute
     /// lookups search the MRO of `receiver`'s class after `after` and bind
     /// methods to `receiver` (an instance, or a class in class methods).
-    Super { after: ClassRef, receiver: Box<Type> },
+    Super {
+        after: ClassRef,
+        receiver: Box<Type>,
+    },
 }
 
 impl Type {
@@ -196,21 +208,44 @@ impl Type {
     }
 
     pub fn is_callable(&self) -> bool {
-        matches!(self, Type::Function(_) | Type::BoundMethod(..) | Type::Callable(_) | Type::Overloaded(_) | Type::Class(..))
+        matches!(
+            self,
+            Type::Function(_)
+                | Type::BoundMethod(..)
+                | Type::Callable(_)
+                | Type::Overloaded(_)
+                | Type::Class(..)
+        )
     }
 
     /// Replaces type variables using `subst`.
     pub fn substitute(&self, subst: &dyn Fn(&str) -> Option<Type>) -> Type {
         match self {
             Type::TypeVar(n) => subst(n).unwrap_or_else(|| self.clone()),
-            Type::Instance(c, args) => Type::Instance(c.clone(), args.iter().map(|a| a.substitute(subst)).collect()),
-            Type::Class(c, args) => Type::Class(c.clone(), args.iter().map(|a| a.substitute(subst)).collect()),
+            Type::Instance(c, args) => Type::Instance(
+                c.clone(),
+                args.iter().map(|a| a.substitute(subst)).collect(),
+            ),
+            Type::Class(c, args) => Type::Class(
+                c.clone(),
+                args.iter().map(|a| a.substitute(subst)).collect(),
+            ),
             Type::Tuple(ts) => Type::Tuple(ts.iter().map(|a| a.substitute(subst)).collect()),
             Type::Union(ts) => Type::union(ts.iter().map(|a| a.substitute(subst)).collect()),
-            Type::Function(sig) | Type::Callable(sig) => Type::Function(Arc::new(sig.substitute(subst))),
-            Type::BoundMethod(sig, recv) => Type::BoundMethod(Arc::new(sig.substitute(subst)), Box::new(recv.substitute(subst))),
-            Type::Overloaded(sigs) => Type::Overloaded(sigs.iter().map(|s| Arc::new(s.substitute(subst))).collect()),
-            Type::Super { after, receiver } => Type::Super { after: after.clone(), receiver: Box::new(receiver.substitute(subst)) },
+            Type::Function(sig) | Type::Callable(sig) => {
+                Type::Function(Arc::new(sig.substitute(subst)))
+            }
+            Type::BoundMethod(sig, recv) => Type::BoundMethod(
+                Arc::new(sig.substitute(subst)),
+                Box::new(recv.substitute(subst)),
+            ),
+            Type::Overloaded(sigs) => {
+                Type::Overloaded(sigs.iter().map(|s| Arc::new(s.substitute(subst))).collect())
+            }
+            Type::Super { after, receiver } => Type::Super {
+                after: after.clone(),
+                receiver: Box::new(receiver.substitute(subst)),
+            },
             other => other.clone(),
         }
     }
@@ -218,7 +253,21 @@ impl Type {
 
 impl Signature {
     pub fn substitute(&self, subst: &dyn Fn(&str) -> Option<Type>) -> Signature {
-        Signature { params: self.params.iter().map(|p| Param { ty: p.ty.substitute(subst), ..p.clone() }).collect(), ret: self.ret.substitute(subst), is_async: self.is_async, def: self.def.clone(), docstring: self.docstring.clone(), ret_inferred: self.ret_inferred }
+        Signature {
+            params: self
+                .params
+                .iter()
+                .map(|p| Param {
+                    ty: p.ty.substitute(subst),
+                    ..p.clone()
+                })
+                .collect(),
+            ret: self.ret.substitute(subst),
+            is_async: self.is_async,
+            def: self.def.clone(),
+            docstring: self.docstring.clone(),
+            ret_inferred: self.ret_inferred,
+        }
     }
 }
 
@@ -257,7 +306,13 @@ impl fmt::Display for Type {
                 write!(f, "({}) -> {}", sig.display_params(), sig.ret)
             }
             Type::Overloaded(sigs) => match sigs.first() {
-                Some(sig) => write!(f, "({}) -> {} [+{} overloads]", sig.display_params(), sig.ret, sigs.len() - 1),
+                Some(sig) => write!(
+                    f,
+                    "({}) -> {} [+{} overloads]",
+                    sig.display_params(),
+                    sig.ret,
+                    sigs.len() - 1
+                ),
                 None => write!(f, "Overloaded[]"),
             },
             Type::Union(ts) => {
@@ -273,7 +328,9 @@ impl fmt::Display for Type {
                 LiteralValue::Int(i) => write!(f, "Literal[{i}]"),
                 LiteralValue::Str(s) => write!(f, "Literal[{s:?}]"),
                 LiteralValue::Bytes(s) => write!(f, "Literal[b{s:?}]"),
-                LiteralValue::Bool(b) => write!(f, "Literal[{}]", if *b { "True" } else { "False" }),
+                LiteralValue::Bool(b) => {
+                    write!(f, "Literal[{}]", if *b { "True" } else { "False" })
+                }
             },
             Type::TypeVar(n) => write!(f, "{n}"),
             Type::Super { after, .. } => write!(f, "super[{}]", after.name),
@@ -300,18 +357,32 @@ mod tests {
     use super::*;
 
     fn cls(name: &str) -> ClassRef {
-        ClassRef { file: FileId(1), range: TextRange::empty(rustpy_core::TextSize::new(0)), name: name.into() }
+        ClassRef {
+            file: FileId(1),
+            range: TextRange::empty(rustpy_core::TextSize::new(0)),
+            name: name.into(),
+        }
     }
 
     #[test]
     fn union_flattening_and_display() {
         let int = Type::Instance(cls("int"), vec![]);
-        let u = Type::union(vec![int.clone(), Type::None, Type::Union(vec![int.clone(), Type::Instance(cls("str"), vec![])])]);
+        let u = Type::union(vec![
+            int.clone(),
+            Type::None,
+            Type::Union(vec![int.clone(), Type::Instance(cls("str"), vec![])]),
+        ]);
         assert_eq!(u.to_string(), "int | None | str");
         assert_eq!(u.without_none().to_string(), "int | str");
         assert_eq!(Type::union(vec![int.clone()]), int);
         let list = Type::Instance(cls("list"), vec![Type::TypeVar("T".into())]);
-        let sub = list.substitute(&|n| if n == "T" { Some(Type::Instance(cls("int"), vec![])) } else { None });
+        let sub = list.substitute(&|n| {
+            if n == "T" {
+                Some(Type::Instance(cls("int"), vec![]))
+            } else {
+                None
+            }
+        });
         assert_eq!(sub.to_string(), "list[int]");
     }
 
@@ -319,10 +390,34 @@ mod tests {
     fn signature_display() {
         let sig = Signature {
             params: vec![
-                Param { name: "self".into(), kind: ParamKind::Normal, ty: Type::Unknown, has_default: false, default_text: None },
-                Param { name: "x".into(), kind: ParamKind::Normal, ty: Type::Instance(cls("int"), vec![]), has_default: true, default_text: Some("1".into()) },
-                Param { name: "args".into(), kind: ParamKind::VarArgs, ty: Type::Unknown, has_default: false, default_text: None },
-                Param { name: "k".into(), kind: ParamKind::KeywordOnly, ty: Type::Unknown, has_default: false, default_text: None },
+                Param {
+                    name: "self".into(),
+                    kind: ParamKind::Normal,
+                    ty: Type::Unknown,
+                    has_default: false,
+                    default_text: None,
+                },
+                Param {
+                    name: "x".into(),
+                    kind: ParamKind::Normal,
+                    ty: Type::Instance(cls("int"), vec![]),
+                    has_default: true,
+                    default_text: Some("1".into()),
+                },
+                Param {
+                    name: "args".into(),
+                    kind: ParamKind::VarArgs,
+                    ty: Type::Unknown,
+                    has_default: false,
+                    default_text: None,
+                },
+                Param {
+                    name: "k".into(),
+                    kind: ParamKind::KeywordOnly,
+                    ty: Type::Unknown,
+                    has_default: false,
+                    default_text: None,
+                },
             ],
             ret: Type::None,
             is_async: false,

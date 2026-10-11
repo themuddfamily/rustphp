@@ -8,9 +8,14 @@ use rustpy_semantic::module::ModuleResolver;
 /// The resolver for the project `roots` (content root first, then source
 /// roots) and the selected interpreter. Without an interpreter, source roots
 /// still apply (Python 3.12 on the host platform is assumed).
-pub(super) fn resolver_for(roots: Vec<PathBuf>, interpreter: Option<&Interpreter>) -> ModuleResolver {
+pub(super) fn resolver_for(
+    roots: Vec<PathBuf>,
+    interpreter: Option<&Interpreter>,
+) -> ModuleResolver {
     match interpreter {
-        Some(i) => ModuleResolver::new(roots, i.search_paths(), i.major_minor()).with_platform(&i.platform),
+        Some(i) => {
+            ModuleResolver::new(roots, i.search_paths(), i.major_minor()).with_platform(&i.platform)
+        }
         None => ModuleResolver::new(roots, Vec::new(), (3, 12)),
     }
 }
@@ -18,12 +23,21 @@ pub(super) fn resolver_for(roots: Vec<PathBuf>, interpreter: Option<&Interpreter
 /// The dotted module name "Copy Reference" uses for `path`: the importable
 /// name (relative to the deepest source root or interpreter path, as for
 /// imports), else the path below the project `root`.
-pub(super) fn reference_module(resolver: &ModuleResolver, root: &Path, path: &Path) -> Option<String> {
+pub(super) fn reference_module(
+    resolver: &ModuleResolver,
+    root: &Path,
+    path: &Path,
+) -> Option<String> {
     if let Some(module) = resolver.module_name_of(path) {
         return Some(module);
     }
     let rel = path.strip_prefix(root).ok()?;
-    let module = rel.with_extension("").components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join(".");
+    let module = rel
+        .with_extension("")
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(".");
     Some(module.trim_end_matches(".__init__").to_string())
 }
 
@@ -32,12 +46,22 @@ pub(super) fn reference_module(resolver: &ModuleResolver, root: &Path, path: &Pa
 /// package being installed or uninstalled), e.g. `.venv/lib/python3.12/
 /// site-packages/requests` or `…/site-packages/ujson.cpython-312-x86_64-linux-gnu.so`.
 pub(super) fn is_installed_package_entry(path: &Path) -> bool {
-    let in_site = path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).is_some_and(|n| n == "site-packages" || n == "dist-packages");
+    let in_site = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "site-packages" || n == "dist-packages");
     if !in_site {
         return false;
     }
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
-    !name.ends_with(".dist-info") && !name.ends_with(".egg-info") && name != "__pycache__" && !name.ends_with(".pth") && !name.starts_with('~')
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    !name.ends_with(".dist-info")
+        && !name.ends_with(".egg-info")
+        && name != "__pycache__"
+        && !name.ends_with(".pth")
+        && !name.starts_with('~')
 }
 
 /// Whether `path` is a file the module index cares about: Python sources,
@@ -45,7 +69,11 @@ pub(super) fn is_installed_package_entry(path: &Path) -> bool {
 pub(super) fn is_module_file(path: &Path) -> bool {
     match path.extension().and_then(|e| e.to_str()) {
         Some("py" | "pyi") => true,
-        Some("so" | "pyd") => path.file_name().and_then(|n| n.to_str()).and_then(rustpy_semantic::module::extension_module_name).is_some(),
+        Some("so" | "pyd") => path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(rustpy_semantic::module::extension_module_name)
+            .is_some(),
         _ => false,
     }
 }
@@ -53,11 +81,18 @@ pub(super) fn is_module_file(path: &Path) -> bool {
 /// Where the "Rename element" quick fix (names shadowing an outer scope)
 /// starts Rename: its problem under the caret, else the first on the caret's
 /// line (Alt+Enter offers the fixes of both).
-pub(super) fn rename_fix_target(quick_fixes: &[(TextRange, Vec<QuickFix>)], caret: TextSize, line_of: impl Fn(TextSize) -> usize) -> Option<TextSize> {
+pub(super) fn rename_fix_target(
+    quick_fixes: &[(TextRange, Vec<QuickFix>)],
+    caret: TextSize,
+    line_of: impl Fn(TextSize) -> usize,
+) -> Option<TextSize> {
     let line = line_of(caret);
     let mut on_line = None;
     for (range, fixes) in quick_fixes {
-        if !fixes.iter().any(|f| f.title == inspections::RENAME_ELEMENT_FIX) {
+        if !fixes
+            .iter()
+            .any(|f| f.title == inspections::RENAME_ELEMENT_FIX)
+        {
             continue;
         }
         if range.contains_inclusive(caret) {
@@ -97,18 +132,28 @@ impl IdeApp {
     pub(super) fn poll_runtime_docs(&mut self) {
         let Some(p) = &self.project else { return };
         if let Some(i) = &p.interpreter {
-            let known = self.docs.for_interpreter.as_ref().is_some_and(|(path, version)| *path == i.path && *version == i.version);
+            let known = self
+                .docs
+                .for_interpreter
+                .as_ref()
+                .is_some_and(|(path, version)| *path == i.path && *version == i.version);
             if !known {
                 self.docs.for_interpreter = Some((i.path.clone(), i.version.clone()));
                 self.docs.pending = None;
-                if rustpy_run::docs::supports(i) && !(self.safe_mode && inside_project(&i.path, &p.root)) {
+                if rustpy_run::docs::supports(i)
+                    && !(self.safe_mode && inside_project(&i.path, &p.root))
+                {
                     let (tx, rx) = crossbeam_channel::bounded(1);
                     let interpreter = i.clone();
                     let cache = Settings::config_dir().join("runtime_docs");
                     std::thread::spawn(move || {
                         if let Some(text) = rustpy_run::docs::load_or_dump(&interpreter, &cache) {
                             let docs = rustpy_semantic::runtime_docs::RuntimeDocs::from_json(&text);
-                            log::info!("interpreter docstrings: {} entries for Python {}", docs.len(), interpreter.version);
+                            log::info!(
+                                "interpreter docstrings: {} entries for Python {}",
+                                docs.len(),
+                                interpreter.version
+                            );
                             let _ = tx.send(docs);
                         }
                     });
@@ -138,9 +183,21 @@ impl IdeApp {
         let i = self.active?;
         let (analysis, file) = self.analysis_file(i)?;
         let offset = self.tabs[i].state.primary().head();
-        let python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12));
-        let patterns: Vec<(String, String)> = self.settings.external_doc_urls.iter().map(|u| (u.module.clone(), u.url.clone())).collect();
-        rustpy_semantic::external_docs::external_doc_url(&analysis, &file, offset, python, &patterns)
+        let python = self
+            .project
+            .as_ref()
+            .and_then(|p| p.interpreter.as_ref())
+            .map(|i| i.major_minor())
+            .unwrap_or((3, 12));
+        let patterns: Vec<(String, String)> = self
+            .settings
+            .external_doc_urls
+            .iter()
+            .map(|u| (u.module.clone(), u.url.clone()))
+            .collect();
+        rustpy_semantic::external_docs::external_doc_url(
+            &analysis, &file, offset, python, &patterns,
+        )
     }
 
     /// External Documentation (Shift+F1): the symbol's page in the browser.
@@ -179,13 +236,26 @@ impl IdeApp {
         ui.label(egui::RichText::new("Placeholders: {module.name} {module.basename} {element.name} {element.qname} {class.name} {function.name} {package} {python.version}").color(dim).small());
         ui.add_space(6.0);
         if ui.button("+ Add pattern").clicked() {
-            self.settings.external_doc_urls.push(rustpy_settings::ExternalDocUrl { module: String::new(), url: "https://example.org/docs/{module.name}.{element.qname}.html".into() });
+            self.settings
+                .external_doc_urls
+                .push(rustpy_settings::ExternalDocUrl {
+                    module: String::new(),
+                    url: "https://example.org/docs/{module.name}.{element.qname}.html".into(),
+                });
         }
         let mut remove: Option<usize> = None;
         for (i, u) in self.settings.external_doc_urls.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut u.module).desired_width(140.0).hint_text("module"));
-                ui.add(egui::TextEdit::singleline(&mut u.url).desired_width(420.0).hint_text("URL pattern"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut u.module)
+                        .desired_width(140.0)
+                        .hint_text("module"),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut u.url)
+                        .desired_width(420.0)
+                        .hint_text("URL pattern"),
+                );
                 if ui.button("Remove").clicked() {
                     remove = Some(i);
                 }
@@ -195,21 +265,36 @@ impl IdeApp {
             self.settings.external_doc_urls.remove(i);
         }
         ui.add_space(8.0);
-        ui.label(egui::RichText::new("Built-in patterns (a pattern above for the same module takes precedence):").color(dim).small());
-        egui::Grid::new("builtin_doc_patterns").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
-            for (module, url) in rustpy_semantic::external_docs::DEFAULT_PATTERNS {
-                ui.label(egui::RichText::new(*module).monospace());
-                ui.label(egui::RichText::new(*url).monospace().color(dim));
-                ui.end_row();
-            }
-        });
+        ui.label(
+            egui::RichText::new(
+                "Built-in patterns (a pattern above for the same module takes precedence):",
+            )
+            .color(dim)
+            .small(),
+        );
+        egui::Grid::new("builtin_doc_patterns")
+            .num_columns(2)
+            .spacing([12.0, 2.0])
+            .show(ui, |ui| {
+                for (module, url) in rustpy_semantic::external_docs::DEFAULT_PATTERNS {
+                    ui.label(egui::RichText::new(*module).monospace());
+                    ui.label(egui::RichText::new(*url).monospace().color(dim));
+                    ui.end_row();
+                }
+            });
     }
 
     /// The "Rename element" quick fix: Rename on the shadowing name.
     pub(super) fn rename_element_fix(&mut self) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
         let caret = tab.state.primary().head();
-        let Some(at) = rename_fix_target(&tab.state.quick_fixes, caret, |o| tab.state.doc.line_of(o)) else { return };
+        let Some(at) =
+            rename_fix_target(&tab.state.quick_fixes, caret, |o| tab.state.doc.line_of(o))
+        else {
+            return;
+        };
         if at != caret {
             tab.state.set_carets(vec![crate::editor::Caret::at(at)]);
         }
@@ -223,13 +308,27 @@ mod tests {
 
     #[test]
     fn recognizes_package_installs_and_module_files() {
-        assert!(is_installed_package_entry(Path::new("/p/.venv/lib/python3.12/site-packages/requests")));
-        assert!(is_installed_package_entry(Path::new("/p/.venv/lib/python3.12/site-packages/ujson.cpython-312-x86_64-linux-gnu.so")));
-        assert!(is_installed_package_entry(Path::new("/usr/lib/python3/dist-packages/yaml")));
-        assert!(!is_installed_package_entry(Path::new("/p/.venv/lib/python3.12/site-packages/requests-2.31.0.dist-info")));
-        assert!(!is_installed_package_entry(Path::new("/p/.venv/lib/python3.12/site-packages/requests/api.py")));
-        assert!(!is_installed_package_entry(Path::new("/p/.venv/bin/python")));
-        assert!(is_module_file(Path::new("/p/pkg/fast.cpython-312-x86_64-linux-gnu.so")));
+        assert!(is_installed_package_entry(Path::new(
+            "/p/.venv/lib/python3.12/site-packages/requests"
+        )));
+        assert!(is_installed_package_entry(Path::new(
+            "/p/.venv/lib/python3.12/site-packages/ujson.cpython-312-x86_64-linux-gnu.so"
+        )));
+        assert!(is_installed_package_entry(Path::new(
+            "/usr/lib/python3/dist-packages/yaml"
+        )));
+        assert!(!is_installed_package_entry(Path::new(
+            "/p/.venv/lib/python3.12/site-packages/requests-2.31.0.dist-info"
+        )));
+        assert!(!is_installed_package_entry(Path::new(
+            "/p/.venv/lib/python3.12/site-packages/requests/api.py"
+        )));
+        assert!(!is_installed_package_entry(Path::new(
+            "/p/.venv/bin/python"
+        )));
+        assert!(is_module_file(Path::new(
+            "/p/pkg/fast.cpython-312-x86_64-linux-gnu.so"
+        )));
         assert!(is_module_file(Path::new("/p/pkg/mod.pyi")));
         assert!(!is_module_file(Path::new("/p/lib/libfoo.so.1")));
         assert!(!is_module_file(Path::new("/p/README.md")));
@@ -243,27 +342,63 @@ mod tests {
         let root = Path::new("/p");
         let r = resolver_for(vec![root.to_path_buf(), root.join("src")], None);
         // A Sources Root names its modules (`pkg.mod`, not `src.pkg.mod`).
-        assert_eq!(reference_module(&r, root, &root.join("src/pkg/mod.py")).as_deref(), Some("pkg.mod"));
-        assert_eq!(reference_module(&r, root, &root.join("src/pkg/__init__.py")).as_deref(), Some("pkg"));
-        assert_eq!(reference_module(&r, root, &root.join("main.py")).as_deref(), Some("main"));
+        assert_eq!(
+            reference_module(&r, root, &root.join("src/pkg/mod.py")).as_deref(),
+            Some("pkg.mod")
+        );
+        assert_eq!(
+            reference_module(&r, root, &root.join("src/pkg/__init__.py")).as_deref(),
+            Some("pkg")
+        );
+        assert_eq!(
+            reference_module(&r, root, &root.join("main.py")).as_deref(),
+            Some("main")
+        );
         // Outside the resolver's roots: the path below the project root.
         let bare = ModuleResolver::new(Vec::new(), Vec::new(), (3, 12));
-        assert_eq!(reference_module(&bare, root, &root.join("tools/gen/__init__.py")).as_deref(), Some("tools.gen"));
-        assert_eq!(reference_module(&bare, root, Path::new("/elsewhere/x.py")), None);
+        assert_eq!(
+            reference_module(&bare, root, &root.join("tools/gen/__init__.py")).as_deref(),
+            Some("tools.gen")
+        );
+        assert_eq!(
+            reference_module(&bare, root, Path::new("/elsewhere/x.py")),
+            None
+        );
     }
 
     #[test]
     fn rename_fix_targets_the_shadowing_name() {
         let text = "def load(data, json):\n    return data\n";
         let line_of = |o: TextSize| text[..usize::from(o)].matches('\n').count();
-        let rename = || vec![QuickFix { title: inspections::RENAME_ELEMENT_FIX.into(), edits: Vec::new() }];
+        let rename = || {
+            vec![QuickFix {
+                title: inspections::RENAME_ELEMENT_FIX.into(),
+                edits: Vec::new(),
+            }]
+        };
         let at = |s: &str| TextSize::new(text.find(s).unwrap() as u32);
         let range = |s: &str| TextRange::at(at(s), TextSize::new(s.len() as u32));
-        let fixes = vec![(range("data"), rename()), (range("json"), rename()), (range("load"), vec![QuickFix { title: "Other".into(), edits: Vec::new() }])];
+        let fixes = vec![
+            (range("data"), rename()),
+            (range("json"), rename()),
+            (
+                range("load"),
+                vec![QuickFix {
+                    title: "Other".into(),
+                    edits: Vec::new(),
+                }],
+            ),
+        ];
         // Under the caret: Rename starts where the caret is.
-        assert_eq!(rename_fix_target(&fixes, at("json") + TextSize::new(2), line_of), Some(at("json") + TextSize::new(2)));
+        assert_eq!(
+            rename_fix_target(&fixes, at("json") + TextSize::new(2), line_of),
+            Some(at("json") + TextSize::new(2))
+        );
         // Elsewhere on the line: the first shadowing name.
-        assert_eq!(rename_fix_target(&fixes, at("def"), line_of), Some(at("data")));
+        assert_eq!(
+            rename_fix_target(&fixes, at("def"), line_of),
+            Some(at("data"))
+        );
         // Another line: nothing.
         assert_eq!(rename_fix_target(&fixes, at("return"), line_of), None);
     }

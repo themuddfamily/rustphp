@@ -49,14 +49,30 @@ impl DiagramPanel {
     fn layout(&mut self) {
         let names: Vec<String> = self.classes.iter().map(|c| c.name.clone()).collect();
         let mut depth: HashMap<String, usize> = HashMap::new();
-        fn depth_of(name: &str, classes: &[DiagramClass], memo: &mut HashMap<String, usize>, guard: usize) -> usize {
+        fn depth_of(
+            name: &str,
+            classes: &[DiagramClass],
+            memo: &mut HashMap<String, usize>,
+            guard: usize,
+        ) -> usize {
             if let Some(d) = memo.get(name) {
                 return *d;
             }
             if guard > 50 {
                 return 0;
             }
-            let d = classes.iter().find(|c| c.name == name).map(|c| c.bases.iter().filter(|b| classes.iter().any(|x| &x.name == *b)).map(|b| depth_of(b, classes, memo, guard + 1) + 1).max().unwrap_or(0)).unwrap_or(0);
+            let d = classes
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| {
+                    c.bases
+                        .iter()
+                        .filter(|b| classes.iter().any(|x| &x.name == *b))
+                        .map(|b| depth_of(b, classes, memo, guard + 1) + 1)
+                        .max()
+                        .unwrap_or(0)
+                })
+                .unwrap_or(0);
             memo.insert(name.to_string(), d);
             d
         }
@@ -93,7 +109,11 @@ impl DiagramPanel {
                 self.zoom = 1.0;
                 self.pan = Vec2::ZERO;
             }
-            ui.label(egui::RichText::new("Drag boxes to rearrange · double-click to open").color(theme.text_dim).small());
+            ui.label(
+                egui::RichText::new("Drag boxes to rearrange · double-click to open")
+                    .color(theme.text_dim)
+                    .small(),
+            );
         });
         ui.separator();
         let avail = ui.available_rect_before_wrap();
@@ -110,15 +130,28 @@ impl DiagramPanel {
         // Box rects.
         let mut rects: HashMap<String, Rect> = HashMap::new();
         for c in &self.classes {
-            let pos = self.positions.get(&c.name).copied().unwrap_or(Pos2::new(40.0, 40.0));
-            let rows = if self.show_members { 1 + c.fields.len().min(8) + c.methods.len().min(10) + 2 } else { 1 };
+            let pos = self
+                .positions
+                .get(&c.name)
+                .copied()
+                .unwrap_or(Pos2::new(40.0, 40.0));
+            let rows = if self.show_members {
+                1 + c.fields.len().min(8) + c.methods.len().min(10) + 2
+            } else {
+                1
+            };
             let h = row_h * rows as f32 + 8.0 * zoom;
-            rects.insert(c.name.clone(), Rect::from_min_size(origin + pos.to_vec2() * zoom, Vec2::new(box_w, h)));
+            rects.insert(
+                c.name.clone(),
+                Rect::from_min_size(origin + pos.to_vec2() * zoom, Vec2::new(box_w, h)),
+            );
         }
         // Edges (inheritance arrows from subclass top to base bottom).
         for c in &self.classes {
             for b in &c.bases {
-                let (Some(r), Some(br)) = (rects.get(&c.name), rects.get(b)) else { continue };
+                let (Some(r), Some(br)) = (rects.get(&c.name), rects.get(b)) else {
+                    continue;
+                };
                 let from = Pos2::new(r.center().x, r.top());
                 let to = Pos2::new(br.center().x, br.bottom());
                 painter.line_segment([from, to], Stroke::new(1.5, theme.text_dim));
@@ -126,7 +159,11 @@ impl DiagramPanel {
                 let tip = to;
                 let left = tip - dir * 10.0 + dir.rot90() * 5.0;
                 let right = tip - dir * 10.0 - dir.rot90() * 5.0;
-                painter.add(egui::Shape::convex_polygon(vec![tip, left, right], theme.panel_bg_darker, Stroke::new(1.5, theme.text_dim)));
+                painter.add(egui::Shape::convex_polygon(
+                    vec![tip, left, right],
+                    theme.panel_bg_darker,
+                    Stroke::new(1.5, theme.text_dim),
+                ));
             }
         }
         // Boxes.
@@ -149,27 +186,66 @@ impl DiagramPanel {
                 navigate = Some((c.path.clone(), c.range));
             }
             painter.rect_filled(r, 4.0, theme.panel_bg);
-            painter.rect_stroke(r, 4.0, Stroke::new(1.0, if box_resp.hovered() { theme.accent } else { theme.border }), egui::StrokeKind::Outside);
+            painter.rect_stroke(
+                r,
+                4.0,
+                Stroke::new(
+                    1.0,
+                    if box_resp.hovered() {
+                        theme.accent
+                    } else {
+                        theme.border
+                    },
+                ),
+                egui::StrokeKind::Outside,
+            );
             let header = Rect::from_min_size(r.min, Vec2::new(r.width(), row_h + 6.0 * zoom));
             painter.rect_filled(header, 4.0, Color32::from_rgb(0x4A, 0x88, 0xC7));
-            painter.text(header.center(), egui::Align2::CENTER_CENTER, &c.name, egui::FontId::proportional(13.0 * zoom), Color32::WHITE);
+            painter.text(
+                header.center(),
+                egui::Align2::CENTER_CENTER,
+                &c.name,
+                egui::FontId::proportional(13.0 * zoom),
+                Color32::WHITE,
+            );
             if self.show_members {
                 let mut y = header.bottom() + 2.0 * zoom;
                 for f in c.fields.iter().take(8) {
-                    painter.text(Pos2::new(r.left() + 8.0 * zoom, y + row_h / 2.0), egui::Align2::LEFT_CENTER, format!("- {f}"), egui::FontId::proportional(11.5 * zoom), theme.text);
+                    painter.text(
+                        Pos2::new(r.left() + 8.0 * zoom, y + row_h / 2.0),
+                        egui::Align2::LEFT_CENTER,
+                        format!("- {f}"),
+                        egui::FontId::proportional(11.5 * zoom),
+                        theme.text,
+                    );
                     y += row_h;
                 }
                 if !c.fields.is_empty() && !c.methods.is_empty() {
-                    painter.line_segment([Pos2::new(r.left(), y + 2.0), Pos2::new(r.right(), y + 2.0)], Stroke::new(1.0, theme.border));
+                    painter.line_segment(
+                        [Pos2::new(r.left(), y + 2.0), Pos2::new(r.right(), y + 2.0)],
+                        Stroke::new(1.0, theme.border),
+                    );
                     y += 4.0 * zoom;
                 }
                 for m in c.methods.iter().take(10) {
-                    painter.text(Pos2::new(r.left() + 8.0 * zoom, y + row_h / 2.0), egui::Align2::LEFT_CENTER, format!("+ {m}()"), egui::FontId::proportional(11.5 * zoom), theme.text);
+                    painter.text(
+                        Pos2::new(r.left() + 8.0 * zoom, y + row_h / 2.0),
+                        egui::Align2::LEFT_CENTER,
+                        format!("+ {m}()"),
+                        egui::FontId::proportional(11.5 * zoom),
+                        theme.text,
+                    );
                     y += row_h;
                 }
                 let more = c.fields.len().saturating_sub(8) + c.methods.len().saturating_sub(10);
                 if more > 0 {
-                    painter.text(Pos2::new(r.left() + 8.0 * zoom, y + row_h / 2.0), egui::Align2::LEFT_CENTER, format!("… {more} more"), egui::FontId::proportional(11.0 * zoom), theme.text_dim);
+                    painter.text(
+                        Pos2::new(r.left() + 8.0 * zoom, y + row_h / 2.0),
+                        egui::Align2::LEFT_CENTER,
+                        format!("… {more} more"),
+                        egui::FontId::proportional(11.0 * zoom),
+                        theme.text_dim,
+                    );
                 }
             }
         }

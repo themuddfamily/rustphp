@@ -96,13 +96,68 @@ impl SettingsPage {
 
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     // "Parent/Page" nests a page under a non-selectable "Parent" node.
-    ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance), ("System Settings/HTTP Proxy", SettingsPage::HttpProxy), ("System Settings/Passwords", SettingsPage::Passwords), ("System Settings/Updates", SettingsPage::Updates), ("Notifications", SettingsPage::Notifications)]),
+    (
+        "Appearance & Behavior",
+        &[
+            ("Appearance", SettingsPage::Appearance),
+            ("System Settings/HTTP Proxy", SettingsPage::HttpProxy),
+            ("System Settings/Passwords", SettingsPage::Passwords),
+            ("System Settings/Updates", SettingsPage::Updates),
+            ("Notifications", SettingsPage::Notifications),
+        ],
+    ),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
-    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates), ("TextMate Bundles", SettingsPage::TextMateBundles), ("Reader Mode", SettingsPage::ReaderMode), ("File and Code Templates", SettingsPage::FileTemplates)]),
-    ("Project", &[("Python Interpreter", SettingsPage::Interpreter), ("Project Structure", SettingsPage::ProjectStructure)]),
+    (
+        "Editor",
+        &[
+            ("General", SettingsPage::EditorGeneral),
+            ("Font", SettingsPage::EditorFont),
+            ("Color Scheme", SettingsPage::ColorScheme),
+            ("Code Style", SettingsPage::CodeStyle),
+            ("Inlay Hints", SettingsPage::InlayHints),
+            ("Code Completion", SettingsPage::CodeCompletion),
+            ("Intentions", SettingsPage::Intentions),
+            ("Refactoring", SettingsPage::Refactoring),
+            ("Inspections", SettingsPage::Inspections),
+            ("Live Templates", SettingsPage::LiveTemplates),
+            ("TextMate Bundles", SettingsPage::TextMateBundles),
+            ("Reader Mode", SettingsPage::ReaderMode),
+            ("File and Code Templates", SettingsPage::FileTemplates),
+        ],
+    ),
+    (
+        "Project",
+        &[
+            ("Python Interpreter", SettingsPage::Interpreter),
+            ("Project Structure", SettingsPage::ProjectStructure),
+        ],
+    ),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
-    ("Build, Execution, Deployment", &[("Python Debugger", SettingsPage::Debugger), ("Trusted Locations", SettingsPage::TrustedLocations)]),
-    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers), ("AI Assistant", SettingsPage::AiAssistant), ("Shared Indexes", SettingsPage::SharedIndexes), ("Server Certificates", SettingsPage::ServerCertificates), ("Python External Documentation", SettingsPage::ExternalDocumentation)]),
+    (
+        "Build, Execution, Deployment",
+        &[
+            ("Python Debugger", SettingsPage::Debugger),
+            ("Trusted Locations", SettingsPage::TrustedLocations),
+        ],
+    ),
+    (
+        "Tools",
+        &[
+            ("Terminal", SettingsPage::Terminal),
+            ("Python Integrated Tools", SettingsPage::PythonTools),
+            ("External Tools", SettingsPage::ExternalTools),
+            ("File Watchers", SettingsPage::FileWatchers),
+            ("Startup Tasks", SettingsPage::StartupTasks),
+            ("Web Browsers", SettingsPage::WebBrowsers),
+            ("AI Assistant", SettingsPage::AiAssistant),
+            ("Shared Indexes", SettingsPage::SharedIndexes),
+            ("Server Certificates", SettingsPage::ServerCertificates),
+            (
+                "Python External Documentation",
+                SettingsPage::ExternalDocumentation,
+            ),
+        ],
+    ),
     ("Plugins", &[("Plugins", SettingsPage::Plugins)]),
 ];
 
@@ -115,7 +170,12 @@ impl SettingsUi {
     /// One key press for the armed recorder: the recorded action gets the
     /// chord (or a prompt when another action has it), or the chord becomes
     /// the Find by shortcut filter. True once done (a lone modifier waits).
-    pub(super) fn record_key(&mut self, keymap: &mut Keymap, key: egui::Key, mods: egui::Modifiers) -> bool {
+    pub(super) fn record_key(
+        &mut self,
+        keymap: &mut Keymap,
+        key: egui::Key,
+        mods: egui::Modifiers,
+    ) -> bool {
         let pressed = recorder_key(key, mods);
         if pressed == RecorderKey::Wait {
             return false;
@@ -124,7 +184,9 @@ impl SettingsUi {
             match pressed {
                 RecorderKey::Remove => keymap.clear_action(action),
                 RecorderKey::Chord(chord) => match keymap.lookup(chord) {
-                    Some(owner) if owner != action => self.keymap_conflict = Some((action, chord, owner)),
+                    Some(owner) if owner != action => {
+                        self.keymap_conflict = Some((action, chord, owner))
+                    }
                     _ => {
                         keymap.clear_action(action);
                         keymap.bind(chord, action);
@@ -161,7 +223,11 @@ pub(super) struct SettingsUi {
     pub interpreter_input: String,
     pub venv_status: Option<String>,
     /// Project-owned environment creation: target, progression and active command.
-    pub venv_rx: Option<(PathBuf, rustpy_project::setup::Setup, rustpy_project::setup::CommandTask)>,
+    pub venv_rx: Option<(
+        PathBuf,
+        rustpy_project::setup::Setup,
+        rustpy_project::setup::CommandTask,
+    )>,
     pub message: Option<String>,
     /// Grammars of the TextMate bundles (Editor › TextMate Bundles).
     pub textmate: super::textmate_bundles::TextMateBundles,
@@ -195,33 +261,64 @@ pub(super) struct SettingsSnapshot {
 }
 
 /// Allocate translated actions first so a long diagnostic cannot hide them.
-fn settings_footer(ui: &mut egui::Ui, message: Option<&str>, modified: bool, color: egui::Color32) -> [egui::Response; 3] {
+fn settings_footer(
+    ui: &mut egui::Ui,
+    message: Option<&str>,
+    modified: bool,
+    color: egui::Color32,
+) -> [egui::Response; 3] {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let ok = ui.button(tr_static("OK"));
         let apply = ui.add_enabled(modified, egui::Button::new(tr_static("Apply")));
         let cancel = ui.button(tr_static("Cancel"));
         if let Some(message) = message {
-            ui.add(egui::Label::new(egui::RichText::new(message).color(color)).truncate().show_tooltip_when_elided(false)).on_hover_text(message);
+            ui.add(
+                egui::Label::new(egui::RichText::new(message).color(color))
+                    .truncate()
+                    .show_tooltip_when_elided(false),
+            )
+            .on_hover_text(message);
         }
         [ok, apply, cancel]
-    }).inner
+    })
+    .inner
 }
 
 fn unavailable_custom_theme_message(selected: &str, active: &str, error: &str) -> String {
-    let recovery = if selected == active { "keeping last valid custom colors".to_owned() } else { format!("using {active} fallback") };
+    let recovery = if selected == active {
+        "keeping last valid custom colors".to_owned()
+    } else {
+        format!("using {active} fallback")
+    };
     format!("Selected UI theme unavailable; {recovery}: {error}")
 }
 
 /// egui's default text styles scaled for a UI font size (13 = 100 %). Always
 /// computed from the defaults, so applying it again never compounds.
-pub(super) fn scaled_text_styles(ui_font_size: f32) -> std::collections::BTreeMap<egui::TextStyle, FontId> {
+pub(super) fn scaled_text_styles(
+    ui_font_size: f32,
+) -> std::collections::BTreeMap<egui::TextStyle, FontId> {
     let scale = (ui_font_size / 13.0).clamp(0.6, 2.0);
-    egui::Style::default().text_styles.into_iter().map(|(k, f)| (k, FontId::new(f.size * scale, f.family))).collect()
+    egui::Style::default()
+        .text_styles
+        .into_iter()
+        .map(|(k, f)| (k, FontId::new(f.size * scale, f.family)))
+        .collect()
 }
 
 /// Shortcut overrides of `keymap` relative to its preset, as stored in settings.
 fn custom_shortcuts_of(keymap: &Keymap) -> Vec<(String, Vec<String>)> {
-    Action::ALL.iter().copied().filter(|a| !keymap.is_default(*a)).map(|a| (a.id().to_string(), keymap.shortcuts(a).iter().map(|c| c.to_string()).collect())).collect()
+    Action::ALL
+        .iter()
+        .copied()
+        .filter(|a| !keymap.is_default(*a))
+        .map(|a| {
+            (
+                a.id().to_string(),
+                keymap.shortcuts(a).iter().map(|c| c.to_string()).collect(),
+            )
+        })
+        .collect()
 }
 
 /// What the Keymap page's shortcut recorder makes of a key press.
@@ -239,7 +336,8 @@ pub(super) enum RecorderKey {
 pub(super) fn recorder_key(key: egui::Key, mods: egui::Modifiers) -> RecorderKey {
     use egui::Key::*;
     match key {
-        ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight | SuperLeft | SuperRight => RecorderKey::Wait,
+        ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight | SuperLeft
+        | SuperRight => RecorderKey::Wait,
         Escape if mods.is_none() => RecorderKey::Cancel,
         Backspace if mods.is_none() => RecorderKey::Remove,
         _ => RecorderKey::Chord(KeyChord::new(key, mods)),
@@ -250,10 +348,19 @@ pub(super) fn recorder_key(key: egui::Key, mods: egui::Modifiers) -> RecorderKey
 /// recorder: key presses (winit reports Ctrl+C / Ctrl+X / Ctrl+V as
 /// clipboard events), with typed text and releases dropped.
 fn take_recorder_presses(input: &mut egui::InputState) -> Vec<(egui::Key, egui::Modifiers)> {
-    let ctrl = egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE };
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..egui::Modifiers::NONE
+    };
     let mut out = Vec::new();
     input.events.retain(|e| match e {
-        egui::Event::Key { key, pressed, modifiers, .. } => {
+        egui::Event::Key {
+            key,
+            pressed,
+            modifiers,
+            ..
+        } => {
             if *pressed {
                 out.push((*key, *modifiers));
             }
@@ -281,8 +388,19 @@ fn take_recorder_presses(input: &mut egui::InputState) -> Vec<(egui::Key, egui::
 pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) -> bool {
     let (a, b) = (&old.editor, &new.editor);
     match page {
-        SettingsPage::Appearance => old.appearance != new.appearance || old.reopen_last_project != new.reopen_last_project || old.confirm_exit != new.confirm_exit || old.show_tips_on_startup != new.show_tips_on_startup || old.open_project_in() != new.open_project_in(),
-        SettingsPage::Keymap => old.keymap != new.keymap || old.custom_shortcuts != new.custom_shortcuts || old.keymap_overrides != new.keymap_overrides || old.quick_list != new.quick_list,
+        SettingsPage::Appearance => {
+            old.appearance != new.appearance
+                || old.reopen_last_project != new.reopen_last_project
+                || old.confirm_exit != new.confirm_exit
+                || old.show_tips_on_startup != new.show_tips_on_startup
+                || old.open_project_in() != new.open_project_in()
+        }
+        SettingsPage::Keymap => {
+            old.keymap != new.keymap
+                || old.custom_shortcuts != new.custom_shortcuts
+                || old.keymap_overrides != new.keymap_overrides
+                || old.quick_list != new.quick_list
+        }
         SettingsPage::EditorGeneral => {
             let strip = |e: &rustpy_settings::EditorSettings| {
                 let mut e = e.clone();
@@ -291,22 +409,72 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 e.line_spacing = 0.0;
                 e.enable_ligatures = false;
                 e.color_scheme.clear();
-                (e.tab_size, e.indent_size, e.use_tab_character, e.right_margin, e.detect_indents) = (0, 0, false, 0, false);
+                (
+                    e.tab_size,
+                    e.indent_size,
+                    e.use_tab_character,
+                    e.right_margin,
+                    e.detect_indents,
+                ) = (0, 0, false, 0, false);
                 e.visual_guides.clear();
-                (e.inlay_parameter_hints, e.inlay_type_hints, e.rainbow_brackets) = (false, false, false);
+                (
+                    e.inlay_parameter_hints,
+                    e.inlay_type_hints,
+                    e.rainbow_brackets,
+                ) = (false, false, false);
                 e.reader_mode = Default::default();
                 e
             };
             strip(a) != strip(b)
         }
-        SettingsPage::EditorFont => (&a.font_family, a.font_size, a.line_spacing, a.enable_ligatures) != (&b.font_family, b.font_size, b.line_spacing, b.enable_ligatures),
-        SettingsPage::ColorScheme => a.color_scheme != b.color_scheme || a.rainbow_brackets != b.rainbow_brackets || old.semantic_highlighting != new.semantic_highlighting,
-        SettingsPage::CodeStyle => old.code_style != new.code_style || old.copyright != new.copyright || (a.tab_size, a.indent_size, a.use_tab_character, a.right_margin, &a.visual_guides, a.detect_indents) != (b.tab_size, b.indent_size, b.use_tab_character, b.right_margin, &b.visual_guides, b.detect_indents),
-        SettingsPage::InlayHints => (a.inlay_parameter_hints, a.inlay_type_hints) != (b.inlay_parameter_hints, b.inlay_type_hints),
+        SettingsPage::EditorFont => {
+            (
+                &a.font_family,
+                a.font_size,
+                a.line_spacing,
+                a.enable_ligatures,
+            ) != (
+                &b.font_family,
+                b.font_size,
+                b.line_spacing,
+                b.enable_ligatures,
+            )
+        }
+        SettingsPage::ColorScheme => {
+            a.color_scheme != b.color_scheme
+                || a.rainbow_brackets != b.rainbow_brackets
+                || old.semantic_highlighting != new.semantic_highlighting
+        }
+        SettingsPage::CodeStyle => {
+            old.code_style != new.code_style
+                || old.copyright != new.copyright
+                || (
+                    a.tab_size,
+                    a.indent_size,
+                    a.use_tab_character,
+                    a.right_margin,
+                    &a.visual_guides,
+                    a.detect_indents,
+                ) != (
+                    b.tab_size,
+                    b.indent_size,
+                    b.use_tab_character,
+                    b.right_margin,
+                    &b.visual_guides,
+                    b.detect_indents,
+                )
+        }
+        SettingsPage::InlayHints => {
+            (a.inlay_parameter_hints, a.inlay_type_hints)
+                != (b.inlay_parameter_hints, b.inlay_type_hints)
+        }
         SettingsPage::ReaderMode => a.reader_mode != b.reader_mode,
         SettingsPage::Inspections => old.inspections != new.inspections,
         SettingsPage::CodeCompletion => old.completion != new.completion,
-        SettingsPage::PythonTools => old.collect_runtime_types != new.collect_runtime_types || old.docstring_format != new.docstring_format,
+        SettingsPage::PythonTools => {
+            old.collect_runtime_types != new.collect_runtime_types
+                || old.docstring_format != new.docstring_format
+        }
         SettingsPage::Intentions => old.disabled_intentions != new.disabled_intentions,
         SettingsPage::Refactoring => old.refactoring != new.refactoring,
         SettingsPage::ExternalTools => old.external_tools != new.external_tools,
@@ -316,7 +484,10 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::AiAssistant => old.ai != new.ai,
         SettingsPage::Terminal => old.terminal != new.terminal,
         SettingsPage::VersionControl => old.vcs != new.vcs,
-        SettingsPage::TrustedLocations => old.trusted_locations != new.trusted_locations || old.trusted_projects != new.trusted_projects,
+        SettingsPage::TrustedLocations => {
+            old.trusted_locations != new.trusted_locations
+                || old.trusted_projects != new.trusted_projects
+        }
         SettingsPage::Debugger => old.debugger != new.debugger,
         SettingsPage::TextMateBundles => old.textmate_bundles != new.textmate_bundles,
         SettingsPage::Plugins => old.plugin_catalog_url != new.plugin_catalog_url,
@@ -325,7 +496,12 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::ServerCertificates => old.certificates != new.certificates,
         SettingsPage::Updates => super::updates_ui::page_modified(old, new),
         SettingsPage::Notifications => old.notifications != new.notifications,
-        SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::Interpreter | SettingsPage::SharedIndexes | SettingsPage::ProjectStructure | SettingsPage::FileTemplates => false,
+        SettingsPage::StartupTasks
+        | SettingsPage::LiveTemplates
+        | SettingsPage::Interpreter
+        | SettingsPage::SharedIndexes
+        | SettingsPage::ProjectStructure
+        | SettingsPage::FileTemplates => false,
     }
 }
 
@@ -344,12 +520,22 @@ enum QuickItem {
 }
 
 /// UI themes: `(appearance.theme, label)`.
-const THEMES: &[(&str, &str)] = &[("Dark", "Dark (Darcula)"), ("Light", "IntelliJ Light"), ("High Contrast", "High Contrast")];
+const THEMES: &[(&str, &str)] = &[
+    ("Dark", "Dark (Darcula)"),
+    ("Light", "IntelliJ Light"),
+    ("High Contrast", "High Contrast"),
+];
 
 /// The editor color scheme to use after switching to a dark (`dark`) or light theme:
 /// the current one when it already fits, else the one last used with that theme,
 /// else the builtin default.
-pub(super) fn scheme_for_theme(dark: bool, current: &str, current_is_dark: bool, remembered: &str, is_dark: impl Fn(&str) -> Option<bool>) -> String {
+pub(super) fn scheme_for_theme(
+    dark: bool,
+    current: &str,
+    current_is_dark: bool,
+    remembered: &str,
+    is_dark: impl Fn(&str) -> Option<bool>,
+) -> String {
     if current_is_dark == dark {
         return current.to_string();
     }
@@ -365,14 +551,21 @@ pub(super) fn scheme_by_name(name: &str) -> Option<ColorScheme> {
     if let Some(s) = ColorScheme::by_name(name) {
         return Some(s);
     }
-    let path = Settings::config_dir().join("colors").join(format!("{name}.json"));
-    let user = std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok());
+    let path = Settings::config_dir()
+        .join("colors")
+        .join(format!("{name}.json"));
+    let user = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok());
     user.or_else(|| crate::plugin_host::color_scheme(name))
 }
 
 /// Scheme names after the builtin ones: user schemes, then plugin schemes.
 fn custom_scheme_names() -> Vec<String> {
-    crate::plugin_host::merge_scheme_names(user_scheme_names(), &crate::plugin_host::contributions())
+    crate::plugin_host::merge_scheme_names(
+        user_scheme_names(),
+        &crate::plugin_host::contributions(),
+    )
 }
 
 fn user_scheme_names() -> Vec<String> {
@@ -405,7 +598,32 @@ fn tag_label(tag: HighlightTag) -> String {
     out
 }
 
-const KNOWN_INTENTIONS: &[&str] = &["Insert documentation string stub", "Optimize imports", "Invert 'if' condition", "Split 'if'", "Merge nested 'if's", "Flip '=='", "Negate comparison", "Remove redundant parentheses", "Convert to f-string", "Convert to single quotes", "Convert to double quotes", "Convert to triple-quoted string", "Convert dict() call to dict literal", "Convert to list comprehension", "Convert comprehension to for loop", "Convert lambda to function", "Convert method to property", "Make method static", "Add 'self' parameter", "Convert to 'return expr'", "Convert to conditional expression", "Convert to 'import'", "Convert to 'from import'", "Move import to top"];
+const KNOWN_INTENTIONS: &[&str] = &[
+    "Insert documentation string stub",
+    "Optimize imports",
+    "Invert 'if' condition",
+    "Split 'if'",
+    "Merge nested 'if's",
+    "Flip '=='",
+    "Negate comparison",
+    "Remove redundant parentheses",
+    "Convert to f-string",
+    "Convert to single quotes",
+    "Convert to double quotes",
+    "Convert to triple-quoted string",
+    "Convert dict() call to dict literal",
+    "Convert to list comprehension",
+    "Convert comprehension to for loop",
+    "Convert lambda to function",
+    "Convert method to property",
+    "Make method static",
+    "Add 'self' parameter",
+    "Convert to 'return expr'",
+    "Convert to conditional expression",
+    "Convert to 'import'",
+    "Convert to 'from import'",
+    "Move import to top",
+];
 
 const PREVIEW: &str = r#"import os
 from dataclasses import dataclass
@@ -490,23 +708,36 @@ impl IdeApp {
     /// Settings to write to disk: while the Settings dialog has edits that were not
     /// applied, the state from before them.
     pub(super) fn settings_to_persist(&self) -> &Settings {
-        self.settings_ui.snapshot.as_ref().map(|s| &s.settings).unwrap_or(&self.settings)
+        self.settings_ui
+            .snapshot
+            .as_ref()
+            .map(|s| &s.settings)
+            .unwrap_or(&self.settings)
     }
 
     fn take_settings_snapshot(&mut self) {
-        self.settings_ui.snapshot = Some(Box::new(SettingsSnapshot { settings: self.settings.clone(), theme: self.theme.clone(), scheme: self.scheme.clone(), keymap: self.keymap.clone(), frame: self.frame_count }));
+        self.settings_ui.snapshot = Some(Box::new(SettingsSnapshot {
+            settings: self.settings.clone(),
+            theme: self.theme.clone(),
+            scheme: self.scheme.clone(),
+            keymap: self.keymap.clone(),
+            frame: self.frame_count,
+        }));
     }
 
     /// Cancel: puts back everything the dialog changed in place.
     pub(super) fn restore_settings_snapshot(&mut self, ctx: &egui::Context) {
         self.end_shortcut_capture();
-        let Some(snap) = self.settings_ui.snapshot.take() else { return };
+        let Some(snap) = self.settings_ui.snapshot.take() else {
+            return;
+        };
         self.settings = snap.settings;
         self.scheme = snap.scheme;
         self.keymap = snap.keymap;
         self.theme = snap.theme;
         self.apply_ui_font_size(ctx);
-        self.terminal_panel.shell = Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
+        self.terminal_panel.shell =
+            Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
         for t in &mut self.tabs {
             // Inlay hint and inspection switches may have changed back.
             t.state.semantic_version = None;
@@ -526,12 +757,26 @@ impl IdeApp {
                 self.settings.appearance.light_scheme = current.clone();
             }
         }
-        self.theme = if dark { UiTheme::dark() } else { UiTheme::light() };
+        self.theme = if dark {
+            UiTheme::dark()
+        } else {
+            UiTheme::light()
+        };
         self.settings.appearance.theme = if dark { "Dark" } else { "Light" }.into();
-        let remembered = if dark { self.settings.appearance.dark_scheme.clone() } else { self.settings.appearance.light_scheme.clone() };
+        let remembered = if dark {
+            self.settings.appearance.dark_scheme.clone()
+        } else {
+            self.settings.appearance.light_scheme.clone()
+        };
         // The High Contrast scheme leaves with the High Contrast theme.
-        let current_fits = if leaving_high_contrast && current == "High Contrast" { !dark } else { self.scheme.dark };
-        let name = scheme_for_theme(dark, &current, current_fits, &remembered, |n| scheme_by_name(n).map(|s| s.dark));
+        let current_fits = if leaving_high_contrast && current == "High Contrast" {
+            !dark
+        } else {
+            self.scheme.dark
+        };
+        let name = scheme_for_theme(dark, &current, current_fits, &remembered, |n| {
+            scheme_by_name(n).map(|s| s.dark)
+        });
         if name != current {
             if let Some(s) = scheme_by_name(&name) {
                 self.scheme = s;
@@ -544,8 +789,16 @@ impl IdeApp {
     /// Selects editor scheme `name`, switching the UI theme too when the scheme is
     /// for the other one (a light scheme in the dark theme). Does not save.
     fn set_editor_scheme(&mut self, name: &str, ctx: &egui::Context) {
-        let Some(s) = scheme_by_name(name) else { return };
-        if s.dark != self.theme.dark && !self.settings.appearance.theme.starts_with(rustpy_settings::ui_themes::PREFIX) {
+        let Some(s) = scheme_by_name(name) else {
+            return;
+        };
+        if s.dark != self.theme.dark
+            && !self
+                .settings
+                .appearance
+                .theme
+                .starts_with(rustpy_settings::ui_themes::PREFIX)
+        {
             self.switch_theme(s.dark, ctx);
         }
         if s.dark {
@@ -559,52 +812,97 @@ impl IdeApp {
 
     /// Quick Switch Scheme: theme and editor color scheme in one popup (filter,
     /// arrows, Enter; Esc closes). The choice applies and is saved at once.
-    pub(super) fn quick_switch_dialog(&mut self, ctx: &egui::Context, mut st: Box<QuickSwitchState>) {
+    pub(super) fn quick_switch_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        mut st: Box<QuickSwitchState>,
+    ) {
         let current_theme = self.theme.name();
-        let mut items: Vec<(&str, String, QuickItem, bool)> = THEMES.iter().map(|(name, label)| ("Theme", label.to_string(), QuickItem::Theme(name), current_theme == *name)).collect();
-        let mut names: Vec<String> = ColorScheme::builtin_names().iter().map(|s| s.to_string()).collect();
+        let mut items: Vec<(&str, String, QuickItem, bool)> = THEMES
+            .iter()
+            .map(|(name, label)| {
+                (
+                    "Theme",
+                    label.to_string(),
+                    QuickItem::Theme(name),
+                    current_theme == *name,
+                )
+            })
+            .collect();
+        let mut names: Vec<String> = ColorScheme::builtin_names()
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         names.extend(custom_scheme_names());
         for n in names {
             let current = n == self.scheme.name;
-            items.push(("Editor Color Scheme", n.clone(), QuickItem::Scheme(n), current));
+            items.push((
+                "Editor Color Scheme",
+                n.clone(),
+                QuickItem::Scheme(n),
+                current,
+            ));
         }
         let q = st.filter.trim().to_lowercase();
-        items.retain(|(section, label, _, _)| q.is_empty() || label.to_lowercase().contains(&q) || section.to_lowercase().contains(&q));
+        items.retain(|(section, label, _, _)| {
+            q.is_empty() || label.to_lowercase().contains(&q) || section.to_lowercase().contains(&q)
+        });
         st.selected = st.selected.min(items.len().saturating_sub(1));
         let theme = self.theme.clone();
         let mut open = true;
         let mut chosen: Option<usize> = None;
-        egui::Window::new("Quick Switch Scheme").collapsible(false).resizable(false).default_width(320.0).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0)).open(&mut open).show(ctx, |ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("Type to filter").desired_width(f32::INFINITY));
-            r.request_focus();
-            if r.changed() {
-                st.selected = 0;
-            }
-            let (up, down, enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-            if down && st.selected + 1 < items.len() {
-                st.selected += 1;
-            }
-            if up {
-                st.selected = st.selected.saturating_sub(1);
-            }
-            if enter && !items.is_empty() {
-                chosen = Some(st.selected);
-            }
-            if esc {
-                chosen = Some(usize::MAX);
-            }
-            let mut section = "";
-            for (i, (sec, label, _, current)) in items.iter().enumerate() {
-                if *sec != section {
-                    section = sec;
-                    ui.label(egui::RichText::new(*sec).color(theme.text_dim).small());
+        egui::Window::new("Quick Switch Scheme")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(320.0)
+            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut st.filter)
+                        .hint_text("Type to filter")
+                        .desired_width(f32::INFINITY),
+                );
+                r.request_focus();
+                if r.changed() {
+                    st.selected = 0;
                 }
-                let text = if *current { format!("• {label}") } else { format!("   {label}") };
-                if ui.selectable_label(i == st.selected, text).clicked() {
-                    chosen = Some(i);
+                let (up, down, enter, esc) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::ArrowUp),
+                        i.key_pressed(egui::Key::ArrowDown),
+                        i.key_pressed(egui::Key::Enter),
+                        i.key_pressed(egui::Key::Escape),
+                    )
+                });
+                if down && st.selected + 1 < items.len() {
+                    st.selected += 1;
                 }
-            }
-        });
+                if up {
+                    st.selected = st.selected.saturating_sub(1);
+                }
+                if enter && !items.is_empty() {
+                    chosen = Some(st.selected);
+                }
+                if esc {
+                    chosen = Some(usize::MAX);
+                }
+                let mut section = "";
+                for (i, (sec, label, _, current)) in items.iter().enumerate() {
+                    if *sec != section {
+                        section = sec;
+                        ui.label(egui::RichText::new(*sec).color(theme.text_dim).small());
+                    }
+                    let text = if *current {
+                        format!("• {label}")
+                    } else {
+                        format!("   {label}")
+                    };
+                    if ui.selectable_label(i == st.selected, text).clicked() {
+                        chosen = Some(i);
+                    }
+                }
+            });
         match chosen {
             Some(i) if i < items.len() => {
                 match items[i].2.clone() {
@@ -623,26 +921,58 @@ impl IdeApp {
     /// Reports a `settings.json` that could not be loaded (it was backed up), once,
     /// as an error notification that stays until it is closed.
     pub(super) fn startup_notices(&mut self) {
-        self.notifications.set_disabled_groups(&self.settings.notifications.disabled_groups);
+        self.notifications
+            .set_disabled_groups(&self.settings.notifications.disabled_groups);
         if let Some(err) = Settings::take_load_error() {
-            let actions = err.backup.iter().map(|b| ("Open the Saved Copy".to_string(), crate::notifications::NotificationAction::OpenFile(b.clone(), None))).collect();
-            self.notify(crate::notifications::NotificationKind::Error, "Settings", "Settings not loaded", err.to_string(), actions);
+            let actions = err
+                .backup
+                .iter()
+                .map(|b| {
+                    (
+                        "Open the Saved Copy".to_string(),
+                        crate::notifications::NotificationAction::OpenFile(b.clone(), None),
+                    )
+                })
+                .collect();
+            self.notify(
+                crate::notifications::NotificationKind::Error,
+                "Settings",
+                "Settings not loaded",
+                err.to_string(),
+                actions,
+            );
             if let Some(id) = self.notifications.items().last().map(|n| n.id) {
                 self.notifications.set_sticky(id);
             }
         }
     }
 
-    pub(super) fn notice_dialog(&mut self, ctx: &egui::Context, title: String, text: String, then: Option<Box<Dialog>>) {
+    pub(super) fn notice_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        title: String,
+        text: String,
+        then: Option<Box<Dialog>>,
+    ) {
         let mut open = true;
         let mut ok = false;
-        egui::Window::new(title.as_str()).collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-            ui.label(&text);
-            ui.add_space(6.0);
-            if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
-                ok = true;
-            }
-        });
+        egui::Window::new(title.as_str())
+            .collapsible(false)
+            .resizable(false)
+            .default_width(520.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(&text);
+                ui.add_space(6.0);
+                if ui.button("OK").clicked()
+                    || ui.input(|i| {
+                        i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)
+                    })
+                {
+                    ok = true;
+                }
+            });
         if ok || !open {
             self.dialog = then.map(|d| *d).unwrap_or(Dialog::None);
             self.focus_editor = true;
@@ -653,7 +983,12 @@ impl IdeApp {
 
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
         // A dialog that was closed some other way (another dialog replaced it) counts as cancelled.
-        if self.settings_ui.snapshot.as_ref().is_some_and(|s| s.frame + 1 < self.frame_count) {
+        if self
+            .settings_ui
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.frame + 1 < self.frame_count)
+        {
             self.restore_settings_snapshot(ctx);
         }
         // Opening: the search field takes the keyboard (PyCharm), nothing is being recorded.
@@ -666,7 +1001,14 @@ impl IdeApp {
         }
         let frame = self.frame_count;
         let modified: Vec<SettingsPage> = match &self.settings_ui.snapshot {
-            Some(s) => TREE.iter().flat_map(|(_, pages)| pages.iter().map(|(_, p)| *p)).filter(|p| page_modified(*p, &s.settings, &self.settings) || (*p == SettingsPage::ColorScheme && s.scheme != self.scheme)).collect(),
+            Some(s) => TREE
+                .iter()
+                .flat_map(|(_, pages)| pages.iter().map(|(_, p)| *p))
+                .filter(|p| {
+                    page_modified(*p, &s.settings, &self.settings)
+                        || (*p == SettingsPage::ColorScheme && s.scheme != self.scheme)
+                })
+                .collect(),
             None => Vec::new(),
         };
         if let Some(s) = &mut self.settings_ui.snapshot {
@@ -981,7 +1323,12 @@ impl IdeApp {
                 Err(e) => format!("Cannot save settings: {e}"),
             });
             // Proxy, certificates and secrets take effect (secrets go to the password safe).
-            if let Some(old) = self.settings_ui.snapshot.as_ref().map(|s| s.settings.clone()) {
+            if let Some(old) = self
+                .settings_ui
+                .snapshot
+                .as_ref()
+                .map(|s| s.settings.clone())
+            {
                 self.apply_netsec_settings(&old);
             }
             self.settings_ui.ui_theme_entries = None;
@@ -990,7 +1337,12 @@ impl IdeApp {
         if let Some(d) = self.pending_dialog.take() {
             // Another dialog takes over (Add Remote Interpreter…): keep the edits.
             let _ = self.settings.save();
-            if let Some(old) = self.settings_ui.snapshot.as_ref().map(|s| s.settings.clone()) {
+            if let Some(old) = self
+                .settings_ui
+                .snapshot
+                .as_ref()
+                .map(|s| s.settings.clone())
+            {
                 self.apply_netsec_settings(&old);
             }
             self.settings_ui.snapshot = None;
@@ -1026,11 +1378,20 @@ impl IdeApp {
             self.settings.trusted_locations.remove(i);
         }
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.trusted_location_input).hint_text("/path/to/directory (~ allowed)").desired_width(360.0));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings_ui.trusted_location_input)
+                    .hint_text("/path/to/directory (~ allowed)")
+                    .desired_width(360.0),
+            );
             if ui.button("Add").clicked() {
                 let raw = self.settings_ui.trusted_location_input.trim().to_string();
-                let path = match raw.strip_prefix("~/").or(if raw == "~" { Some("") } else { None }) {
-                    Some(rest) => dirs::home_dir().map(|h| h.join(rest)).unwrap_or_else(|| PathBuf::from(&raw)),
+                let path = match raw
+                    .strip_prefix("~/")
+                    .or(if raw == "~" { Some("") } else { None })
+                {
+                    Some(rest) => dirs::home_dir()
+                        .map(|h| h.join(rest))
+                        .unwrap_or_else(|| PathBuf::from(&raw)),
                     None => PathBuf::from(&raw),
                 };
                 if !path.is_absolute() {
@@ -1044,13 +1405,22 @@ impl IdeApp {
         ui.add_space(8.0);
         ui.heading("Trusted Projects");
         if self.settings.trusted_projects.is_empty() {
-            ui.label(egui::RichText::new("None yet (File › Trust Project, or Trust Project when a project opens).").color(theme.text_dim));
+            ui.label(
+                egui::RichText::new(
+                    "None yet (File › Trust Project, or Trust Project when a project opens).",
+                )
+                .color(theme.text_dim),
+            );
         }
         let mut forget: Option<usize> = None;
         for (i, p) in self.settings.trusted_projects.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(p.display().to_string());
-                if ui.small_button("Remove").on_hover_text("Open it in safe mode again next time").clicked() {
+                if ui
+                    .small_button("Remove")
+                    .on_hover_text("Open it in safe mode again next time")
+                    .clicked()
+                {
                     forget = Some(i);
                 }
             });
@@ -1065,26 +1435,53 @@ impl IdeApp {
         let config = Settings::config_dir();
         if self.settings_ui.ui_theme_entries.is_none() {
             self.settings_ui.ui_theme_entries = Some(ui_themes::list(&config));
-            if self.settings.appearance.theme.starts_with(ui_themes::PREFIX) {
+            if self
+                .settings
+                .appearance
+                .theme
+                .starts_with(ui_themes::PREFIX)
+            {
                 if self.settings_ui.ui_theme_file.is_empty() {
-                    if let Ok(path) = ui_themes::path(&config, &self.settings.appearance.theme) { self.settings_ui.ui_theme_file = path.display().to_string(); }
+                    if let Ok(path) = ui_themes::path(&config, &self.settings.appearance.theme) {
+                        self.settings_ui.ui_theme_file = path.display().to_string();
+                    }
                 }
                 if let Err(e) = ui_themes::load(&config, &self.settings.appearance.theme) {
-                    self.settings_ui.message = Some(unavailable_custom_theme_message(&self.settings.appearance.theme, self.theme.name(), &e));
+                    self.settings_ui.message = Some(unavailable_custom_theme_message(
+                        &self.settings.appearance.theme,
+                        self.theme.name(),
+                        &e,
+                    ));
                 }
             }
         }
         ui.add_space(8.0);
-        ui.label("Custom JSON UI themes (menus, tabs and tool windows; editor schemes are separate)");
+        ui.label(
+            "Custom JSON UI themes (menus, tabs and tool windows; editor schemes are separate)",
+        );
         let mut select = None;
         let mut refresh = false;
         let mut reload_selected = false;
         for (id, entry) in self.settings_ui.ui_theme_entries.as_ref().unwrap() {
             match entry {
                 Ok(theme) => {
-                    if ui.selectable_label(self.settings.appearance.theme == *id, format!("{} ({})", theme.name, id.trim_start_matches(ui_themes::PREFIX))).clicked() { select = Some(id.clone()); }
+                    if ui
+                        .selectable_label(
+                            self.settings.appearance.theme == *id,
+                            format!(
+                                "{} ({})",
+                                theme.name,
+                                id.trim_start_matches(ui_themes::PREFIX)
+                            ),
+                        )
+                        .clicked()
+                    {
+                        select = Some(id.clone());
+                    }
                 }
-                Err(e) => { ui.colored_label(self.theme.error, e); }
+                Err(e) => {
+                    ui.colored_label(self.theme.error, e);
+                }
             }
         }
         ui.horizontal(|ui| {
@@ -1105,11 +1502,20 @@ impl IdeApp {
         });
         ui.horizontal(|ui| {
             ui.label("JSON file");
-            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.ui_theme_file).desired_width(280.0).hint_text("Path to a UI theme JSON file"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings_ui.ui_theme_file)
+                    .desired_width(280.0)
+                    .hint_text("Path to a UI theme JSON file"),
+            );
             if ui.button("Import UI theme").clicked() {
                 match ui_themes::import(&config, Path::new(self.settings_ui.ui_theme_file.trim())) {
-                    Ok(id) => { select = Some(id); refresh = true; }
-                    Err(e) => self.settings_ui.message = Some(format!("Cannot import UI theme: {e}")),
+                    Ok(id) => {
+                        select = Some(id);
+                        refresh = true;
+                    }
+                    Err(e) => {
+                        self.settings_ui.message = Some(format!("Cannot import UI theme: {e}"))
+                    }
                 }
             }
         });
@@ -1132,13 +1538,22 @@ impl IdeApp {
         });
         if refresh {
             self.settings_ui.ui_theme_entries = Some(ui_themes::list(&config));
-            if reload_selected && select.is_none() && self.settings.appearance.theme.starts_with(ui_themes::PREFIX) {
+            if reload_selected
+                && select.is_none()
+                && self
+                    .settings
+                    .appearance
+                    .theme
+                    .starts_with(ui_themes::PREFIX)
+            {
                 // Reload keeps the last valid colors if an edited file is broken.
                 select = Some(self.settings.appearance.theme.clone());
             }
         }
         if let Some(id) = select {
-            if let Ok(path) = ui_themes::path(&config, &id) { self.settings_ui.ui_theme_file = path.display().to_string(); }
+            if let Ok(path) = ui_themes::path(&config, &id) {
+                self.settings_ui.ui_theme_file = path.display().to_string();
+            }
             self.set_ui_theme(&id, ctx);
         }
     }
@@ -1162,7 +1577,10 @@ impl IdeApp {
         let before = self.settings.appearance.ui_font_size;
         ui.horizontal(|ui| {
             ui.label("UI font size");
-            ui.add(egui::Slider::new(&mut self.settings.appearance.ui_font_size, 10.0..=20.0));
+            ui.add(egui::Slider::new(
+                &mut self.settings.appearance.ui_font_size,
+                10.0..=20.0,
+            ));
         });
         if (before - self.settings.appearance.ui_font_size).abs() > 0.01 {
             self.apply_ui_font_size(ctx);
@@ -1172,20 +1590,38 @@ impl IdeApp {
         ui.checkbox(&mut a.show_tool_window_bars, "Show tool window bars");
         ui.checkbox(&mut a.show_status_bar, "Show status bar");
         ui.checkbox(&mut a.show_main_toolbar, "Show main toolbar");
-        ui.checkbox(&mut a.show_memory_indicator, "Show memory indicator").on_hover_text("Memory used by RustPy, in the status bar");
+        ui.checkbox(&mut a.show_memory_indicator, "Show memory indicator")
+            .on_hover_text("Memory used by RustPy, in the status bar");
         // Stored, but nothing reads them yet: shown disabled rather than pretending to work.
-        for (value, label) in [(&mut a.show_navigation_bar, "Show navigation bar"), (&mut a.compact_mode, "Compact mode")] {
-            ui.add_enabled(false, egui::Checkbox::new(value, label)).on_disabled_hover_text("Not supported yet");
+        for (value, label) in [
+            (&mut a.show_navigation_bar, "Show navigation bar"),
+            (&mut a.compact_mode, "Compact mode"),
+        ] {
+            ui.add_enabled(false, egui::Checkbox::new(value, label))
+                .on_disabled_hover_text("Not supported yet");
         }
         ui.add_space(8.0);
         ui.heading(tr_static("System Settings"));
-        ui.checkbox(&mut self.settings.reopen_last_project, "Reopen projects on startup");
-        ui.checkbox(&mut self.settings.confirm_exit, "Confirm before exiting the IDE");
-        ui.checkbox(&mut self.settings.show_tips_on_startup, "Show tips on startup");
+        ui.checkbox(
+            &mut self.settings.reopen_last_project,
+            "Reopen projects on startup",
+        );
+        ui.checkbox(
+            &mut self.settings.confirm_exit,
+            "Confirm before exiting the IDE",
+        );
+        ui.checkbox(
+            &mut self.settings.show_tips_on_startup,
+            "Show tips on startup",
+        );
         ui.horizontal(|ui| {
             ui.label("Open project in:");
             let cur = self.settings.open_project_in();
-            for (label, v) in [("Ask", rustpy_settings::OpenProjectIn::Ask), ("This window", rustpy_settings::OpenProjectIn::CurrentWindow), ("New window", rustpy_settings::OpenProjectIn::NewWindow)] {
+            for (label, v) in [
+                ("Ask", rustpy_settings::OpenProjectIn::Ask),
+                ("This window", rustpy_settings::OpenProjectIn::CurrentWindow),
+                ("New window", rustpy_settings::OpenProjectIn::NewWindow),
+            ] {
                 if ui.selectable_label(cur == v, label).clicked() {
                     self.settings.set_open_project_in(v);
                 }
@@ -1197,29 +1633,45 @@ impl IdeApp {
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
             ui.label("Keymap:");
-            let current = if self.settings.keymap.is_empty() { "Default".to_string() } else { self.settings.keymap.clone() };
+            let current = if self.settings.keymap.is_empty() {
+                "Default".to_string()
+            } else {
+                self.settings.keymap.clone()
+            };
             let mut pick: Option<String> = None;
-            egui::ComboBox::from_id_salt("keymap_preset").selected_text(&current).show_ui(ui, |ui| {
-                for n in crate::plugin_host::keymap_names() {
-                    if ui.selectable_label(current == n, &n).clicked() {
-                        pick = Some(n);
+            egui::ComboBox::from_id_salt("keymap_preset")
+                .selected_text(&current)
+                .show_ui(ui, |ui| {
+                    for n in crate::plugin_host::keymap_names() {
+                        if ui.selectable_label(current == n, &n).clicked() {
+                            pick = Some(n);
+                        }
                     }
-                }
-            });
+                });
             if let Some(n) = pick {
                 // The user's own changes carry over to the new preset (saved by Apply / OK).
                 self.settings.keymap = n;
                 self.apply_custom_shortcuts();
             }
-            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.keymap_filter).hint_text("Filter actions").desired_width(200.0));
-            let find = ui.selectable_label(self.settings_ui.find_by_shortcut, "⌨ Find by shortcut").on_hover_text("Press a shortcut to list the action bound to it");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings_ui.keymap_filter)
+                    .hint_text("Filter actions")
+                    .desired_width(200.0),
+            );
+            let find = ui
+                .selectable_label(self.settings_ui.find_by_shortcut, "⌨ Find by shortcut")
+                .on_hover_text("Press a shortcut to list the action bound to it");
             if find.clicked() {
                 self.settings_ui.find_by_shortcut = !self.settings_ui.find_by_shortcut;
                 self.settings_ui.recording = None;
                 // A focused button would also take Space / Enter as a click.
                 find.surrender_focus();
             }
-            if ui.button("Reset to preset").on_hover_text("Drop your own shortcut changes").clicked() {
+            if ui
+                .button("Reset to preset")
+                .on_hover_text("Drop your own shortcut changes")
+                .clicked()
+            {
                 self.keymap = crate::plugin_host::keymap(&self.settings.keymap);
                 self.settings.custom_shortcuts.clear();
                 self.settings_ui.keymap_conflict = None;
@@ -1240,45 +1692,96 @@ impl IdeApp {
         }
         if let Some((action, chord, owner)) = self.settings_ui.keymap_conflict {
             ui.horizontal(|ui| {
-                ui.colored_label(theme.warning, format!("{chord} is already assigned to \"{}\".", owner.text()));
-                if ui.button(format!("Reassign to \"{}\"", action.text())).on_hover_text(format!("\"{}\" loses the shortcut", owner.text())).clicked() {
+                ui.colored_label(
+                    theme.warning,
+                    format!("{chord} is already assigned to \"{}\".", owner.text()),
+                );
+                if ui
+                    .button(format!("Reassign to \"{}\"", action.text()))
+                    .on_hover_text(format!("\"{}\" loses the shortcut", owner.text()))
+                    .clicked()
+                {
                     self.keymap.set_shortcut(action, chord);
                     self.settings_ui.keymap_conflict = None;
                     self.store_custom_shortcuts();
                 }
-                if ui.button("Cancel").on_hover_text("Leave the shortcut with the other action").clicked() {
+                if ui
+                    .button("Cancel")
+                    .on_hover_text("Leave the shortcut with the other action")
+                    .clicked()
+                {
                     self.settings_ui.keymap_conflict = None;
                 }
             });
         }
         if let Some(rec) = self.settings_ui.recording {
-            ui.colored_label(theme.warning, format!("Press the new shortcut for \"{}\" (Esc cancels, Backspace removes)…", rec.text()));
+            ui.colored_label(
+                theme.warning,
+                format!(
+                    "Press the new shortcut for \"{}\" (Esc cancels, Backspace removes)…",
+                    rec.text()
+                ),
+            );
         }
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Quick List (Ctrl+Alt+Shift+Q):").strong());
             // Keeps a typed ',' (parsed_field.rs): rebuilding the text from the list dropped it.
-            let field = crate::parsed_field::singleline(ui, egui::Id::new("settings_quick_list"), &self.settings.quick_list.join(", "), |t| t.hint_text("action ids, comma separated, e.g. ReformatCode, OptimizeImports").desired_width(420.0));
+            let field = crate::parsed_field::singleline(
+                ui,
+                egui::Id::new("settings_quick_list"),
+                &self.settings.quick_list.join(", "),
+                |t| {
+                    t.hint_text("action ids, comma separated, e.g. ReformatCode, OptimizeImports")
+                        .desired_width(420.0)
+                },
+            );
             if field.changed {
-                self.settings.quick_list = field.text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                self.settings.quick_list = field
+                    .text
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
             }
         });
         ui.horizontal(|ui| {
             if self.settings_ui.keymap_file.is_empty() {
-                self.settings_ui.keymap_file = dirs::home_dir().unwrap_or_default().join("rustpy-keymap.json").display().to_string();
+                self.settings_ui.keymap_file = dirs::home_dir()
+                    .unwrap_or_default()
+                    .join("rustpy-keymap.json")
+                    .display()
+                    .to_string();
             }
             ui.label("File:");
-            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.keymap_file).desired_width(320.0));
-            if ui.button("Export").on_hover_text("Write the keymap's name and your changes to the file").clicked() {
-                let json = Keymap::export_json(self.settings.keymap_name(), &self.settings.custom_shortcuts);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings_ui.keymap_file).desired_width(320.0),
+            );
+            if ui
+                .button("Export")
+                .on_hover_text("Write the keymap's name and your changes to the file")
+                .clicked()
+            {
+                let json = Keymap::export_json(
+                    self.settings.keymap_name(),
+                    &self.settings.custom_shortcuts,
+                );
                 let path = PathBuf::from(self.settings_ui.keymap_file.trim());
                 self.settings_ui.message = Some(match std::fs::write(&path, json) {
                     Ok(()) => format!("Keymap exported to {}", path.display()),
                     Err(e) => format!("Cannot write {}: {e}", path.display()),
                 });
             }
-            if ui.button("Import").on_hover_text("Select the file's keymap and apply its changes (OK or Apply keeps them)").clicked() {
+            if ui
+                .button("Import")
+                .on_hover_text(
+                    "Select the file's keymap and apply its changes (OK or Apply keeps them)",
+                )
+                .clicked()
+            {
                 let path = PathBuf::from(self.settings_ui.keymap_file.trim());
-                let result = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| Keymap::import_json(&t));
+                let result = std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| Keymap::import_json(&t));
                 self.settings_ui.message = Some(match result {
                     Ok((preset, overrides, skipped)) => {
                         self.settings.switch_keymap(&preset);
@@ -1302,36 +1805,60 @@ impl IdeApp {
         let find_chord = self.settings_ui.find_chord;
         let mut change: Option<Action> = None;
         let mut reset: Option<Action> = None;
-        egui::Grid::new("keymap_grid").num_columns(4).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-            ui.label(egui::RichText::new("Action").strong());
-            ui.label(egui::RichText::new("Shortcut").strong());
-            ui.label(egui::RichText::new("Id").strong());
-            ui.label("");
-            ui.end_row();
-            for &a in Action::ALL {
-                let text = a.text();
-                if !filter.is_empty() && !text.to_lowercase().contains(&filter) && !a.english_text().to_lowercase().contains(&filter) && !a.id().to_lowercase().contains(&filter) && !self.keymap.shortcut_text(a).to_lowercase().contains(&filter) {
-                    continue;
-                }
-                ui.label(text);
-                // Changed relative to the selected preset.
-                let custom = !self.keymap.is_default(a);
-                ui.label(egui::RichText::new(self.keymap.shortcut_text(a)).color(if custom { theme.accent } else { theme.text }));
-                ui.label(egui::RichText::new(a.id()).color(theme.text_dim).small());
-                ui.horizontal(|ui| {
-                    let recording = self.settings_ui.recording == Some(a);
-                    let b = ui.selectable_label(recording, "Change…");
-                    if b.clicked() {
-                        change = Some(a);
-                        b.surrender_focus();
-                    }
-                    if custom && ui.small_button("Reset").on_hover_text("Back to the preset's shortcuts").clicked() {
-                        reset = Some(a);
-                    }
-                });
+        egui::Grid::new("keymap_grid")
+            .num_columns(4)
+            .striped(true)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new("Action").strong());
+                ui.label(egui::RichText::new("Shortcut").strong());
+                ui.label(egui::RichText::new("Id").strong());
+                ui.label("");
                 ui.end_row();
-            }
-        });
+                for &a in Action::ALL {
+                    let text = a.text();
+                    if !filter.is_empty()
+                        && !text.to_lowercase().contains(&filter)
+                        && !a.english_text().to_lowercase().contains(&filter)
+                        && !a.id().to_lowercase().contains(&filter)
+                        && !self
+                            .keymap
+                            .shortcut_text(a)
+                            .to_lowercase()
+                            .contains(&filter)
+                    {
+                        continue;
+                    }
+                    ui.label(text);
+                    // Changed relative to the selected preset.
+                    let custom = !self.keymap.is_default(a);
+                    ui.label(
+                        egui::RichText::new(self.keymap.shortcut_text(a)).color(if custom {
+                            theme.accent
+                        } else {
+                            theme.text
+                        }),
+                    );
+                    ui.label(egui::RichText::new(a.id()).color(theme.text_dim).small());
+                    ui.horizontal(|ui| {
+                        let recording = self.settings_ui.recording == Some(a);
+                        let b = ui.selectable_label(recording, "Change…");
+                        if b.clicked() {
+                            change = Some(a);
+                            b.surrender_focus();
+                        }
+                        if custom
+                            && ui
+                                .small_button("Reset")
+                                .on_hover_text("Back to the preset's shortcuts")
+                                .clicked()
+                        {
+                            reset = Some(a);
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
         if find_chord.is_some_and(|c| self.keymap.lookup(c).is_none()) {
             ui.label(egui::RichText::new("No action has this shortcut.").color(theme.text_dim));
         }
@@ -1350,9 +1877,15 @@ impl IdeApp {
     fn page_editor_general(&mut self, ui: &mut egui::Ui) {
         let e = &mut self.settings.editor;
         ui.heading("Mouse Control");
-        ui.checkbox(&mut e.mouse_wheel_zoom, "Change font size with Ctrl+Mouse Wheel");
+        ui.checkbox(
+            &mut e.mouse_wheel_zoom,
+            "Change font size with Ctrl+Mouse Wheel",
+        );
         ui.heading("Soft Wraps");
-        ui.checkbox(&mut e.soft_wrap, "Soft-wrap these files (not implemented yet in the renderer)");
+        ui.checkbox(
+            &mut e.soft_wrap,
+            "Soft-wrap these files (not implemented yet in the renderer)",
+        );
         ui.heading("Caret");
         ui.checkbox(&mut e.caret_blinking, "Caret blinking");
         ui.horizontal(|ui| {
@@ -1361,8 +1894,15 @@ impl IdeApp {
         });
         ui.checkbox(&mut e.block_caret, "Use block caret");
         ui.heading("Scrolling");
-        ui.add_enabled(false, egui::Checkbox::new(&mut e.smooth_scrolling, "Smooth scrolling")).on_disabled_hover_text("Not supported yet");
-        ui.checkbox(&mut e.scroll_beyond_end, "Scroll beyond the end of the file");
+        ui.add_enabled(
+            false,
+            egui::Checkbox::new(&mut e.smooth_scrolling, "Smooth scrolling"),
+        )
+        .on_disabled_hover_text("Not supported yet");
+        ui.checkbox(
+            &mut e.scroll_beyond_end,
+            "Scroll beyond the end of the file",
+        );
         ui.heading("Appearance");
         ui.checkbox(&mut e.show_line_numbers, "Show line numbers");
         ui.checkbox(&mut e.relative_line_numbers, "Relative line numbers");
@@ -1377,42 +1917,91 @@ impl IdeApp {
         ui.checkbox(&mut e.auto_indent, "Auto-indent on Enter");
         ui.checkbox(&mut e.auto_close_brackets, "Insert pair bracket");
         ui.checkbox(&mut e.auto_close_quotes, "Insert pair quote");
-        ui.checkbox(&mut e.surround_selection_on_typing, "Surround selection on typing quote or brace");
+        ui.checkbox(
+            &mut e.surround_selection_on_typing,
+            "Surround selection on typing quote or brace",
+        );
         ui.checkbox(&mut e.smart_home_end, "Smart Home/End");
         ui.checkbox(&mut e.smart_backspace, "Smart Backspace (unindent)");
         ui.checkbox(&mut e.camel_humps_words, "Use CamelHumps words");
-        ui.checkbox(&mut e.jump_outside_brackets_with_tab, "Jump outside closing bracket/quote with Tab");
+        ui.checkbox(
+            &mut e.jump_outside_brackets_with_tab,
+            "Jump outside closing bracket/quote with Tab",
+        );
         ui.horizontal(|ui| {
             ui.label("Reformat on paste");
-            for (label, v) in [("Do not reformat", rustpy_settings::ReformatOnPaste::None), ("Indent block", rustpy_settings::ReformatOnPaste::IndentBlock)] {
-                if ui.selectable_label(e.reformat_on_paste == v, label).clicked() {
+            for (label, v) in [
+                ("Do not reformat", rustpy_settings::ReformatOnPaste::None),
+                (
+                    "Indent block",
+                    rustpy_settings::ReformatOnPaste::IndentBlock,
+                ),
+            ] {
+                if ui
+                    .selectable_label(e.reformat_on_paste == v, label)
+                    .clicked()
+                {
                     e.reformat_on_paste = v;
                 }
             }
         });
         ui.label(egui::RichText::new("Python").strong());
-        ui.checkbox(&mut e.auto_close_triple_quotes, "Insert closing triple quotes");
-        ui.checkbox(&mut e.insert_docstring_stub, "Insert documentation comment stub on Enter after \"\"\"");
-        ui.checkbox(&mut e.insert_self_in_methods, "Insert 'self' when defining a method");
+        ui.checkbox(
+            &mut e.auto_close_triple_quotes,
+            "Insert closing triple quotes",
+        );
+        ui.checkbox(
+            &mut e.insert_docstring_stub,
+            "Insert documentation comment stub on Enter after \"\"\"",
+        );
+        ui.checkbox(
+            &mut e.insert_self_in_methods,
+            "Insert 'self' when defining a method",
+        );
         ui.heading("Code Folding");
         ui.checkbox(&mut e.code_folding, "Enable code folding");
-        ui.checkbox(&mut e.fold_imports_by_default, "Collapse imports by default");
-        ui.checkbox(&mut e.fold_docstrings_by_default, "Collapse docstrings by default");
+        ui.checkbox(
+            &mut e.fold_imports_by_default,
+            "Collapse imports by default",
+        );
+        ui.checkbox(
+            &mut e.fold_docstrings_by_default,
+            "Collapse docstrings by default",
+        );
         ui.heading("Highlighting");
         ui.checkbox(&mut e.highlight_matching_brace, "Highlight matching brace");
-        ui.checkbox(&mut e.highlight_usages_on_caret_move, "Highlight usages of element at caret");
+        ui.checkbox(
+            &mut e.highlight_usages_on_caret_move,
+            "Highlight usages of element at caret",
+        );
         ui.heading("Editor Tabs");
         ui.horizontal(|ui| {
             ui.label("Tab limit");
             ui.add(egui::Slider::new(&mut e.tab_limit, 1..=50));
         });
-        ui.checkbox(&mut e.mark_modified_tabs_with_asterisk, "Mark modified tabs with asterisk");
-        ui.checkbox(&mut e.open_in_preview_tab, "Open declaration source in preview tab");
+        ui.checkbox(
+            &mut e.mark_modified_tabs_with_asterisk,
+            "Mark modified tabs with asterisk",
+        );
+        ui.checkbox(
+            &mut e.open_in_preview_tab,
+            "Open declaration source in preview tab",
+        );
         ui.heading("On Save");
         ui.horizontal(|ui| {
             ui.label("Strip trailing spaces");
-            for (label, v) in [("None", rustpy_settings::StripTrailing::None), ("Modified lines", rustpy_settings::StripTrailing::ModifiedLines), ("All", rustpy_settings::StripTrailing::All)] {
-                if ui.selectable_label(e.strip_trailing_spaces_on_save == v, label).clicked() {
+            for (label, v) in [
+                ("None", rustpy_settings::StripTrailing::None),
+                (
+                    "Modified lines",
+                    rustpy_settings::StripTrailing::ModifiedLines,
+                ),
+                ("All", rustpy_settings::StripTrailing::All),
+            ] {
+                if ui
+                    .selectable_label(e.strip_trailing_spaces_on_save == v, label)
+                    .clicked()
+                {
                     e.strip_trailing_spaces_on_save = v;
                 }
             }
@@ -1422,16 +2011,25 @@ impl IdeApp {
         if e.strip_trailing_spaces_on_save == rustpy_settings::StripTrailing::None {
             ui.label("Caret-line protection applies only when stripping is enabled; EditorConfig can enable it for individual files.");
         }
-        ui.checkbox(&mut e.ensure_newline_at_eof, "Ensure every saved file ends with a line break");
+        ui.checkbox(
+            &mut e.ensure_newline_at_eof,
+            "Ensure every saved file ends with a line break",
+        );
     }
 
     fn page_reader_mode(&mut self, ui: &mut egui::Ui) {
         let r = &mut self.settings.editor.reader_mode;
         ui.heading("Reader Mode");
-        ui.checkbox(&mut r.protect_library_sources, "Protect library source files from editing");
+        ui.checkbox(
+            &mut r.protect_library_sources,
+            "Protect library source files from editing",
+        );
         ui.label(egui::RichText::new("Turn this off to edit standard-library and installed-package sources across projects. Bundled stubs remain read-only. Reader mode controls their presentation separately.").color(self.theme.text_dim).small());
         ui.add_space(6.0);
-        ui.checkbox(&mut r.enabled, "Use reader mode for library and read-only files");
+        ui.checkbox(
+            &mut r.enabled,
+            "Use reader mode for library and read-only files",
+        );
         ui.label(egui::RichText::new("Files in the interpreter's site-packages and standard library, bundled stubs and read-only files open in reader mode. The Reader Mode switch in the editor's top-right corner turns it off or on for one file.").color(self.theme.text_dim).small());
         ui.add_space(6.0);
         ui.add_enabled_ui(r.enabled, |ui| {
@@ -1458,51 +2056,108 @@ impl IdeApp {
         for s in spans {
             let (a, b) = (usize::from(s.range.start()), usize::from(s.range.end()));
             if a > pos {
-                job.append(&PREVIEW[pos..a], 0.0, egui::TextFormat { font_id: FontId::new(font_size, crate::theme::mono_family(false, false)), color: fg, ..Default::default() });
+                job.append(
+                    &PREVIEW[pos..a],
+                    0.0,
+                    egui::TextFormat {
+                        font_id: FontId::new(font_size, crate::theme::mono_family(false, false)),
+                        color: fg,
+                        ..Default::default()
+                    },
+                );
             }
             let st = scheme.style(s.tag);
             let color = st.fg.map(rgb).unwrap_or(fg);
-            job.append(&PREVIEW[a..b], 0.0, egui::TextFormat { font_id: FontId::new(font_size, crate::theme::mono_family(st.bold, false)), color, italics: st.italic, underline: if st.underline { Stroke::new(1.0, color) } else { Stroke::NONE }, background: st.bg.map(rgb).unwrap_or(Color32::TRANSPARENT), ..Default::default() });
+            job.append(
+                &PREVIEW[a..b],
+                0.0,
+                egui::TextFormat {
+                    font_id: FontId::new(font_size, crate::theme::mono_family(st.bold, false)),
+                    color,
+                    italics: st.italic,
+                    underline: if st.underline {
+                        Stroke::new(1.0, color)
+                    } else {
+                        Stroke::NONE
+                    },
+                    background: st.bg.map(rgb).unwrap_or(Color32::TRANSPARENT),
+                    ..Default::default()
+                },
+            );
             pos = b;
         }
         if pos < PREVIEW.len() {
-            job.append(&PREVIEW[pos..], 0.0, egui::TextFormat { font_id: FontId::new(font_size, crate::theme::mono_family(false, false)), color: fg, ..Default::default() });
+            job.append(
+                &PREVIEW[pos..],
+                0.0,
+                egui::TextFormat {
+                    font_id: FontId::new(font_size, crate::theme::mono_family(false, false)),
+                    color: fg,
+                    ..Default::default()
+                },
+            );
         }
-        egui::Frame::new().fill(rgb(scheme.editor.background)).inner_margin(egui::Margin::same(8)).corner_radius(4).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(job);
-        });
+        egui::Frame::new()
+            .fill(rgb(scheme.editor.background))
+            .inner_margin(egui::Margin::same(8))
+            .corner_radius(4)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(job);
+            });
     }
 
     fn page_color_scheme(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.settings.semantic_highlighting, "Semantic highlighting (rainbow locals)");
-            ui.checkbox(&mut self.settings.editor.rainbow_brackets, "Rainbow brackets");
+            ui.checkbox(
+                &mut self.settings.semantic_highlighting,
+                "Semantic highlighting (rainbow locals)",
+            );
+            ui.checkbox(
+                &mut self.settings.editor.rainbow_brackets,
+                "Rainbow brackets",
+            );
         });
         ui.horizontal(|ui| {
             ui.label("Scheme:");
-            let mut names: Vec<String> = ColorScheme::builtin_names().iter().map(|s| s.to_string()).collect();
+            let mut names: Vec<String> = ColorScheme::builtin_names()
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
             names.extend(custom_scheme_names());
             let current = self.scheme.name.clone();
-            egui::ComboBox::from_id_salt("scheme_combo").selected_text(&current).show_ui(ui, |ui| {
-                for n in &names {
-                    if ui.selectable_label(*n == current, n).clicked() {
-                        if let Some(s) = scheme_by_name(n) {
-                            self.scheme = s;
-                            self.settings.editor.color_scheme = n.clone();
+            egui::ComboBox::from_id_salt("scheme_combo")
+                .selected_text(&current)
+                .show_ui(ui, |ui| {
+                    for n in &names {
+                        if ui.selectable_label(*n == current, n).clicked() {
+                            if let Some(s) = scheme_by_name(n) {
+                                self.scheme = s;
+                                self.settings.editor.color_scheme = n.clone();
+                            }
                         }
                     }
-                }
-            });
-            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.scheme_save_name).hint_text("New scheme name").desired_width(160.0));
-            if ui.button("Save As…").clicked() && !self.settings_ui.scheme_save_name.trim().is_empty() {
+                });
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings_ui.scheme_save_name)
+                    .hint_text("New scheme name")
+                    .desired_width(160.0),
+            );
+            if ui.button("Save As…").clicked()
+                && !self.settings_ui.scheme_save_name.trim().is_empty()
+            {
                 let name = self.settings_ui.scheme_save_name.trim().to_string();
                 let mut s = self.scheme.clone();
                 s.name = name.clone();
                 let dir = Settings::config_dir().join("colors");
                 let _ = std::fs::create_dir_all(&dir);
-                match serde_json::to_string_pretty(&s).map_err(|e| e.to_string()).and_then(|t| std::fs::write(dir.join(format!("{name}.json")), t).map_err(|e| e.to_string())) {
+                match serde_json::to_string_pretty(&s)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| {
+                        std::fs::write(dir.join(format!("{name}.json")), t)
+                            .map_err(|e| e.to_string())
+                    }) {
                     Ok(()) => {
                         // The scheme file is written now; selecting it is applied with Apply / OK.
                         self.scheme = s;
@@ -1513,7 +2168,9 @@ impl IdeApp {
                 }
             }
             if ui.button("Reset").clicked() {
-                if let Some(s) = ColorScheme::by_name(&self.scheme.name).or_else(|| scheme_by_name(&self.scheme.name)) {
+                if let Some(s) = ColorScheme::by_name(&self.scheme.name)
+                    .or_else(|| scheme_by_name(&self.scheme.name))
+                {
                     self.scheme = s;
                 }
             }
@@ -1523,15 +2180,24 @@ impl IdeApp {
         ui.separator();
         ui.columns(2, |cols| {
             let tags: Vec<HighlightTag> = self.scheme.styles.keys().copied().collect();
-            egui::ScrollArea::vertical().id_salt("scheme_tags").max_height(260.0).show(&mut cols[0], |ui| {
-                for t in &tags {
-                    let st = self.scheme.style(*t);
-                    let color = st.fg.map(rgb).unwrap_or(theme.text);
-                    if ui.selectable_label(self.settings_ui.scheme_tag == Some(*t), egui::RichText::new(tag_label(*t)).color(color)).clicked() {
-                        self.settings_ui.scheme_tag = Some(*t);
+            egui::ScrollArea::vertical()
+                .id_salt("scheme_tags")
+                .max_height(260.0)
+                .show(&mut cols[0], |ui| {
+                    for t in &tags {
+                        let st = self.scheme.style(*t);
+                        let color = st.fg.map(rgb).unwrap_or(theme.text);
+                        if ui
+                            .selectable_label(
+                                self.settings_ui.scheme_tag == Some(*t),
+                                egui::RichText::new(tag_label(*t)).color(color),
+                            )
+                            .clicked()
+                        {
+                            self.settings_ui.scheme_tag = Some(*t);
+                        }
                     }
-                }
-            });
+                });
             let ui = &mut cols[1];
             if let Some(tag) = self.settings_ui.scheme_tag {
                 let mut st: TextStyle = self.scheme.style(tag);
@@ -1540,7 +2206,11 @@ impl IdeApp {
                 ui.horizontal(|ui| {
                     let mut has_fg = st.fg.is_some();
                     if ui.checkbox(&mut has_fg, "Foreground").changed() {
-                        st.fg = if has_fg { Some(self.scheme.editor.foreground) } else { None };
+                        st.fg = if has_fg {
+                            Some(self.scheme.editor.foreground)
+                        } else {
+                            None
+                        };
                         changed = true;
                     }
                     if let Some(c) = st.fg {
@@ -1554,7 +2224,11 @@ impl IdeApp {
                 ui.horizontal(|ui| {
                     let mut has_bg = st.bg.is_some();
                     if ui.checkbox(&mut has_bg, "Background").changed() {
-                        st.bg = if has_bg { Some(self.scheme.editor.background) } else { None };
+                        st.bg = if has_bg {
+                            Some(self.scheme.editor.background)
+                        } else {
+                            None
+                        };
                         changed = true;
                     }
                     if let Some(c) = st.bg {
@@ -1571,14 +2245,30 @@ impl IdeApp {
                 if changed {
                     self.scheme.styles.insert(tag, st);
                 }
-                ui.label(egui::RichText::new("Changes apply immediately; use Save As… to keep them as a custom scheme.").color(theme.text_dim).small());
+                ui.label(
+                    egui::RichText::new(
+                        "Changes apply immediately; use Save As… to keep them as a custom scheme.",
+                    )
+                    .color(theme.text_dim)
+                    .small(),
+                );
             } else {
-                ui.label(egui::RichText::new("Select an attribute to edit its colors").color(theme.text_dim));
+                ui.label(
+                    egui::RichText::new("Select an attribute to edit its colors")
+                        .color(theme.text_dim),
+                );
             }
             ui.separator();
             ui.label(egui::RichText::new("Editor colors").strong());
             let ed = &mut self.scheme.editor;
-            for (label, c) in [("Background", &mut ed.background), ("Foreground", &mut ed.foreground), ("Caret row", &mut ed.caret_row), ("Selection", &mut ed.selection), ("Line numbers", &mut ed.line_number), ("Gutter", &mut ed.gutter_background)] {
+            for (label, c) in [
+                ("Background", &mut ed.background),
+                ("Foreground", &mut ed.foreground),
+                ("Caret row", &mut ed.caret_row),
+                ("Selection", &mut ed.selection),
+                ("Line numbers", &mut ed.line_number),
+                ("Gutter", &mut ed.gutter_background),
+            ] {
                 ui.horizontal(|ui| {
                     let mut v = [c.0, c.1, c.2];
                     if ui.color_edit_button_srgb(&mut v).changed() {
@@ -1610,22 +2300,37 @@ impl IdeApp {
         });
         ui.horizontal(|ui| {
             ui.label("Visual guides (comma separated)");
-            let mut text = e.visual_guides.iter().map(|g| g.to_string()).collect::<Vec<_>>().join(", ");
+            let mut text = e
+                .visual_guides
+                .iter()
+                .map(|g| g.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
             if ui.text_edit_singleline(&mut text).changed() {
-                e.visual_guides = text.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+                e.visual_guides = text
+                    .split(',')
+                    .filter_map(|p| p.trim().parse().ok())
+                    .collect();
             }
         });
         ui.heading("Formatter");
         let cs = &mut self.settings.code_style;
         ui.horizontal(|ui| {
             ui.label("Quote style");
-            for (label, v) in [("Preserve", "preserve"), ("Double", "double"), ("Single", "single")] {
+            for (label, v) in [
+                ("Preserve", "preserve"),
+                ("Double", "double"),
+                ("Single", "single"),
+            ] {
                 if ui.selectable_label(cs.quote_style == v, label).clicked() {
                     cs.quote_style = v.into();
                 }
             }
         });
-        ui.checkbox(&mut cs.magic_trailing_comma, "Magic trailing comma (one element per line when a trailing comma is present)");
+        ui.checkbox(
+            &mut cs.magic_trailing_comma,
+            "Magic trailing comma (one element per line when a trailing comma is present)",
+        );
         ui.horizontal(|ui| {
             ui.label("Blank lines around top-level definitions");
             ui.add(egui::Slider::new(&mut cs.blank_lines_top_level, 0..=3));
@@ -1636,7 +2341,13 @@ impl IdeApp {
         });
         ui.horizontal(|ui| {
             ui.label("Engine");
-            for (label, v) in [("Built-in", "builtin"), ("Black", "black"), ("Ruff", "ruff"), ("autopep8", "autopep8"), ("yapf", "yapf")] {
+            for (label, v) in [
+                ("Built-in", "builtin"),
+                ("Black", "black"),
+                ("Ruff", "ruff"),
+                ("autopep8", "autopep8"),
+                ("yapf", "yapf"),
+            ] {
                 if ui.selectable_label(cs.formatter == v, label).clicked() {
                     cs.formatter = v.into();
                 }
@@ -1654,18 +2365,43 @@ impl IdeApp {
         ui.add_space(8.0);
         ui.heading("Copyright");
         let cp = &mut self.settings.copyright;
-        ui.checkbox(&mut cp.enabled, "Enable copyright notice (Code › Update Copyright)");
+        ui.checkbox(
+            &mut cp.enabled,
+            "Enable copyright notice (Code › Update Copyright)",
+        );
         ui.checkbox(&mut cp.add_to_new_files, "Add to new Python files");
-        ui.add(egui::TextEdit::multiline(&mut cp.text).desired_rows(3).desired_width(f32::INFINITY));
-        ui.label(egui::RichText::new("Variables: $today.year, $today.date, $project, $user, $file").color(self.theme.text_dim).small());
+        ui.add(
+            egui::TextEdit::multiline(&mut cp.text)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
+        ui.label(
+            egui::RichText::new("Variables: $today.year, $today.date, $project, $user, $file")
+                .color(self.theme.text_dim)
+                .small(),
+        );
     }
 
     fn page_inlay_hints(&mut self, ui: &mut egui::Ui) {
-        let before = (self.settings.editor.inlay_parameter_hints, self.settings.editor.inlay_type_hints);
+        let before = (
+            self.settings.editor.inlay_parameter_hints,
+            self.settings.editor.inlay_type_hints,
+        );
         ui.heading("Python");
-        ui.checkbox(&mut self.settings.editor.inlay_parameter_hints, "Parameter names at call sites");
-        ui.checkbox(&mut self.settings.editor.inlay_type_hints, "Inferred types of local variables");
-        if before != (self.settings.editor.inlay_parameter_hints, self.settings.editor.inlay_type_hints) {
+        ui.checkbox(
+            &mut self.settings.editor.inlay_parameter_hints,
+            "Parameter names at call sites",
+        );
+        ui.checkbox(
+            &mut self.settings.editor.inlay_type_hints,
+            "Inferred types of local variables",
+        );
+        if before
+            != (
+                self.settings.editor.inlay_parameter_hints,
+                self.settings.editor.inlay_type_hints,
+            )
+        {
             for t in &mut self.tabs {
                 t.state.semantic_version = None;
             }
@@ -1676,19 +2412,40 @@ impl IdeApp {
         let before = self.settings.inspections.clone();
         let i = &mut self.settings.inspections;
         ui.heading("Python");
-        ui.checkbox(&mut i.unresolved_references, "Unresolved references (always on)");
-        ui.checkbox(&mut i.type_checker, "Type checker: incompatible types, wrong argument counts (always on)");
+        ui.checkbox(
+            &mut i.unresolved_references,
+            "Unresolved references (always on)",
+        );
+        ui.checkbox(
+            &mut i.type_checker,
+            "Type checker: incompatible types, wrong argument counts (always on)",
+        );
         ui.checkbox(&mut i.unused_imports, "Unused import statement");
         ui.checkbox(&mut i.unused_variables, "Unused local variable");
-        ui.checkbox(&mut i.pep8, "PEP 8 coding style violation (line length, whitespace)");
+        ui.checkbox(
+            &mut i.pep8,
+            "PEP 8 coding style violation (line length, whitespace)",
+        );
         ui.checkbox(&mut i.naming, "PEP 8 naming convention violation");
         ui.checkbox(&mut i.code_smells, "Code smells: unreachable code, redeclarations, mutable defaults, shadowed builtins, statement has no effect, …");
         ui.checkbox(&mut i.probable_bugs, "Probable bugs: unbound local variables, names shadowing outer scopes, protected member access, attributes defined outside __init__, abstract classes, coroutines not awaited");
         ui.checkbox(&mut i.security, "Security: eval/exec, shell=True, unsafe deserialization, hardcoded secrets, os.system, mktemp");
-        ui.checkbox(&mut i.compatibility, "Python version compatibility (uses the project interpreter version)");
-        ui.checkbox(&mut i.missing_docstrings, "Missing or empty docstring (off by default)");
-        ui.checkbox(&mut i.grammar, "Grammar (comments, docstrings, Markdown, commit messages)");
-        ui.checkbox(&mut i.spelling, "Spelling (typos in identifiers, comments, strings and text files)");
+        ui.checkbox(
+            &mut i.compatibility,
+            "Python version compatibility (uses the project interpreter version)",
+        );
+        ui.checkbox(
+            &mut i.missing_docstrings,
+            "Missing or empty docstring (off by default)",
+        );
+        ui.checkbox(
+            &mut i.grammar,
+            "Grammar (comments, docstrings, Markdown, commit messages)",
+        );
+        ui.checkbox(
+            &mut i.spelling,
+            "Spelling (typos in identifiers, comments, strings and text files)",
+        );
         if before != self.settings.inspections {
             for t in &mut self.tabs {
                 t.state.semantic_version = None;
@@ -1701,12 +2458,23 @@ impl IdeApp {
         let path = Settings::config_dir().join("live_templates.json");
         ui.horizontal(|ui| {
             if ui.button("+ Add").clicked() {
-                self.settings_ui.template_draft = Some(LiveTemplate { abbreviation: "abbr".into(), description: "New template".into(), template: "$END$".into(), contexts: vec![TemplateContext::Any], group: "user".into(), ..Default::default() });
+                self.settings_ui.template_draft = Some(LiveTemplate {
+                    abbreviation: "abbr".into(),
+                    description: "New template".into(),
+                    template: "$END$".into(),
+                    contexts: vec![TemplateContext::Any],
+                    group: "user".into(),
+                    ..Default::default()
+                });
                 self.settings_ui.template_selected = None;
             }
             if let Some(sel) = self.settings_ui.template_selected.clone() {
                 if ui.button("Edit").clicked() {
-                    self.settings_ui.template_draft = self.templates.iter().find(|t| t.abbreviation == sel).cloned();
+                    self.settings_ui.template_draft = self
+                        .templates
+                        .iter()
+                        .find(|t| t.abbreviation == sel)
+                        .cloned();
                 }
                 if ui.button("Remove / Restore builtin").clicked() {
                     let mut user = rustpy_templates::load_user_templates(&path);
@@ -1716,35 +2484,52 @@ impl IdeApp {
                     self.settings_ui.template_selected = None;
                 }
             }
-            ui.label(egui::RichText::new(path.display().to_string()).color(theme.text_dim).small());
+            ui.label(
+                egui::RichText::new(path.display().to_string())
+                    .color(theme.text_dim)
+                    .small(),
+            );
         });
         ui.separator();
         if let Some(mut draft) = self.settings_ui.template_draft.take() {
-            egui::Grid::new("tpl_edit").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                ui.label("Abbreviation");
-                ui.text_edit_singleline(&mut draft.abbreviation);
-                ui.end_row();
-                ui.label("Description");
-                ui.text_edit_singleline(&mut draft.description);
-                ui.end_row();
-                ui.label("Template text");
-                ui.add(egui::TextEdit::multiline(&mut draft.template).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(420.0));
-                ui.end_row();
-                ui.label("Applicable in");
-                ui.horizontal(|ui| {
-                    for (label, c) in [("Any", TemplateContext::Any), ("Statement", TemplateContext::Statement), ("Expression", TemplateContext::Expression), ("Class body", TemplateContext::ClassBody)] {
-                        let mut on = draft.contexts.contains(&c);
-                        if ui.checkbox(&mut on, label).changed() {
-                            if on {
-                                draft.contexts.push(c);
-                            } else {
-                                draft.contexts.retain(|x| *x != c);
+            egui::Grid::new("tpl_edit")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Abbreviation");
+                    ui.text_edit_singleline(&mut draft.abbreviation);
+                    ui.end_row();
+                    ui.label("Description");
+                    ui.text_edit_singleline(&mut draft.description);
+                    ui.end_row();
+                    ui.label("Template text");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut draft.template)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_rows(6)
+                            .desired_width(420.0),
+                    );
+                    ui.end_row();
+                    ui.label("Applicable in");
+                    ui.horizontal(|ui| {
+                        for (label, c) in [
+                            ("Any", TemplateContext::Any),
+                            ("Statement", TemplateContext::Statement),
+                            ("Expression", TemplateContext::Expression),
+                            ("Class body", TemplateContext::ClassBody),
+                        ] {
+                            let mut on = draft.contexts.contains(&c);
+                            if ui.checkbox(&mut on, label).changed() {
+                                if on {
+                                    draft.contexts.push(c);
+                                } else {
+                                    draft.contexts.retain(|x| *x != c);
+                                }
                             }
                         }
-                    }
+                    });
+                    ui.end_row();
                 });
-                ui.end_row();
-            });
             ui.label(egui::RichText::new("Variables: $NAME$, $END$ (caret), $SELECTION$ (surround). Functions: date(), time(), user(), fileName(), className(), functionName(), clipboard().").color(theme.text_dim).small());
             let mut keep = true;
             ui.horizontal(|ui| {
@@ -1759,7 +2544,9 @@ impl IdeApp {
                             self.settings_ui.template_selected = Some(draft.abbreviation.clone());
                             keep = false;
                         }
-                        Err(e) => self.settings_ui.message = Some(format!("Cannot save templates: {e}")),
+                        Err(e) => {
+                            self.settings_ui.message = Some(format!("Cannot save templates: {e}"))
+                        }
                     }
                 }
                 if ui.button("Cancel").clicked() {
@@ -1771,23 +2558,41 @@ impl IdeApp {
             }
             ui.separator();
         }
-        egui::Grid::new("tpl_grid").num_columns(3).striped(true).spacing([12.0, 3.0]).show(ui, |ui| {
-            ui.label(egui::RichText::new("Abbreviation").strong());
-            ui.label(egui::RichText::new("Description").strong());
-            ui.label(egui::RichText::new("Group").strong());
-            ui.end_row();
-            let mut list: Vec<(String, String, String)> = self.templates.iter().map(|t| (t.abbreviation.clone(), t.description.clone(), crate::plugin_host::template_group_label(t))).collect();
-            list.sort();
-            for (abbr, desc, group) in list {
-                let selected = self.settings_ui.template_selected.as_deref() == Some(abbr.as_str());
-                if ui.selectable_label(selected, egui::RichText::new(&abbr).monospace()).clicked() {
-                    self.settings_ui.template_selected = Some(abbr.clone());
-                }
-                ui.label(desc);
-                ui.label(egui::RichText::new(group).color(theme.text_dim));
+        egui::Grid::new("tpl_grid")
+            .num_columns(3)
+            .striped(true)
+            .spacing([12.0, 3.0])
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new("Abbreviation").strong());
+                ui.label(egui::RichText::new("Description").strong());
+                ui.label(egui::RichText::new("Group").strong());
                 ui.end_row();
-            }
-        });
+                let mut list: Vec<(String, String, String)> = self
+                    .templates
+                    .iter()
+                    .map(|t| {
+                        (
+                            t.abbreviation.clone(),
+                            t.description.clone(),
+                            crate::plugin_host::template_group_label(t),
+                        )
+                    })
+                    .collect();
+                list.sort();
+                for (abbr, desc, group) in list {
+                    let selected =
+                        self.settings_ui.template_selected.as_deref() == Some(abbr.as_str());
+                    if ui
+                        .selectable_label(selected, egui::RichText::new(&abbr).monospace())
+                        .clicked()
+                    {
+                        self.settings_ui.template_selected = Some(abbr.clone());
+                    }
+                    ui.label(desc);
+                    ui.label(egui::RichText::new(group).color(theme.text_dim));
+                    ui.end_row();
+                }
+            });
     }
 
     fn page_interpreter(&mut self, ui: &mut egui::Ui) {
@@ -1801,19 +2606,32 @@ impl IdeApp {
         let current = p.interpreter.as_ref().map(|i| i.path.clone());
         ui.heading("Python Interpreter");
         let mut select: Option<Interpreter> = None;
-        egui::Grid::new("interp_grid").num_columns(3).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-            for i in &interpreters {
-                let is_cur = current.as_deref() == Some(i.path.as_path());
-                if ui.radio(is_cur, format!("Python {}", i.version)).clicked() && !is_cur {
-                    select = Some(i.clone());
+        egui::Grid::new("interp_grid")
+            .num_columns(3)
+            .striped(true)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                for i in &interpreters {
+                    let is_cur = current.as_deref() == Some(i.path.as_path());
+                    if ui.radio(is_cur, format!("Python {}", i.version)).clicked() && !is_cur {
+                        select = Some(i.clone());
+                    }
+                    ui.label(egui::RichText::new(&i.kind).color(theme.text_dim));
+                    ui.label(
+                        egui::RichText::new(i.path.display().to_string())
+                            .color(theme.text_dim)
+                            .small(),
+                    );
+                    ui.end_row();
                 }
-                ui.label(egui::RichText::new(&i.kind).color(theme.text_dim));
-                ui.label(egui::RichText::new(i.path.display().to_string()).color(theme.text_dim).small());
-                ui.end_row();
-            }
-        });
+            });
         if interpreters.is_empty() {
-            ui.label(egui::RichText::new("No interpreters found yet (discovery runs in the background).").color(theme.text_dim));
+            ui.label(
+                egui::RichText::new(
+                    "No interpreters found yet (discovery runs in the background).",
+                )
+                .color(theme.text_dim),
+            );
         }
         if let Some(i) = select {
             self.select_interpreter(i);
@@ -1821,7 +2639,11 @@ impl IdeApp {
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Add interpreter:");
-            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.interpreter_input).hint_text("/path/to/python").desired_width(320.0));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings_ui.interpreter_input)
+                    .hint_text("/path/to/python")
+                    .desired_width(320.0),
+            );
             if ui.button("Add").clicked() {
                 let path = PathBuf::from(self.settings_ui.interpreter_input.trim());
                 match rustpy_project::interpreter::probe(&path, "custom") {
@@ -1833,20 +2655,42 @@ impl IdeApp {
                         self.select_interpreter(i);
                         self.settings_ui.message = Some("Interpreter added".into());
                     }
-                    None => self.settings_ui.message = Some("Not a working Python interpreter".into()),
+                    None => {
+                        self.settings_ui.message = Some("Not a working Python interpreter".into())
+                    }
                 }
             }
         });
-        if ui.button("Add remote interpreter (SSH / Docker / WSL)…").clicked() {
-            self.pending_dialog = Some(Dialog::RemoteInterpreter { kind: "ssh".into(), target: String::new(), python: "python3".into(), error: None });
+        if ui
+            .button("Add remote interpreter (SSH / Docker / WSL)…")
+            .clicked()
+        {
+            self.pending_dialog = Some(Dialog::RemoteInterpreter {
+                kind: "ssh".into(),
+                target: String::new(),
+                python: "python3".into(),
+                error: None,
+            });
         }
         ui.horizontal(|ui| {
             let venv = root.join(".venv");
             let running = self.settings_ui.venv_rx.is_some();
-            if ui.add_enabled(!running && !venv.exists(), egui::Button::new("Create virtual environment (.venv)")).clicked() {
+            if ui
+                .add_enabled(
+                    !running && !venv.exists(),
+                    egui::Button::new("Create virtual environment (.venv)"),
+                )
+                .clicked()
+            {
                 let base = current.clone().unwrap_or_else(|| PathBuf::from("python3"));
-                use rustpy_project::setup::{self, CommandTask, EnvTool, ProjectKind, Setup, SetupAction};
-                let mut setup = Setup::new(root.clone(), base, setup::plan(ProjectKind::Pure, true, EnvTool::Venv, false, false, ""));
+                use rustpy_project::setup::{
+                    self, CommandTask, EnvTool, ProjectKind, Setup, SetupAction,
+                };
+                let mut setup = Setup::new(
+                    root.clone(),
+                    base,
+                    setup::plan(ProjectKind::Pure, true, EnvTool::Venv, false, false, ""),
+                );
                 if let Some(SetupAction::Command { command, .. }) = setup.next_action(false, None) {
                     let task = CommandTask::spawn(command, setup.command_token());
                     self.settings_ui.venv_rx = Some((venv.clone(), setup, task));
@@ -1854,7 +2698,9 @@ impl IdeApp {
                 self.settings_ui.venv_status = Some("Creating .venv…".into());
             }
             if venv.exists() {
-                ui.label(egui::RichText::new(format!("{} exists", venv.display())).color(theme.text_dim));
+                ui.label(
+                    egui::RichText::new(format!("{} exists", venv.display())).color(theme.text_dim),
+                );
             }
             if let Some(st) = &self.settings_ui.venv_status {
                 ui.label(st);
@@ -1868,7 +2714,9 @@ impl IdeApp {
     /// notification; a new environment becomes the interpreter of the project
     /// it was created in.
     pub(super) fn poll_interpreter_venv(&mut self, ctx: &egui::Context) {
-        let Some((venv, setup, task)) = &mut self.settings_ui.venv_rx else { return };
+        let Some((venv, setup, task)) = &mut self.settings_ui.venv_rx else {
+            return;
+        };
         let Some(result) = task.poll() else {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
             return;
@@ -1887,7 +2735,11 @@ impl IdeApp {
         match res {
             Ok(()) => {
                 self.settings_ui.venv_status = Some("Virtual environment created".into());
-                if !self.project.as_ref().is_some_and(|p| venv.parent() == Some(p.root.as_path())) {
+                if !self
+                    .project
+                    .as_ref()
+                    .is_some_and(|p| venv.parent() == Some(p.root.as_path()))
+                {
                     self.set_status(format!("Virtual environment created in {}", venv.display()));
                     return;
                 }
@@ -1901,7 +2753,16 @@ impl IdeApp {
             }
             Err(e) => {
                 self.settings_ui.venv_status = Some(format!("venv failed: {e}"));
-                self.notify(crate::notifications::NotificationKind::Error, "Python Interpreter", "Creating the virtual environment failed", e, vec![("Configure Python Interpreter…".into(), crate::notifications::NotificationAction::OpenSettings("interpreter"))]);
+                self.notify(
+                    crate::notifications::NotificationKind::Error,
+                    "Python Interpreter",
+                    "Creating the virtual environment failed",
+                    e,
+                    vec![(
+                        "Configure Python Interpreter…".into(),
+                        crate::notifications::NotificationAction::OpenSettings("interpreter"),
+                    )],
+                );
             }
         }
     }
@@ -1910,25 +2771,52 @@ impl IdeApp {
         ui.heading("Application Settings");
         ui.horizontal(|ui| {
             ui.label("Shell path");
-            if ui.add(egui::TextEdit::singleline(&mut self.settings.terminal.shell).hint_text("default: $SHELL").desired_width(320.0)).changed() {
-                let sh = Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.settings.terminal.shell)
+                        .hint_text("default: $SHELL")
+                        .desired_width(320.0),
+                )
+                .changed()
+            {
+                let sh =
+                    Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
                 self.terminal_panel.shell = sh.clone();
             }
         });
-        ui.checkbox(&mut self.settings.terminal.activate_virtualenv, "Activate virtualenv in new terminals");
-        ui.label(egui::RichText::new("New terminal tabs use the configured shell; existing tabs keep running.").color(self.theme.text_dim).small());
+        ui.checkbox(
+            &mut self.settings.terminal.activate_virtualenv,
+            "Activate virtualenv in new terminals",
+        );
+        ui.label(
+            egui::RichText::new(
+                "New terminal tabs use the configured shell; existing tabs keep running.",
+            )
+            .color(self.theme.text_dim)
+            .small(),
+        );
     }
 
     fn page_vcs(&mut self, ui: &mut egui::Ui) {
         ui.heading("Git");
         ui.horizontal(|ui| {
             ui.label("Path to Git executable");
-            ui.add(egui::TextEdit::singleline(&mut self.settings.vcs.git_executable).hint_text("git").desired_width(320.0));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings.vcs.git_executable)
+                    .hint_text("git")
+                    .desired_width(320.0),
+            );
             if ui.button("Test").clicked() {
-                let exe = if self.settings.vcs.git_executable.trim().is_empty() { "git".to_string() } else { self.settings.vcs.git_executable.clone() };
+                let exe = if self.settings.vcs.git_executable.trim().is_empty() {
+                    "git".to_string()
+                } else {
+                    self.settings.vcs.git_executable.clone()
+                };
                 let out = std::process::Command::new(&exe).arg("--version").output();
                 self.settings_ui.message = Some(match out {
-                    Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+                    Ok(o) if o.status.success() => {
+                        String::from_utf8_lossy(&o.stdout).trim().to_string()
+                    }
                     Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
                     Err(e) => e.to_string(),
                 });
@@ -1946,26 +2834,43 @@ impl IdeApp {
                 vcs.update_method = "rebase".into();
             }
         });
-        ui.checkbox(&mut self.settings.vcs.update_autostash, "Stash local changes before Update Project and restore them afterwards");
+        ui.checkbox(
+            &mut self.settings.vcs.update_autostash,
+            "Stash local changes before Update Project and restore them afterwards",
+        );
         let mut ask = !self.settings.vcs.update_dont_ask;
-        if ui.checkbox(&mut ask, "Show the Update Project dialog").changed() {
+        if ui
+            .checkbox(&mut ask, "Show the Update Project dialog")
+            .changed()
+        {
             self.settings.vcs.update_dont_ask = !ask;
         }
         if let Some(p) = &self.project {
             ui.label(egui::RichText::new(match &p.git { Some(_) => format!("Repository: {}", p.root.display()), None => "No Git repository in this project (Git › Enable Version Control Integration)".into() }).color(self.theme.text_dim).small());
         }
     }
-
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const CTRL: egui::Modifiers = egui::Modifiers { ctrl: true, command: true, alt: false, shift: false, mac_cmd: false };
+    const CTRL: egui::Modifiers = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        alt: false,
+        shift: false,
+        mac_cmd: false,
+    };
 
     fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
     }
 
     #[test]
@@ -1979,47 +2884,133 @@ mod tests {
 
     #[test]
     fn the_recorder_waits_for_a_whole_chord() {
-        assert_eq!(recorder_key(egui::Key::ControlLeft, CTRL), RecorderKey::Wait, "a real keyboard sends Ctrl itself first");
-        assert_eq!(recorder_key(egui::Key::ShiftRight, egui::Modifiers::SHIFT), RecorderKey::Wait);
-        assert_eq!(recorder_key(egui::Key::AltLeft, egui::Modifiers::ALT), RecorderKey::Wait);
-        assert_eq!(recorder_key(egui::Key::E, CTRL), RecorderKey::Chord(KeyChord::parse("Ctrl+E").unwrap()));
-        assert_eq!(recorder_key(egui::Key::K, egui::Modifiers::NONE), RecorderKey::Chord(KeyChord::parse("K").unwrap()));
-        assert_eq!(recorder_key(egui::Key::Escape, egui::Modifiers::NONE), RecorderKey::Cancel);
-        assert_eq!(recorder_key(egui::Key::Backspace, egui::Modifiers::NONE), RecorderKey::Remove);
-        assert_eq!(recorder_key(egui::Key::Escape, egui::Modifiers::SHIFT), RecorderKey::Chord(KeyChord::parse("Shift+Escape").unwrap()));
+        assert_eq!(
+            recorder_key(egui::Key::ControlLeft, CTRL),
+            RecorderKey::Wait,
+            "a real keyboard sends Ctrl itself first"
+        );
+        assert_eq!(
+            recorder_key(egui::Key::ShiftRight, egui::Modifiers::SHIFT),
+            RecorderKey::Wait
+        );
+        assert_eq!(
+            recorder_key(egui::Key::AltLeft, egui::Modifiers::ALT),
+            RecorderKey::Wait
+        );
+        assert_eq!(
+            recorder_key(egui::Key::E, CTRL),
+            RecorderKey::Chord(KeyChord::parse("Ctrl+E").unwrap())
+        );
+        assert_eq!(
+            recorder_key(egui::Key::K, egui::Modifiers::NONE),
+            RecorderKey::Chord(KeyChord::parse("K").unwrap())
+        );
+        assert_eq!(
+            recorder_key(egui::Key::Escape, egui::Modifiers::NONE),
+            RecorderKey::Cancel
+        );
+        assert_eq!(
+            recorder_key(egui::Key::Backspace, egui::Modifiers::NONE),
+            RecorderKey::Remove
+        );
+        assert_eq!(
+            recorder_key(egui::Key::Escape, egui::Modifiers::SHIFT),
+            RecorderKey::Chord(KeyChord::parse("Shift+Escape").unwrap())
+        );
     }
 
     #[test]
     fn the_recorder_takes_every_key_press_and_the_typed_text() {
         let mut input = egui::InputState::default();
         let moved = egui::Event::PointerMoved(egui::Pos2::new(3.0, 4.0));
-        let released = egui::Event::Key { key: egui::Key::E, physical_key: None, pressed: false, repeat: false, modifiers: CTRL };
-        input.events = vec![press(egui::Key::ControlLeft, CTRL), press(egui::Key::E, CTRL), egui::Event::Text("e".into()), released, egui::Event::Copy, moved.clone()];
+        let released = egui::Event::Key {
+            key: egui::Key::E,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: CTRL,
+        };
+        input.events = vec![
+            press(egui::Key::ControlLeft, CTRL),
+            press(egui::Key::E, CTRL),
+            egui::Event::Text("e".into()),
+            released,
+            egui::Event::Copy,
+            moved.clone(),
+        ];
         let presses = take_recorder_presses(&mut input);
-        assert_eq!(presses, [(egui::Key::ControlLeft, CTRL), (egui::Key::E, CTRL), (egui::Key::C, CTRL)], "winit reports Ctrl+C as a Copy event");
-        assert_eq!(input.events, [moved], "nothing else (fields, global shortcuts) sees the keys");
+        assert_eq!(
+            presses,
+            [
+                (egui::Key::ControlLeft, CTRL),
+                (egui::Key::E, CTRL),
+                (egui::Key::C, CTRL)
+            ],
+            "winit reports Ctrl+C as a Copy event"
+        );
+        assert_eq!(
+            input.events,
+            [moved],
+            "nothing else (fields, global shortcuts) sees the keys"
+        );
     }
 
     #[test]
     fn recording_a_chord_an_ide_action_uses_asks_before_moving_it() {
         let mut keymap = Keymap::default_keymap();
-        let mut ui = SettingsUi { recording: Some(Action::CloseProject), ..Default::default() };
+        let mut ui = SettingsUi {
+            recording: Some(Action::CloseProject),
+            ..Default::default()
+        };
         assert!(ui.capturing_keys());
-        assert!(!ui.record_key(&mut keymap, egui::Key::ControlLeft, CTRL), "Ctrl alone waits for the rest of the chord");
+        assert!(
+            !ui.record_key(&mut keymap, egui::Key::ControlLeft, CTRL),
+            "Ctrl alone waits for the rest of the chord"
+        );
         assert_eq!(ui.recording, Some(Action::CloseProject));
         assert!(ui.record_key(&mut keymap, egui::Key::E, CTRL));
         assert_eq!(ui.recording, None);
-        assert_eq!(ui.keymap_conflict, Some((Action::CloseProject, KeyChord::parse("Ctrl+E").unwrap(), Action::RecentFiles)));
-        assert_eq!(keymap.lookup(KeyChord::parse("Ctrl+E").unwrap()), Some(Action::RecentFiles), "nothing moves before the prompt is answered");
+        assert_eq!(
+            ui.keymap_conflict,
+            Some((
+                Action::CloseProject,
+                KeyChord::parse("Ctrl+E").unwrap(),
+                Action::RecentFiles
+            ))
+        );
+        assert_eq!(
+            keymap.lookup(KeyChord::parse("Ctrl+E").unwrap()),
+            Some(Action::RecentFiles),
+            "nothing moves before the prompt is answered"
+        );
         // A free chord is recorded at once.
         ui.recording = Some(Action::CloseProject);
-        assert!(ui.record_key(&mut keymap, egui::Key::K, egui::Modifiers { ctrl: true, command: true, alt: true, shift: true, mac_cmd: false }));
-        assert_eq!(keymap.shortcut_text(Action::CloseProject), "Ctrl+Alt+Shift+K");
+        assert!(ui.record_key(
+            &mut keymap,
+            egui::Key::K,
+            egui::Modifiers {
+                ctrl: true,
+                command: true,
+                alt: true,
+                shift: true,
+                mac_cmd: false
+            }
+        ));
+        assert_eq!(
+            keymap.shortcut_text(Action::CloseProject),
+            "Ctrl+Alt+Shift+K"
+        );
         assert!(!ui.capturing_keys());
         // Esc ends the recording and changes nothing; Backspace removes the shortcut.
         ui.recording = Some(Action::CloseProject);
         assert!(ui.record_key(&mut keymap, egui::Key::Escape, egui::Modifiers::NONE));
-        assert_eq!((ui.recording, keymap.shortcut_text(Action::CloseProject).as_str()), (None, "Ctrl+Alt+Shift+K"));
+        assert_eq!(
+            (
+                ui.recording,
+                keymap.shortcut_text(Action::CloseProject).as_str()
+            ),
+            (None, "Ctrl+Alt+Shift+K")
+        );
         ui.recording = Some(Action::CloseProject);
         assert!(ui.record_key(&mut keymap, egui::Key::Backspace, egui::Modifiers::NONE));
         assert!(keymap.shortcuts(Action::CloseProject).is_empty());
@@ -2028,23 +3019,48 @@ mod tests {
     #[test]
     fn find_by_shortcut_looks_up_any_chord_and_esc_gives_up() {
         let mut keymap = Keymap::default_keymap();
-        let mut ui = SettingsUi { find_by_shortcut: true, keymap_filter: "old".into(), ..Default::default() };
+        let mut ui = SettingsUi {
+            find_by_shortcut: true,
+            keymap_filter: "old".into(),
+            ..Default::default()
+        };
         assert!(ui.record_key(&mut keymap, egui::Key::E, CTRL));
-        assert_eq!((ui.keymap_filter.as_str(), ui.find_by_shortcut), ("Ctrl+E", false));
+        assert_eq!(
+            (ui.keymap_filter.as_str(), ui.find_by_shortcut),
+            ("Ctrl+E", false)
+        );
         ui.find_by_shortcut = true;
         assert!(ui.record_key(&mut keymap, egui::Key::Escape, egui::Modifiers::NONE));
-        assert_eq!((ui.keymap_filter.as_str(), ui.find_by_shortcut), ("Ctrl+E", false));
-        assert_eq!(keymap.lookup(KeyChord::parse("Ctrl+E").unwrap()), Some(Action::RecentFiles));
+        assert_eq!(
+            (ui.keymap_filter.as_str(), ui.find_by_shortcut),
+            ("Ctrl+E", false)
+        );
+        assert_eq!(
+            keymap.lookup(KeyChord::parse("Ctrl+E").unwrap()),
+            Some(Action::RecentFiles)
+        );
     }
 
     #[test]
     fn custom_shortcuts_are_the_changes_to_the_active_preset() {
         let mut keymap = Keymap::preset("VS Code");
-        assert!(custom_shortcuts_of(&keymap).is_empty(), "picking a preset is not a change");
+        assert!(
+            custom_shortcuts_of(&keymap).is_empty(),
+            "picking a preset is not a change"
+        );
         keymap.clear_action(Action::CloseProject);
-        keymap.bind(KeyChord::parse("Ctrl+Alt+Shift+K").unwrap(), Action::CloseProject);
+        keymap.bind(
+            KeyChord::parse("Ctrl+Alt+Shift+K").unwrap(),
+            Action::CloseProject,
+        );
         let custom = custom_shortcuts_of(&keymap);
-        assert_eq!(custom, [("CloseProject".to_string(), vec!["Ctrl+Alt+Shift+K".to_string()])]);
+        assert_eq!(
+            custom,
+            [(
+                "CloseProject".to_string(),
+                vec!["Ctrl+Alt+Shift+K".to_string()]
+            )]
+        );
         // Back on Default with the same overrides: only that change, Ctrl+P is Parameter Info again.
         let mut default = Keymap::preset("Default");
         for (id, chords) in &custom {
@@ -2055,8 +3071,14 @@ mod tests {
             }
         }
         assert_eq!(custom_shortcuts_of(&default), custom);
-        assert_eq!(default.lookup(KeyChord::parse("Ctrl+P").unwrap()), Some(Action::ParameterInfo));
-        assert_eq!(default.lookup(KeyChord::parse("Ctrl+W").unwrap()), Some(Action::ExtendSelection));
+        assert_eq!(
+            default.lookup(KeyChord::parse("Ctrl+P").unwrap()),
+            Some(Action::ParameterInfo)
+        );
+        assert_eq!(
+            default.lookup(KeyChord::parse("Ctrl+W").unwrap()),
+            Some(Action::ExtendSelection)
+        );
     }
 
     #[test]
@@ -2081,14 +3103,20 @@ mod tests {
         assert!(!page_modified(SettingsPage::Appearance, &old, &new));
         new.editor.font_size = 15.0;
         assert!(page_modified(SettingsPage::EditorFont, &old, &new));
-        assert!(!page_modified(SettingsPage::EditorGeneral, &old, &new), "font fields belong to the Font page");
+        assert!(
+            !page_modified(SettingsPage::EditorGeneral, &old, &new),
+            "font fields belong to the Font page"
+        );
         new.editor.tab_size = 2;
         assert!(page_modified(SettingsPage::CodeStyle, &old, &new));
         new.editor.show_line_numbers = !new.editor.show_line_numbers;
         assert!(page_modified(SettingsPage::EditorGeneral, &old, &new));
         let mut language = old.clone();
         language.appearance.language = "ja".into();
-        assert!(page_modified(SettingsPage::Appearance, &old, &language), "the UI language is on the Appearance page");
+        assert!(
+            page_modified(SettingsPage::Appearance, &old, &language),
+            "the UI language is on the Appearance page"
+        );
         new.set_open_project_in(rustpy_settings::OpenProjectIn::NewWindow);
         assert!(page_modified(SettingsPage::Appearance, &old, &new));
         new.trusted_locations.push(PathBuf::from("/work"));
@@ -2106,8 +3134,16 @@ mod tests {
         new.ai.api_key = "sk-ant".into();
         assert!(page_modified(SettingsPage::AiAssistant, &old, &new));
         // Every page is in the tree.
-        for page in [SettingsPage::HttpProxy, SettingsPage::Passwords, SettingsPage::ServerCertificates] {
-            assert!(TREE.iter().any(|(_, pages)| pages.iter().any(|(_, p)| *p == page)), "{page:?}");
+        for page in [
+            SettingsPage::HttpProxy,
+            SettingsPage::Passwords,
+            SettingsPage::ServerCertificates,
+        ] {
+            assert!(
+                TREE.iter()
+                    .any(|(_, pages)| pages.iter().any(|(_, p)| *p == page)),
+                "{page:?}"
+            );
         }
     }
 
@@ -2115,8 +3151,17 @@ mod tests {
     fn long_unicode_settings_error_keeps_action_buttons_inside_one_footer_row() {
         for width in [280.0, 650.0] {
             let ctx = egui::Context::default();
-            let message = format!("Cannot import UI theme /夜/{}: Unknown UI color acccent", "long path ".repeat(400));
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 80.0))), ..Default::default() };
+            let message = format!(
+                "Cannot import UI theme /夜/{}: Unknown UI color acccent",
+                "long path ".repeat(400)
+            );
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 80.0),
+                )),
+                ..Default::default()
+            };
             let mut geometry = None;
             ctx.run_ui(input, |ui| {
                 ui.horizontal(|ui| {
@@ -2124,12 +3169,20 @@ mod tests {
                     let buttons = settings_footer(ui, Some(&message), true, egui::Color32::GRAY);
                     geometry = Some((bounds, buttons.map(|r| r.rect)));
                 });
-            }).drop_without_applying_deltas();
+            })
+            .drop_without_applying_deltas();
             let (bounds, buttons) = geometry.unwrap();
             for button in buttons {
-                assert!(button.min.x >= bounds.min.x && button.max.x <= bounds.max.x, "{button:?} outside {bounds:?}");
+                assert!(
+                    button.min.x >= bounds.min.x && button.max.x <= bounds.max.x,
+                    "{button:?} outside {bounds:?}"
+                );
                 assert!(button.width() > 20.0 && button.height() > 10.0);
-                assert_eq!(button.center().y, buttons[0].center().y, "actions stay in one row");
+                assert_eq!(
+                    button.center().y,
+                    buttons[0].center().y,
+                    "actions stay in one row"
+                );
             }
             assert!(buttons[2].max.x < buttons[1].min.x && buttons[1].max.x < buttons[0].min.x);
         }
@@ -2138,14 +3191,31 @@ mod tests {
     #[test]
     fn cancel_keeps_snapshotted_custom_colors_when_json_becomes_invalid() {
         let config = tempfile::tempdir().unwrap();
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let id = format!("custom:cancel-{nonce}.json");
         std::fs::create_dir(rustpy_settings::ui_themes::directory(config.path())).unwrap();
         let path = rustpy_settings::ui_themes::path(config.path(), &id).unwrap();
-        std::fs::write(&path, br##"{"name":"Valid before Cancel","base":"Light","colors":{"accent":"#123456"}}"##).unwrap();
-        let mut app = IdeApp::new(Settings { reopen_last_project: false, ..Settings::default() }, None);
+        std::fs::write(
+            &path,
+            br##"{"name":"Valid before Cancel","base":"Light","colors":{"accent":"#123456"}}"##,
+        )
+        .unwrap();
+        let mut app = IdeApp::new(
+            Settings {
+                reopen_last_project: false,
+                ..Settings::default()
+            },
+            None,
+        );
         let ctx = egui::Context::default();
-        app.apply_custom_ui_theme(&id, crate::theme::custom::load(config.path(), &id).unwrap(), &ctx);
+        app.apply_custom_ui_theme(
+            &id,
+            crate::theme::custom::load(config.path(), &id).unwrap(),
+            &ctx,
+        );
         let editor_before = app.scheme.name.clone();
         app.take_settings_snapshot();
         std::fs::write(&path, "invalid JSON").unwrap();
@@ -2161,7 +3231,8 @@ mod tests {
     #[test]
     fn missing_custom_theme_warning_distinguishes_startup_fallback_and_retained_colors() {
         let id = "custom:night.json";
-        assert!(unavailable_custom_theme_message(id, "Dark", "bad JSON").contains("using Dark fallback"));
+        assert!(unavailable_custom_theme_message(id, "Dark", "bad JSON")
+            .contains("using Dark fallback"));
         let retained = unavailable_custom_theme_message(id, id, "bad JSON");
         assert!(retained.contains("keeping last valid custom colors"));
         assert!(!retained.contains("fallback"));
@@ -2172,15 +3243,40 @@ mod tests {
         use rustpy_settings::ui_themes::{self, Base, Theme};
         for base in [Base::Light, Base::Dark] {
             let config = tempfile::tempdir().unwrap();
-            let definition = Theme { name: "Custom chrome".into(), base, colors: [("accent".into(), "#123456".into())].into() };
+            let definition = Theme {
+                name: "Custom chrome".into(),
+                base,
+                colors: [("accent".into(), "#123456".into())].into(),
+            };
             let id = ui_themes::install(config.path(), &definition).unwrap();
-            let mut app = IdeApp::new(Settings { reopen_last_project: false, ..Settings::default() }, None);
+            let mut app = IdeApp::new(
+                Settings {
+                    reopen_last_project: false,
+                    ..Settings::default()
+                },
+                None,
+            );
             let ctx = egui::Context::default();
             let editor_before = app.scheme.name.clone();
-            app.apply_custom_ui_theme(&id, crate::theme::custom::load(config.path(), &id).unwrap(), &ctx);
-            assert_eq!(app.scheme.name, editor_before, "custom selection never changes editor scheme");
-            let matching = if base == Base::Light { "IntelliJ Light" } else { "Darcula" };
-            let opposite = if base == Base::Light { "Darcula" } else { "IntelliJ Light" };
+            app.apply_custom_ui_theme(
+                &id,
+                crate::theme::custom::load(config.path(), &id).unwrap(),
+                &ctx,
+            );
+            assert_eq!(
+                app.scheme.name, editor_before,
+                "custom selection never changes editor scheme"
+            );
+            let matching = if base == Base::Light {
+                "IntelliJ Light"
+            } else {
+                "Darcula"
+            };
+            let opposite = if base == Base::Light {
+                "Darcula"
+            } else {
+                "IntelliJ Light"
+            };
             app.set_editor_scheme(matching, &ctx);
             app.set_editor_scheme(opposite, &ctx);
             assert_eq!(app.settings.appearance.theme, id);
@@ -2190,7 +3286,8 @@ mod tests {
             let file = config.path().join("settings.json");
             std::fs::write(&file, serde_json::to_vec(&app.settings).unwrap()).unwrap();
             let restored: Settings = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-            let chrome = crate::theme::custom::load(config.path(), &restored.appearance.theme).unwrap();
+            let chrome =
+                crate::theme::custom::load(config.path(), &restored.appearance.theme).unwrap();
             let editor = scheme_by_name(&restored.editor.color_scheme).unwrap();
             assert_eq!(chrome.name(), id);
             assert_eq!(chrome.accent, app.theme.accent);
@@ -2207,14 +3304,29 @@ mod tests {
             _ => None,
         };
         // A custom dark scheme is replaced by the builtin light one…
-        assert_eq!(scheme_for_theme(false, "My Dark", true, "", is_dark), "IntelliJ Light");
+        assert_eq!(
+            scheme_for_theme(false, "My Dark", true, "", is_dark),
+            "IntelliJ Light"
+        );
         // …and comes back when switching to dark again.
-        assert_eq!(scheme_for_theme(true, "IntelliJ Light", false, "My Dark", is_dark), "My Dark");
+        assert_eq!(
+            scheme_for_theme(true, "IntelliJ Light", false, "My Dark", is_dark),
+            "My Dark"
+        );
         // A remembered custom light scheme is used for the light theme.
-        assert_eq!(scheme_for_theme(false, "My Dark", true, "My Light", is_dark), "My Light");
+        assert_eq!(
+            scheme_for_theme(false, "My Dark", true, "My Light", is_dark),
+            "My Light"
+        );
         // A scheme that already fits the new theme is kept.
-        assert_eq!(scheme_for_theme(false, "My Light", false, "", is_dark), "My Light");
+        assert_eq!(
+            scheme_for_theme(false, "My Light", false, "", is_dark),
+            "My Light"
+        );
         // A remembered scheme that no longer exists falls back to the builtin.
-        assert_eq!(scheme_for_theme(true, "IntelliJ Light", false, "Deleted", is_dark), "Darcula");
+        assert_eq!(
+            scheme_for_theme(true, "IntelliJ Light", false, "Deleted", is_dark),
+            "Darcula"
+        );
     }
 }

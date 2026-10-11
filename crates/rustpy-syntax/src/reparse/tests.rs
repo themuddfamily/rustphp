@@ -39,13 +39,31 @@ fn assert_same_as_full(incr: &Parse, text: &str, context: &dyn Fn() -> String) {
     // large, where rendering them would dominate the test's run time.
     if incr == &full {
         if text.len() <= 32 * 1024 {
-            assert_eq!(debug_tree(&incr.syntax_node()), debug_tree(&full.syntax_node()), "{}", context());
+            assert_eq!(
+                debug_tree(&incr.syntax_node()),
+                debug_tree(&full.syntax_node()),
+                "{}",
+                context()
+            );
         }
         return;
     }
-    let (a, b) = (debug_tree(&incr.syntax_node()), debug_tree(&full.syntax_node()));
-    let first_diff = a.lines().zip(b.lines()).position(|(x, y)| x != y).unwrap_or(a.lines().count().min(b.lines().count()));
-    let window = |s: &str| s.lines().skip(first_diff.saturating_sub(8)).take(16).collect::<Vec<_>>().join("\n");
+    let (a, b) = (
+        debug_tree(&incr.syntax_node()),
+        debug_tree(&full.syntax_node()),
+    );
+    let first_diff = a
+        .lines()
+        .zip(b.lines())
+        .position(|(x, y)| x != y)
+        .unwrap_or(a.lines().count().min(b.lines().count()));
+    let window = |s: &str| {
+        s.lines()
+            .skip(first_diff.saturating_sub(8))
+            .take(16)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     panic!(
         "reparse differs from full parse ({})\n--- tree dumps equal: {}, green equal: {}, errors equal: {}\n--- reparse (from line {first_diff}):\n{}\n--- full parse:\n{}\n--- reparse errors: {:?}\n--- full errors:    {:?}",
         context(),
@@ -66,7 +84,9 @@ fn check_edit(old_text: &str, range: Range<usize>, ins: &str) -> ReparseKind {
     let old = parse(old_text);
     let new_text = apply(old_text, range.clone(), ins);
     let (incr, kind) = reparse_with_kind(&old, old_text, text_range(&range), ins, &new_text);
-    assert_same_as_full(&incr, &new_text, &|| format!("edit {range:?} -> {ins:?} of {old_text:?}"));
+    assert_same_as_full(&incr, &new_text, &|| {
+        format!("edit {range:?} -> {ins:?} of {old_text:?}")
+    });
     kind
 }
 
@@ -74,7 +94,10 @@ fn check_edit(old_text: &str, range: Range<usize>, ins: &str) -> ReparseKind {
 /// deleting `del` bytes.
 #[track_caller]
 fn check_edit_at(old_text: &str, needle: &str, delta: usize, del: usize, ins: &str) -> ReparseKind {
-    let at = old_text.find(needle).unwrap_or_else(|| panic!("{needle:?} not in sample")) + delta;
+    let at = old_text
+        .find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} not in sample"))
+        + delta;
     check_edit(old_text, at..at + del, ins)
 }
 
@@ -110,21 +133,45 @@ if __name__ == "__main__":
 
 #[test]
 fn identifier_number_string_comment_and_space_edits_relex_one_token() {
-    assert_eq!(check_edit_at(SAMPLE, "msg = f", 1, 0, "e"), ReparseKind::Token);
-    assert_eq!(check_edit_at(SAMPLE, "msg = f", 0, 3, "message"), ReparseKind::Token);
+    assert_eq!(
+        check_edit_at(SAMPLE, "msg = f", 1, 0, "e"),
+        ReparseKind::Token
+    );
+    assert_eq!(
+        check_edit_at(SAMPLE, "msg = f", 0, 3, "message"),
+        ReparseKind::Token
+    );
     assert_eq!(check_edit_at(SAMPLE, "42)", 1, 1, "7"), ReparseKind::Token);
-    assert_eq!(check_edit_at(SAMPLE, "\"world\"", 3, 0, " wide "), ReparseKind::Token);
-    assert_eq!(check_edit_at(SAMPLE, "# who", 5, 0, "m it may concern"), ReparseKind::Token);
-    assert_eq!(check_edit_at(SAMPLE, "name = name", 4, 1, "   "), ReparseKind::Token);
-    assert_eq!(check_edit_at(SAMPLE, "Greeter:", 0, 7, "Welcomer"), ReparseKind::Token);
-    assert_eq!(check_edit_at(SAMPLE, "import os", 7, 2, "sys"), ReparseKind::Token);
+    assert_eq!(
+        check_edit_at(SAMPLE, "\"world\"", 3, 0, " wide "),
+        ReparseKind::Token
+    );
+    assert_eq!(
+        check_edit_at(SAMPLE, "# who", 5, 0, "m it may concern"),
+        ReparseKind::Token
+    );
+    assert_eq!(
+        check_edit_at(SAMPLE, "name = name", 4, 1, "   "),
+        ReparseKind::Token
+    );
+    assert_eq!(
+        check_edit_at(SAMPLE, "Greeter:", 0, 7, "Welcomer"),
+        ReparseKind::Token
+    );
+    assert_eq!(
+        check_edit_at(SAMPLE, "import os", 7, 2, "sys"),
+        ReparseKind::Token
+    );
 }
 
 #[test]
 fn token_edits_shift_later_errors_and_keep_earlier_ones() {
     let text = "x = $\nvalue = 1\ny = (2,\nz = 3 +\n";
     assert!(!parse(text).ok());
-    assert_eq!(check_edit_at(text, "value", 5, 0, "s_and_more"), ReparseKind::Token);
+    assert_eq!(
+        check_edit_at(text, "value", 5, 0, "s_and_more"),
+        ReparseKind::Token
+    );
     assert_eq!(check_edit_at(text, "value", 0, 5, "v"), ReparseKind::Token);
 }
 
@@ -151,7 +198,11 @@ fn edits_that_could_change_neighbouring_tokens_are_not_token_level() {
     ];
     for &(text, needle, delta, del, ins) in cases {
         let kind = check_edit_at(text, needle, delta, del, ins);
-        assert_ne!(kind, ReparseKind::Token, "{text:?}: {needle:?}+{delta} -{del} +{ins:?}");
+        assert_ne!(
+            kind,
+            ReparseKind::Token,
+            "{text:?}: {needle:?}+{delta} -{del} +{ins:?}"
+        );
     }
 }
 
@@ -160,20 +211,62 @@ fn edits_that_could_change_neighbouring_tokens_are_not_token_level() {
 
 #[test]
 fn statement_edits_in_a_function_body_reparse_one_run() {
-    assert_eq!(check_edit_at(SAMPLE, "        return msg", 0, 0, "        msg += '!'\n"), ReparseKind::Block);
-    assert_eq!(check_edit_at(SAMPLE, "if loud:", 7, 1, ""), ReparseKind::Block);
-    assert_eq!(check_edit_at(SAMPLE, "msg.upper()", 9, 2, ""), ReparseKind::Block);
-    assert_eq!(check_edit_at(SAMPLE, "self.name = name", 16, 0, ")"), ReparseKind::Block);
-    assert_eq!(check_edit_at(SAMPLE, "            pass", 12, 4, "for x in y:\n                yield x"), ReparseKind::Block);
-    assert_eq!(check_edit_at(SAMPLE, "        else:", 0, 0, "        elif quiet:\n            msg = ''\n"), ReparseKind::Block);
+    assert_eq!(
+        check_edit_at(SAMPLE, "        return msg", 0, 0, "        msg += '!'\n"),
+        ReparseKind::Block
+    );
+    assert_eq!(
+        check_edit_at(SAMPLE, "if loud:", 7, 1, ""),
+        ReparseKind::Block
+    );
+    assert_eq!(
+        check_edit_at(SAMPLE, "msg.upper()", 9, 2, ""),
+        ReparseKind::Block
+    );
+    assert_eq!(
+        check_edit_at(SAMPLE, "self.name = name", 16, 0, ")"),
+        ReparseKind::Block
+    );
+    assert_eq!(
+        check_edit_at(
+            SAMPLE,
+            "            pass",
+            12,
+            4,
+            "for x in y:\n                yield x"
+        ),
+        ReparseKind::Block
+    );
+    assert_eq!(
+        check_edit_at(
+            SAMPLE,
+            "        else:",
+            0,
+            0,
+            "        elif quiet:\n            msg = ''\n"
+        ),
+        ReparseKind::Block
+    );
 }
 
 #[test]
 fn module_level_edits_reparse_one_run() {
-    assert_eq!(check_edit_at(SAMPLE, "def main", 0, 0, "x = 1\n\n"), ReparseKind::Block);
-    assert_eq!(check_edit_at(SAMPLE, "import os", 9, 0, "\nimport sys as system"), ReparseKind::Block);
-    assert_eq!(check_edit_at(SAMPLE, "if __name__", 0, 0, "@decorator\n"), ReparseKind::Block);
-    assert_eq!(check_edit_at(SAMPLE, "    main()", 10, 0, "\nelse:\n    pass"), ReparseKind::Block);
+    assert_eq!(
+        check_edit_at(SAMPLE, "def main", 0, 0, "x = 1\n\n"),
+        ReparseKind::Block
+    );
+    assert_eq!(
+        check_edit_at(SAMPLE, "import os", 9, 0, "\nimport sys as system"),
+        ReparseKind::Block
+    );
+    assert_eq!(
+        check_edit_at(SAMPLE, "if __name__", 0, 0, "@decorator\n"),
+        ReparseKind::Block
+    );
+    assert_eq!(
+        check_edit_at(SAMPLE, "    main()", 10, 0, "\nelse:\n    pass"),
+        ReparseKind::Block
+    );
 }
 
 #[test]
@@ -183,18 +276,31 @@ fn runs_grow_until_their_boundaries_are_independent_of_the_edit() {
     let text = "def f():\n    a = 1\n    b = g\n    c = 2\n    return a\n    d = 4\nz = 3\n";
     assert_eq!(check_edit_at(text, "b = g", 5, 0, "("), ReparseKind::Block);
     // An open f-string replacement field runs to the next `:` (`def main():`).
-    assert_eq!(check_edit_at(SAMPLE, "return msg", 0, 0, "f'{"), ReparseKind::Block);
+    assert_eq!(
+        check_edit_at(SAMPLE, "return msg", 0, 0, "f'{"),
+        ReparseKind::Block
+    );
     // `else` continues the `if` before it, so the run starts at the `if`.
     let text = "x = 0\nif a:\n    b\nx = 1\ny = 2\n";
-    assert_eq!(check_edit_at(text, "x = 1", 0, 5, "else:\n    c"), ReparseKind::Block);
+    assert_eq!(
+        check_edit_at(text, "x = 1", 0, 5, "else:\n    c"),
+        ReparseKind::Block
+    );
     let text = "def f():\n    try:\n        a\n    except E:\n        b\n    c = 1\n    d = 2\n";
-    assert_eq!(check_edit_at(text, "c = 1", 0, 5, "finally:\n        e"), ReparseKind::Block);
+    assert_eq!(
+        check_edit_at(text, "c = 1", 0, 5, "finally:\n        e"),
+        ReparseKind::Block
+    );
 }
 
 #[test]
 fn errors_before_inside_and_after_the_run_are_kept_replaced_and_shifted() {
     let text = "a = (1,\nb = 2\n\ndef f():\n    x = $\n    y = 1\n    z = [\n\nc = )\nd = 4 +\n";
-    assert!(parse(text).errors().len() >= 4, "{:?}", parse(text).errors());
+    assert!(
+        parse(text).errors().len() >= 4,
+        "{:?}",
+        parse(text).errors()
+    );
     check_edit_at(text, "    y = 1", 8, 1, "(2 + 3)");
     check_edit_at(text, "    y = 1", 0, 0, "    if y:\n        pass\n");
     check_edit_at(text, "c = )", 4, 1, "5");
@@ -219,7 +325,10 @@ fn indentation_changes_are_reparsed_correctly() {
 #[test]
 fn unbalanced_brackets_and_strings_fall_back_when_needed() {
     // A bracket that stays open until EOF cannot be confined to a run.
-    assert_eq!(check_edit("x = 1\ny = 2\nz = 3\n", 0..0, "("), ReparseKind::Full);
+    assert_eq!(
+        check_edit("x = 1\ny = 2\nz = 3\n", 0..0, "("),
+        ReparseKind::Full
+    );
     check_edit_at(SAMPLE, "print(g", 6, 0, "[");
     check_edit_at(SAMPLE, "msg = f\"", 7, 1, "");
     check_edit_at(SAMPLE, "    \"\"\"Says", 4, 0, "\"\"\"");
@@ -242,7 +351,12 @@ fn line_after_a_backslash_continuation_is_not_a_run_boundary() {
 #[test]
 fn unexpected_indents_inside_blocks() {
     let text = "def f():\n    x = 1\n        y = 2\n            z = 3\n    w = 4\nv = 5\n";
-    for (needle, delta, del, ins) in [("w = 4", 4, 1, "44"), ("y = 2", 0, 0, "    "), ("w = 4", 0, 0, "    "), ("x = 1", 5, 0, "\n      q")] {
+    for (needle, delta, del, ins) in [
+        ("w = 4", 4, 1, "44"),
+        ("y = 2", 0, 0, "    "),
+        ("w = 4", 0, 0, "    "),
+        ("x = 1", 5, 0, "\n      q"),
+    ] {
         check_edit_at(text, needle, delta, del, ins);
     }
 }
@@ -322,7 +436,13 @@ fn no_op_and_identity_edits_reuse_the_old_parse() {
     let at = SAMPLE.find("greet").unwrap();
     let (p, kind) = reparse_with_kind(&old, SAMPLE, TextRange::empty(offset(at)), "", SAMPLE);
     assert_eq!((kind, p.green() == old.green()), (ReparseKind::Token, true));
-    let (p, kind) = reparse_with_kind(&old, SAMPLE, TextRange::new(offset(at), offset(at + 5)), "greet", SAMPLE);
+    let (p, kind) = reparse_with_kind(
+        &old,
+        SAMPLE,
+        TextRange::new(offset(at), offset(at + 5)),
+        "greet",
+        SAMPLE,
+    );
     assert_eq!((kind, p.green() == old.green()), (ReparseKind::Token, true));
 }
 
@@ -331,28 +451,64 @@ fn inconsistent_arguments_fall_back_to_a_full_parse() {
     let old = parse(SAMPLE);
     let new_text = SAMPLE.replace("hello", "goodbye");
     // Wrong range (lengths do not add up).
-    let (p, kind) = reparse_with_kind(&old, SAMPLE, TextRange::new(offset(0), offset(3)), "x", &new_text);
+    let (p, kind) = reparse_with_kind(
+        &old,
+        SAMPLE,
+        TextRange::new(offset(0), offset(3)),
+        "x",
+        &new_text,
+    );
     assert_eq!(kind, ReparseKind::Full);
     assert_same_as_full(&p, &new_text, &|| "wrong range".into());
     // Range past the end, and an old parse of another text.
-    let (_, kind) = reparse_with_kind(&old, SAMPLE, TextRange::new(offset(SAMPLE.len() + 1), offset(SAMPLE.len() + 1)), "", SAMPLE);
+    let (_, kind) = reparse_with_kind(
+        &old,
+        SAMPLE,
+        TextRange::new(offset(SAMPLE.len() + 1), offset(SAMPLE.len() + 1)),
+        "",
+        SAMPLE,
+    );
     assert_eq!(kind, ReparseKind::Full);
     let other = parse("x = 1\n");
-    let (p, kind) = reparse_with_kind(&other, SAMPLE, TextRange::empty(offset(0)), "#", &format!("#{SAMPLE}"));
+    let (p, kind) = reparse_with_kind(
+        &other,
+        SAMPLE,
+        TextRange::empty(offset(0)),
+        "#",
+        &format!("#{SAMPLE}"),
+    );
     assert_eq!(kind, ReparseKind::Full);
     assert_same_as_full(&p, &format!("#{SAMPLE}"), &|| "foreign parse".into());
 }
 
 #[test]
 fn diff_edit_finds_the_minimal_single_edit() {
-    assert_eq!(diff_edit("abcdef", "abXYef"), (TextRange::new(2.into(), 4.into()), "XY"));
-    assert_eq!(diff_edit("abc", "abc"), (TextRange::new(3.into(), 3.into()), ""));
-    assert_eq!(diff_edit("aaa", "aaaa"), (TextRange::new(3.into(), 3.into()), "a"));
-    assert_eq!(diff_edit("", "x"), (TextRange::new(0.into(), 0.into()), "x"));
+    assert_eq!(
+        diff_edit("abcdef", "abXYef"),
+        (TextRange::new(2.into(), 4.into()), "XY")
+    );
+    assert_eq!(
+        diff_edit("abc", "abc"),
+        (TextRange::new(3.into(), 3.into()), "")
+    );
+    assert_eq!(
+        diff_edit("aaa", "aaaa"),
+        (TextRange::new(3.into(), 3.into()), "a")
+    );
+    assert_eq!(
+        diff_edit("", "x"),
+        (TextRange::new(0.into(), 0.into()), "x")
+    );
     assert_eq!(diff_edit("x", ""), (TextRange::new(0.into(), 1.into()), ""));
     // Never splits a UTF-8 character: é = C3 A9, è = C3 A8.
-    assert_eq!(diff_edit("caf\u{e9}!", "caf\u{e8}!"), (TextRange::new(3.into(), 5.into()), "\u{e8}"));
-    assert_eq!(diff_edit("\u{e9}\u{e9}", "\u{e9}a\u{e9}"), (TextRange::new(2.into(), 2.into()), "a"));
+    assert_eq!(
+        diff_edit("caf\u{e9}!", "caf\u{e8}!"),
+        (TextRange::new(3.into(), 5.into()), "\u{e8}")
+    );
+    assert_eq!(
+        diff_edit("\u{e9}\u{e9}", "\u{e9}a\u{e9}"),
+        (TextRange::new(2.into(), 2.into()), "a")
+    );
 }
 
 #[test]
@@ -371,7 +527,10 @@ fn stats_count_each_strategy() {
     check_edit_at(SAMPLE, "def main", 0, 0, "x = 1\n");
     check_edit("x = 1\ny = 2\n", 0..0, "(");
     let after = reparse_stats();
-    assert!(after.token > before.token && after.block > before.block && after.full > before.full, "{before:?} -> {after:?}");
+    assert!(
+        after.token > before.token && after.block > before.block && after.full > before.full,
+        "{before:?} -> {after:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -403,16 +562,81 @@ impl Rng {
 }
 
 const CHARS: &[&str] = &[
-    "a", "e", "x", "_", "1", "0", " ", " ", " ", "\t", "\n", "\n", "\n", "\r\n", "\r", ":", ":", "(", ")", "[", "]", "{", "}", "'", "\"", "#", "\\", ",", ".", "=", "@", "+",
-    "-", "*", "f", "r", "b", ";", "!", "$", "\u{e9}", "\x0c",
+    "a", "e", "x", "_", "1", "0", " ", " ", " ", "\t", "\n", "\n", "\n", "\r\n", "\r", ":", ":",
+    "(", ")", "[", "]", "{", "}", "'", "\"", "#", "\\", ",", ".", "=", "@", "+", "-", "*", "f",
+    "r", "b", ";", "!", "$", "\u{e9}", "\x0c",
 ];
 
 const SNIPPETS: &[&str] = &[
-    "foo", "x1", "match", "case", "type", "_", "r", "async", "await", "lambda: 0", "if x:", "elif y:", "else:", "try:", "except E as e:", "finally:", "while 1:", "for i in r:",
-    "with a as b:", "def f(a, b=1):", "class C(B):", "return", "pass", "yield x", "@deco", "global g", "del z", "\n    ", "\n        ", "\n", "    ", "\t", "):", "(", "[", "]",
-    "{", "}", "'''", "\"\"\"", "'", "\"", "f'{x}'", "f\"{a!r:>{w}}\"", "f'{", "}", "\\\n", "# note", "x = (1,\n     2)", "\n@d\ndef g():\n    pass\n",
-    "match p:\n    case [1, *r]:\n        pass\n", "type T = int", "x: int = 0", "print(*args, **kw)", "lambda", "0x1F", "1.5e3", "2j", "    if y:\n        pass\n",
-    "else:\n    pass\n", "except:\n    pass\n", "\n\n", "t'{v}'", "rb'\\x00'", "...", "->", ":=", "not in", "is not",
+    "foo",
+    "x1",
+    "match",
+    "case",
+    "type",
+    "_",
+    "r",
+    "async",
+    "await",
+    "lambda: 0",
+    "if x:",
+    "elif y:",
+    "else:",
+    "try:",
+    "except E as e:",
+    "finally:",
+    "while 1:",
+    "for i in r:",
+    "with a as b:",
+    "def f(a, b=1):",
+    "class C(B):",
+    "return",
+    "pass",
+    "yield x",
+    "@deco",
+    "global g",
+    "del z",
+    "\n    ",
+    "\n        ",
+    "\n",
+    "    ",
+    "\t",
+    "):",
+    "(",
+    "[",
+    "]",
+    "{",
+    "}",
+    "'''",
+    "\"\"\"",
+    "'",
+    "\"",
+    "f'{x}'",
+    "f\"{a!r:>{w}}\"",
+    "f'{",
+    "}",
+    "\\\n",
+    "# note",
+    "x = (1,\n     2)",
+    "\n@d\ndef g():\n    pass\n",
+    "match p:\n    case [1, *r]:\n        pass\n",
+    "type T = int",
+    "x: int = 0",
+    "print(*args, **kw)",
+    "lambda",
+    "0x1F",
+    "1.5e3",
+    "2j",
+    "    if y:\n        pass\n",
+    "else:\n    pass\n",
+    "except:\n    pass\n",
+    "\n\n",
+    "t'{v}'",
+    "rb'\\x00'",
+    "...",
+    "->",
+    ":=",
+    "not in",
+    "is not",
 ];
 
 fn snap_left(text: &str, mut pos: usize) -> usize {
@@ -424,7 +648,10 @@ fn snap_left(text: &str, mut pos: usize) -> usize {
 
 /// Advances `n` characters from `pos` (clamped to the end).
 fn chars_after(text: &str, pos: usize, n: usize) -> usize {
-    text[pos..].char_indices().nth(n).map_or(text.len(), |(i, _)| pos + i)
+    text[pos..]
+        .char_indices()
+        .nth(n)
+        .map_or(text.len(), |(i, _)| pos + i)
 }
 
 fn line_bounds(text: &str, pos: usize) -> (usize, usize) {
@@ -439,8 +666,20 @@ fn random_pos(rng: &mut Rng, text: &str) -> usize {
     let (ls, le) = line_bounds(text, pos);
     match rng.below(8) {
         0 => ls,
-        1 => ls + text[ls..le].bytes().take_while(|b| matches!(b, b' ' | b'\t')).count(),
-        2 => snap_left(text, if le > ls && text[..le].ends_with('\n') { le - 1 } else { le }),
+        1 => {
+            ls + text[ls..le]
+                .bytes()
+                .take_while(|b| matches!(b, b' ' | b'\t'))
+                .count()
+        }
+        2 => snap_left(
+            text,
+            if le > ls && text[..le].ends_with('\n') {
+                le - 1
+            } else {
+                le
+            },
+        ),
         _ => pos,
     }
 }
@@ -464,7 +703,16 @@ fn random_edit(rng: &mut Rng, text: &str) -> (Range<usize>, String) {
             let indent = rng.chance(50);
             let lines: String = text[ls..end]
                 .split_inclusive('\n')
-                .map(|l| if indent { format!("    {l}") } else { l.strip_prefix("    ").or_else(|| l.strip_prefix('\t')).unwrap_or(l).to_string() })
+                .map(|l| {
+                    if indent {
+                        format!("    {l}")
+                    } else {
+                        l.strip_prefix("    ")
+                            .or_else(|| l.strip_prefix('\t'))
+                            .unwrap_or(l)
+                            .to_string()
+                    }
+                })
                 .collect();
             return (ls..end, lines);
         }
@@ -480,15 +728,24 @@ fn random_edit(rng: &mut Rng, text: &str) -> (Range<usize>, String) {
         0..=2 => (pos..pos, rng.pick(CHARS).to_string()),
         3..=5 => (pos..pos, rng.pick(SNIPPETS).to_string()),
         6..=7 => (pos..chars_after(text, pos, 1 + rng.below(3)), String::new()),
-        8 => (pos..chars_after(text, pos, 1 + rng.below(40)), String::new()),
+        8 => (
+            pos..chars_after(text, pos, 1 + rng.below(40)),
+            String::new(),
+        ),
         9 => (ls..le, String::new()),
         10 => (ls..ls, text[ls..le].to_string()),
         11 => (ls..ls, rng.pick(&["    ", "  ", " ", "\t"]).to_string()),
         12 => {
-            let ws = text[ls..le].bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
+            let ws = text[ls..le]
+                .bytes()
+                .take_while(|b| matches!(b, b' ' | b'\t'))
+                .count();
             (ls..ls + ws.min(1 + rng.below(4)), String::new())
         }
-        _ => (pos..chars_after(text, pos, 1 + rng.below(12)), rng.pick(SNIPPETS).to_string()),
+        _ => (
+            pos..chars_after(text, pos, 1 + rng.below(12)),
+            rng.pick(SNIPPETS).to_string(),
+        ),
     }
 }
 
@@ -516,15 +773,25 @@ fn fuzz(name: &str, original: &str, seed: u64, steps: usize) -> [usize; 3] {
             // Debugging aid: save the first failing case for `replay_dumped_case`.
             if incr != parse(&new_text) {
                 std::fs::write(format!("{dir}/old.py"), &text).unwrap();
-                std::fs::write(format!("{dir}/edit.txt"), format!("{} {}\n{ins}", range.start, range.end)).unwrap();
+                std::fs::write(
+                    format!("{dir}/edit.txt"),
+                    format!("{} {}\n{ins}", range.start, range.end),
+                )
+                .unwrap();
             }
         }
         assert_same_as_full(&incr, &new_text, &|| {
-            let (lo, hi) = (snap_left(&text, range.start.saturating_sub(120)), snap_left(&text, (range.end + 120).min(text.len())));
+            let (lo, hi) = (
+                snap_left(&text, range.start.saturating_sub(120)),
+                snap_left(&text, (range.end + 120).min(text.len())),
+            );
             format!("{name}, seed {seed}, step {step}, kind {kind:?}: edit {range:?} -> {ins:?}\nold text around the edit:\n{}", &text[lo..hi])
         });
         counts[kind as usize] += 1;
-        undo = Some((range.start..range.start + ins.len(), text[range].to_string()));
+        undo = Some((
+            range.start..range.start + ins.len(),
+            text[range].to_string(),
+        ));
         text = new_text;
         current = incr;
     }
@@ -545,11 +812,21 @@ fn replay_dumped_case() {
 }
 
 fn stdlib_samples() -> Vec<(String, String)> {
-    let dirs = ["/usr/lib/python3.12", "/usr/lib/python3.13", "/usr/lib/python3.11"];
-    let Some(dir) = dirs.iter().find(|d| std::path::Path::new(d).is_dir()) else { return Vec::new() };
+    let dirs = [
+        "/usr/lib/python3.12",
+        "/usr/lib/python3.13",
+        "/usr/lib/python3.11",
+    ];
+    let Some(dir) = dirs.iter().find(|d| std::path::Path::new(d).is_dir()) else {
+        return Vec::new();
+    };
     ["textwrap.py", "json/decoder.py", "dataclasses.py"]
         .iter()
-        .filter_map(|f| std::fs::read_to_string(format!("{dir}/{f}")).ok().map(|text| (f.to_string(), text)))
+        .filter_map(|f| {
+            std::fs::read_to_string(format!("{dir}/{f}"))
+                .ok()
+                .map(|text| (f.to_string(), text))
+        })
         .collect()
 }
 
@@ -597,7 +874,10 @@ fn random_edits_on_fixtures_match_full_parse() {
     // Random edits often leave brackets unbalanced or lines over-indented, and
     // then every reparse is a full one (the lexer's recovery for those looks at
     // the whole file); this test is about exactness.
-    assert!(incremental * 10 > totals.iter().sum::<usize>(), "too few incremental reparses: {totals:?}");
+    assert!(
+        incremental * 10 > totals.iter().sum::<usize>(),
+        "too few incremental reparses: {totals:?}"
+    );
 }
 
 /// Fuzzes one file of the local CPython standard library (skipped if absent).
@@ -610,7 +890,10 @@ fn fuzz_stdlib_file(file: &str, seed: u64, steps: usize) {
     eprintln!("{name}: token/block/full = {counts:?}");
     // Random edits often leave a bracket open; with the lexer's whole-file
     // bracket recovery those fall back to full parses.
-    assert!((counts[0] + counts[1]) * 20 > steps, "too few incremental reparses: {counts:?}");
+    assert!(
+        (counts[0] + counts[1]) * 20 > steps,
+        "too few incremental reparses: {counts:?}"
+    );
 }
 
 #[test]
@@ -661,7 +944,8 @@ fn typing_and_backspacing_character_by_character_match_full_parse() {
     for c in snippet.chars() {
         let ins = c.to_string();
         let new_text = apply(&text, at..at, &ins);
-        let (incr, kind) = reparse_with_kind(&current, &text, text_range(&(at..at)), &ins, &new_text);
+        let (incr, kind) =
+            reparse_with_kind(&current, &text, text_range(&(at..at)), &ins, &new_text);
         assert_same_as_full(&incr, &new_text, &|| format!("typing {ins:?} at {at}"));
         counts[kind as usize] += 1;
         (text, current, at) = (new_text, incr, at + ins.len());
@@ -669,7 +953,8 @@ fn typing_and_backspacing_character_by_character_match_full_parse() {
     while text != SAMPLE {
         let start = snap_left(&text, at - 1);
         let new_text = apply(&text, start..at, "");
-        let (incr, kind) = reparse_with_kind(&current, &text, text_range(&(start..at)), "", &new_text);
+        let (incr, kind) =
+            reparse_with_kind(&current, &text, text_range(&(start..at)), "", &new_text);
         assert_same_as_full(&incr, &new_text, &|| format!("backspace at {at}"));
         counts[kind as usize] += 1;
         (text, current, at) = (new_text, incr, start);
@@ -679,7 +964,10 @@ fn typing_and_backspacing_character_by_character_match_full_parse() {
     // the text passes through states with an open bracket or an over-indented
     // line; those need a full parse because the lexer's recovery for them looks
     // at the whole file. Most keystrokes are still incremental.
-    assert!(counts[2] * 2 <= counts.iter().sum::<usize>(), "typing in a function body should mostly be incremental: {counts:?}");
+    assert!(
+        counts[2] * 2 <= counts.iter().sum::<usize>(),
+        "typing in a function body should mostly be incremental: {counts:?}"
+    );
 }
 
 /// Every insertion from a set of characters and keywords at every position,
@@ -687,22 +975,32 @@ fn typing_and_backspacing_character_by_character_match_full_parse() {
 #[test]
 fn exhaustive_small_edits_on_small_programs_match_full_parse() {
     const INSERTS: &[&str] = &[
-        "a", " ", "\t", "\n", "\r", ":", "(", ")", "'", "\"", "#", "\\", "@", ",", "=", "\x0c", "else", "elif x", "except", "finally", "def", "async ", "    ", "\n    ", "if x:", "pass",
+        "a", " ", "\t", "\n", "\r", ":", "(", ")", "'", "\"", "#", "\\", "@", ",", "=", "\x0c",
+        "else", "elif x", "except", "finally", "def", "async ", "    ", "\n    ", "if x:", "pass",
         "match", "case", "_", "type", "\"\"\"", "f'{",
     ];
     let mut counts = [0usize; 3];
     for program in SMALL_PROGRAMS {
         let old = parse(program);
-        let positions: Vec<usize> = (0..=program.len()).filter(|&i| program.is_char_boundary(i)).collect();
+        let positions: Vec<usize> = (0..=program.len())
+            .filter(|&i| program.is_char_boundary(i))
+            .collect();
         let mut edits: Vec<(Range<usize>, &str)> = Vec::new();
         for &at in &positions {
             edits.extend(INSERTS.iter().map(|ins| (at..at, *ins)));
-            edits.extend(positions.iter().filter(|&&end| end > at && end <= at + 4).map(|&end| (at..end, "")));
+            edits.extend(
+                positions
+                    .iter()
+                    .filter(|&&end| end > at && end <= at + 4)
+                    .map(|&end| (at..end, "")),
+            );
         }
         for (range, ins) in edits {
             let new_text = apply(program, range.clone(), ins);
             let (incr, kind) = reparse_with_kind(&old, program, text_range(&range), ins, &new_text);
-            assert_same_as_full(&incr, &new_text, &|| format!("edit {range:?} -> {ins:?} of {program:?}"));
+            assert_same_as_full(&incr, &new_text, &|| {
+                format!("edit {range:?} -> {ins:?} of {program:?}")
+            });
             counts[kind as usize] += 1;
         }
     }
@@ -716,8 +1014,19 @@ fn exhaustive_small_edits_on_small_programs_match_full_parse() {
 #[test]
 #[ignore]
 fn fuzz_stdlib_corpus() {
-    let steps: usize = std::env::var("RUSTPY_FUZZ_STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
-    let Some(dir) = ["/usr/lib/python3.12", "/usr/lib/python3.13", "/usr/lib/python3.11"].into_iter().find(|d| std::path::Path::new(d).is_dir()) else { return };
+    let steps: usize = std::env::var("RUSTPY_FUZZ_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(40);
+    let Some(dir) = [
+        "/usr/lib/python3.12",
+        "/usr/lib/python3.13",
+        "/usr/lib/python3.11",
+    ]
+    .into_iter()
+    .find(|d| std::path::Path::new(d).is_dir()) else {
+        return;
+    };
     let mut files = Vec::new();
     let mut dirs = vec![std::path::PathBuf::from(dir)];
     while let Some(d) = dirs.pop() {
@@ -733,7 +1042,9 @@ fn fuzz_stdlib_corpus() {
     files.sort();
     let mut totals = [0usize; 3];
     for (i, f) in files.iter().enumerate() {
-        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        let Ok(text) = std::fs::read_to_string(f) else {
+            continue;
+        };
         if text.len() > 256 * 1024 {
             continue;
         }
@@ -742,7 +1053,10 @@ fn fuzz_stdlib_corpus() {
             *t += c;
         }
     }
-    eprintln!("stdlib corpus: {} files, token/block/full = {totals:?}", files.len());
+    eprintln!(
+        "stdlib corpus: {} files, token/block/full = {totals:?}",
+        files.len()
+    );
 }
 
 /// Long-running variant: `cargo test -p rustpy-syntax --release -- --ignored fuzz_many_seeds`
@@ -751,9 +1065,21 @@ fn fuzz_stdlib_corpus() {
 #[test]
 #[ignore]
 fn fuzz_many_seeds() {
-    let env = |name: &str, default: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(default);
-    let (base, seeds) = (env("RUSTPY_FUZZ_SEED_BASE", 0), env("RUSTPY_FUZZ_SEEDS", 50));
-    let inputs: Vec<(String, String)> = FIXTURES.iter().map(|(n, t)| (n.to_string(), t.to_string())).chain(stdlib_samples()).collect();
+    let env = |name: &str, default: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(default)
+    };
+    let (base, seeds) = (
+        env("RUSTPY_FUZZ_SEED_BASE", 0),
+        env("RUSTPY_FUZZ_SEEDS", 50),
+    );
+    let inputs: Vec<(String, String)> = FIXTURES
+        .iter()
+        .map(|(n, t)| (n.to_string(), t.to_string()))
+        .chain(stdlib_samples())
+        .collect();
     let mut totals = [0usize; 3];
     for (i, (name, text)) in inputs.iter().enumerate() {
         for seed in base..base + seeds {
@@ -808,10 +1134,38 @@ fn bench_one_char_edit_in_20k_line_file() {
     });
     let middle = text.len() / 2;
     let edits = [
-        ("rename an identifier (one char)", "total += item * factor", 5, 0, "s", ReparseKind::Token),
-        ("delete a ':' (one char)", "            else:", 16, 1, "", ReparseKind::Block),
-        ("type a '(' (one char)", "        return total", 15, 0, "(", ReparseKind::Block),
-        ("insert a newline (one char)", "self.value = value", 10, 0, "\n", ReparseKind::Block),
+        (
+            "rename an identifier (one char)",
+            "total += item * factor",
+            5,
+            0,
+            "s",
+            ReparseKind::Token,
+        ),
+        (
+            "delete a ':' (one char)",
+            "            else:",
+            16,
+            1,
+            "",
+            ReparseKind::Block,
+        ),
+        (
+            "type a '(' (one char)",
+            "        return total",
+            15,
+            0,
+            "(",
+            ReparseKind::Block,
+        ),
+        (
+            "insert a newline (one char)",
+            "self.value = value",
+            10,
+            0,
+            "\n",
+            ReparseKind::Block,
+        ),
     ];
     for (what, needle, delta, del, ins, expected) in edits {
         let at = middle + text[middle..].find(needle).unwrap() + delta;
@@ -828,4 +1182,3 @@ fn bench_one_char_edit_in_20k_line_file() {
         assert!(speedup > 20.0, "{what}: incremental {t:?} vs full {full:?}");
     }
 }
-

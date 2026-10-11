@@ -158,15 +158,27 @@ pub(crate) struct Parsed {
 /// Parses an Oniguruma pattern; subexpression calls and back-references
 /// are expanded (see [`expand_references`]).
 pub(crate) fn parse(src: &str) -> Result<Parsed, String> {
-    let mut p =
-        Parser { chars: src.chars().collect(), pos: 0, groups: 0, extended: false, depth: 0, names: Vec::new() };
+    let mut p = Parser {
+        chars: src.chars().collect(),
+        pos: 0,
+        groups: 0,
+        extended: false,
+        depth: 0,
+        names: Vec::new(),
+    };
     let node = p.parse_alt()?;
     if p.pos < p.chars.len() {
         return Err("unmatched close parenthesis".into());
     }
-    let refs = Refs { names: &p.names, groups: p.groups };
+    let refs = Refs {
+        names: &p.names,
+        groups: p.groups,
+    };
     let node = expand_references(node, &refs)?;
-    Ok(Parsed { node, groups: p.groups })
+    Ok(Parsed {
+        node,
+        groups: p.groups,
+    })
 }
 
 struct Parser {
@@ -254,7 +266,11 @@ impl Parser {
             branches.push(self.parse_concat()?);
         }
         self.depth -= 1;
-        Ok(if branches.len() == 1 { branches.swap_remove(0) } else { Node::Alt(branches) })
+        Ok(if branches.len() == 1 {
+            branches.swap_remove(0)
+        } else {
+            Node::Alt(branches)
+        })
     }
 
     fn parse_concat(&mut self) -> Result<Node, String> {
@@ -285,7 +301,11 @@ impl Parser {
                     }
                     let rest = self.parse_alt()?;
                     self.extended = saved;
-                    items.push(Node::Group(Box::new(Group { capture: None, flags, node: rest })));
+                    items.push(Node::Group(Box::new(Group {
+                        capture: None,
+                        flags,
+                        node: rest,
+                    })));
                     break;
                 }
             }
@@ -330,7 +350,12 @@ impl Parser {
                 // Possessive `*+`, `++`, `?+`: approximated as greedy.
                 self.eat('+');
             }
-            atom = Node::Repeat(Box::new(Repeat { node: atom, min, max, greedy }));
+            atom = Node::Repeat(Box::new(Repeat {
+                node: atom,
+                min,
+                max,
+                greedy,
+            }));
         }
         Ok(atom)
     }
@@ -339,7 +364,10 @@ impl Parser {
         let start = self.pos;
         let mut value: u32 = 0;
         while let Some(d) = self.peek().and_then(|c| c.to_digit(10)) {
-            value = value.checked_mul(10).and_then(|v| v.checked_add(d)).ok_or("too big number")?;
+            value = value
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(d))
+                .ok_or("too big number")?;
             self.pos += 1;
         }
         Ok((self.pos > start).then_some(value))
@@ -417,12 +445,20 @@ impl Parser {
         self.groups += 1;
         let index = self.groups;
         let node = self.group_body()?;
-        Ok(Item::Node(Node::Group(Box::new(Group { capture: Some(index), flags: Flags::default(), node }))))
+        Ok(Item::Node(Node::Group(Box::new(Group {
+            capture: Some(index),
+            flags: Flags::default(),
+            node,
+        }))))
     }
 
     fn look(&mut self, ahead: bool, negate: bool) -> Result<Item, String> {
         let node = self.group_body()?;
-        Ok(Item::Node(Node::Look(Box::new(Look { ahead, negate, node }))))
+        Ok(Item::Node(Node::Look(Box::new(Look {
+            ahead,
+            negate,
+            node,
+        }))))
     }
 
     fn named_group(&mut self, terminator: char) -> Result<Item, String> {
@@ -448,7 +484,11 @@ impl Parser {
         match self.bump() {
             Some(':') | Some('>') => {
                 let node = self.group_body()?;
-                Ok(Item::Node(Node::Group(Box::new(Group { capture: None, flags: Flags::default(), node }))))
+                Ok(Item::Node(Node::Group(Box::new(Group {
+                    capture: None,
+                    flags: Flags::default(),
+                    node,
+                }))))
             }
             Some('=') => self.look(true, false),
             Some('!') => self.look(true, true),
@@ -524,7 +564,11 @@ impl Parser {
                     }
                     let node = self.group_body();
                     self.extended = saved;
-                    return Ok(Item::Node(Node::Group(Box::new(Group { capture: None, flags, node: node? }))));
+                    return Ok(Item::Node(Node::Group(Box::new(Group {
+                        capture: None,
+                        flags,
+                        node: node?,
+                    }))));
                 }
                 _ => return Err("undefined group option".into()),
             }
@@ -538,12 +582,25 @@ impl Parser {
         if matches!(c, 'x' | 'o') && self.eat('{') {
             let list = self.code_point_list(if c == 'x' { 16 } else { 8 }, false)?;
             let mut chars: Vec<char> = list.into_iter().map(|(lo, _)| lo).collect();
-            return Ok(if chars.len() == 1 { Item::Node(Node::Char(chars.remove(0))) } else { Item::Chars(chars) });
+            return Ok(if chars.len() == 1 {
+                Item::Node(Node::Char(chars.remove(0)))
+            } else {
+                Item::Chars(chars)
+            });
         }
         Ok(Item::Node(match c {
-            'w' | 'W' | 'd' | 'D' | 's' | 'S' => Node::Class(Class { negated: false, items: format!("\\{c}") }),
-            'h' => Node::Class(Class { negated: false, items: HEX_ITEMS.into() }),
-            'H' => Node::Class(Class { negated: true, items: HEX_ITEMS.into() }),
+            'w' | 'W' | 'd' | 'D' | 's' | 'S' => Node::Class(Class {
+                negated: false,
+                items: format!("\\{c}"),
+            }),
+            'h' => Node::Class(Class {
+                negated: false,
+                items: HEX_ITEMS.into(),
+            }),
+            'H' => Node::Class(Class {
+                negated: true,
+                items: HEX_ITEMS.into(),
+            }),
             // Without braces `\p` is a literal `p` in Oniguruma syntax.
             'p' | 'P' if self.peek() == Some('{') => Node::Class(self.parse_property(c == 'P')?),
             'b' => Node::Assert(Assert::WordBoundary),
@@ -554,13 +611,19 @@ impl Parser {
             'G' => Node::Assert(Assert::SearchStart),
             'K' => Node::Keep,
             'R' => Node::Raw(r"(?:\r\n|[\n\x0B\x0C\r\x{85}\x{2028}\x{2029}])"),
-            'N' => Node::Class(Class { negated: true, items: r"\n".into() }),
+            'N' => Node::Class(Class {
+                negated: true,
+                items: r"\n".into(),
+            }),
             'O' => Node::Raw(r"(?s:.)"),
             'X' => Node::Raw(r"(?s:\P{M}\p{M}*)"),
             '1'..='9' => {
                 let mut n = c.to_digit(10).unwrap_or(0) as usize;
                 while let Some(d) = self.peek().and_then(|d| d.to_digit(10)) {
-                    n = n.checked_mul(10).and_then(|n| n.checked_add(d as usize)).ok_or("too big backref number")?;
+                    n = n
+                        .checked_mul(10)
+                        .and_then(|n| n.checked_add(d as usize))
+                        .ok_or("too big backref number")?;
                     self.pos += 1;
                 }
                 Node::BackRef(GroupRef::Number(n))
@@ -639,10 +702,14 @@ impl Parser {
             let n: usize = digits.parse().map_err(|_| "too big number")?;
             let number = match sign {
                 0 => Some(n),
-                -1 => (self.groups + 1).checked_sub(n).filter(|&k| n >= 1 && k >= 1),
+                -1 => (self.groups + 1)
+                    .checked_sub(n)
+                    .filter(|&k| n >= 1 && k >= 1),
                 _ => self.groups.checked_add(n).filter(|_| n >= 1),
             };
-            return number.map(GroupRef::Number).ok_or_else(|| "invalid backref number/name".into());
+            return number
+                .map(GroupRef::Number)
+                .ok_or_else(|| "invalid backref number/name".into());
         }
         if text.is_empty() || sign != 0 {
             return Err("invalid group name".into());
@@ -674,7 +741,10 @@ impl Parser {
             let mut value: u32 = 0;
             let mut n = 0;
             while let Some(d) = self.peek().and_then(|c| c.to_digit(radix)) {
-                value = value.checked_mul(radix).and_then(|v| v.checked_add(d)).ok_or("too big code point")?;
+                value = value
+                    .checked_mul(radix)
+                    .and_then(|v| v.checked_add(d))
+                    .ok_or("too big code point")?;
                 self.pos += 1;
                 n += 1;
             }
@@ -743,7 +813,10 @@ impl Parser {
                 Some('}') if n > 0 => break,
                 Some(c) => {
                     let d = c.to_digit(radix).ok_or("invalid code point value")?;
-                    value = value.checked_mul(radix).and_then(|v| v.checked_add(d)).ok_or("too big code point")?;
+                    value = value
+                        .checked_mul(radix)
+                        .and_then(|v| v.checked_add(d))
+                        .ok_or("too big code point")?;
                     n += 1;
                 }
                 None => return Err("invalid code point value".into()),
@@ -764,13 +837,18 @@ impl Parser {
             }
             name
         } else {
-            self.bump().ok_or("invalid character property name")?.to_string()
+            self.bump()
+                .ok_or("invalid character property name")?
+                .to_string()
         };
         let (caret, name) = match name.strip_prefix('^') {
             Some(rest) => (true, rest.to_string()),
             None => (false, name),
         };
-        Ok(Class { negated: upper ^ caret, items: property_items(&name)? })
+        Ok(Class {
+            negated: upper ^ caret,
+            items: property_items(&name)?,
+        })
     }
 
     fn parse_class(&mut self) -> Result<Class, String> {
@@ -801,7 +879,8 @@ impl Parser {
             match atom {
                 ClassAtom::Set(set) => items.push_str(&set),
                 ClassAtom::Char(lo) => {
-                    let is_range = self.peek() == Some('-') && !matches!(self.peek_at(1), None | Some(']') | Some('['));
+                    let is_range = self.peek() == Some('-')
+                        && !matches!(self.peek_at(1), None | Some(']') | Some('['));
                     if !is_range {
                         push_class_char(&mut items, lo);
                         continue;
@@ -855,7 +934,11 @@ impl Parser {
             return Ok(None);
         }
         let items = posix_items(&name).ok_or("invalid POSIX bracket type")?;
-        Ok(Some(if negated { format!("[^{items}]") } else { items.to_string() }))
+        Ok(Some(if negated {
+            format!("[^{items}]")
+        } else {
+            items.to_string()
+        }))
     }
 
     fn class_escape(&mut self) -> Result<ClassAtom, String> {
@@ -883,7 +966,11 @@ impl Parser {
             'H' => ClassAtom::Set(format!("[^{HEX_ITEMS}]")),
             'p' | 'P' if self.peek() == Some('{') => {
                 let class = self.parse_property(c == 'P')?;
-                ClassAtom::Set(if class.negated { class.to_bracket() } else { class.items })
+                ClassAtom::Set(if class.negated {
+                    class.to_bracket()
+                } else {
+                    class.items
+                })
             }
             'b' => ClassAtom::Char('\x08'),
             '1'..='7' => ClassAtom::Char(self.octal_from(c.to_digit(8).unwrap_or(0))?),
@@ -929,7 +1016,11 @@ fn posix_items(name: &str) -> Option<&'static str> {
 /// Class items for a `\p{…}` property name (Oniguruma names are matched
 /// loosely; unknown names pass through to the `regex` crate).
 fn property_items(name: &str) -> Result<String, String> {
-    let key: String = name.chars().filter(|c| !matches!(c, ' ' | '_' | '-')).collect::<String>().to_ascii_lowercase();
+    let key: String = name
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '_' | '-'))
+        .collect::<String>()
+        .to_ascii_lowercase();
     if let Some(items) = posix_items(&key) {
         return Ok(items.to_string());
     }
@@ -941,7 +1032,9 @@ fn property_items(name: &str) -> Result<String, String> {
         _ => {}
     }
     if name.is_empty()
-        || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '-' | '=' | '.' | ':'))
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '-' | '=' | '.' | ':'))
     {
         return Err("invalid character property name".into());
     }
@@ -963,7 +1056,10 @@ const REPEAT_CAP: u32 = 6;
 
 /// Never matches (an empty class).
 fn never() -> Node {
-    Node::Class(Class { negated: true, items: r"\x{0}-\x{10FFFF}".into() })
+    Node::Class(Class {
+        negated: true,
+        items: r"\x{0}-\x{10FFFF}".into(),
+    })
 }
 
 /// Group names and count of a parsed pattern.
@@ -979,8 +1075,14 @@ impl Refs<'_> {
         let n = match reference {
             GroupRef::Number(n) => *n,
             GroupRef::Name(name) => {
-                let mut found = self.names.iter().filter(|(n, _)| n == name).map(|(_, k)| *k);
-                let first = found.next().ok_or_else(|| format!("undefined name <{name}> reference"))?;
+                let mut found = self
+                    .names
+                    .iter()
+                    .filter(|(n, _)| n == name)
+                    .map(|(_, k)| *k);
+                let first = found
+                    .next()
+                    .ok_or_else(|| format!("undefined name <{name}> reference"))?;
                 if found.next().is_some() {
                     return Err("references to a name defined twice are not supported".into());
                 }
@@ -1009,7 +1111,12 @@ fn expand_references(node: Node, refs: &Refs<'_>) -> Result<Node, String> {
     let node = if !called.is_empty() {
         let mut defs = HashMap::new();
         collect_groups(&node, &mut defs);
-        let mut expander = CallExpander { refs, defs, root: node.clone(), budget: MAX_EXPANDED_NODES };
+        let mut expander = CallExpander {
+            refs,
+            defs,
+            root: node.clone(),
+            budget: MAX_EXPANDED_NODES,
+        };
         expander.expand(&node, 0)?
     } else {
         node
@@ -1044,8 +1151,15 @@ fn expand_references(node: Node, refs: &Refs<'_>) -> Result<Node, String> {
         }
         combos = next;
     }
-    let mut variants = combos.iter().map(|combo| substitute(&node, combo, refs)).collect::<Result<Vec<_>, String>>()?;
-    Ok(if variants.len() == 1 { variants.remove(0) } else { Node::Alt(variants) })
+    let mut variants = combos
+        .iter()
+        .map(|combo| substitute(&node, combo, refs))
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(if variants.len() == 1 {
+        variants.remove(0)
+    } else {
+        Node::Alt(variants)
+    })
 }
 
 /// Group numbers of every subexpression call.
@@ -1106,35 +1220,59 @@ struct CallExpander<'a> {
 
 impl CallExpander<'_> {
     fn expand(&mut self, node: &Node, depth: usize) -> Result<Node, String> {
-        self.budget = self.budget.checked_sub(1).ok_or("subexpression calls expand too much")?;
+        self.budget = self
+            .budget
+            .checked_sub(1)
+            .ok_or("subexpression calls expand too much")?;
         Ok(match node {
             Node::Call(reference) => {
                 let k = self.refs.number(reference, true)?;
                 if depth >= MAX_CALL_DEPTH {
                     return Ok(never());
                 }
-                let target =
-                    if k == 0 { self.root.clone() } else { self.defs.get(&k).cloned().ok_or("undefined group")? };
+                let target = if k == 0 {
+                    self.root.clone()
+                } else {
+                    self.defs.get(&k).cloned().ok_or("undefined group")?
+                };
                 // The copy keeps the group's capture: like Oniguruma, the
                 // capture that completes last is reported.
                 let body = self.expand(&target, depth + 1)?;
                 let capture = (k > 0).then_some(k);
-                Node::Group(Box::new(Group { capture, flags: Flags::default(), node: body }))
+                Node::Group(Box::new(Group {
+                    capture,
+                    flags: Flags::default(),
+                    node: body,
+                }))
             }
-            Node::Group(g) => {
-                Node::Group(Box::new(Group { capture: g.capture, flags: g.flags, node: self.expand(&g.node, depth)? }))
-            }
-            Node::Concat(items) => Node::Concat(items.iter().map(|n| self.expand(n, depth)).collect::<Result<_, _>>()?),
-            Node::Alt(items) => Node::Alt(items.iter().map(|n| self.expand(n, depth)).collect::<Result<_, _>>()?),
+            Node::Group(g) => Node::Group(Box::new(Group {
+                capture: g.capture,
+                flags: g.flags,
+                node: self.expand(&g.node, depth)?,
+            })),
+            Node::Concat(items) => Node::Concat(
+                items
+                    .iter()
+                    .map(|n| self.expand(n, depth))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Node::Alt(items) => Node::Alt(
+                items
+                    .iter()
+                    .map(|n| self.expand(n, depth))
+                    .collect::<Result<_, _>>()?,
+            ),
             Node::Repeat(r) => Node::Repeat(Box::new(Repeat {
                 node: self.expand(&r.node, depth)?,
                 min: r.min,
                 max: r.max,
                 greedy: r.greedy,
             })),
-            Node::Look(l) => {
-                Node::Look(Box::new(Look { ahead: l.ahead, negate: l.negate, node: self.expand(&l.node, depth)? }))
-            }
+            Node::Look(l) => Node::Look(Box::new(Look {
+                ahead: l.ahead,
+                negate: l.negate,
+                node: self.expand(&l.node, depth)?,
+            })),
             other => other.clone(),
         })
     }
@@ -1195,7 +1333,9 @@ fn texts(node: &Node) -> Option<Vec<String>> {
         Node::Char(c) => vec![c.to_string()],
         Node::Class(c) => class_chars(c)?.into_iter().map(String::from).collect(),
         Node::Group(g) if g.capture.is_none() => texts(&g.node)?,
-        Node::Concat(items) => items.iter().try_fold(vec![String::new()], |acc, n| product(&acc, &texts(n)?))?,
+        Node::Concat(items) => items
+            .iter()
+            .try_fold(vec![String::new()], |acc, n| product(&acc, &texts(n)?))?,
         Node::Alt(branches) => {
             let mut out: Vec<String> = Vec::new();
             for b in branches {
@@ -1212,8 +1352,15 @@ fn texts(node: &Node) -> Option<Vec<String>> {
             if unit.iter().any(String::is_empty) {
                 return None;
             }
-            let max = r.max.unwrap_or(u32::MAX).min(r.min.saturating_add(REPEAT_CAP));
-            let counts: Vec<u32> = if r.greedy { (r.min..=max).rev().collect() } else { (r.min..=max).collect() };
+            let max = r
+                .max
+                .unwrap_or(u32::MAX)
+                .min(r.min.saturating_add(REPEAT_CAP));
+            let counts: Vec<u32> = if r.greedy {
+                (r.min..=max).rev().collect()
+            } else {
+                (r.min..=max).collect()
+            };
             let mut out: Vec<String> = Vec::new();
             for count in counts {
                 let mut acc = vec![String::new()];
@@ -1298,7 +1445,11 @@ fn literal(text: &str) -> Node {
     match chars.len() {
         0 => Node::Empty,
         1 => chars.remove(0),
-        _ => Node::Group(Box::new(Group { capture: None, flags: Flags::default(), node: Node::Concat(chars) })),
+        _ => Node::Group(Box::new(Group {
+            capture: None,
+            flags: Flags::default(),
+            node: Node::Concat(chars),
+        })),
     }
 }
 
@@ -1312,26 +1463,40 @@ fn substitute(node: &Node, combo: &[(usize, &str)], refs: &Refs<'_>) -> Result<N
             literal(text_of(k).ok_or("back-references are not supported")?)
         }
         Node::Group(g) => match g.capture.and_then(text_of) {
-            Some(text) => Node::Group(Box::new(Group { capture: g.capture, flags: g.flags, node: literal(text) })),
+            Some(text) => Node::Group(Box::new(Group {
+                capture: g.capture,
+                flags: g.flags,
+                node: literal(text),
+            })),
             None => Node::Group(Box::new(Group {
                 capture: g.capture,
                 flags: g.flags,
                 node: substitute(&g.node, combo, refs)?,
             })),
         },
-        Node::Concat(items) => {
-            Node::Concat(items.iter().map(|n| substitute(n, combo, refs)).collect::<Result<_, _>>()?)
-        }
-        Node::Alt(items) => Node::Alt(items.iter().map(|n| substitute(n, combo, refs)).collect::<Result<_, _>>()?),
+        Node::Concat(items) => Node::Concat(
+            items
+                .iter()
+                .map(|n| substitute(n, combo, refs))
+                .collect::<Result<_, _>>()?,
+        ),
+        Node::Alt(items) => Node::Alt(
+            items
+                .iter()
+                .map(|n| substitute(n, combo, refs))
+                .collect::<Result<_, _>>()?,
+        ),
         Node::Repeat(r) => Node::Repeat(Box::new(Repeat {
             node: substitute(&r.node, combo, refs)?,
             min: r.min,
             max: r.max,
             greedy: r.greedy,
         })),
-        Node::Look(l) => {
-            Node::Look(Box::new(Look { ahead: l.ahead, negate: l.negate, node: substitute(&l.node, combo, refs)? }))
-        }
+        Node::Look(l) => Node::Look(Box::new(Look {
+            ahead: l.ahead,
+            negate: l.negate,
+            node: substitute(&l.node, combo, refs)?,
+        })),
         Node::Tail(t) => Node::Tail(Box::new(substitute(t, combo, refs)?)),
         other => other.clone(),
     })
@@ -1353,9 +1518,13 @@ mod tests {
     #[test]
     fn isolated_option_extends_to_group_end() {
         let node = p("ab(?i)c|d");
-        let Node::Concat(items) = node else { panic!("expected concat") };
+        let Node::Concat(items) = node else {
+            panic!("expected concat")
+        };
         assert_eq!(items.len(), 3);
-        let Node::Group(g) = &items[2] else { panic!("expected group") };
+        let Node::Group(g) = &items[2] else {
+            panic!("expected group")
+        };
         assert!(g.flags.case_on);
         assert!(matches!(g.node, Node::Alt(ref b) if b.len() == 2));
     }
@@ -1363,27 +1532,46 @@ mod tests {
     #[test]
     fn extended_mode_strips_whitespace_and_comments_but_not_in_classes() {
         let node = p("(?x) a  b # comment\n [ ]");
-        let Node::Group(g) = node else { panic!("expected group") };
-        let Node::Concat(items) = &g.node else { panic!("expected concat") };
+        let Node::Group(g) = node else {
+            panic!("expected group")
+        };
+        let Node::Concat(items) = &g.node else {
+            panic!("expected concat")
+        };
         assert_eq!(items[0], Node::Char('a'));
         assert_eq!(items[1], Node::Char('b'));
-        assert_eq!(items[2], Node::Class(Class { negated: false, items: r"\x{20}".into() }));
+        assert_eq!(
+            items[2],
+            Node::Class(Class {
+                negated: false,
+                items: r"\x{20}".into()
+            })
+        );
     }
 
     #[test]
     fn quantifier_forms() {
-        let Node::Repeat(r) = p("a{,3}") else { panic!() };
+        let Node::Repeat(r) = p("a{,3}") else {
+            panic!()
+        };
         assert_eq!((r.min, r.max, r.greedy), (0, Some(3), true));
         let Node::Repeat(r) = p("a*+") else { panic!() };
         assert!(r.greedy);
-        let Node::Repeat(r) = p("a{2,3}?") else { panic!() };
+        let Node::Repeat(r) = p("a{2,3}?") else {
+            panic!()
+        };
         assert!(!r.greedy);
         // `{n}+` is a one-or-more of the interval in Oniguruma syntax.
-        let Node::Repeat(outer) = p("a{2}+") else { panic!() };
+        let Node::Repeat(outer) = p("a{2}+") else {
+            panic!()
+        };
         assert_eq!((outer.min, outer.max), (1, None));
         assert!(matches!(outer.node, Node::Repeat(_)));
         // A brace that is not an interval is literal.
-        assert_eq!(p("a{x"), Node::Concat(vec![Node::Char('a'), Node::Char('{'), Node::Char('x')]));
+        assert_eq!(
+            p("a{x"),
+            Node::Concat(vec![Node::Char('a'), Node::Char('{'), Node::Char('x')])
+        );
     }
 
     #[test]
@@ -1401,17 +1589,49 @@ mod tests {
                 Node::Char('/'),
             ])
         );
-        assert_eq!(p(r"[\101]"), Node::Class(Class { negated: false, items: "A".into() }));
-        assert_eq!(p(r"[\h_-]"), Node::Class(Class { negated: false, items: r"0-9a-fA-F_\-".into() }));
-        assert_eq!(p(r"[^a-c[:digit:]]"), Node::Class(Class { negated: true, items: r"a-c\p{Nd}".into() }));
-        assert_eq!(p(r"[]a]"), Node::Class(Class { negated: false, items: r"\]a".into() }));
-        assert_eq!(p(r"\p{^Alpha}"), Node::Class(Class { negated: true, items: r"\p{Alphabetic}".into() }));
+        assert_eq!(
+            p(r"[\101]"),
+            Node::Class(Class {
+                negated: false,
+                items: "A".into()
+            })
+        );
+        assert_eq!(
+            p(r"[\h_-]"),
+            Node::Class(Class {
+                negated: false,
+                items: r"0-9a-fA-F_\-".into()
+            })
+        );
+        assert_eq!(
+            p(r"[^a-c[:digit:]]"),
+            Node::Class(Class {
+                negated: true,
+                items: r"a-c\p{Nd}".into()
+            })
+        );
+        assert_eq!(
+            p(r"[]a]"),
+            Node::Class(Class {
+                negated: false,
+                items: r"\]a".into()
+            })
+        );
+        assert_eq!(
+            p(r"\p{^Alpha}"),
+            Node::Class(Class {
+                negated: true,
+                items: r"\p{Alphabetic}".into()
+            })
+        );
     }
 
     #[test]
     fn oniguruma_specific_syntax() {
         // `{n,m}` with n > m: possessive `{m,n}`.
-        let Node::Repeat(r) = p("a{3,1}") else { panic!() };
+        let Node::Repeat(r) = p("a{3,1}") else {
+            panic!()
+        };
         assert_eq!((r.min, r.max), (1, Some(3)));
         // Code point lists: a sequence outside classes (quantifier binds to
         // the last), a set (with ranges) inside.
@@ -1419,16 +1639,43 @@ mod tests {
             p(r"\x{41 42}+"),
             Node::Concat(vec![
                 Node::Char('A'),
-                Node::Repeat(Box::new(Repeat { node: Node::Char('B'), min: 1, max: None, greedy: true }))
+                Node::Repeat(Box::new(Repeat {
+                    node: Node::Char('B'),
+                    min: 1,
+                    max: None,
+                    greedy: true
+                }))
             ])
         );
-        assert_eq!(p(r"[\x{41 61-63}]"), Node::Class(Class { negated: false, items: "Aa-c".into() }));
+        assert_eq!(
+            p(r"[\x{41 61-63}]"),
+            Node::Class(Class {
+                negated: false,
+                items: "Aa-c".into()
+            })
+        );
         assert_eq!(p(r"\o{101}"), Node::Char('A'));
         // `\p` without braces is a literal.
-        assert_eq!(p(r"\pL"), Node::Concat(vec![Node::Char('p'), Node::Char('L')]));
-        assert_eq!(p(r"[\p]"), Node::Class(Class { negated: false, items: "p".into() }));
+        assert_eq!(
+            p(r"\pL"),
+            Node::Concat(vec![Node::Char('p'), Node::Char('L')])
+        );
+        assert_eq!(
+            p(r"[\p]"),
+            Node::Class(Class {
+                negated: false,
+                items: "p".into()
+            })
+        );
         // Control / meta escapes.
-        assert_eq!(p(r"\C-a\M-a\cA"), Node::Concat(vec![Node::Char('\x01'), Node::Char('\u{e1}'), Node::Char('\x01')]));
+        assert_eq!(
+            p(r"\C-a\M-a\cA"),
+            Node::Concat(vec![
+                Node::Char('\x01'),
+                Node::Char('\u{e1}'),
+                Node::Char('\x01')
+            ])
+        );
         // Group names are not restricted to word characters.
         assert_eq!(parse(r"(?<type-name>x)").unwrap().groups, 1);
     }

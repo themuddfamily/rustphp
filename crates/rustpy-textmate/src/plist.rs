@@ -69,7 +69,10 @@ impl<'a> Parser<'a> {
     }
 
     fn err(&self, message: impl Into<String>) -> PlistError {
-        PlistError { offset: self.pos, message: message.into() }
+        PlistError {
+            offset: self.pos,
+            message: message.into(),
+        }
     }
 
     fn skip_ws(&mut self) {
@@ -144,7 +147,11 @@ impl<'a> Parser<'a> {
                 (None, '>') => {
                     let before = &rest[name_len..name_len + i];
                     self.pos += 1 + name_len + i + 1;
-                    return Ok(OpenTag { name, self_closing: before.trim_end().ends_with('/'), at });
+                    return Ok(OpenTag {
+                        name,
+                        self_closing: before.trim_end().ends_with('/'),
+                        at,
+                    });
                 }
                 _ => {}
             }
@@ -190,7 +197,11 @@ impl<'a> Parser<'a> {
                             message: format!("expected <key> in <dict>, found <{}>", key_tag.name),
                         });
                     }
-                    let key = if key_tag.self_closing { String::new() } else { self.text("key")? };
+                    let key = if key_tag.self_closing {
+                        String::new()
+                    } else {
+                        self.text("key")?
+                    };
                     self.skip_misc()?;
                     let value_tag = self.open_tag()?;
                     let value = self.value(value_tag, depth + 1)?;
@@ -219,15 +230,25 @@ impl<'a> Parser<'a> {
                 Ok(Value::Bool(tag.name == "true"))
             }
             "string" | "date" | "data" => {
-                let text = if tag.self_closing { String::new() } else { self.text(tag.name)? };
+                let text = if tag.self_closing {
+                    String::new()
+                } else {
+                    self.text(tag.name)?
+                };
                 if tag.name == "data" {
-                    Ok(Value::String(text.chars().filter(|c| !c.is_whitespace()).collect()))
+                    Ok(Value::String(
+                        text.chars().filter(|c| !c.is_whitespace()).collect(),
+                    ))
                 } else {
                     Ok(Value::String(text))
                 }
             }
             "integer" | "real" => {
-                let text = if tag.self_closing { String::new() } else { self.text(tag.name)? };
+                let text = if tag.self_closing {
+                    String::new()
+                } else {
+                    self.text(tag.name)?
+                };
                 let t = text.trim();
                 let number = if tag.name == "integer" {
                     parse_integer(t)
@@ -239,7 +260,10 @@ impl<'a> Parser<'a> {
                     message: format!("invalid <{}> value {t:?}", tag.name),
                 })
             }
-            other => Err(PlistError { offset: tag.at, message: format!("unsupported plist element <{other}>") }),
+            other => Err(PlistError {
+                offset: tag.at,
+                message: format!("unsupported plist element <{other}>"),
+            }),
         }
     }
 
@@ -256,7 +280,9 @@ impl<'a> Parser<'a> {
             self.pos += lt;
             let rest = self.rest();
             if let Some(cdata) = rest.strip_prefix("<![CDATA[") {
-                let end = cdata.find("]]>").ok_or_else(|| self.err("unterminated CDATA section"))?;
+                let end = cdata
+                    .find("]]>")
+                    .ok_or_else(|| self.err("unterminated CDATA section"))?;
                 out.push_str(&cdata[..end].replace("\r\n", "\n"));
                 self.pos += "<![CDATA[".len() + end + "]]>".len();
             } else if rest.starts_with("<!--") {
@@ -296,7 +322,9 @@ fn decode_entities(raw: &str, out: &mut String) {
                 "quot" => Some('"'),
                 "apos" => Some('\''),
                 _ => {
-                    let code = if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+                    let code = if let Some(hex) =
+                        name.strip_prefix("#x").or_else(|| name.strip_prefix("#X"))
+                    {
                         u32::from_str_radix(hex, 16).ok()
                     } else if let Some(dec) = name.strip_prefix('#') {
                         dec.parse::<u32>().ok()
@@ -378,13 +406,17 @@ mod tests {
 
     #[test]
     fn whitespace_inside_strings_is_preserved_and_crlf_normalized() {
-        let v = parse_plist("<plist><dict><key>k</key><string>  a\r\n b </string></dict></plist>").unwrap();
+        let v = parse_plist("<plist><dict><key>k</key><string>  a\r\n b </string></dict></plist>")
+            .unwrap();
         assert_eq!(v, json!({"k": "  a\n b "}));
     }
 
     #[test]
     fn root_without_plist_wrapper() {
-        assert_eq!(parse_plist("<array><true/><integer>-3</integer></array>").unwrap(), json!([true, -3]));
+        assert_eq!(
+            parse_plist("<array><true/><integer>-3</integer></array>").unwrap(),
+            json!([true, -3])
+        );
     }
 
     #[test]
@@ -414,7 +446,11 @@ mod tests {
 
     #[test]
     fn deep_nesting_is_rejected() {
-        let src = format!("{}{}", "<array>".repeat(MAX_DEPTH + 10), "</array>".repeat(MAX_DEPTH + 10));
+        let src = format!(
+            "{}{}",
+            "<array>".repeat(MAX_DEPTH + 10),
+            "</array>".repeat(MAX_DEPTH + 10)
+        );
         assert!(parse_plist(&src).is_err());
     }
 }

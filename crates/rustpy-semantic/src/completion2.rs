@@ -28,7 +28,16 @@ use crate::typeshed;
 fn typed_prefix(text: &str, offset: TextSize) -> (usize, String) {
     let off = usize::from(offset).min(text.len());
     let before = &text[..off];
-    let start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|i| i + before[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)).unwrap_or(0);
+    let start = before
+        .rfind(|c: char| !rustpy_core::is_ident_continue(c))
+        .map(|i| {
+            i + before[i..]
+                .chars()
+                .next()
+                .map(|c| c.len_utf8())
+                .unwrap_or(1)
+        })
+        .unwrap_or(0);
     (start, before[start..].to_string())
 }
 
@@ -42,7 +51,12 @@ fn line_prefix(text: &str, prefix_start: usize) -> &str {
 fn token_before(root: &SyntaxNode, offset: TextSize) -> Option<SyntaxToken> {
     let mut tok = root.token_at_offset(offset).left_biased()?;
     loop {
-        if !tok.kind().is_trivia() && !matches!(tok.kind(), SyntaxKind::NEWLINE | SyntaxKind::INDENT | SyntaxKind::DEDENT) {
+        if !tok.kind().is_trivia()
+            && !matches!(
+                tok.kind(),
+                SyntaxKind::NEWLINE | SyntaxKind::INDENT | SyntaxKind::DEDENT
+            )
+        {
             return Some(tok);
         }
         tok = tok.prev_token()?;
@@ -70,7 +84,11 @@ pub enum ExpectedContext {
 
 /// The type expected for an expression typed at `offset`, if it can be derived
 /// from the surrounding call, assignment, `return`, comparison or `in` test.
-pub fn expected_type(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<(Type, ExpectedContext)> {
+pub fn expected_type(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+) -> Option<(Type, ExpectedContext)> {
     let offset = crate::clamp_offset(file, offset);
     let inf = Inferer::new(db);
     let text: &str = &file.text;
@@ -103,8 +121,18 @@ pub fn expected_type(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> O
         }
     }
     let scope = file.scopes.scope_at(anchor);
-    let trailing_ident = |s: &str| -> String { s.chars().rev().take_while(|c| rustpy_core::is_ident_continue(*c) || *c == '.').collect::<String>().chars().rev().collect() };
-    for op in ["==", "!=", "<=", ">=", "<", ">", " not in", " in", " is not", " is"] {
+    let trailing_ident = |s: &str| -> String {
+        s.chars()
+            .rev()
+            .take_while(|c| rustpy_core::is_ident_continue(*c) || *c == '.')
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect()
+    };
+    for op in [
+        "==", "!=", "<=", ">=", "<", ">", " not in", " in", " is not", " is",
+    ] {
         if let Some(lhs) = pre.strip_suffix(op) {
             let name = trailing_ident(lhs.trim_end());
             if name.is_empty() || name.ends_with('.') {
@@ -112,7 +140,11 @@ pub fn expected_type(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> O
             }
             let t = type_of_dotted_name(&inf, file, scope, &name)?;
             if op.trim() == "in" || op.trim() == "not in" {
-                let containers: Vec<Type> = ["list", "set", "frozenset", "tuple", "dict", "str"].iter().map(|c| inf.instance_of(c)).filter(|t| !t.is_unknown()).collect();
+                let containers: Vec<Type> = ["list", "set", "frozenset", "tuple", "dict", "str"]
+                    .iter()
+                    .map(|c| inf.instance_of(c))
+                    .filter(|t| !t.is_unknown())
+                    .collect();
                 return Some((Type::union(containers), ExpectedContext::Membership));
             }
             return Some((t, ExpectedContext::Operand));
@@ -120,15 +152,26 @@ pub fn expected_type(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> O
     }
     if let Some(lhs) = pre.strip_suffix('=') {
         let lhs = lhs.trim_end();
-        if lhs.is_empty() || lhs.ends_with(['=', '!', '<', '>', ':', '+', '-', '*', '/', '%', '&', '|', '^']) {
+        if lhs.is_empty()
+            || lhs.ends_with([
+                '=', '!', '<', '>', ':', '+', '-', '*', '/', '%', '&', '|', '^',
+            ])
+        {
             return None;
         }
         // `name: T = ` → the annotation.
         if let Some((target, ann)) = lhs.split_once(':') {
             let target = target.trim();
-            if !target.is_empty() && target.chars().all(|c| rustpy_core::is_ident_continue(c) || c == '.') {
+            if !target.is_empty()
+                && target
+                    .chars()
+                    .all(|c| rustpy_core::is_ident_continue(c) || c == '.')
+            {
                 // Simple annotations (`int`, `MyClass`, `pkg.Cls`) resolve as names; the class becomes an instance.
-                let t = type_of_dotted_name(&inf, file, scope, ann.trim()).map(|t| match t { Type::Class(c, args) => Type::Instance(c, args), other => other });
+                let t = type_of_dotted_name(&inf, file, scope, ann.trim()).map(|t| match t {
+                    Type::Class(c, args) => Type::Instance(c, args),
+                    other => other,
+                });
                 if let Some(t) = t.filter(|t| !t.is_unknown()) {
                     return Some((t, ExpectedContext::Assignment(target.to_string())));
                 }
@@ -144,12 +187,21 @@ pub fn expected_type(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> O
 }
 
 /// Type of `a.b.c` resolved from `scope` (declared annotation first for plain names).
-fn type_of_dotted_name(inf: &Inferer<'_>, file: &Arc<FileInfo>, scope: ScopeId, dotted: &str) -> Option<Type> {
+fn type_of_dotted_name(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    scope: ScopeId,
+    dotted: &str,
+) -> Option<Type> {
     let mut parts = dotted.split('.');
     let first = parts.next()?;
     let mut ty = {
         let ids = file.scopes.resolve(scope, first);
-        let annotated = ids.and_then(|ids| ids.iter().find(|id| file.scopes.binding(**id).annotation.is_some()).copied());
+        let annotated = ids.and_then(|ids| {
+            ids.iter()
+                .find(|id| file.scopes.binding(**id).annotation.is_some())
+                .copied()
+        });
         match annotated {
             Some(id) => inf.type_of_binding(file, id),
             None => {
@@ -164,7 +216,12 @@ fn type_of_dotted_name(inf: &Inferer<'_>, file: &Arc<FileInfo>, scope: ScopeId, 
     (!ty.is_unknown()).then_some(ty)
 }
 
-fn context_from_token(inf: &Inferer<'_>, file: &Arc<FileInfo>, tok: &SyntaxToken, anchor: TextSize) -> Option<(Type, ExpectedContext)> {
+fn context_from_token(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    tok: &SyntaxToken,
+    anchor: TextSize,
+) -> Option<(Type, ExpectedContext)> {
     for n in tok.parent_ancestors() {
         match n.kind() {
             SyntaxKind::ARG_LIST => {
@@ -178,17 +235,29 @@ fn context_from_token(inf: &Inferer<'_>, file: &Arc<FileInfo>, tok: &SyntaxToken
             }
             SyntaxKind::ANN_ASSIGN_STMT => {
                 let stmt = ast::AnnAssignStmt::cast(n.clone())?;
-                let eq = n.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == SyntaxKind::EQ)?;
+                let eq = n
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .find(|t| t.kind() == SyntaxKind::EQ)?;
                 if anchor >= eq.text_range().end() {
                     let ann = stmt.annotation()?;
-                    let target = stmt.target().map(|t| t.syntax().text().to_string()).unwrap_or_default();
-                    return Some((inf.annotation_type(file, &ann), ExpectedContext::Assignment(target)));
+                    let target = stmt
+                        .target()
+                        .map(|t| t.syntax().text().to_string())
+                        .unwrap_or_default();
+                    return Some((
+                        inf.annotation_type(file, &ann),
+                        ExpectedContext::Assignment(target),
+                    ));
                 }
                 return None;
             }
             SyntaxKind::ASSIGN_STMT => {
                 let stmt = ast::AssignStmt::cast(n.clone())?;
-                let eq = n.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == SyntaxKind::EQ)?;
+                let eq = n
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .find(|t| t.kind() == SyntaxKind::EQ)?;
                 if anchor < eq.text_range().end() {
                     return None;
                 }
@@ -202,12 +271,21 @@ fn context_from_token(inf: &Inferer<'_>, file: &Arc<FileInfo>, tok: &SyntaxToken
                 let operands: Vec<ast::Expr> = cmp.operands().collect();
                 let ops: Vec<String> = cmp.ops().map(|o| o.text()).collect();
                 // Position of the caret among the operands.
-                let pos = operands.iter().position(|o| o.syntax().text_range().contains_inclusive(anchor)).unwrap_or(operands.len());
-                let before_is_in = pos > 0 && ops.get(pos - 1).is_some_and(|o| o == "in" || o == "not in");
+                let pos = operands
+                    .iter()
+                    .position(|o| o.syntax().text_range().contains_inclusive(anchor))
+                    .unwrap_or(operands.len());
+                let before_is_in =
+                    pos > 0 && ops.get(pos - 1).is_some_and(|o| o == "in" || o == "not in");
                 let after_is_in = ops.get(pos).is_some_and(|o| o == "in" || o == "not in");
                 if before_is_in {
                     // `<elem> in <caret>`: a container.
-                    let containers: Vec<Type> = ["list", "set", "frozenset", "tuple", "dict", "str"].iter().map(|c| inf.instance_of(c)).filter(|t| !t.is_unknown()).collect();
+                    let containers: Vec<Type> =
+                        ["list", "set", "frozenset", "tuple", "dict", "str"]
+                            .iter()
+                            .map(|c| inf.instance_of(c))
+                            .filter(|t| !t.is_unknown())
+                            .collect();
                     return Some((Type::union(containers), ExpectedContext::Membership));
                 }
                 if after_is_in {
@@ -216,7 +294,11 @@ fn context_from_token(inf: &Inferer<'_>, file: &Arc<FileInfo>, tok: &SyntaxToken
                     let t = inf.iter_type(&inf.type_of_expr(file, container));
                     return Some((t, ExpectedContext::Membership));
                 }
-                let other = if pos > 0 { operands.get(pos - 1) } else { operands.get(pos + 1).or(operands.first()) }?;
+                let other = if pos > 0 {
+                    operands.get(pos - 1)
+                } else {
+                    operands.get(pos + 1).or(operands.first())
+                }?;
                 if other.syntax().text_range().contains_inclusive(anchor) {
                     return None;
                 }
@@ -227,15 +309,27 @@ fn context_from_token(inf: &Inferer<'_>, file: &Arc<FileInfo>, tok: &SyntaxToken
                 let bin = ast::BinaryExpr::cast(n.clone())?;
                 let (lhs, rhs) = (bin.lhs(), bin.rhs());
                 let other = match (&lhs, &rhs) {
-                    (Some(l), _) if !l.syntax().text_range().contains_inclusive(anchor) && anchor >= l.syntax().text_range().end() => Some(l.clone()),
-                    (_, Some(r)) if !r.syntax().text_range().contains_inclusive(anchor) => Some(r.clone()),
-                    (Some(l), _) if !l.syntax().text_range().contains_inclusive(anchor) => Some(l.clone()),
+                    (Some(l), _)
+                        if !l.syntax().text_range().contains_inclusive(anchor)
+                            && anchor >= l.syntax().text_range().end() =>
+                    {
+                        Some(l.clone())
+                    }
+                    (_, Some(r)) if !r.syntax().text_range().contains_inclusive(anchor) => {
+                        Some(r.clone())
+                    }
+                    (Some(l), _) if !l.syntax().text_range().contains_inclusive(anchor) => {
+                        Some(l.clone())
+                    }
                     _ => None,
                 }?;
                 let t = inf.type_of_expr(file, &other);
                 return Some((t, ExpectedContext::Operand));
             }
-            SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::LAMBDA_EXPR | SyntaxKind::BLOCK => return None,
+            SyntaxKind::FUNC_DEF
+            | SyntaxKind::CLASS_DEF
+            | SyntaxKind::LAMBDA_EXPR
+            | SyntaxKind::BLOCK => return None,
             _ => {}
         }
     }
@@ -243,12 +337,22 @@ fn context_from_token(inf: &Inferer<'_>, file: &Arc<FileInfo>, tok: &SyntaxToken
 }
 
 /// Type of the parameter that the argument at `anchor` fills.
-fn call_argument_type(inf: &Inferer<'_>, file: &Arc<FileInfo>, arg_list: &SyntaxNode, anchor: TextSize) -> Option<(Type, ExpectedContext)> {
-    let open = arg_list.first_token().filter(|t| t.kind() == SyntaxKind::L_PAREN)?;
+fn call_argument_type(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    arg_list: &SyntaxNode,
+    anchor: TextSize,
+) -> Option<(Type, ExpectedContext)> {
+    let open = arg_list
+        .first_token()
+        .filter(|t| t.kind() == SyntaxKind::L_PAREN)?;
     if anchor < open.text_range().end() {
         return None;
     }
-    if let Some(close) = arg_list.last_token().filter(|t| t.kind() == SyntaxKind::R_PAREN) {
+    if let Some(close) = arg_list
+        .last_token()
+        .filter(|t| t.kind() == SyntaxKind::R_PAREN)
+    {
         if anchor > close.text_range().start() {
             return None;
         }
@@ -259,10 +363,19 @@ fn call_argument_type(inf: &Inferer<'_>, file: &Arc<FileInfo>, arg_list: &Syntax
     Some((ty, ExpectedContext::Argument(ctx.name, name.to_string())))
 }
 
-fn enclosing_return_type(inf: &Inferer<'_>, file: &Arc<FileInfo>, anchor: TextSize) -> Option<Type> {
+fn enclosing_return_type(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    anchor: TextSize,
+) -> Option<Type> {
     let root = file.parse.syntax_node();
-    let tok = root.token_at_offset(anchor).left_biased().or_else(|| root.token_at_offset(anchor).right_biased())?;
-    let func = tok.parent_ancestors().find(|n| n.kind() == SyntaxKind::FUNC_DEF)?;
+    let tok = root
+        .token_at_offset(anchor)
+        .left_biased()
+        .or_else(|| root.token_at_offset(anchor).right_biased())?;
+    let func = tok
+        .parent_ancestors()
+        .find(|n| n.kind() == SyntaxKind::FUNC_DEF)?;
     let f = ast::FuncDef::cast(func)?;
     let ann = f.return_annotation()?;
     Some(inf.annotation_type(file, &ann))
@@ -270,20 +383,32 @@ fn enclosing_return_type(inf: &Inferer<'_>, file: &Arc<FileInfo>, anchor: TextSi
 
 /// Type a plain assignment target already has: a declared annotation or the
 /// type of an earlier assignment (the current statement is ignored).
-fn assignment_target_type(inf: &Inferer<'_>, file: &Arc<FileInfo>, target: &ast::Expr, anchor: TextSize) -> Option<Type> {
+fn assignment_target_type(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    target: &ast::Expr,
+    anchor: TextSize,
+) -> Option<Type> {
     match target {
         ast::Expr::Name(n) => {
             let name = n.name_text();
             let scope = file.scopes.scope_at(anchor);
             let ids = file.scopes.resolve(scope, &name)?;
-            let bindings: Vec<_> = ids.iter().map(|id| (*id, file.scopes.binding(*id))).filter(|(_, b)| b.is_definition() && !b.node_range.contains_inclusive(anchor)).collect();
+            let bindings: Vec<_> = ids
+                .iter()
+                .map(|id| (*id, file.scopes.binding(*id)))
+                .filter(|(_, b)| b.is_definition() && !b.node_range.contains_inclusive(anchor))
+                .collect();
             if let Some((id, _)) = bindings.iter().find(|(_, b)| b.annotation.is_some()) {
                 let t = inf.type_of_binding(file, *id);
                 if !t.is_unknown() {
                     return Some(t);
                 }
             }
-            let (id, _) = bindings.iter().rev().find(|(_, b)| b.range.start() < anchor)?;
+            let (id, _) = bindings
+                .iter()
+                .rev()
+                .find(|(_, b)| b.range.start() < anchor)?;
             let t = inf.type_of_binding(file, *id);
             (!t.is_unknown()).then_some(t)
         }
@@ -326,17 +451,36 @@ fn member_base(inf: &Inferer<'_>, file: &Arc<FileInfo>, prefix_start: usize) -> 
         .and_then(|t| t.parent())
         .and_then(|n| {
             n.ancestors().find_map(|a| {
-                if a.kind() == SyntaxKind::ATTRIBUTE_EXPR && a.children_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == SyntaxKind::DOT && t.text_range().start() == dot_off) {
+                if a.kind() == SyntaxKind::ATTRIBUTE_EXPR
+                    && a.children_with_tokens()
+                        .filter_map(|e| e.into_token())
+                        .any(|t| t.kind() == SyntaxKind::DOT && t.text_range().start() == dot_off)
+                {
                     return ast::AttributeExpr::cast(a).and_then(|x| x.object());
                 }
                 None
             })
         })
-        .or_else(|| root.token_at_offset(dot_off).left_biased().and_then(|t| t.parent()).and_then(|n| n.ancestors().filter_map(ast::Expr::cast).find(|e| e.text_range().end() == dot_off)))?;
+        .or_else(|| {
+            root.token_at_offset(dot_off)
+                .left_biased()
+                .and_then(|t| t.parent())
+                .and_then(|n| {
+                    n.ancestors()
+                        .filter_map(ast::Expr::cast)
+                        .find(|e| e.text_range().end() == dot_off)
+                })
+        })?;
     Some(inf.type_of_expr(file, &obj))
 }
 
-fn item_type(inf: &Inferer<'_>, file: &Arc<FileInfo>, scope: ScopeId, base: Option<&Type>, item: &CompletionItem) -> Option<Type> {
+fn item_type(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    scope: ScopeId,
+    base: Option<&Type>,
+    item: &CompletionItem,
+) -> Option<Type> {
     match item.kind {
         CompletionKind::Keyword => match item.label.as_str() {
             "None" => Some(Type::None),
@@ -360,24 +504,45 @@ fn item_type(inf: &Inferer<'_>, file: &Arc<FileInfo>, scope: ScopeId, base: Opti
 }
 
 /// Whether `name` resolves to the class `c` from `scope` (so a constructor call can be suggested).
-fn class_in_scope(inf: &Inferer<'_>, file: &Arc<FileInfo>, scope: ScopeId, c: &crate::types::ClassRef) -> bool {
+fn class_in_scope(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    scope: ScopeId,
+    c: &crate::types::ClassRef,
+) -> bool {
     if inf.builtin_class(&c.name).as_ref() == Some(c) {
         return true;
     }
-    let Some(def) = inf.resolve_name(file, scope, &c.name) else { return false };
+    let Some(def) = inf.resolve_name(file, scope, &c.name) else {
+        return false;
+    };
     matches!(inf.type_of_binding(&def.file, def.binding), Type::Class(ref found, _) if found == c)
 }
 
 /// Extra lookup items derived from the expected type (`None`, `True`/`False`,
 /// literal skeletons, constructor calls, enum members).
-fn suggestions_for(inf: &Inferer<'_>, file: &Arc<FileInfo>, scope: ScopeId, expected: &Type, prefix: &str) -> Vec<CompletionItem> {
+fn suggestions_for(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    scope: ScopeId,
+    expected: &Type,
+    prefix: &str,
+) -> Vec<CompletionItem> {
     let mut out: Vec<CompletionItem> = Vec::new();
     let lower = prefix.to_lowercase();
-    let mut push = |label: &str, kind: CompletionKind, detail: &str, insert: &str, caret: Option<usize>| {
-        if features::matches_prefix(label, &lower) && !out.iter().any(|i| i.label == label) {
-            out.push(CompletionItem { label: SmolStr::new(label), kind, detail: detail.to_string(), insert: insert.to_string(), caret_offset: caret, priority: 0 });
-        }
-    };
+    let mut push =
+        |label: &str, kind: CompletionKind, detail: &str, insert: &str, caret: Option<usize>| {
+            if features::matches_prefix(label, &lower) && !out.iter().any(|i| i.label == label) {
+                out.push(CompletionItem {
+                    label: SmolStr::new(label),
+                    kind,
+                    detail: detail.to_string(),
+                    insert: insert.to_string(),
+                    caret_offset: caret,
+                    priority: 0,
+                });
+            }
+        };
     let members: Vec<Type> = match expected {
         Type::Union(ts) => ts.clone(),
         t => vec![t.clone()],
@@ -409,10 +574,26 @@ fn suggestions_for(inf: &Inferer<'_>, file: &Arc<FileInfo>, scope: ScopeId, expe
                             }
                         }
                     } else if class_in_scope(inf, file, scope, c) {
-                        let has_params = inf.constructor(c).and_then(|t| t.signature().map(|s| s.params.iter().any(|p| p.name != "self"))).unwrap_or(false);
+                        let has_params = inf
+                            .constructor(c)
+                            .and_then(|t| {
+                                t.signature()
+                                    .map(|s| s.params.iter().any(|p| p.name != "self"))
+                            })
+                            .unwrap_or(false);
                         let insert = format!("{}()", c.name);
-                        let caret = if has_params { Some(c.name.len() + 1) } else { None };
-                        push(&insert, CompletionKind::Class, &format!("new {}", c.name), &insert, caret);
+                        let caret = if has_params {
+                            Some(c.name.len() + 1)
+                        } else {
+                            None
+                        };
+                        push(
+                            &insert,
+                            CompletionKind::Class,
+                            &format!("new {}", c.name),
+                            &insert,
+                            caret,
+                        );
                     }
                 }
             },
@@ -437,14 +618,20 @@ fn suggestions_for(inf: &Inferer<'_>, file: &Arc<FileInfo>, scope: ScopeId, expe
 /// PyCharm's *Smart Type Completion*: the regular lookup reordered so that
 /// items compatible with the expected type come first (priority 0), followed
 /// by type-derived suggestions, then everything else.
-pub fn smart_complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<CompletionItem> {
+pub fn smart_complete(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+) -> Vec<CompletionItem> {
     let offset = crate::clamp_offset(file, offset);
     let base = features::complete(db, file, offset);
     // Comments, strings and new-name positions: no expected-type suggestions.
     if !features::completion_context(&file.text, offset).is_code() {
         return base;
     }
-    let Some((expected, _ctx)) = expected_type(db, file, offset) else { return base };
+    let Some((expected, _ctx)) = expected_type(db, file, offset) else {
+        return base;
+    };
     if expected.is_unknown() || matches!(expected, Type::Any) {
         return base;
     }
@@ -467,7 +654,11 @@ pub fn smart_complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> 
             }
         }
     }
-    let extras = if member.is_some() { Vec::new() } else { suggestions_for(&inf, file, scope, &expected, &prefix) };
+    let extras = if member.is_some() {
+        Vec::new()
+    } else {
+        suggestions_for(&inf, file, scope, &expected, &prefix)
+    };
     let mut out = compatible;
     for e in extras {
         if !out.iter().any(|i| i.label == e.label) {
@@ -506,14 +697,81 @@ pub struct ImportableName {
 
 /// Stdlib modules whose public top-level names are offered by second-press completion.
 const STDLIB_MODULES: &[&str] = &[
-    "typing", "collections", "collections.abc", "dataclasses", "functools", "itertools", "os", "os.path", "sys", "re", "json", "pathlib", "datetime", "enum", "abc", "contextlib", "math", "random", "time", "logging", "subprocess", "io", "shutil", "tempfile", "uuid", "copy", "asyncio", "unittest", "threading", "queue", "operator", "string", "textwrap", "decimal", "fractions", "statistics", "pprint", "heapq", "bisect", "hashlib", "base64", "struct", "argparse", "glob", "fnmatch", "pickle", "platform", "traceback", "warnings", "weakref", "inspect", "types", "numbers", "secrets", "csv", "sqlite3", "socket", "urllib.parse", "urllib.request", "http", "zipfile", "tarfile", "configparser", "signal", "gzip", "zlib",
+    "typing",
+    "collections",
+    "collections.abc",
+    "dataclasses",
+    "functools",
+    "itertools",
+    "os",
+    "os.path",
+    "sys",
+    "re",
+    "json",
+    "pathlib",
+    "datetime",
+    "enum",
+    "abc",
+    "contextlib",
+    "math",
+    "random",
+    "time",
+    "logging",
+    "subprocess",
+    "io",
+    "shutil",
+    "tempfile",
+    "uuid",
+    "copy",
+    "asyncio",
+    "unittest",
+    "threading",
+    "queue",
+    "operator",
+    "string",
+    "textwrap",
+    "decimal",
+    "fractions",
+    "statistics",
+    "pprint",
+    "heapq",
+    "bisect",
+    "hashlib",
+    "base64",
+    "struct",
+    "argparse",
+    "glob",
+    "fnmatch",
+    "pickle",
+    "platform",
+    "traceback",
+    "warnings",
+    "weakref",
+    "inspect",
+    "types",
+    "numbers",
+    "secrets",
+    "csv",
+    "sqlite3",
+    "socket",
+    "urllib.parse",
+    "urllib.request",
+    "http",
+    "zipfile",
+    "tarfile",
+    "configparser",
+    "signal",
+    "gzip",
+    "zlib",
 ];
 
 /// `(module, name, kind)` for public top-level names of the curated stdlib modules.
 static STDLIB_NAMES: Lazy<Vec<(String, String, CompletionKind)>> = Lazy::new(|| {
     let mut out = Vec::new();
     for module in STDLIB_MODULES {
-        let Some(src) = typeshed::stub_for_module(module) else { continue };
+        let Some(src) = typeshed::stub_for_module(module) else {
+            continue;
+        };
         let parse = rustpy_syntax::parse(src);
         let scopes = crate::scope::build(&parse);
         let scope = scopes.module_scope();
@@ -521,15 +779,30 @@ static STDLIB_NAMES: Lazy<Vec<(String, String, CompletionKind)>> = Lazy::new(|| 
             if name.starts_with('_') {
                 continue;
             }
-            let Some(id) = ids.iter().rev().find(|id| scopes.binding(**id).is_definition()) else { continue };
+            let Some(id) = ids
+                .iter()
+                .rev()
+                .find(|id| scopes.binding(**id).is_definition())
+            else {
+                continue;
+            };
             let kind = match &scopes.binding(*id).kind {
                 BindingKind::Class => CompletionKind::Class,
                 BindingKind::Function => CompletionKind::Function,
                 BindingKind::Assignment | BindingKind::Annotation | BindingKind::TypeAlias => {
-                    if name.chars().all(|c| c.is_uppercase() || c == '_' || c.is_ascii_digit()) { CompletionKind::Constant } else { CompletionKind::Variable }
+                    if name
+                        .chars()
+                        .all(|c| c.is_uppercase() || c == '_' || c.is_ascii_digit())
+                    {
+                        CompletionKind::Constant
+                    } else {
+                        CompletionKind::Variable
+                    }
                 }
                 // Explicit re-exports (`from x import y as y`) are part of the module API.
-                BindingKind::Import(info) if info.alias.as_deref() == Some(name.as_str()) => CompletionKind::Variable,
+                BindingKind::Import(info) if info.alias.as_deref() == Some(name.as_str()) => {
+                    CompletionKind::Variable
+                }
                 _ => continue,
             };
             out.push((module.to_string(), name.to_string(), kind));
@@ -541,9 +814,19 @@ static STDLIB_NAMES: Lazy<Vec<(String, String, CompletionKind)>> = Lazy::new(|| 
 fn binding_kind_to_completion(kind: &BindingKind, name: &str, ty: &Type) -> Option<CompletionKind> {
     Some(match (kind, ty) {
         (BindingKind::Class, _) | (_, Type::Class(..)) => CompletionKind::Class,
-        (BindingKind::Function, _) | (_, Type::Function(_) | Type::Overloaded(_)) => CompletionKind::Function,
+        (BindingKind::Function, _) | (_, Type::Function(_) | Type::Overloaded(_)) => {
+            CompletionKind::Function
+        }
         (BindingKind::Assignment | BindingKind::Annotation | BindingKind::TypeAlias, _) => {
-            if name.chars().all(|c| c.is_uppercase() || c == '_' || c.is_ascii_digit()) && name.len() > 1 { CompletionKind::Constant } else { CompletionKind::Variable }
+            if name
+                .chars()
+                .all(|c| c.is_uppercase() || c == '_' || c.is_ascii_digit())
+                && name.len() > 1
+            {
+                CompletionKind::Constant
+            } else {
+                CompletionKind::Variable
+            }
         }
         _ => return None,
     })
@@ -551,23 +834,41 @@ fn binding_kind_to_completion(kind: &BindingKind, name: &str, ty: &Type) -> Opti
 
 /// Whether `name` is already bound (or a builtin) at `scope`.
 fn is_visible(db: &Analysis, file: &FileInfo, scope: ScopeId, name: &str) -> bool {
-    if file.scopes.resolve(scope, name).is_some_and(|ids| ids.iter().any(|id| file.scopes.binding(*id).is_definition())) {
+    if file.scopes.resolve(scope, name).is_some_and(|ids| {
+        ids.iter()
+            .any(|id| file.scopes.binding(*id).is_definition())
+    }) {
         return true;
     }
-    db.builtins().is_some_and(|b| !b.scopes.bindings_in(b.scopes.module_scope(), name).is_empty())
+    db.builtins().is_some_and(|b| {
+        !b.scopes
+            .bindings_in(b.scopes.module_scope(), name)
+            .is_empty()
+    })
 }
 
 /// Second Ctrl+Space: symbols from other project modules and the stdlib that
 /// match the typed prefix and are not yet imported, each with the module to
 /// import them from (see [`import_edit_for`]).
-pub fn second_press_complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Vec<ImportCompletion> {
+pub fn second_press_complete(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    project_files: &[PathBuf],
+) -> Vec<ImportCompletion> {
     second_press_complete_with(db, file, offset, project_files, &[])
 }
 
 /// [`second_press_complete`] that also offers `library` names (installed
 /// packages and the rest of the standard library, from the interpreter's
 /// symbol index), ranked after project and curated standard library names.
-pub fn second_press_complete_with(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf], library: &[ImportableName]) -> Vec<ImportCompletion> {
+pub fn second_press_complete_with(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    project_files: &[PathBuf],
+    library: &[ImportableName],
+) -> Vec<ImportCompletion> {
     let offset = crate::clamp_offset(file, offset);
     let text: &str = &file.text;
     let (_, prefix) = typed_prefix(text, offset);
@@ -584,31 +885,61 @@ pub fn second_press_complete_with(db: &Analysis, file: &Arc<FileInfo>, offset: T
         if path.extension().and_then(|e| e.to_str()) != Some("py") {
             continue;
         }
-        let Some(module) = db.resolver.module_name_of(path) else { continue };
+        let Some(module) = db.resolver.module_name_of(path) else {
+            continue;
+        };
         if file.module_name.as_deref() == Some(module.as_str()) || path == &file.path {
             continue;
         }
-        let Some(other) = ensure_loaded(db, path) else { continue };
+        let Some(other) = ensure_loaded(db, path) else {
+            continue;
+        };
         let ms = other.scopes.module_scope();
         for (name, ids) in &other.scopes.scope(ms).bindings {
-            if name.starts_with('_') || !features::matches_prefix(name, &lower) || is_visible(db, file, scope, name) {
+            if name.starts_with('_')
+                || !features::matches_prefix(name, &lower)
+                || is_visible(db, file, scope, name)
+            {
                 continue;
             }
-            let Some(id) = ids.iter().rev().find(|id| other.scopes.binding(**id).is_definition()) else { continue };
+            let Some(id) = ids
+                .iter()
+                .rev()
+                .find(|id| other.scopes.binding(**id).is_definition())
+            else {
+                continue;
+            };
             let b = other.scopes.binding(*id);
             let ty = inf.type_of_binding(&other, *id);
-            let Some(kind) = binding_kind_to_completion(&b.kind, name, &ty) else { continue };
+            let Some(kind) = binding_kind_to_completion(&b.kind, name, &ty) else {
+                continue;
+            };
             if !seen.insert((module.clone(), name.to_string())) {
                 continue;
             }
             let (insert, caret) = insert_text(kind, name, &ty);
             let detail = format!("from {module}");
-            out.push(ImportCompletion { item: CompletionItem { label: name.clone(), kind, detail, insert, caret_offset: caret, priority: 20 }, module: module.clone(), name: name.to_string(), is_module: false });
+            out.push(ImportCompletion {
+                item: CompletionItem {
+                    label: name.clone(),
+                    kind,
+                    detail,
+                    insert,
+                    caret_offset: caret,
+                    priority: 20,
+                },
+                module: module.clone(),
+                name: name.to_string(),
+                is_module: false,
+            });
         }
     }
     // Stdlib symbols.
     for (module, name, kind) in STDLIB_NAMES.iter() {
-        if !features::matches_prefix(name, &lower) || is_visible(db, file, scope, name) || !seen.insert((module.clone(), name.clone())) {
+        if !features::matches_prefix(name, &lower)
+            || is_visible(db, file, scope, name)
+            || !seen.insert((module.clone(), name.clone()))
+        {
             continue;
         }
         let insert = match kind {
@@ -616,29 +947,86 @@ pub fn second_press_complete_with(db: &Analysis, file: &Arc<FileInfo>, offset: T
             _ => name.clone(),
         };
         let caret = (*kind == CompletionKind::Function).then_some(name.len() + 1);
-        out.push(ImportCompletion { item: CompletionItem { label: SmolStr::new(name), kind: *kind, detail: format!("from {module}"), insert, caret_offset: caret, priority: 30 }, module: module.clone(), name: name.clone(), is_module: false });
+        out.push(ImportCompletion {
+            item: CompletionItem {
+                label: SmolStr::new(name),
+                kind: *kind,
+                detail: format!("from {module}"),
+                insert,
+                caret_offset: caret,
+                priority: 30,
+            },
+            module: module.clone(),
+            name: name.clone(),
+            is_module: false,
+        });
     }
     // Library symbols (packages and the stdlib beyond the curated modules).
     for c in library {
-        if c.name.starts_with('_') || file.module_name.as_deref() == Some(c.module.as_str()) || !features::matches_prefix(&c.name, &lower) || is_visible(db, file, scope, &c.name) || !seen.insert((c.module.clone(), c.name.clone())) {
+        if c.name.starts_with('_')
+            || file.module_name.as_deref() == Some(c.module.as_str())
+            || !features::matches_prefix(&c.name, &lower)
+            || is_visible(db, file, scope, &c.name)
+            || !seen.insert((c.module.clone(), c.name.clone()))
+        {
             continue;
         }
         let callable = c.kind == CompletionKind::Function;
-        let insert = if callable { format!("{}()", c.name) } else { c.name.clone() };
+        let insert = if callable {
+            format!("{}()", c.name)
+        } else {
+            c.name.clone()
+        };
         let caret = callable.then_some(c.name.len() + 1);
-        out.push(ImportCompletion { item: CompletionItem { label: SmolStr::new(&c.name), kind: c.kind, detail: format!("from {}", c.module), insert, caret_offset: caret, priority: 35 }, module: c.module.clone(), name: c.name.clone(), is_module: false });
+        out.push(ImportCompletion {
+            item: CompletionItem {
+                label: SmolStr::new(&c.name),
+                kind: c.kind,
+                detail: format!("from {}", c.module),
+                insert,
+                caret_offset: caret,
+                priority: 35,
+            },
+            module: c.module.clone(),
+            name: c.name.clone(),
+            is_module: false,
+        });
     }
     // Modules themselves (`import m`).
     for m in db.resolver.top_level_modules() {
-        if m.starts_with('_') || !features::matches_prefix(&m, &lower) || is_visible(db, file, scope, &m) {
+        if m.starts_with('_')
+            || !features::matches_prefix(&m, &lower)
+            || is_visible(db, file, scope, &m)
+        {
             continue;
         }
-        out.push(ImportCompletion { item: CompletionItem { label: SmolStr::new(&m), kind: CompletionKind::Module, detail: "module".into(), insert: m.clone(), caret_offset: None, priority: 40 }, module: m.clone(), name: String::new(), is_module: true });
+        out.push(ImportCompletion {
+            item: CompletionItem {
+                label: SmolStr::new(&m),
+                kind: CompletionKind::Module,
+                detail: "module".into(),
+                insert: m.clone(),
+                caret_offset: None,
+                priority: 40,
+            },
+            module: m.clone(),
+            name: String::new(),
+            is_module: true,
+        });
     }
     out.sort_by(|a, b| {
         let a_exact = a.item.label.to_lowercase().starts_with(&lower);
         let b_exact = b.item.label.to_lowercase().starts_with(&lower);
-        b_exact.cmp(&a_exact).then(a.item.priority.cmp(&b.item.priority)).then_with(|| a.item.label.to_lowercase().cmp(&b.item.label.to_lowercase())).then_with(|| a.module.cmp(&b.module))
+        b_exact
+            .cmp(&a_exact)
+            .then(a.item.priority.cmp(&b.item.priority))
+            .then_with(|| {
+                a.item
+                    .label
+                    .to_lowercase()
+                    .cmp(&b.item.label.to_lowercase())
+            })
+            .then_with(|| a.module.cmp(&b.module))
     });
     out.truncate(200);
     out
@@ -648,7 +1036,14 @@ fn insert_text(kind: CompletionKind, name: &str, ty: &Type) -> (String, Option<u
     match kind {
         CompletionKind::Function => {
             let no_params = ty.signature().map(|s| s.params.is_empty()).unwrap_or(false);
-            (format!("{name}()"), if no_params { None } else { Some(name.len() + 1) })
+            (
+                format!("{name}()"),
+                if no_params {
+                    None
+                } else {
+                    Some(name.len() + 1)
+                },
+            )
         }
         _ => (name.to_string(), None),
     }
@@ -661,20 +1056,33 @@ fn insert_text(kind: CompletionKind, name: &str, ty: &Type) -> (String, Option<u
 pub fn import_edit_for(file: &FileInfo, module: &str, name: &str) -> (TextRange, String) {
     let noop = (TextRange::empty(TextSize::new(0)), String::new());
     let root = file.parse.syntax_node();
-    let Some(m) = ast::Module::cast(root) else { return noop };
+    let Some(m) = ast::Module::cast(root) else {
+        return noop;
+    };
     if name.is_empty() {
         for stmt in m.statements() {
             if let ast::Stmt::Import(imp) = &stmt {
-                if imp.aliases().any(|a| a.name() == module && a.alias().is_none()) {
+                if imp
+                    .aliases()
+                    .any(|a| a.name() == module && a.alias().is_none())
+                {
                     return noop;
                 }
             }
         }
-        return (TextRange::empty(crate::import_placement::import_insert_offset(file)), format!("import {module}\n"));
+        return (
+            TextRange::empty(crate::import_placement::import_insert_offset(file)),
+            format!("import {module}\n"),
+        );
     }
     for stmt in m.statements() {
-        let ast::Stmt::ImportFrom(imp) = &stmt else { continue };
-        if imp.level() != 0 || imp.module().map(|d| d.path()).as_deref() != Some(module) || imp.is_star() {
+        let ast::Stmt::ImportFrom(imp) = &stmt else {
+            continue;
+        };
+        if imp.level() != 0
+            || imp.module().map(|d| d.path()).as_deref() != Some(module)
+            || imp.is_star()
+        {
             continue;
         }
         let aliases: Vec<ast::ImportAlias> = imp.aliases().collect();
@@ -682,10 +1090,16 @@ pub fn import_edit_for(file: &FileInfo, module: &str, name: &str) -> (TextRange,
             return noop;
         }
         if let Some(last) = aliases.last() {
-            return (TextRange::empty(last.syntax().text_range().end()), format!(", {name}"));
+            return (
+                TextRange::empty(last.syntax().text_range().end()),
+                format!(", {name}"),
+            );
         }
     }
-    (TextRange::empty(crate::import_placement::import_insert_offset(file)), format!("from {module} import {name}\n"))
+    (
+        TextRange::empty(crate::import_placement::import_insert_offset(file)),
+        format!("from {module} import {name}\n"),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -707,7 +1121,12 @@ pub struct CompletionSettings {
 
 impl Default for CompletionSettings {
     fn default() -> Self {
-        Self { show_as_you_type: true, case_sensitive: false, match_middle: true, hide_used: false }
+        Self {
+            show_as_you_type: true,
+            case_sensitive: false,
+            match_middle: true,
+            hide_used: false,
+        }
     }
 }
 
@@ -732,7 +1151,9 @@ pub fn camel_hump_match(label: &str, prefix: &str) -> bool {
         if c == '_' {
             return false;
         }
-        prev == '_' || (c.is_uppercase() && !prev.is_uppercase()) || (c.is_ascii_digit() && !prev.is_ascii_digit())
+        prev == '_'
+            || (c.is_uppercase() && !prev.is_uppercase())
+            || (c.is_ascii_digit() && !prev.is_ascii_digit())
     };
     // A lowercase first letter must match the first character of the name;
     // an uppercase one may start at any hump (`At` → `getAttribute`).
@@ -779,7 +1200,11 @@ pub fn match_score(label: &str, prefix: &str, settings: &CompletionSettings) -> 
         return Some(2);
     }
     if settings.match_middle {
-        let hit = if settings.case_sensitive { label.contains(prefix) } else { ll.contains(&lp) };
+        let hit = if settings.case_sensitive {
+            label.contains(prefix)
+        } else {
+            ll.contains(&lp)
+        };
         if hit {
             return Some(3);
         }
@@ -788,13 +1213,22 @@ pub fn match_score(label: &str, prefix: &str, settings: &CompletionSettings) -> 
 }
 
 /// Filters and ranks lookup items for the typed prefix.
-pub fn filter_items(items: Vec<CompletionItem>, prefix: &str, settings: &CompletionSettings) -> Vec<CompletionItem> {
+pub fn filter_items(
+    items: Vec<CompletionItem>,
+    prefix: &str,
+    settings: &CompletionSettings,
+) -> Vec<CompletionItem> {
     let mut scored: Vec<(u8, CompletionItem)> = items
         .into_iter()
         .filter(|i| !(settings.hide_used && i.label.as_str() == prefix))
         .filter_map(|i| match_score(&i.label, prefix, settings).map(|s| (s, i)))
         .collect();
-    scored.sort_by(|(sa, a), (sb, b)| sa.cmp(sb).then(a.priority.cmp(&b.priority)).then_with(|| features::is_keyword_argument(b).cmp(&features::is_keyword_argument(a))).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase())));
+    scored.sort_by(|(sa, a), (sb, b)| {
+        sa.cmp(sb)
+            .then(a.priority.cmp(&b.priority))
+            .then_with(|| features::is_keyword_argument(b).cmp(&features::is_keyword_argument(a)))
+            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+    });
     scored.dedup_by(|(_, a), (_, b)| a.label == b.label && a.kind == b.kind);
     scored.into_iter().map(|(_, i)| i).collect()
 }
@@ -879,7 +1313,11 @@ mod tests {
         let (db, f) = setup(&src2);
         let items = smart_complete(&db, &f, at(&src2, "f(1, )", 5));
         let ls = labels(&items);
-        assert!(ls.iter().position(|l| l == "True").unwrap() < ls.iter().position(|l| l == "count").unwrap(), "{ls:?}");
+        assert!(
+            ls.iter().position(|l| l == "True").unwrap()
+                < ls.iter().position(|l| l == "count").unwrap(),
+            "{ls:?}"
+        );
         assert!(ls.contains(&"False".to_string()));
         // class parameter: constructor call suggested.
         let src3 = src.replace("f(co)", "f(1, True, )");
@@ -919,18 +1357,45 @@ mod tests {
         assert!(camel_hump_match("getValue", "gV"));
         assert!(!camel_hump_match("assertTrue", "aF"));
         assert!(!camel_hump_match("value", "vx"));
-        let mk = |l: &str| CompletionItem { label: SmolStr::new(l), kind: CompletionKind::Function, detail: String::new(), insert: l.to_string(), caret_offset: None, priority: 5 };
-        let items = vec![mk("assertTrue"), mk("assertFalse"), mk("value"), mk("getAttribute"), mk("aTom")];
+        let mk = |l: &str| CompletionItem {
+            label: SmolStr::new(l),
+            kind: CompletionKind::Function,
+            detail: String::new(),
+            insert: l.to_string(),
+            caret_offset: None,
+            priority: 5,
+        };
+        let items = vec![
+            mk("assertTrue"),
+            mk("assertFalse"),
+            mk("value"),
+            mk("getAttribute"),
+            mk("aTom"),
+        ];
         let out = filter_items(items.clone(), "aT", &CompletionSettings::default());
         let ls: Vec<String> = out.iter().map(|i| i.label.to_string()).collect();
         assert_eq!(ls, vec!["aTom", "assertTrue", "getAttribute"]);
-        let out = filter_items(items.clone(), "at", &CompletionSettings { match_middle: false, ..Default::default() });
+        let out = filter_items(
+            items.clone(),
+            "at",
+            &CompletionSettings {
+                match_middle: false,
+                ..Default::default()
+            },
+        );
         let ls: Vec<String> = out.iter().map(|i| i.label.to_string()).collect();
         assert_eq!(ls, vec!["aTom", "assertTrue"]);
         let out = filter_items(items.clone(), "att", &CompletionSettings::default());
         let ls: Vec<String> = out.iter().map(|i| i.label.to_string()).collect();
         assert_eq!(ls, vec!["getAttribute"]);
-        let out = filter_items(items, "value", &CompletionSettings { hide_used: true, ..Default::default() });
+        let out = filter_items(
+            items,
+            "value",
+            &CompletionSettings {
+                hide_used: true,
+                ..Default::default()
+            },
+        );
         assert!(out.is_empty());
     }
 
@@ -946,21 +1411,38 @@ mod tests {
         let f = db.file(id).unwrap();
         let files = vec![hp.clone(), mp.clone()];
         let found = second_press_complete(&db, &f, at(main, "comp\n", 4), &files);
-        let names: Vec<(String, String)> = found.iter().map(|c| (c.module.clone(), c.name.clone())).collect();
-        assert!(names.contains(&("helpers".into(), "compute_total".into())), "{names:?}");
+        let names: Vec<(String, String)> = found
+            .iter()
+            .map(|c| (c.module.clone(), c.name.clone()))
+            .collect();
+        assert!(
+            names.contains(&("helpers".into(), "compute_total".into())),
+            "{names:?}"
+        );
         assert!(!names.iter().any(|(_, n)| n == "_private"));
         // Stdlib: `dataclass` from dataclasses.
         let main2 = "import os\n\nvalue = datacl\n";
         let id = db.set_file_text(&mp, main2);
         let f = db.file(id).unwrap();
         let found = second_press_complete(&db, &f, at(main2, "datacl\n", 6), &files);
-        assert!(found.iter().any(|c| c.module == "dataclasses" && c.name == "dataclass"), "{:?}", found.iter().map(|c| (&c.module, &c.name)).collect::<Vec<_>>());
+        assert!(
+            found
+                .iter()
+                .any(|c| c.module == "dataclasses" && c.name == "dataclass"),
+            "{:?}",
+            found
+                .iter()
+                .map(|c| (&c.module, &c.name))
+                .collect::<Vec<_>>()
+        );
         // Already visible names are not offered; module names are.
         let main3 = "import os\nfrom pathlib import Path\n\nvalue = Pat\nx = js\n";
         let id = db.set_file_text(&mp, main3);
         let f = db.file(id).unwrap();
         let found = second_press_complete(&db, &f, at(main3, "Pat\n", 3), &files);
-        assert!(!found.iter().any(|c| c.module == "pathlib" && c.name == "Path"));
+        assert!(!found
+            .iter()
+            .any(|c| c.module == "pathlib" && c.name == "Path"));
         let found = second_press_complete(&db, &f, at(main3, "js\n", 2), &files);
         assert!(found.iter().any(|c| c.is_module && c.module == "json"));
     }
@@ -972,7 +1454,11 @@ mod tests {
         let mp = PathBuf::from("/proj/main.py");
         let id = db.set_file_text(&mp, main);
         let f = db.file(id).unwrap();
-        let lib = |module: &str, name: &str, kind: CompletionKind| ImportableName { module: module.into(), name: name.into(), kind };
+        let lib = |module: &str, name: &str, kind: CompletionKind| ImportableName {
+            module: module.into(),
+            name: name.into(),
+            kind,
+        };
         let library = vec![
             lib("requests", "session", CompletionKind::Function),
             lib("requests", "Session", CompletionKind::Class),
@@ -981,17 +1467,58 @@ mod tests {
             lib("other", "unrelated", CompletionKind::Variable),
             lib("dataclasses", "dataclass", CompletionKind::Function),
         ];
-        let found = second_press_complete_with(&db, &f, at(main, "sess\n", 4), std::slice::from_ref(&mp), &library);
-        let got: Vec<(String, String, Option<usize>, String)> = found.iter().filter(|c| c.item.priority == 35).map(|c| (c.module.clone(), c.name.clone(), c.item.caret_offset, c.item.insert.clone())).collect();
+        let found = second_press_complete_with(
+            &db,
+            &f,
+            at(main, "sess\n", 4),
+            std::slice::from_ref(&mp),
+            &library,
+        );
+        let got: Vec<(String, String, Option<usize>, String)> = found
+            .iter()
+            .filter(|c| c.item.priority == 35)
+            .map(|c| {
+                (
+                    c.module.clone(),
+                    c.name.clone(),
+                    c.item.caret_offset,
+                    c.item.insert.clone(),
+                )
+            })
+            .collect();
         // `Session` is already imported (visible), private and unmatched names are left out.
-        assert_eq!(got, vec![("requests".to_string(), "session".to_string(), Some(8), "session()".to_string()), ("aiohttp".to_string(), "ClientSession".to_string(), None, "ClientSession".to_string())]);
-        assert!(found.iter().all(|c| c.item.detail == format!("from {}", c.module) || c.is_module));
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "requests".to_string(),
+                    "session".to_string(),
+                    Some(8),
+                    "session()".to_string()
+                ),
+                (
+                    "aiohttp".to_string(),
+                    "ClientSession".to_string(),
+                    None,
+                    "ClientSession".to_string()
+                )
+            ]
+        );
+        assert!(found
+            .iter()
+            .all(|c| c.item.detail == format!("from {}", c.module) || c.is_module));
         // A name the curated stdlib list already offers is not offered twice.
         let main2 = "value = datacl\n";
         let id = db.set_file_text(&mp, main2);
         let f = db.file(id).unwrap();
         let found = second_press_complete_with(&db, &f, at(main2, "datacl\n", 6), &[mp], &library);
-        assert_eq!(found.iter().filter(|c| c.module == "dataclasses" && c.name == "dataclass").count(), 1);
+        assert_eq!(
+            found
+                .iter()
+                .filter(|c| c.module == "dataclasses" && c.name == "dataclass")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1006,11 +1533,17 @@ mod tests {
         // Merge into `from pathlib import Path`.
         let (r, t) = import_edit_for(&f, "pathlib", "PurePath");
         assert_eq!(t, ", PurePath");
-        assert_eq!(&src[usize::from(r.start()) - 4..usize::from(r.start())], "Path");
+        assert_eq!(
+            &src[usize::from(r.start()) - 4..usize::from(r.start())],
+            "Path"
+        );
         // Merge into a parenthesized list.
         let (r, t) = import_edit_for(&f, "typing", "Optional");
         assert_eq!(t, ", Optional");
-        assert_eq!(&src[usize::from(r.start()) - 3..usize::from(r.start()) + 1], "Any,");
+        assert_eq!(
+            &src[usize::from(r.start()) - 3..usize::from(r.start()) + 1],
+            "Any,"
+        );
         // Already imported → no-op.
         let (_, t) = import_edit_for(&f, "pathlib", "Path");
         assert!(t.is_empty());

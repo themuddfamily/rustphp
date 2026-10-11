@@ -22,7 +22,13 @@ impl EditorState {
         let mut any = false;
         let heads: Vec<TextSize> = self.carets.iter().map(|k| k.head()).collect();
         // A line inside a multi-line string is text, not a clause.
-        let in_string: Vec<bool> = heads.iter().map(|&h| self.offset_in_string(self.doc.line_range(self.doc.line_of(h)).start()) || self.offset_in_string(h)).collect();
+        let in_string: Vec<bool> = heads
+            .iter()
+            .map(|&h| {
+                self.offset_in_string(self.doc.line_range(self.doc.line_of(h)).start())
+                    || self.offset_in_string(h)
+            })
+            .collect();
         for (k, in_string) in self.carets.iter().zip(in_string) {
             let head = k.head();
             let line = self.doc.line_of(head);
@@ -38,10 +44,15 @@ impl EditorState {
                 continue;
             }
             let above = self.doc.slice(TextRange::new(TextSize::new(0), lr.start()));
-            if let Some(target) = super::python_indent::clause_indent(&typed, &above, opts.tab_size, opts.indent_size) {
+            if let Some(target) =
+                super::python_indent::clause_indent(&typed, &above, opts.tab_size, opts.indent_size)
+            {
                 let ws = leading_whitespace(&text).len();
                 if ws < col {
-                    edits.push(Edit::replace(TextRange::new(lr.start(), lr.start() + ts(ws)), make_indent(target, opts.use_tabs, opts.tab_size)));
+                    edits.push(Edit::replace(
+                        TextRange::new(lr.start(), lr.start() + ts(ws)),
+                        make_indent(target, opts.use_tabs, opts.tab_size),
+                    ));
                     any = true;
                 }
             }
@@ -52,7 +63,11 @@ impl EditorState {
         edits.sort_by_key(|e| (e.range.start(), e.range.end()));
         // Its own undo step, so Ctrl+Z restores the typed indentation.
         let group = self.group_for(LastOp::Other);
-        let carets = self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.head(), true))).collect();
+        let carets = self
+            .carets
+            .iter()
+            .map(|k| Caret::at(map_offset(&edits, k.head(), true)))
+            .collect();
         self.apply(edits, carets, group, Some("Indent"));
         true
     }
@@ -73,16 +88,40 @@ impl EditorState {
             return false;
         }
         let header = before.trim_start();
-        let header = header.strip_prefix("async").filter(|r| r.starts_with([' ', '\t'])).map(str::trim_start).unwrap_or(header);
-        let Some(name) = header.strip_prefix("def").filter(|r| r.starts_with([' ', '\t'])).map(str::trim) else { return false };
-        if name.is_empty() || !name.chars().next().is_some_and(rustpy_core::is_ident_start) || !name.chars().all(rustpy_core::is_ident_continue) {
+        let header = header
+            .strip_prefix("async")
+            .filter(|r| r.starts_with([' ', '\t']))
+            .map(str::trim_start)
+            .unwrap_or(header);
+        let Some(name) = header
+            .strip_prefix("def")
+            .filter(|r| r.starts_with([' ', '\t']))
+            .map(str::trim)
+        else {
+            return false;
+        };
+        if name.is_empty()
+            || !name.chars().next().is_some_and(rustpy_core::is_ident_start)
+            || !name.chars().all(rustpy_core::is_ident_continue)
+        {
             return false;
         }
-        let Some(param) = self.method_receiver(line) else { return false };
-        let close = if after.trim_start().starts_with(')') { "" } else { ")" };
+        let Some(param) = self.method_receiver(line) else {
+            return false;
+        };
+        let close = if after.trim_start().starts_with(')') {
+            ""
+        } else {
+            ")"
+        };
         let group = self.group_for(LastOp::Typing);
         let caret = head + ts(1 + param.len());
-        self.apply(vec![Edit::insert(head, format!("({param}{close}"))], vec![Caret::at(caret)], group, None);
+        self.apply(
+            vec![Edit::insert(head, format!("({param}{close}"))],
+            vec![Caret::at(caret)],
+            group,
+            None,
+        );
         if !close.is_empty() {
             self.auto_closers.push(caret);
         }
@@ -104,7 +143,11 @@ impl EditorState {
             }
             let ind = indent_width(&t, 4);
             if decorators && ind == def_indent && stripped.starts_with('@') {
-                let name = stripped.trim_start_matches('@').split(['(', ' ']).next().unwrap_or("");
+                let name = stripped
+                    .trim_start_matches('@')
+                    .split(['(', ' '])
+                    .next()
+                    .unwrap_or("");
                 match name.rsplit('.').next().unwrap_or(name) {
                     "staticmethod" => return None,
                     "classmethod" => receiver = "cls",
@@ -114,7 +157,8 @@ impl EditorState {
             }
             decorators = false;
             if ind < def_indent {
-                return (stripped.starts_with("class ") || stripped.starts_with("class\t")).then_some(receiver);
+                return (stripped.starts_with("class ") || stripped.starts_with("class\t"))
+                    .then_some(receiver);
             }
         }
         None
@@ -133,7 +177,12 @@ impl EditorState {
         let col = usize::from(head - lr.start()).min(text.len());
         let (before, after) = text.split_at(col);
         let pair = format!("{c}{c}");
-        if !before.ends_with(&pair) || !matches!(after.chars().next(), None | Some(' ' | '\t' | ')' | ']' | '}' | ',' | ';' | ':')) {
+        if !before.ends_with(&pair)
+            || !matches!(
+                after.chars().next(),
+                None | Some(' ' | '\t' | ')' | ']' | '}' | ',' | ';' | ':')
+            )
+        {
             return false;
         }
         // The two quotes must be an empty string literal: not the end of
@@ -141,13 +190,26 @@ impl EditorState {
         // still open, so ask the whole document's tokens, not the line's.
         let quotes_at = head - ts(pair.len());
         let root = self.syntax().syntax_node();
-        let Some(tok) = root.token_at_offset(quotes_at).right_biased() else { return false };
-        if tok.kind() != SyntaxKind::STRING || tok.text_range().end() != head || tok.text().trim_start_matches(|ch: char| ch.is_ascii_alphabetic()) != pair {
+        let Some(tok) = root.token_at_offset(quotes_at).right_biased() else {
+            return false;
+        };
+        if tok.kind() != SyntaxKind::STRING
+            || tok.text_range().end() != head
+            || tok
+                .text()
+                .trim_start_matches(|ch: char| ch.is_ascii_alphabetic())
+                != pair
+        {
             return false;
         }
         let group = self.group_for(LastOp::Typing);
         let triple: String = std::iter::repeat_n(c, 3).collect();
-        self.apply(vec![Edit::insert(head, format!("{c}{triple}"))], vec![Caret::at(head + ts(c.len_utf8()))], group, None);
+        self.apply(
+            vec![Edit::insert(head, format!("{c}{triple}"))],
+            vec![Caret::at(head + ts(c.len_utf8()))],
+            group,
+            None,
+        );
         true
     }
 
@@ -156,7 +218,11 @@ impl EditorState {
     /// documentation stub should replace it. A lone `"""` gets its closing
     /// quotes first so the file parses again.
     pub fn prepare_docstring_stub(&mut self) -> bool {
-        if self.language != Language::Python || self.carets.len() != 1 || self.has_selection() || self.is_large_file() {
+        if self.language != Language::Python
+            || self.carets.len() != 1
+            || self.has_selection()
+            || self.is_large_file()
+        {
             return false;
         }
         let head = self.primary().head();
@@ -182,13 +248,21 @@ impl EditorState {
         // and the string must be empty or still unterminated.
         {
             let root = self.syntax().syntax_node();
-            let Some(tok) = root.token_at_offset(quote_at).right_biased() else { return false };
-            if !matches!(tok.kind(), SyntaxKind::STRING | SyntaxKind::ERROR_TOKEN) || tok.text_range().start() != quote_at {
+            let Some(tok) = root.token_at_offset(quote_at).right_biased() else {
+                return false;
+            };
+            if !matches!(tok.kind(), SyntaxKind::STRING | SyntaxKind::ERROR_TOKEN)
+                || tok.text_range().start() != quote_at
+            {
                 return false;
             }
             let body = tok.text();
             let terminated = body.len() >= 2 * quotes.len() && body.ends_with(quotes);
-            if terminated && !body[quotes.len()..body.len() - quotes.len()].trim().is_empty() {
+            if terminated
+                && !body[quotes.len()..body.len() - quotes.len()]
+                    .trim()
+                    .is_empty()
+            {
                 return false;
             }
         }
@@ -197,7 +271,12 @@ impl EditorState {
         }
         if open {
             let group = self.group_for(LastOp::Other);
-            self.apply(vec![Edit::insert(head, quotes.to_string())], vec![Caret::at(head)], group, None);
+            self.apply(
+                vec![Edit::insert(head, quotes.to_string())],
+                vec![Caret::at(head)],
+                group,
+                None,
+            );
         }
         true
     }
@@ -205,17 +284,32 @@ impl EditorState {
     /// Whether the statement starting at `off` is the first one of a function body.
     fn starts_function_body(&mut self, off: TextSize) -> bool {
         let root = self.syntax().syntax_node();
-        let Some(tok) = root.token_at_offset(off).right_biased() else { return false };
-        let Some(stmt) = tok.parent_ancestors().find(|n| n.kind().is_statement()) else { return false };
-        let Some(block) = stmt.parent().filter(|b| b.kind() == SyntaxKind::BLOCK) else { return false };
-        block.parent().is_some_and(|f| f.kind() == SyntaxKind::FUNC_DEF) && block.children().find(|c| c.kind().is_statement()).is_some_and(|first| first == stmt)
+        let Some(tok) = root.token_at_offset(off).right_biased() else {
+            return false;
+        };
+        let Some(stmt) = tok.parent_ancestors().find(|n| n.kind().is_statement()) else {
+            return false;
+        };
+        let Some(block) = stmt.parent().filter(|b| b.kind() == SyntaxKind::BLOCK) else {
+            return false;
+        };
+        block
+            .parent()
+            .is_some_and(|f| f.kind() == SyntaxKind::FUNC_DEF)
+            && block
+                .children()
+                .find(|c| c.kind().is_statement())
+                .is_some_and(|first| first == stmt)
     }
 
     /// Moves the caret from the opening quotes of a generated docstring stub
     /// to the end of its (indented, empty) summary line.
     pub fn caret_to_docstring_summary(&mut self) {
         let line = self.doc.line_of(self.primary().head());
-        if line + 1 < self.doc.line_count() && self.doc.line_text(line + 1).trim().is_empty() && self.doc.line_text(line).trim().ends_with(['"', '\'']) {
+        if line + 1 < self.doc.line_count()
+            && self.doc.line_text(line + 1).trim().is_empty()
+            && self.doc.line_text(line).trim().ends_with(['"', '\''])
+        {
             self.set_carets(vec![Caret::at(self.doc.line_range(line + 1).end())]);
         }
     }
@@ -255,7 +349,11 @@ mod tests {
         type_str(&mut t, "\nexcept ValueError:", &o);
         assert_eq!(t.doc.text(), "try:\n    x = 1\nexcept ValueError:");
         assert!(t.undo());
-        assert_eq!(t.doc.text(), "try:\n    x = 1\n    except ValueError", "undo takes back the colon and the dedent first");
+        assert_eq!(
+            t.doc.text(),
+            "try:\n    x = 1\n    except ValueError",
+            "undo takes back the colon and the dedent first"
+        );
         // A colon elsewhere does nothing special.
         let mut d = ed("if a:\n    d = {'else'");
         d.move_doc_end(false);
@@ -270,16 +368,27 @@ mod tests {
         e.move_doc_end(false);
         e.insert_text("(", &o);
         assert_eq!(e.doc.text(), "class C:\n    def m(self)");
-        assert_eq!(e.primary_position(), Position::new(1, 14), "caret after self");
+        assert_eq!(
+            e.primary_position(),
+            Position::new(1, 14),
+            "caret after self"
+        );
         e.insert_text(",", &o);
         e.insert_text(" ", &o);
         e.insert_text("x", &o);
         e.insert_text(")", &o);
-        assert_eq!(e.doc.text(), "class C:\n    def m(self, x)", "the inserted ) is typed over");
+        assert_eq!(
+            e.doc.text(),
+            "class C:\n    def m(self, x)",
+            "the inserted ) is typed over"
+        );
         let mut c = ed("class C:\n    @classmethod\n    def make");
         c.move_doc_end(false);
         c.insert_text("(", &o);
-        assert_eq!(c.doc.text(), "class C:\n    @classmethod\n    def make(cls)");
+        assert_eq!(
+            c.doc.text(),
+            "class C:\n    @classmethod\n    def make(cls)"
+        );
         let mut s = ed("class C:\n    @staticmethod\n    def f");
         s.move_doc_end(false);
         s.insert_text("(", &o);
@@ -291,8 +400,15 @@ mod tests {
         let mut n = ed("class C:\n    def m(self):\n        def inner");
         n.move_doc_end(false);
         n.insert_text("(", &o);
-        assert_eq!(n.doc.text(), "class C:\n    def m(self):\n        def inner()", "nested functions are not methods");
-        let off = EditOptions { insert_self: false, ..EditOptions::default() };
+        assert_eq!(
+            n.doc.text(),
+            "class C:\n    def m(self):\n        def inner()",
+            "nested functions are not methods"
+        );
+        let off = EditOptions {
+            insert_self: false,
+            ..EditOptions::default()
+        };
         let mut x = ed("class C:\n    def m");
         x.move_doc_end(false);
         x.insert_text("(", &off);
@@ -309,7 +425,11 @@ mod tests {
         assert_eq!(e.primary_position(), Position::new(1, 7));
         type_str(&mut e, "Doc.", &o);
         type_str(&mut e, "\"\"\"", &o);
-        assert_eq!(e.doc.text(), "def f():\n    \"\"\"Doc.\"\"\"", "closing quotes are typed over");
+        assert_eq!(
+            e.doc.text(),
+            "def f():\n    \"\"\"Doc.\"\"\"",
+            "closing quotes are typed over"
+        );
         // Single quotes too; a closed string is not reopened.
         let mut s = ed("x = ");
         s.move_doc_end(false);
@@ -318,8 +438,15 @@ mod tests {
         let mut n = ed("x = \"a\"\"");
         n.move_doc_end(false);
         n.insert_text("\"", &o);
-        assert_eq!(n.doc.text(), "x = \"a\"\"\"", "not after a non-empty string");
-        let off = EditOptions { close_triple_quotes: false, ..EditOptions::default() };
+        assert_eq!(
+            n.doc.text(),
+            "x = \"a\"\"\"",
+            "not after a non-empty string"
+        );
+        let off = EditOptions {
+            close_triple_quotes: false,
+            ..EditOptions::default()
+        };
         let mut p = ed("");
         type_str(&mut p, "\"\"\"", &off);
         assert_eq!(p.doc.text(), "\"\"\"");
@@ -333,7 +460,10 @@ mod tests {
         let mut e = ed(src);
         e.move_primary_to(Position::new(4, 7));
         e.newline(&o);
-        assert!(!e.prepare_docstring_stub(), "closing quotes of an existing docstring");
+        assert!(
+            !e.prepare_docstring_stub(),
+            "closing quotes of an existing docstring"
+        );
         // Enter after opening quotes whose summary is on the next line.
         let src = "def f(a):\n    \"\"\"\n    Summary.\n    \"\"\"\n    return a\n";
         let mut e = ed(src);
@@ -375,6 +505,9 @@ mod tests {
         assert!(!s.prepare_docstring_stub());
         let mut n = ed("def f():\n    x = \"\"\"\n    \"\"\"");
         n.move_primary_to(Position::new(2, 4));
-        assert!(!n.prepare_docstring_stub(), "a string assignment is no docstring");
+        assert!(
+            !n.prepare_docstring_stub(),
+            "a string assignment is no docstring"
+        );
     }
 }

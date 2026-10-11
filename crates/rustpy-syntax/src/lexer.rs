@@ -28,7 +28,10 @@ impl Token {
 /// previous pass), so valid code — whose brackets always balance — is never
 /// affected by it.
 pub fn tokenize(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
-    let mut recovery = Recovery { suspects: Vec::new(), all_from: usize::MAX };
+    let mut recovery = Recovery {
+        suspects: Vec::new(),
+        all_from: usize::MAX,
+    };
     loop {
         let mut lx = Lexer::new(src, &recovery);
         lx.run();
@@ -84,7 +87,10 @@ pub fn is_ident_continue(c: char) -> bool {
 #[derive(Clone, Debug)]
 enum Mode {
     /// Regular Python code; `nesting` counts open brackets in this mode.
-    Code { nesting: usize, in_fstring_expr: bool },
+    Code {
+        nesting: usize,
+        in_fstring_expr: bool,
+    },
     /// Literal part of an f/t-string.
     StringMiddle(StringCtx),
     /// Format spec after `:` inside a replacement field.
@@ -134,7 +140,10 @@ impl<'a> Lexer<'a> {
             indents: vec![(0, 0)],
             at_line_start: true,
             line_has_tokens: false,
-            modes: vec![Mode::Code { nesting: 0, in_fstring_expr: false }],
+            modes: vec![Mode::Code {
+                nesting: 0,
+                in_fstring_expr: false,
+            }],
             outer_bracket: None,
             top_open: None,
             unclosed_at_eof: None,
@@ -175,10 +184,17 @@ impl<'a> Lexer<'a> {
         if !kind.is_trivia() && !matches!(kind, NEWLINE | INDENT | DEDENT) {
             self.line_has_tokens = true;
         }
-        self.tokens.push(Token { kind, range: TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)) });
+        self.tokens.push(Token {
+            kind,
+            range: TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)),
+        });
     }
     fn error(&mut self, start: usize, end: usize, msg: impl Into<String>) {
-        self.diags.push(Diagnostic::error(TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)), "syntax", msg));
+        self.diags.push(Diagnostic::error(
+            TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)),
+            "syntax",
+            msg,
+        ));
     }
     fn nesting(&self) -> usize {
         match self.modes.last() {
@@ -252,14 +268,26 @@ impl<'a> Lexer<'a> {
                 if matches!(self.peek(), Some('\n' | '\r')) {
                     self.bump_newline();
                     if self.pos == self.src.len() {
-                        self.error(start, self.pos, "unexpected end of file after line continuation");
+                        self.error(
+                            start,
+                            self.pos,
+                            "unexpected end of file after line continuation",
+                        );
                     }
                     self.emit(WHITESPACE, start);
                 } else if self.peek().is_none() {
-                    self.error(start, self.pos, "unexpected end of file after line continuation");
+                    self.error(
+                        start,
+                        self.pos,
+                        "unexpected end of file after line continuation",
+                    );
                     self.emit(WHITESPACE, start);
                 } else {
-                    self.error(start, self.pos, "unexpected character after line continuation character");
+                    self.error(
+                        start,
+                        self.pos,
+                        "unexpected character after line continuation character",
+                    );
                     self.emit(ERROR_TOKEN, start);
                 }
             }
@@ -274,8 +302,18 @@ impl<'a> Lexer<'a> {
                 if c == '\r' && self.peek() == Some('\n') {
                     self.bump();
                 }
-                let in_expr = matches!(self.modes.last(), Some(Mode::Code { in_fstring_expr: true, .. }));
-                if self.nesting() > 0 && !in_expr && self.modes.len() == 1 && self.unclosed_bracket_recovery() {
+                let in_expr = matches!(
+                    self.modes.last(),
+                    Some(Mode::Code {
+                        in_fstring_expr: true,
+                        ..
+                    })
+                );
+                if self.nesting() > 0
+                    && !in_expr
+                    && self.modes.len() == 1
+                    && self.unclosed_bracket_recovery()
+                {
                     // Pretend the bracket was closed: behave like a regular logical newline.
                     if let Some(n) = self.nesting_mut() {
                         *n = 0;
@@ -292,7 +330,11 @@ impl<'a> Lexer<'a> {
                     }
                 }
             }
-            c if c.is_ascii_digit() || (c == '.' && self.peek_at(1).is_some_and(|d| d.is_ascii_digit())) => self.lex_number(),
+            c if c.is_ascii_digit()
+                || (c == '.' && self.peek_at(1).is_some_and(|d| d.is_ascii_digit())) =>
+            {
+                self.lex_number()
+            }
             c if is_ident_start(c) => self.lex_ident_or_string(),
             '"' | '\'' => self.lex_string(start, StringFlags::default()),
             _ => self.lex_punct(),
@@ -305,20 +347,37 @@ impl<'a> Lexer<'a> {
     /// never closed and lexing resumes in statement mode. Only brackets that
     /// a previous pass found unclosed are candidates (see [`tokenize`]).
     fn unclosed_bracket_recovery(&mut self) -> bool {
-        let Some((open_pos, open_indent)) = self.outer_bracket else { return false };
+        let Some((open_pos, open_indent)) = self.outer_bracket else {
+            return false;
+        };
         let next = self.next_code_line();
         if next.is_empty() {
             return false;
         }
-        let indent = next.bytes().take_while(|b| *b == b' ' || *b == b'\t').map(|b| if b == b'\t' { 8 } else { 1 }).sum::<usize>();
-        let word: String = next.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        let indent = next
+            .bytes()
+            .take_while(|b| *b == b' ' || *b == b'\t')
+            .map(|b| if b == b'\t' { 8 } else { 1 })
+            .sum::<usize>();
+        let word: String = next
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
         // Keywords that can never continue an expression inside brackets.
-        const ALWAYS: &[&str] = &["def", "class", "return", "elif", "while", "with", "try", "except", "finally", "import", "pass", "raise", "break", "continue", "global", "nonlocal", "assert", "del"];
+        const ALWAYS: &[&str] = &[
+            "def", "class", "return", "elif", "while", "with", "try", "except", "finally",
+            "import", "pass", "raise", "break", "continue", "global", "nonlocal", "assert", "del",
+        ];
         // Keywords that may appear inside expressions; only trust them when the
         // line is not indented deeper than the line that opened the bracket.
-        const DEDENTED_ONLY: &[&str] = &["if", "else", "for", "from", "async", "await", "yield", "not", "lambda", "match", "case"];
+        const DEDENTED_ONLY: &[&str] = &[
+            "if", "else", "for", "from", "async", "await", "yield", "not", "lambda", "match",
+            "case",
+        ];
         let is_decorator = next.trim_start().starts_with('@');
-        let recover = ALWAYS.contains(&word.as_str()) || (indent <= open_indent && (DEDENTED_ONLY.contains(&word.as_str()) || is_decorator));
+        let recover = ALWAYS.contains(&word.as_str())
+            || (indent <= open_indent && (DEDENTED_ONLY.contains(&word.as_str()) || is_decorator));
         if !recover {
             return false;
         }
@@ -385,7 +444,11 @@ impl<'a> Lexer<'a> {
                     self.bump_newline();
                     continued_end = self.pos;
                     if self.pos == self.src.len() {
-                        self.error(backslash, self.pos, "unexpected end of file after line continuation");
+                        self.error(
+                            backslash,
+                            self.pos,
+                            "unexpected end of file after line continuation",
+                        );
                     }
                     continue;
                 }
@@ -408,7 +471,11 @@ impl<'a> Lexer<'a> {
         let (top, alttop) = *self.indents.last().unwrap();
         if col > top {
             if altcol <= alttop {
-                self.error(start, self.pos, "inconsistent use of tabs and spaces in indentation");
+                self.error(
+                    start,
+                    self.pos,
+                    "inconsistent use of tabs and spaces in indentation",
+                );
             }
             self.indents.push((col, altcol));
             // The continuation lines are trivia; INDENT only covers the
@@ -428,13 +495,25 @@ impl<'a> Lexer<'a> {
                 }
                 let (t, at) = *self.indents.last().unwrap();
                 if col != t {
-                    self.error(start, self.pos, "unindent does not match any outer indentation level");
+                    self.error(
+                        start,
+                        self.pos,
+                        "unindent does not match any outer indentation level",
+                    );
                     self.indents.push((col, altcol));
                 } else if altcol != at {
-                    self.error(start, self.pos, "inconsistent use of tabs and spaces in indentation");
+                    self.error(
+                        start,
+                        self.pos,
+                        "inconsistent use of tabs and spaces in indentation",
+                    );
                 }
             } else if altcol != alttop {
-                self.error(start, self.pos, "inconsistent use of tabs and spaces in indentation");
+                self.error(
+                    start,
+                    self.pos,
+                    "inconsistent use of tabs and spaces in indentation",
+                );
             }
         }
     }
@@ -463,14 +542,18 @@ impl<'a> Lexer<'a> {
     /// `[0x1for x in y]`, `1or 2`.
     fn keyword_follows(&self) -> bool {
         let rest = &self.src[self.pos..];
-        ["and", "else", "for", "if", "in", "is", "not", "or"].iter().any(|kw| rest.starts_with(kw))
+        ["and", "else", "for", "if", "in", "is", "not", "or"]
+            .iter()
+            .any(|kw| rest.starts_with(kw))
     }
 
     fn lex_number(&mut self) {
         let start = self.pos;
         let mut kind = INT_NUMBER;
         let mut name = "decimal";
-        if self.peek() == Some('0') && matches!(self.peek_at(1), Some('x' | 'X' | 'o' | 'O' | 'b' | 'B')) {
+        if self.peek() == Some('0')
+            && matches!(self.peek_at(1), Some('x' | 'X' | 'o' | 'O' | 'b' | 'B'))
+        {
             self.bump();
             let radix = self.bump().map_or('x', |c| c.to_ascii_lowercase());
             let any = match radix {
@@ -492,7 +575,11 @@ impl<'a> Lexer<'a> {
                 while self.peek().is_some_and(|c| c.is_ascii_digit() || c == '_') {
                     self.bump();
                 }
-                self.error(start, self.pos, format!("invalid digit '{d}' in {name} literal"));
+                self.error(
+                    start,
+                    self.pos,
+                    format!("invalid digit '{d}' in {name} literal"),
+                );
                 self.emit(INT_NUMBER, start);
                 return;
             }
@@ -532,7 +619,11 @@ impl<'a> Lexer<'a> {
             }
         }
         // `1abc`, `0x1g`, `1_`: a number directly followed by a name character.
-        if self.peek().is_some_and(|c| c.is_ascii() && is_ident_continue(c)) && !self.keyword_follows() {
+        if self
+            .peek()
+            .is_some_and(|c| c.is_ascii() && is_ident_continue(c))
+            && !self.keyword_follows()
+        {
             self.error(start, self.pos, format!("invalid {name} literal"));
         }
         self.emit(kind, start);
@@ -547,10 +638,22 @@ impl<'a> Lexer<'a> {
         while n < 2 {
             match self.peek_at(n) {
                 Some('r' | 'R') if !flags.raw => flags.raw = true,
-                Some('b' | 'B') if !flags.bytes && !flags.unicode && !flags.fstring && !flags.template => flags.bytes = true,
+                Some('b' | 'B')
+                    if !flags.bytes && !flags.unicode && !flags.fstring && !flags.template =>
+                {
+                    flags.bytes = true
+                }
                 Some('u' | 'U') if n == 0 => flags.unicode = true,
-                Some('f' | 'F') if !flags.fstring && !flags.bytes && !flags.unicode && !flags.template => flags.fstring = true,
-                Some('t' | 'T') if !flags.template && !flags.bytes && !flags.unicode && !flags.fstring => flags.template = true,
+                Some('f' | 'F')
+                    if !flags.fstring && !flags.bytes && !flags.unicode && !flags.template =>
+                {
+                    flags.fstring = true
+                }
+                Some('t' | 'T')
+                    if !flags.template && !flags.bytes && !flags.unicode && !flags.fstring =>
+                {
+                    flags.template = true
+                }
                 _ => {
                     valid_prefix = false;
                     break;
@@ -587,15 +690,35 @@ impl<'a> Lexer<'a> {
             self.pos += 2;
         }
         if flags.fstring || flags.template {
-            let ctx = StringCtx { quote, triple, raw: flags.raw, template: flags.template };
-            self.emit(if flags.template { TSTRING_START } else { FSTRING_START }, start);
+            let ctx = StringCtx {
+                quote,
+                triple,
+                raw: flags.raw,
+                template: flags.template,
+            };
+            self.emit(
+                if flags.template {
+                    TSTRING_START
+                } else {
+                    FSTRING_START
+                },
+                start,
+            );
             self.modes.push(Mode::StringMiddle(ctx));
             return;
         }
         loop {
             match self.peek() {
                 None => {
-                    self.error(start, self.pos, if triple { "unterminated triple-quoted string literal" } else { "unterminated string literal" });
+                    self.error(
+                        start,
+                        self.pos,
+                        if triple {
+                            "unterminated triple-quoted string literal"
+                        } else {
+                            "unterminated string literal"
+                        },
+                    );
                     break;
                 }
                 Some('\\') => {
@@ -634,8 +757,16 @@ impl<'a> Lexer<'a> {
     /// closing quote, or (for format specs) the closing `}`.
     fn lex_string_middle(&mut self, ctx: StringCtx, format_spec: bool) {
         let start = self.pos;
-        let middle = if ctx.template { TSTRING_MIDDLE } else { FSTRING_MIDDLE };
-        let end_kind = if ctx.template { TSTRING_END } else { FSTRING_END };
+        let middle = if ctx.template {
+            TSTRING_MIDDLE
+        } else {
+            FSTRING_MIDDLE
+        };
+        let end_kind = if ctx.template {
+            TSTRING_END
+        } else {
+            FSTRING_END
+        };
         loop {
             match self.peek() {
                 None => {
@@ -681,7 +812,10 @@ impl<'a> Lexer<'a> {
                     let s = self.pos;
                     self.bump();
                     self.emit(L_BRACE, s);
-                    self.modes.push(Mode::Code { nesting: 0, in_fstring_expr: true });
+                    self.modes.push(Mode::Code {
+                        nesting: 0,
+                        in_fstring_expr: true,
+                    });
                     return;
                 }
                 Some('}') => {
@@ -700,7 +834,11 @@ impl<'a> Lexer<'a> {
                         self.pos += 2;
                         continue;
                     }
-                    self.error(self.pos, self.pos + 1, "f-string: single '}' is not allowed");
+                    self.error(
+                        self.pos,
+                        self.pos + 1,
+                        "f-string: single '}' is not allowed",
+                    );
                     self.bump();
                 }
                 Some('\n' | '\r') if !ctx.triple => {
@@ -712,7 +850,9 @@ impl<'a> Lexer<'a> {
                     return;
                 }
                 Some(c) if c == ctx.quote && !format_spec => {
-                    let closes = !ctx.triple || (self.peek_at(1) == Some(ctx.quote) && self.peek_at(2) == Some(ctx.quote));
+                    let closes = !ctx.triple
+                        || (self.peek_at(1) == Some(ctx.quote)
+                            && self.peek_at(2) == Some(ctx.quote));
                     if closes {
                         if self.pos > start {
                             self.emit(middle, start);
@@ -743,8 +883,20 @@ impl<'a> Lexer<'a> {
 
     fn lex_punct(&mut self) {
         let start = self.pos;
-        let in_fstring_expr = matches!(self.modes.last(), Some(Mode::Code { in_fstring_expr: true, .. }));
-        const THREE: &[(&str, SyntaxKind)] = &[("...", ELLIPSIS), ("//=", SLASH_SLASH_EQ), (">>=", SHR_EQ), ("<<=", SHL_EQ), ("**=", STAR_STAR_EQ)];
+        let in_fstring_expr = matches!(
+            self.modes.last(),
+            Some(Mode::Code {
+                in_fstring_expr: true,
+                ..
+            })
+        );
+        const THREE: &[(&str, SyntaxKind)] = &[
+            ("...", ELLIPSIS),
+            ("//=", SLASH_SLASH_EQ),
+            (">>=", SHR_EQ),
+            ("<<=", SHL_EQ),
+            ("**=", STAR_STAR_EQ),
+        ];
         const TWO: &[(&str, SyntaxKind)] = &[
             ("->", ARROW),
             ("+=", PLUS_EQ),
@@ -883,7 +1035,9 @@ impl<'a> Lexer<'a> {
             _ => {
                 let msg = match c {
                     '$' | '?' | '`' => format!("invalid character '{c}'"),
-                    c if !c.is_ascii() => format!("invalid non-printable or non-ASCII character '{c}'"),
+                    c if !c.is_ascii() => {
+                        format!("invalid non-printable or non-ASCII character '{c}'")
+                    }
                     _ => format!("invalid character '{c}'"),
                 };
                 self.error(start, self.pos, msg);
@@ -908,11 +1062,20 @@ mod tests {
     use super::*;
 
     fn kinds(src: &str) -> Vec<SyntaxKind> {
-        tokenize(src).0.into_iter().map(|t| t.kind).filter(|k| !matches!(k, WHITESPACE)).collect()
+        tokenize(src)
+            .0
+            .into_iter()
+            .map(|t| t.kind)
+            .filter(|k| !matches!(k, WHITESPACE))
+            .collect()
     }
 
     fn texts(src: &str) -> Vec<(SyntaxKind, String)> {
-        tokenize(src).0.into_iter().map(|t| (t.kind, src[t.range].to_string())).collect()
+        tokenize(src)
+            .0
+            .into_iter()
+            .map(|t| (t.kind, src[t.range].to_string()))
+            .collect()
     }
 
     #[test]
@@ -924,56 +1087,235 @@ mod tests {
     #[test]
     fn indentation() {
         let k = kinds("if x:\n    y\n    z\nw\n");
-        assert_eq!(k, vec![IF_KW, IDENT, COLON, NEWLINE, INDENT, IDENT, NEWLINE, IDENT, NEWLINE, DEDENT, IDENT, NEWLINE]);
+        assert_eq!(
+            k,
+            vec![
+                IF_KW, IDENT, COLON, NEWLINE, INDENT, IDENT, NEWLINE, IDENT, NEWLINE, DEDENT,
+                IDENT, NEWLINE
+            ]
+        );
         let k = kinds("def f():\n  if a:\n    b\nc");
-        assert_eq!(k, vec![DEF_KW, IDENT, L_PAREN, R_PAREN, COLON, NEWLINE, INDENT, IF_KW, IDENT, COLON, NEWLINE, INDENT, IDENT, NEWLINE, DEDENT, DEDENT, IDENT, NEWLINE]);
+        assert_eq!(
+            k,
+            vec![
+                DEF_KW, IDENT, L_PAREN, R_PAREN, COLON, NEWLINE, INDENT, IF_KW, IDENT, COLON,
+                NEWLINE, INDENT, IDENT, NEWLINE, DEDENT, DEDENT, IDENT, NEWLINE
+            ]
+        );
     }
 
     #[test]
     fn blank_and_comment_lines_are_nl() {
-        assert_eq!(kinds("x\n\n# c\n   \ny\n"), vec![IDENT, NEWLINE, NL, COMMENT, NL, NL, IDENT, NEWLINE]);
+        assert_eq!(
+            kinds("x\n\n# c\n   \ny\n"),
+            vec![IDENT, NEWLINE, NL, COMMENT, NL, NL, IDENT, NEWLINE]
+        );
     }
 
     #[test]
     fn brackets_join_lines() {
-        assert_eq!(kinds("f(1,\n  2)\n"), vec![IDENT, L_PAREN, INT_NUMBER, COMMA, NL, INT_NUMBER, R_PAREN, NEWLINE]);
-        assert_eq!(kinds("x = 1 + \\\n 2\n"), vec![IDENT, EQ, INT_NUMBER, PLUS, INT_NUMBER, NEWLINE]);
+        assert_eq!(
+            kinds("f(1,\n  2)\n"),
+            vec![IDENT, L_PAREN, INT_NUMBER, COMMA, NL, INT_NUMBER, R_PAREN, NEWLINE]
+        );
+        assert_eq!(
+            kinds("x = 1 + \\\n 2\n"),
+            vec![IDENT, EQ, INT_NUMBER, PLUS, INT_NUMBER, NEWLINE]
+        );
     }
 
     #[test]
     fn numbers() {
-        assert_eq!(kinds("0x_FF 0o17 0b1_0 1_000 3.14 .5 1e10 2.j 1J 10"), vec![INT_NUMBER, INT_NUMBER, INT_NUMBER, INT_NUMBER, FLOAT_NUMBER, FLOAT_NUMBER, FLOAT_NUMBER, COMPLEX_NUMBER, COMPLEX_NUMBER, INT_NUMBER, NEWLINE]);
-        assert_eq!(kinds("x[1:2]"), vec![IDENT, L_BRACK, INT_NUMBER, COLON, INT_NUMBER, R_BRACK, NEWLINE]);
+        assert_eq!(
+            kinds("0x_FF 0o17 0b1_0 1_000 3.14 .5 1e10 2.j 1J 10"),
+            vec![
+                INT_NUMBER,
+                INT_NUMBER,
+                INT_NUMBER,
+                INT_NUMBER,
+                FLOAT_NUMBER,
+                FLOAT_NUMBER,
+                FLOAT_NUMBER,
+                COMPLEX_NUMBER,
+                COMPLEX_NUMBER,
+                INT_NUMBER,
+                NEWLINE
+            ]
+        );
+        assert_eq!(
+            kinds("x[1:2]"),
+            vec![IDENT, L_BRACK, INT_NUMBER, COLON, INT_NUMBER, R_BRACK, NEWLINE]
+        );
         assert_eq!(kinds("a...b"), vec![IDENT, ELLIPSIS, IDENT, NEWLINE]);
     }
 
     #[test]
     fn strings() {
-        assert_eq!(kinds(r#"'a' "b" '''c''' r"\d" b'x' Rb'y' u'z'"#), vec![STRING; 7].into_iter().chain([NEWLINE]).collect::<Vec<_>>());
+        assert_eq!(
+            kinds(r#"'a' "b" '''c''' r"\d" b'x' Rb'y' u'z'"#),
+            vec![STRING; 7]
+                .into_iter()
+                .chain([NEWLINE])
+                .collect::<Vec<_>>()
+        );
         assert_eq!(kinds("'it\\'s'"), vec![STRING, NEWLINE]);
         let (toks, diags) = tokenize("'abc\nx");
-        assert_eq!(toks.iter().map(|t| t.kind).collect::<Vec<_>>(), vec![STRING, NEWLINE, IDENT, NEWLINE]);
+        assert_eq!(
+            toks.iter().map(|t| t.kind).collect::<Vec<_>>(),
+            vec![STRING, NEWLINE, IDENT, NEWLINE]
+        );
         assert_eq!(diags.len(), 1);
     }
 
     #[test]
     fn fstrings_pep701() {
-        assert_eq!(texts("f'a{b}c'"), vec![(FSTRING_START, "f'".into()), (FSTRING_MIDDLE, "a".into()), (L_BRACE, "{".into()), (IDENT, "b".into()), (R_BRACE, "}".into()), (FSTRING_MIDDLE, "c".into()), (FSTRING_END, "'".into()), (NEWLINE, "".into())]);
-        assert_eq!(kinds("f'{x!r:>{w}}'"), vec![FSTRING_START, L_BRACE, IDENT, BANG, IDENT, COLON, FSTRING_MIDDLE, L_BRACE, IDENT, R_BRACE, R_BRACE, FSTRING_END, NEWLINE]);
-        assert_eq!(kinds("f'{x=}'"), vec![FSTRING_START, L_BRACE, IDENT, EQ, R_BRACE, FSTRING_END, NEWLINE]);
-        assert_eq!(kinds("f'{{}}{d[\"k\"]}'"), vec![FSTRING_START, FSTRING_MIDDLE, L_BRACE, IDENT, L_BRACK, STRING, R_BRACK, R_BRACE, FSTRING_END, NEWLINE]);
-        assert_eq!(kinds("f'{f\"{1}\"}'"), vec![FSTRING_START, L_BRACE, FSTRING_START, L_BRACE, INT_NUMBER, R_BRACE, FSTRING_END, R_BRACE, FSTRING_END, NEWLINE]);
-        assert_eq!(kinds("f'\\N{DASH}{x}'"), vec![FSTRING_START, FSTRING_MIDDLE, L_BRACE, IDENT, R_BRACE, FSTRING_END, NEWLINE]);
-        assert_eq!(kinds("f'''\n{a +\n b}\n'''"), vec![FSTRING_START, FSTRING_MIDDLE, L_BRACE, IDENT, PLUS, NL, IDENT, R_BRACE, FSTRING_MIDDLE, FSTRING_END, NEWLINE]);
-        assert_eq!(kinds("t'{x}'"), vec![TSTRING_START, L_BRACE, IDENT, R_BRACE, TSTRING_END, NEWLINE]);
-        assert_eq!(kinds("f'{x:{\"a\"}}'"), vec![FSTRING_START, L_BRACE, IDENT, COLON, L_BRACE, STRING, R_BRACE, R_BRACE, FSTRING_END, NEWLINE]);
+        assert_eq!(
+            texts("f'a{b}c'"),
+            vec![
+                (FSTRING_START, "f'".into()),
+                (FSTRING_MIDDLE, "a".into()),
+                (L_BRACE, "{".into()),
+                (IDENT, "b".into()),
+                (R_BRACE, "}".into()),
+                (FSTRING_MIDDLE, "c".into()),
+                (FSTRING_END, "'".into()),
+                (NEWLINE, "".into())
+            ]
+        );
+        assert_eq!(
+            kinds("f'{x!r:>{w}}'"),
+            vec![
+                FSTRING_START,
+                L_BRACE,
+                IDENT,
+                BANG,
+                IDENT,
+                COLON,
+                FSTRING_MIDDLE,
+                L_BRACE,
+                IDENT,
+                R_BRACE,
+                R_BRACE,
+                FSTRING_END,
+                NEWLINE
+            ]
+        );
+        assert_eq!(
+            kinds("f'{x=}'"),
+            vec![
+                FSTRING_START,
+                L_BRACE,
+                IDENT,
+                EQ,
+                R_BRACE,
+                FSTRING_END,
+                NEWLINE
+            ]
+        );
+        assert_eq!(
+            kinds("f'{{}}{d[\"k\"]}'"),
+            vec![
+                FSTRING_START,
+                FSTRING_MIDDLE,
+                L_BRACE,
+                IDENT,
+                L_BRACK,
+                STRING,
+                R_BRACK,
+                R_BRACE,
+                FSTRING_END,
+                NEWLINE
+            ]
+        );
+        assert_eq!(
+            kinds("f'{f\"{1}\"}'"),
+            vec![
+                FSTRING_START,
+                L_BRACE,
+                FSTRING_START,
+                L_BRACE,
+                INT_NUMBER,
+                R_BRACE,
+                FSTRING_END,
+                R_BRACE,
+                FSTRING_END,
+                NEWLINE
+            ]
+        );
+        assert_eq!(
+            kinds("f'\\N{DASH}{x}'"),
+            vec![
+                FSTRING_START,
+                FSTRING_MIDDLE,
+                L_BRACE,
+                IDENT,
+                R_BRACE,
+                FSTRING_END,
+                NEWLINE
+            ]
+        );
+        assert_eq!(
+            kinds("f'''\n{a +\n b}\n'''"),
+            vec![
+                FSTRING_START,
+                FSTRING_MIDDLE,
+                L_BRACE,
+                IDENT,
+                PLUS,
+                NL,
+                IDENT,
+                R_BRACE,
+                FSTRING_MIDDLE,
+                FSTRING_END,
+                NEWLINE
+            ]
+        );
+        assert_eq!(
+            kinds("t'{x}'"),
+            vec![TSTRING_START, L_BRACE, IDENT, R_BRACE, TSTRING_END, NEWLINE]
+        );
+        assert_eq!(
+            kinds("f'{x:{\"a\"}}'"),
+            vec![
+                FSTRING_START,
+                L_BRACE,
+                IDENT,
+                COLON,
+                L_BRACE,
+                STRING,
+                R_BRACE,
+                R_BRACE,
+                FSTRING_END,
+                NEWLINE
+            ]
+        );
     }
 
     #[test]
     fn operators_and_errors() {
-        assert_eq!(kinds("a **= b // c -> d := e"), vec![IDENT, STAR_STAR_EQ, IDENT, SLASH_SLASH, IDENT, ARROW, IDENT, COLON_EQ, IDENT, NEWLINE]);
+        assert_eq!(
+            kinds("a **= b // c -> d := e"),
+            vec![
+                IDENT,
+                STAR_STAR_EQ,
+                IDENT,
+                SLASH_SLASH,
+                IDENT,
+                ARROW,
+                IDENT,
+                COLON_EQ,
+                IDENT,
+                NEWLINE
+            ]
+        );
         let (toks, diags) = tokenize("a $ b");
-        assert_eq!(toks.iter().map(|t| t.kind).filter(|k| *k != WHITESPACE).collect::<Vec<_>>(), vec![IDENT, ERROR_TOKEN, IDENT, NEWLINE]);
+        assert_eq!(
+            toks.iter()
+                .map(|t| t.kind)
+                .filter(|k| *k != WHITESPACE)
+                .collect::<Vec<_>>(),
+            vec![IDENT, ERROR_TOKEN, IDENT, NEWLINE]
+        );
         assert_eq!(diags[0].message, "invalid character '$'");
         let (_, diags) = tokenize("if x:\n    a\n  b\n");
         assert!(diags.iter().any(|d| d.message.contains("unindent")));
@@ -984,10 +1326,21 @@ mod tests {
     #[test]
     fn unclosed_bracket_recovery() {
         let (toks, diags) = tokenize("def f(x:\n    return x\n\ndef g():\n    pass\n");
-        assert!(diags.iter().any(|d| d.message == "'(' was never closed"), "{diags:?}");
-        let kinds: Vec<SyntaxKind> = toks.iter().map(|t| t.kind).filter(|k| !k.is_trivia()).collect();
+        assert!(
+            diags.iter().any(|d| d.message == "'(' was never closed"),
+            "{diags:?}"
+        );
+        let kinds: Vec<SyntaxKind> = toks
+            .iter()
+            .map(|t| t.kind)
+            .filter(|k| !k.is_trivia())
+            .collect();
         // The newline after `x:` becomes a logical NEWLINE followed by INDENT.
-        assert_eq!(&kinds[..9], &[DEF_KW, IDENT, L_PAREN, IDENT, COLON, NEWLINE, INDENT, RETURN_KW, IDENT], "{kinds:?}");
+        assert_eq!(
+            &kinds[..9],
+            &[DEF_KW, IDENT, L_PAREN, IDENT, COLON, NEWLINE, INDENT, RETURN_KW, IDENT],
+            "{kinds:?}"
+        );
         assert_eq!(kinds.iter().filter(|k| **k == DEF_KW).count(), 2);
         // Expression keywords on deeper-indented lines do not trigger recovery.
         let (_, diags) = tokenize("x = (a\n     if b else c)\n");
@@ -1003,16 +1356,34 @@ mod tests {
 
     #[test]
     fn soft_keywords_are_idents() {
-        assert_eq!(kinds("match x:\n case _:\n  pass"), vec![IDENT, IDENT, COLON, NEWLINE, INDENT, IDENT, IDENT, COLON, NEWLINE, INDENT, PASS_KW, NEWLINE, DEDENT, DEDENT]);
+        assert_eq!(
+            kinds("match x:\n case _:\n  pass"),
+            vec![
+                IDENT, IDENT, COLON, NEWLINE, INDENT, IDENT, IDENT, COLON, NEWLINE, INDENT,
+                PASS_KW, NEWLINE, DEDENT, DEDENT
+            ]
+        );
     }
 
     #[test]
     fn covers_whole_input() {
-        for src in ["x = 1\nif x:\n  y\n", "f'{a}' + 'b'", "a\r\nb\r\n", "'unterminated", "   \n\t\n", "def f(\n a,\n):\n pass"] {
+        for src in [
+            "x = 1\nif x:\n  y\n",
+            "f'{a}' + 'b'",
+            "a\r\nb\r\n",
+            "'unterminated",
+            "   \n\t\n",
+            "def f(\n a,\n):\n pass",
+        ] {
             let (toks, _) = tokenize(src);
             let mut pos = 0u32;
             for t in &toks {
-                assert_eq!(u32::from(t.range.start()), pos, "gap before {:?} in {src:?}", t);
+                assert_eq!(
+                    u32::from(t.range.start()),
+                    pos,
+                    "gap before {:?} in {src:?}",
+                    t
+                );
                 pos = t.range.end().into();
             }
             assert_eq!(pos as usize, src.len(), "tokens must cover {src:?}");

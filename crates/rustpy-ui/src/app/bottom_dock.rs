@@ -22,17 +22,26 @@ fn restore_height_id() -> egui::Id {
 /// panel's default size before its first show, so the maximized height is
 /// enforced and the previous height is written back into the panel state on
 /// restore.
-pub(super) fn show_bottom_dock<R>(ui: &mut egui::Ui, maximized: bool, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+pub(super) fn show_bottom_dock<R>(
+    ui: &mut egui::Ui,
+    maximized: bool,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
     let id = egui::Id::new(BOTTOM_PANEL);
     let ctx = ui.ctx().clone();
     let saved: Option<f32> = ctx.data_mut(|d| d.get_persisted(restore_height_id()));
     let panel = egui::Panel::bottom(id).min_size(80.0);
     if maximized {
         if saved.is_none() {
-            let height = egui::PanelState::load(&ctx, id).map(|s| s.size().y).unwrap_or(DEFAULT_HEIGHT);
+            let height = egui::PanelState::load(&ctx, id)
+                .map(|s| s.size().y)
+                .unwrap_or(DEFAULT_HEIGHT);
             ctx.data_mut(|d| d.insert_persisted(restore_height_id(), height));
         }
-        return panel.resizable(false).exact_size(ui.available_height()).show(ui, add_contents);
+        return panel
+            .resizable(false)
+            .exact_size(ui.available_height())
+            .show(ui, add_contents);
     }
     if let Some(height) = saved {
         let outer_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(ui.available_width(), height));
@@ -41,7 +50,10 @@ pub(super) fn show_bottom_dock<R>(ui: &mut egui::Ui, maximized: bool, add_conten
             d.insert_persisted(id, egui::PanelState { outer_rect });
         });
     }
-    panel.resizable(true).default_size(DEFAULT_HEIGHT).show(ui, add_contents)
+    panel
+        .resizable(true)
+        .default_size(DEFAULT_HEIGHT)
+        .show(ui, add_contents)
 }
 
 impl IdeApp {
@@ -53,7 +65,9 @@ impl IdeApp {
     /// A maximized tool window gives the editor back when it is hidden, and when
     /// something wants the editor (navigation to a file, Escape to the editor).
     pub(super) fn sync_tool_window_maximized(&mut self) {
-        if self.bottom.is_none() || (self.editor_behind_tool_window() && self.focus_editor && !self.tabs.is_empty()) {
+        if self.bottom.is_none()
+            || (self.editor_behind_tool_window() && self.focus_editor && !self.tabs.is_empty())
+        {
             self.bottom_maximized = false;
         }
     }
@@ -66,7 +80,10 @@ mod tests {
     /// Runs one frame of a 1000×800 window that shows only the dock (its
     /// content fills it, like the tool windows do); returns its height.
     fn frame(ctx: &egui::Context, maximized: bool) -> f32 {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0))), ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+            ..Default::default()
+        };
         let mut height = 0.0;
         ctx.run_ui(input, |ui| {
             let dock = show_bottom_dock(ui, maximized, |ui| {
@@ -96,7 +113,14 @@ mod tests {
         let ctx = egui::Context::default();
         let _ = frame(&ctx, false);
         let id = egui::Id::new(BOTTOM_PANEL);
-        ctx.data_mut(|d| d.insert_persisted(id, egui::PanelState { outer_rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 450.0)) }));
+        ctx.data_mut(|d| {
+            d.insert_persisted(
+                id,
+                egui::PanelState {
+                    outer_rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 450.0)),
+                },
+            )
+        });
         assert!((frame(&ctx, false) - 450.0).abs() < 1.0);
         assert!(frame(&ctx, true) > 790.0);
         assert!((frame(&ctx, false) - 450.0).abs() < 1.0);

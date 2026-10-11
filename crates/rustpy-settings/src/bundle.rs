@@ -14,12 +14,22 @@ const MAX_FILE: u64 = 5 * 1024 * 1024;
 /// executable, binary files a text bundle cannot carry, and versions that
 /// must not be mixed file by file. Only an install (Settings › Plugins) puts
 /// a plugin there.
-const SKIP_DIRS: &[&str] = &["log", "local_history", "caches", "interpreters", "backups", "plugins"];
+const SKIP_DIRS: &[&str] = &[
+    "log",
+    "local_history",
+    "caches",
+    "interpreters",
+    "backups",
+    "plugins",
+];
 
 /// Whether bundle path `rel` lies in one of the [`SKIP_DIRS`]. Case is
 /// ignored: `Plugins/…` is the plugins directory on Windows and macOS.
 fn skipped(rel: &Path) -> bool {
-    let first = rel.components().next().map(|c| c.as_os_str().to_string_lossy());
+    let first = rel
+        .components()
+        .next()
+        .map(|c| c.as_os_str().to_string_lossy());
     first.is_some_and(|first| SKIP_DIRS.iter().any(|d| first.eq_ignore_ascii_case(d)))
 }
 
@@ -36,14 +46,21 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) -> anyhow::
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let path = e.path();
-        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
         let ft = e.file_type()?;
         if ft.is_dir() {
             if dir == root && skipped(Path::new(&e.file_name())) {
                 continue;
             }
             collect(root, &path, out)?;
-        } else if ft.is_file() && !is_password_store(&rel) && e.metadata().map(|m| m.len() <= MAX_FILE).unwrap_or(false) {
+        } else if ft.is_file()
+            && !is_password_store(&rel)
+            && e.metadata().map(|m| m.len() <= MAX_FILE).unwrap_or(false)
+        {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 out.push((rel, text));
             }
@@ -61,19 +78,27 @@ pub fn export_bundle(config_dir: &Path, out: &Path) -> anyhow::Result<Vec<String
     if files.is_empty() {
         bail!("nothing to export in {}", config_dir.display());
     }
-    let map: serde_json::Map<String, serde_json::Value> = files.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect();
+    let map: serde_json::Map<String, serde_json::Value> = files
+        .iter()
+        .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+        .collect();
     let doc = serde_json::json!({ "format": FORMAT, "version": 1, "files": map });
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(out, serde_json::to_string_pretty(&doc)?).with_context(|| format!("cannot write {}", out.display()))?;
+    std::fs::write(out, serde_json::to_string_pretty(&doc)?)
+        .with_context(|| format!("cannot write {}", out.display()))?;
     Ok(files.into_iter().map(|(k, _)| k).collect())
 }
 
 /// Rejects absolute paths and `..` components inside a bundle.
 fn safe_relative(rel: &str) -> Option<PathBuf> {
     let p = Path::new(rel);
-    if rel.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+    if rel.is_empty()
+        || p.is_absolute()
+        || p.components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
         return None;
     }
     Some(p.to_path_buf())
@@ -82,8 +107,10 @@ fn safe_relative(rel: &str) -> Option<PathBuf> {
 /// Imports a bundle; files that would be overwritten are first copied to
 /// `<config>/backups/<timestamp>/`. Returns the imported relative paths.
 pub fn import_bundle(config_dir: &Path, bundle: &Path) -> anyhow::Result<Vec<String>> {
-    let text = std::fs::read_to_string(bundle).with_context(|| format!("cannot read {}", bundle.display()))?;
-    let doc: serde_json::Value = serde_json::from_str(&text).context("not a JSON settings bundle")?;
+    let text = std::fs::read_to_string(bundle)
+        .with_context(|| format!("cannot read {}", bundle.display()))?;
+    let doc: serde_json::Value =
+        serde_json::from_str(&text).context("not a JSON settings bundle")?;
     if doc["format"].as_str() != Some(FORMAT) {
         bail!("{} is not a RustPy settings bundle", bundle.display());
     }
@@ -93,7 +120,9 @@ pub fn import_bundle(config_dir: &Path, bundle: &Path) -> anyhow::Result<Vec<Str
     // Validate everything before touching the configuration.
     let mut plan = Vec::new();
     for (rel, content) in files {
-        let Some(relp) = safe_relative(rel) else { bail!("unsafe path in bundle: {rel}") };
+        let Some(relp) = safe_relative(rel) else {
+            bail!("unsafe path in bundle: {rel}")
+        };
         // Also when a bundle lists them (made by hand, or exported by a build
         // that did not skip plugins yet).
         if skipped(&relp) || is_password_store(rel) {
@@ -125,7 +154,9 @@ pub fn import_bundle(config_dir: &Path, bundle: &Path) -> anyhow::Result<Vec<Str
 /// Moves settings.json (and user keymaps/templates) aside so defaults apply;
 /// returns the backup directory.
 pub fn reset_to_defaults(config_dir: &Path) -> anyhow::Result<PathBuf> {
-    let backup = config_dir.join("backups").join(format!("reset-{}", crate::tasks::now_secs()));
+    let backup = config_dir
+        .join("backups")
+        .join(format!("reset-{}", crate::tasks::now_secs()));
     std::fs::create_dir_all(&backup)?;
     for name in ["settings.json", "live_templates.json", "keymap.json"] {
         let p = config_dir.join(name);
@@ -157,16 +188,28 @@ mod tests {
         std::fs::write(src.join("log/rustpy.log"), "noise").unwrap();
         let out = src.join("export.json");
         let files = export_bundle(&src, &out).unwrap();
-        assert_eq!(files, vec!["colors/My.json".to_string(), "settings.json".to_string()]);
+        assert_eq!(
+            files,
+            vec!["colors/My.json".to_string(), "settings.json".to_string()]
+        );
 
         let dst = tmp("dst");
         std::fs::write(dst.join("settings.json"), "{\"old\":true}").unwrap();
         let imported = import_bundle(&dst, &out).unwrap();
         assert_eq!(imported.len(), 2);
-        assert_eq!(std::fs::read_to_string(dst.join("settings.json")).unwrap(), "{\"a\":1}");
-        let backups: Vec<_> = std::fs::read_dir(dst.join("backups")).unwrap().flatten().collect();
+        assert_eq!(
+            std::fs::read_to_string(dst.join("settings.json")).unwrap(),
+            "{\"a\":1}"
+        );
+        let backups: Vec<_> = std::fs::read_dir(dst.join("backups"))
+            .unwrap()
+            .flatten()
+            .collect();
         assert_eq!(backups.len(), 1);
-        assert_eq!(std::fs::read_to_string(backups[0].path().join("settings.json")).unwrap(), "{\"old\":true}");
+        assert_eq!(
+            std::fs::read_to_string(backups[0].path().join("settings.json")).unwrap(),
+            "{\"old\":true}"
+        );
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&dst);
     }
@@ -175,21 +218,43 @@ mod tests {
     fn password_database_never_travels() {
         let src = tmp("pw-src");
         std::fs::write(src.join("settings.json"), "{}").unwrap();
-        std::fs::write(src.join("passwords.db"), "{\"format\":\"rustpy-passwords\"}").unwrap();
-        std::fs::write(src.join("passwords.key"), "0123456789abcdef0123456789abcdef").unwrap();
+        std::fs::write(
+            src.join("passwords.db"),
+            "{\"format\":\"rustpy-passwords\"}",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("passwords.key"),
+            "0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
         std::fs::write(src.join(".passwords.db.42.tmp"), "{}").unwrap();
         std::fs::create_dir_all(src.join("certs")).unwrap();
         std::fs::write(src.join("certs/ab.pem"), "-----BEGIN CERTIFICATE-----").unwrap();
         let out = src.join("export.json");
         let files = export_bundle(&src, &out).unwrap();
-        assert_eq!(files, vec!["certs/ab.pem".to_string(), "settings.json".to_string()], "accepted certificates are settings; passwords are not");
+        assert_eq!(
+            files,
+            vec!["certs/ab.pem".to_string(), "settings.json".to_string()],
+            "accepted certificates are settings; passwords are not"
+        );
         // A hand-made bundle with a database is imported without it.
         std::fs::write(&out, "{\"format\":\"rustpy-settings\",\"files\":{\"passwords.db\":\"x\",\"passwords.key\":\"y\",\"a.json\":\"1\"}}").unwrap();
         let dst = tmp("pw-dst");
-        assert_eq!(import_bundle(&dst, &out).unwrap(), vec!["a.json".to_string()]);
+        assert_eq!(
+            import_bundle(&dst, &out).unwrap(),
+            vec!["a.json".to_string()]
+        );
         assert!(!dst.join("passwords.db").exists() && !dst.join("passwords.key").exists());
-        assert!(is_password_store("passwords.db") && is_password_store(".passwords.key.7.tmp") && is_password_store(".passwords.db.42.3.tmp"));
-        assert!(is_password_store("passwords.db.lock"), "the lock file of changes from several windows");
+        assert!(
+            is_password_store("passwords.db")
+                && is_password_store(".passwords.key.7.tmp")
+                && is_password_store(".passwords.db.42.3.tmp")
+        );
+        assert!(
+            is_password_store("passwords.db.lock"),
+            "the lock file of changes from several windows"
+        );
         assert!(!is_password_store("certs/passwords.db") && !is_password_store("my-passwords.db"));
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&dst);
@@ -202,9 +267,16 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("x.json"), "{\"format\":\"other\"}").unwrap();
         assert!(import_bundle(&d, &d.join("x.json")).is_err());
-        std::fs::write(d.join("y.json"), "{\"format\":\"rustpy-settings\",\"files\":{\"a.json\":\"1\",\"../evil\":\"x\"}}").unwrap();
+        std::fs::write(
+            d.join("y.json"),
+            "{\"format\":\"rustpy-settings\",\"files\":{\"a.json\":\"1\",\"../evil\":\"x\"}}",
+        )
+        .unwrap();
         assert!(import_bundle(&d, &d.join("y.json")).is_err());
-        assert!(!d.join("a.json").exists(), "nothing is written when any path is unsafe");
+        assert!(
+            !d.join("a.json").exists(),
+            "nothing is written when any path is unsafe"
+        );
         assert!(!d.parent().unwrap().join("evil").exists());
         let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
@@ -237,9 +309,16 @@ mod tests {
             "Plugins/com.z/plugin.json": "{}",
         });
         let bundle = dst.join("bundle.json");
-        std::fs::write(&bundle, serde_json::json!({"format": FORMAT, "version": 1, "files": files}).to_string()).unwrap();
+        std::fs::write(
+            &bundle,
+            serde_json::json!({"format": FORMAT, "version": 1, "files": files}).to_string(),
+        )
+        .unwrap();
         assert_eq!(import_bundle(&dst, &bundle).unwrap(), ["settings.json"]);
-        assert_eq!(std::fs::read_to_string(dst.join("plugins/com.x/plugin.json")).unwrap(), "installed");
+        assert_eq!(
+            std::fs::read_to_string(dst.join("plugins/com.x/plugin.json")).unwrap(),
+            "installed"
+        );
         assert!(!dst.join("plugins/com.y").exists() && !dst.join("Plugins").exists());
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&dst);

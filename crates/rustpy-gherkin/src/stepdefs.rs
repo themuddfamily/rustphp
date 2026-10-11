@@ -84,7 +84,14 @@ pub struct StepDef {
 
 impl PartialEq for StepDef {
     fn eq(&self, o: &Self) -> bool {
-        self.kind == o.kind && self.pattern == o.pattern && self.matcher == o.matcher && self.framework == o.framework && self.path == o.path && self.line == o.line && self.function == o.function && self.pattern_range == o.pattern_range
+        self.kind == o.kind
+            && self.pattern == o.pattern
+            && self.matcher == o.matcher
+            && self.framework == o.framework
+            && self.path == o.path
+            && self.line == o.line
+            && self.function == o.function
+            && self.pattern_range == o.pattern_range
     }
 }
 
@@ -92,8 +99,24 @@ impl Eq for StepDef {}
 
 impl StepDef {
     /// A behave step definition (for tests and hand-built indexes).
-    pub fn new(kind: StepKind, pattern: impl Into<String>, matcher: Matcher, path: impl Into<PathBuf>, line: usize) -> StepDef {
-        StepDef { kind, pattern: pattern.into(), matcher, framework: BddFramework::Behave, path: path.into(), line, function: String::new(), pattern_range: 0..0, compiled: OnceLock::new() }
+    pub fn new(
+        kind: StepKind,
+        pattern: impl Into<String>,
+        matcher: Matcher,
+        path: impl Into<PathBuf>,
+        line: usize,
+    ) -> StepDef {
+        StepDef {
+            kind,
+            pattern: pattern.into(),
+            matcher,
+            framework: BddFramework::Behave,
+            path: path.into(),
+            line,
+            function: String::new(),
+            pattern_range: 0..0,
+            compiled: OnceLock::new(),
+        }
     }
 
     /// The same definition for another framework.
@@ -107,7 +130,9 @@ impl StepDef {
 const STEP_MATCHER_FUNCS: &[&str] = &["use_step_matcher", "step_matcher"];
 
 fn line_starts(src: &str) -> Vec<usize> {
-    std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect()
+    std::iter::once(0)
+        .chain(src.match_indices('\n').map(|(i, _)| i + 1))
+        .collect()
 }
 
 fn line_of(starts: &[usize], offset: usize) -> usize {
@@ -132,7 +157,12 @@ fn string_value(e: &Expr) -> Option<(String, Range<usize>)> {
     let range = usize::from(r.start())..usize::from(r.end());
     match e {
         Expr::String(s) if !s.is_bytes() => Some((s.value(), range)),
-        Expr::ConcatString(c) if c.parts().all(|p| matches!(&p, Expr::String(s) if !s.is_bytes())) => Some((StringLike::Concat(c.clone()).value(), range)),
+        Expr::ConcatString(c)
+            if c.parts()
+                .all(|p| matches!(&p, Expr::String(s) if !s.is_bytes())) =>
+        {
+            Some((StringLike::Concat(c.clone()).value(), range))
+        }
         Expr::Paren(p) => p.inner().as_ref().and_then(string_value),
         _ => None,
     }
@@ -162,7 +192,12 @@ fn uses_pytest_bdd(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|s| match s {
         Stmt::ImportFrom(i) => is_pytest_bdd_module(&i.module_path()),
         Stmt::Import(i) => i.aliases().any(|a| is_pytest_bdd_module(&a.name())),
-        Stmt::If(i) => uses_pytest_bdd(&block(i.body())) || i.elif_clauses().any(|c| uses_pytest_bdd(&block(c.body()))) || i.else_clause().is_some_and(|e| uses_pytest_bdd(&block(e.body()))),
+        Stmt::If(i) => {
+            uses_pytest_bdd(&block(i.body()))
+                || i.elif_clauses().any(|c| uses_pytest_bdd(&block(c.body())))
+                || i.else_clause()
+                    .is_some_and(|e| uses_pytest_bdd(&block(e.body())))
+        }
         Stmt::Try(t) => uses_pytest_bdd(&block(t.body())),
         _ => false,
     })
@@ -220,7 +255,9 @@ impl Scanner<'_> {
     }
 
     fn matcher_call(&mut self, c: &ast::CallExpr) {
-        let Some(name) = c.callee().as_ref().and_then(callee_name) else { return };
+        let Some(name) = c.callee().as_ref().and_then(callee_name) else {
+            return;
+        };
         if !STEP_MATCHER_FUNCS.contains(&name.as_str()) {
             return;
         }
@@ -235,9 +272,21 @@ impl Scanner<'_> {
     fn function(&mut self, f: &ast::FuncDef) {
         let function = f.name_text();
         for d in f.decorators() {
-            let Some(Expr::Call(call)) = d.expr() else { continue };
-            let Some(kind) = call.callee().as_ref().and_then(callee_name).as_deref().and_then(step_kind_of) else { continue };
-            let Some(arg) = first_positional(&call) else { continue };
+            let Some(Expr::Call(call)) = d.expr() else {
+                continue;
+            };
+            let Some(kind) = call
+                .callee()
+                .as_ref()
+                .and_then(callee_name)
+                .as_deref()
+                .and_then(step_kind_of)
+            else {
+                continue;
+            };
+            let Some(arg) = first_positional(&call) else {
+                continue;
+            };
             let found = match arg.clone().unparen() {
                 Expr::Call(inner) => {
                     let parser = inner.callee().as_ref().and_then(callee_name);
@@ -248,26 +297,67 @@ impl Scanner<'_> {
                         Some("string") => Some(Matcher::String),
                         _ => None,
                     };
-                    matcher.and_then(|m| first_positional(&inner).as_ref().and_then(string_value).map(|(p, r)| (p, r, m)))
+                    matcher.and_then(|m| {
+                        first_positional(&inner)
+                            .as_ref()
+                            .and_then(string_value)
+                            .map(|(p, r)| (p, r, m))
+                    })
                 }
                 other => string_value(&other).map(|(p, r)| {
-                    let m = if self.framework == BddFramework::PytestBdd { Matcher::String } else { self.matcher };
+                    let m = if self.framework == BddFramework::PytestBdd {
+                        Matcher::String
+                    } else {
+                        self.matcher
+                    };
                     (p, r, m)
                 }),
             };
-            let Some((pattern, pattern_range, matcher)) = found else { continue };
+            let Some((pattern, pattern_range, matcher)) = found else {
+                continue;
+            };
             let start: usize = d.syntax().text_range().start().into();
             let line = line_of(&self.starts, start);
-            self.out.push(StepDef { kind, pattern, matcher, framework: self.framework, path: self.path.to_path_buf(), line, function: function.clone(), pattern_range, compiled: OnceLock::new() });
+            self.out.push(StepDef {
+                kind,
+                pattern,
+                matcher,
+                framework: self.framework,
+                path: self.path.to_path_buf(),
+                line,
+                function: function.clone(),
+                pattern_range,
+                compiled: OnceLock::new(),
+            });
         }
     }
 }
 
-fn scanner_for<'a>(py_source: &str, path: &'a Path, default_matcher: Matcher) -> (Scanner<'a>, Vec<Stmt>) {
+fn scanner_for<'a>(
+    py_source: &str,
+    path: &'a Path,
+    default_matcher: Matcher,
+) -> (Scanner<'a>, Vec<Stmt>) {
     let parse = rustpy_syntax::parse(py_source);
-    let stmts: Vec<Stmt> = ast::Module::cast(parse.syntax_node()).map(|m| m.statements().collect()).unwrap_or_default();
-    let framework = if uses_pytest_bdd(&stmts) { BddFramework::PytestBdd } else { BddFramework::Behave };
-    (Scanner { path, starts: line_starts(py_source), framework, matcher: default_matcher, matcher_changed: false, out: Vec::new() }, stmts)
+    let stmts: Vec<Stmt> = ast::Module::cast(parse.syntax_node())
+        .map(|m| m.statements().collect())
+        .unwrap_or_default();
+    let framework = if uses_pytest_bdd(&stmts) {
+        BddFramework::PytestBdd
+    } else {
+        BddFramework::Behave
+    };
+    (
+        Scanner {
+            path,
+            starts: line_starts(py_source),
+            framework,
+            matcher: default_matcher,
+            matcher_changed: false,
+            out: Vec::new(),
+        },
+        stmts,
+    )
 }
 
 /// Scans a Python module for step definitions (behave's default `parse`
@@ -279,7 +369,11 @@ pub fn scan_step_definitions(py_source: &str, path: &Path) -> Vec<StepDef> {
 /// Like [`scan_step_definitions`] with another default matcher (behave
 /// projects may call `use_step_matcher` at module level in `environment.py`,
 /// see [`default_step_matcher`]).
-pub fn scan_step_definitions_with(py_source: &str, path: &Path, default_matcher: Matcher) -> Vec<StepDef> {
+pub fn scan_step_definitions_with(
+    py_source: &str,
+    path: &Path,
+    default_matcher: Matcher,
+) -> Vec<StepDef> {
     let (mut sc, stmts) = scanner_for(py_source, path, default_matcher);
     sc.walk(&stmts);
     sc.out
@@ -296,7 +390,13 @@ pub fn default_step_matcher(environment_py: &str) -> Option<Matcher> {
 /// Cheap pre-filter for project-wide indexing: does this Python source look
 /// like it may contain step definitions?
 pub fn looks_like_step_module(py_source: &str) -> bool {
-    py_source.contains("behave") || py_source.contains("pytest_bdd") || ["@given", "@when", "@then", "@step", "@Given", "@When", "@Then", "@Step"].iter().any(|d| py_source.contains(d))
+    py_source.contains("behave")
+        || py_source.contains("pytest_bdd")
+        || [
+            "@given", "@when", "@then", "@step", "@Given", "@When", "@Then", "@Step",
+        ]
+        .iter()
+        .any(|d| py_source.contains(d))
 }
 
 #[cfg(test)]
@@ -358,21 +458,71 @@ if True:
     #[test]
     fn behave_definitions_and_matcher_switches() {
         let defs = scan_step_definitions(BEHAVE, Path::new("features/steps/calc.py"));
-        let got: Vec<(StepKind, &str, Matcher, usize, &str)> = defs.iter().map(|d| (d.kind, d.pattern.as_str(), d.matcher, d.line, d.function.as_str())).collect();
+        let got: Vec<(StepKind, &str, Matcher, usize, &str)> = defs
+            .iter()
+            .map(|d| {
+                (
+                    d.kind,
+                    d.pattern.as_str(),
+                    d.matcher,
+                    d.line,
+                    d.function.as_str(),
+                )
+            })
+            .collect();
         assert_eq!(
             got,
             vec![
-                (StepKind::Given, "a fresh calculator", Matcher::Parse, 5, "step_fresh"),
-                (StepKind::When, "I add {a:d} and {b:d}", Matcher::Parse, 10, "step_add"),
-                (StepKind::When, "I sum {a:d} with {b:d}", Matcher::Parse, 11, "step_add"),
-                (StepKind::Then, "the result is (?P<n>\\d+)", Matcher::Re, 19, "step_result"),
+                (
+                    StepKind::Given,
+                    "a fresh calculator",
+                    Matcher::Parse,
+                    5,
+                    "step_fresh"
+                ),
+                (
+                    StepKind::When,
+                    "I add {a:d} and {b:d}",
+                    Matcher::Parse,
+                    10,
+                    "step_add"
+                ),
+                (
+                    StepKind::When,
+                    "I sum {a:d} with {b:d}",
+                    Matcher::Parse,
+                    11,
+                    "step_add"
+                ),
+                (
+                    StepKind::Then,
+                    "the result is (?P<n>\\d+)",
+                    Matcher::Re,
+                    19,
+                    "step_result"
+                ),
                 (StepKind::Step, "anything goes", Matcher::Re, 24, "step_any"),
-                (StepKind::Then, "names are {names:Name+}", Matcher::CFParse, 32, "step_names"),
-                (StepKind::Given, "conditional", Matcher::CFParse, 48, "step_cond"),
+                (
+                    StepKind::Then,
+                    "names are {names:Name+}",
+                    Matcher::CFParse,
+                    32,
+                    "step_names"
+                ),
+                (
+                    StepKind::Given,
+                    "conditional",
+                    Matcher::CFParse,
+                    48,
+                    "step_cond"
+                ),
             ]
         );
         assert!(defs.iter().all(|d| d.framework == BddFramework::Behave));
-        assert_eq!(&BEHAVE[defs[1].pattern_range.clone()], "u'I add {a:d} and {b:d}'");
+        assert_eq!(
+            &BEHAVE[defs[1].pattern_range.clone()],
+            "u'I add {a:d} and {b:d}'"
+        );
         assert_eq!(defs[0].path, Path::new("features/steps/calc.py"));
     }
 
@@ -415,14 +565,25 @@ def exact():
     pass
 "#;
         let defs = scan_step_definitions(src, Path::new("tests/test_bdd.py"));
-        let got: Vec<(StepKind, &str, Matcher)> = defs.iter().map(|d| (d.kind, d.pattern.as_str(), d.matcher)).collect();
+        let got: Vec<(StepKind, &str, Matcher)> = defs
+            .iter()
+            .map(|d| (d.kind, d.pattern.as_str(), d.matcher))
+            .collect();
         assert_eq!(
             got,
             vec![
                 (StepKind::Given, "I have a cucumber", Matcher::String),
-                (StepKind::Given, "I have {count:d} cucumbers", Matcher::Parse),
+                (
+                    StepKind::Given,
+                    "I have {count:d} cucumbers",
+                    Matcher::Parse
+                ),
                 (StepKind::When, "I eat {n:d}", Matcher::Parse),
-                (StepKind::Then, "I should have (?P<left>\\d+) cucumbers", Matcher::Re),
+                (
+                    StepKind::Then,
+                    "I should have (?P<left>\\d+) cucumbers",
+                    Matcher::Re
+                ),
                 (StepKind::Then, "names {names:Name+}", Matcher::CFParse),
                 (StepKind::Then, "exactly this", Matcher::String),
             ]
@@ -433,18 +594,37 @@ def exact():
 
     #[test]
     fn environment_default_matcher_and_overrides() {
-        assert_eq!(default_step_matcher("from behave import use_step_matcher\nuse_step_matcher('re')\n"), Some(Matcher::Re));
-        assert_eq!(default_step_matcher("def before_all(context):\n    pass\n"), None);
-        let defs = scan_step_definitions_with("from behave import given\n@given('x (\\d+)')\ndef s(c, n): pass\n", Path::new("s.py"), Matcher::Re);
+        assert_eq!(
+            default_step_matcher("from behave import use_step_matcher\nuse_step_matcher('re')\n"),
+            Some(Matcher::Re)
+        );
+        assert_eq!(
+            default_step_matcher("def before_all(context):\n    pass\n"),
+            None
+        );
+        let defs = scan_step_definitions_with(
+            "from behave import given\n@given('x (\\d+)')\ndef s(c, n): pass\n",
+            Path::new("s.py"),
+            Matcher::Re,
+        );
         assert_eq!(defs[0].matcher, Matcher::Re);
         // Unknown matcher names keep the current matcher.
-        let defs = scan_step_definitions("use_step_matcher('cucumber_expressions')\n@given('x')\ndef s(c): pass\n", Path::new("s.py"));
+        let defs = scan_step_definitions(
+            "use_step_matcher('cucumber_expressions')\n@given('x')\ndef s(c): pass\n",
+            Path::new("s.py"),
+        );
         assert_eq!(defs[0].matcher, Matcher::Parse);
     }
 
     #[test]
     fn broken_source_does_not_panic() {
-        for src in ["", "@given(", "@given('unterminated\ndef x(:\n", "@given()\ndef f(): pass\n", "@given(123)\ndef f(): pass\n"] {
+        for src in [
+            "",
+            "@given(",
+            "@given('unterminated\ndef x(:\n",
+            "@given()\ndef f(): pass\n",
+            "@given(123)\ndef f(): pass\n",
+        ] {
             let _ = scan_step_definitions(src, Path::new("x.py"));
         }
         assert!(looks_like_step_module("from behave import given"));
@@ -454,7 +634,12 @@ def exact():
 
     #[test]
     fn matcher_names() {
-        for m in [Matcher::Parse, Matcher::CFParse, Matcher::Re, Matcher::String] {
+        for m in [
+            Matcher::Parse,
+            Matcher::CFParse,
+            Matcher::Re,
+            Matcher::String,
+        ] {
             assert_eq!(Matcher::from_name(m.name()), Some(m));
         }
         assert_eq!(Matcher::from_name("re0"), Some(Matcher::Re));

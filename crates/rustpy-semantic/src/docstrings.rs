@@ -35,7 +35,13 @@ impl DocstringFormat {
     }
 
     pub fn all() -> [DocstringFormat; 5] {
-        [DocstringFormat::Plain, DocstringFormat::ReStructuredText, DocstringFormat::Epytext, DocstringFormat::Google, DocstringFormat::NumPy]
+        [
+            DocstringFormat::Plain,
+            DocstringFormat::ReStructuredText,
+            DocstringFormat::Epytext,
+            DocstringFormat::Google,
+            DocstringFormat::NumPy,
+        ]
     }
 }
 
@@ -60,13 +66,24 @@ pub struct ParsedDocstring {
 // Detection
 // ---------------------------------------------------------------------------
 
-pub(crate) static REST_FIELD: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*:(param|parameter|arg|argument|key|keyword|kwarg|kwparam|type|return|returns|rtype|raise|raises|except|exception|ivar|var|cvar|attr|attribute|yield|yields|ytype)\b").unwrap());
-pub(crate) static EPY_FIELD: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*@(param|type|return|rtype|raise|raises|except|exception|ivar|cvar|keyword|kwarg|attention|note|see|sort|summary|undocumented|yield|ytype)\b").unwrap());
-pub(crate) static GOOGLE_SECTION: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\s*)(Args|Arguments|Parameters|Params|Keyword Args|Keyword Arguments|Kwargs|Other Parameters|Returns|Return|Yields|Yield|Raises|Raise|Except|Exceptions|Attributes|Example|Examples|Note|Notes|See Also|Todo|References|Warning|Warnings|Methods):\s*$").unwrap());
-pub(crate) static NUMPY_SECTION: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*(Parameters|Other Parameters|Returns|Yields|Raises|Warns|Attributes|Methods|Examples|Example|Notes|Note|See Also|References|Warnings)\s*$").unwrap());
-static FIELD_LINE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\s*)[:@](\w+)(?:\s+([^:]+?))?\s*:\s?(.*)$").unwrap());
-pub(crate) static GOOGLE_ARG: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\*{0,2}[A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:\s*(.*)$").unwrap());
-pub(crate) static GOOGLE_RAISE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^([A-Za-z_][\w.]*)\s*:\s*(.*)$").unwrap());
+pub(crate) static REST_FIELD: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"^\s*:(param|parameter|arg|argument|key|keyword|kwarg|kwparam|type|return|returns|rtype|raise|raises|except|exception|ivar|var|cvar|attr|attribute|yield|yields|ytype)\b").unwrap()
+});
+pub(crate) static EPY_FIELD: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"^\s*@(param|type|return|rtype|raise|raises|except|exception|ivar|cvar|keyword|kwarg|attention|note|see|sort|summary|undocumented|yield|ytype)\b").unwrap()
+});
+pub(crate) static GOOGLE_SECTION: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"^(\s*)(Args|Arguments|Parameters|Params|Keyword Args|Keyword Arguments|Kwargs|Other Parameters|Returns|Return|Yields|Yield|Raises|Raise|Except|Exceptions|Attributes|Example|Examples|Note|Notes|See Also|Todo|References|Warning|Warnings|Methods):\s*$").unwrap()
+});
+pub(crate) static NUMPY_SECTION: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"^\s*(Parameters|Other Parameters|Returns|Yields|Raises|Warns|Attributes|Methods|Examples|Example|Notes|Note|See Also|References|Warnings)\s*$").unwrap()
+});
+static FIELD_LINE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^(\s*)[:@](\w+)(?:\s+([^:]+?))?\s*:\s?(.*)$").unwrap());
+pub(crate) static GOOGLE_ARG: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^(\*{0,2}[A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:\s*(.*)$").unwrap());
+pub(crate) static GOOGLE_RAISE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^([A-Za-z_][\w.]*)\s*:\s*(.*)$").unwrap());
 static ROLE: Lazy<Regex> = Lazy::new(|| Regex::new(r":[a-zA-Z_.]+:`([^`]+)`").unwrap());
 static LINK: Lazy<Regex> = Lazy::new(|| Regex::new(r"`([^`<]+?)\s*<([^>]+)>`_").unwrap());
 
@@ -85,7 +102,11 @@ pub fn detect_one(doc: &str) -> DocstringFormat {
         if EPY_FIELD.is_match(l) {
             return DocstringFormat::Epytext;
         }
-        if NUMPY_SECTION.is_match(l) && lines.get(i + 1).is_some_and(|n| is_underline(n, '-') || is_underline(n, '=')) {
+        if NUMPY_SECTION.is_match(l)
+            && lines
+                .get(i + 1)
+                .is_some_and(|n| is_underline(n, '-') || is_underline(n, '='))
+        {
             return DocstringFormat::NumPy;
         }
     }
@@ -113,11 +134,20 @@ pub fn detect(text: &str) -> DocstringFormat {
     for n in root.descendants() {
         match n.kind() {
             SyntaxKind::FUNC_DEF => tally(ast::FuncDef::cast(n).and_then(|f| f.docstring())),
-            SyntaxKind::CLASS_DEF => tally(ast::ClassDef::cast(n).and_then(|c| c.body()).and_then(|b| b.docstring())),
+            SyntaxKind::CLASS_DEF => tally(
+                ast::ClassDef::cast(n)
+                    .and_then(|c| c.body())
+                    .and_then(|b| b.docstring()),
+            ),
             _ => {}
         }
     }
-    let order = [DocstringFormat::ReStructuredText, DocstringFormat::Google, DocstringFormat::NumPy, DocstringFormat::Epytext];
+    let order = [
+        DocstringFormat::ReStructuredText,
+        DocstringFormat::Google,
+        DocstringFormat::NumPy,
+        DocstringFormat::Epytext,
+    ];
     let mut best = DocstringFormat::Plain;
     let mut best_n = 0;
     for f in order {
@@ -135,11 +165,21 @@ pub fn detect(text: &str) -> DocstringFormat {
 
 /// `inspect.cleandoc`: strips the common indentation and surrounding blank lines.
 pub fn clean(doc: &str) -> Vec<String> {
-    let mut lines: Vec<String> = doc.replace("\r\n", "\n").split('\n').map(|l| l.trim_end().to_string()).collect();
+    let mut lines: Vec<String> = doc
+        .replace("\r\n", "\n")
+        .split('\n')
+        .map(|l| l.trim_end().to_string())
+        .collect();
     if let Some(first) = lines.first_mut() {
         *first = first.trim_start().to_string();
     }
-    let indent = lines.iter().skip(1).filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+    let indent = lines
+        .iter()
+        .skip(1)
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
     for l in lines.iter_mut().skip(1) {
         *l = strip_indent(l, indent).to_string();
     }
@@ -206,12 +246,20 @@ fn extract_doctests(lines: &[String]) -> (Vec<String>, Vec<String>) {
 }
 
 fn join_desc(parts: &[String]) -> String {
-    parts.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
+    parts
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// reST (`:param x:`) and Epytext (`@param x:`) field lists.
 fn parse_fields(lines: &[String], out: &mut ParsedDocstring) {
-    let is_marker = |i: usize| FIELD_LINE.is_match(&lines[i]) && (REST_FIELD.is_match(&lines[i]) || EPY_FIELD.is_match(&lines[i]));
+    let is_marker = |i: usize| {
+        FIELD_LINE.is_match(&lines[i])
+            && (REST_FIELD.is_match(&lines[i]) || EPY_FIELD.is_match(&lines[i]))
+    };
     let (summary, start) = split_summary(lines, &is_marker);
     out.summary = summary;
     let mut description: Vec<String> = Vec::new();
@@ -233,10 +281,17 @@ fn parse_fields(lines: &[String], out: &mut ParsedDocstring) {
             let caps = FIELD_LINE.captures(line).unwrap();
             let field_indent = caps.get(1).map(|m| m.as_str().len()).unwrap_or(0);
             let field = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-            let arg = caps.get(3).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
-            let desc = caps.get(4).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
+            let arg = caps
+                .get(3)
+                .map(|m| m.as_str().trim().to_string())
+                .unwrap_or_default();
+            let desc = caps
+                .get(4)
+                .map(|m| m.as_str().trim().to_string())
+                .unwrap_or_default();
             let target = match field {
-                "param" | "parameter" | "arg" | "argument" | "key" | "keyword" | "kwarg" | "kwparam" => {
+                "param" | "parameter" | "arg" | "argument" | "key" | "keyword" | "kwarg"
+                | "kwparam" => {
                     // `:param int x:` → type + name.
                     let (ty, name) = match arg.rsplit_once(' ') {
                         Some((t, n)) => (Some(t.trim().to_string()), n.trim().to_string()),
@@ -317,7 +372,9 @@ fn parse_fields(lines: &[String], out: &mut ParsedDocstring) {
                         let t = out.params[idx].1.get_or_insert_with(String::new);
                         append(t);
                     }
-                    Target::Return => append(&mut out.returns.get_or_insert((None, String::new())).1),
+                    Target::Return => {
+                        append(&mut out.returns.get_or_insert((None, String::new())).1)
+                    }
                     Target::ReturnType => {
                         let r = out.returns.get_or_insert((None, String::new()));
                         append(r.0.get_or_insert_with(String::new));
@@ -350,7 +407,12 @@ fn trim_blank_lines(lines: &[String]) -> Vec<String> {
 /// Splits a section body into entries: an entry starts at the smallest indent
 /// of the block; deeper lines continue it.
 fn section_entries(body: &[String]) -> Vec<(String, Vec<String>)> {
-    let base = body.iter().filter(|l| !l.trim().is_empty()).map(|l| indent_of(l)).min().unwrap_or(0);
+    let base = body
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| indent_of(l))
+        .min()
+        .unwrap_or(0);
     let mut entries: Vec<(String, Vec<String>)> = Vec::new();
     for l in body {
         if l.trim().is_empty() {
@@ -372,7 +434,11 @@ fn section_entries(body: &[String]) -> Vec<(String, Vec<String>)> {
 
 pub(crate) fn looks_like_type(s: &str) -> bool {
     let s = s.trim();
-    !s.is_empty() && !s.contains(' ') || s.chars().all(|c| c.is_alphanumeric() || " _.,[]|()".contains(c)) && s.split_whitespace().count() <= 3 && !s.ends_with('.')
+    !s.is_empty() && !s.contains(' ')
+        || s.chars()
+            .all(|c| c.is_alphanumeric() || " _.,[]|()".contains(c))
+            && s.split_whitespace().count() <= 3
+            && !s.ends_with('.')
 }
 
 fn parse_google(lines: &[String], out: &mut ParsedDocstring) {
@@ -409,12 +475,27 @@ fn parse_google(lines: &[String], out: &mut ParsedDocstring) {
     for (name, body) in sections {
         let body = trim_blank_lines(&body);
         match name.as_str() {
-            "Args" | "Arguments" | "Parameters" | "Params" | "Keyword Args" | "Keyword Arguments" | "Kwargs" | "Other Parameters" => {
+            "Args" | "Arguments" | "Parameters" | "Params" | "Keyword Args"
+            | "Keyword Arguments" | "Kwargs" | "Other Parameters" => {
                 for (head, cont) in section_entries(&body) {
                     if let Some(c) = GOOGLE_ARG.captures(&head) {
-                        let pname = c.get(1).map(|m| m.as_str().trim_start_matches('*').to_string()).unwrap_or_default();
-                        let ty = c.get(2).map(|m| m.as_str().trim().to_string()).map(|t| t.trim_end_matches(", optional").trim_end_matches(",optional").to_string()).filter(|t| !t.is_empty());
-                        let mut desc = c.get(3).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
+                        let pname = c
+                            .get(1)
+                            .map(|m| m.as_str().trim_start_matches('*').to_string())
+                            .unwrap_or_default();
+                        let ty = c
+                            .get(2)
+                            .map(|m| m.as_str().trim().to_string())
+                            .map(|t| {
+                                t.trim_end_matches(", optional")
+                                    .trim_end_matches(",optional")
+                                    .to_string()
+                            })
+                            .filter(|t| !t.is_empty());
+                        let mut desc = c
+                            .get(3)
+                            .map(|m| m.as_str().trim().to_string())
+                            .unwrap_or_default();
                         let more = join_desc(&cont);
                         if !more.is_empty() {
                             if !desc.is_empty() {
@@ -429,7 +510,9 @@ fn parse_google(lines: &[String], out: &mut ParsedDocstring) {
             "Returns" | "Return" | "Yields" | "Yield" => {
                 let text = join_desc(&body);
                 let (ty, desc) = match text.split_once(':') {
-                    Some((t, d)) if looks_like_type(t) => (Some(t.trim().to_string()), d.trim().to_string()),
+                    Some((t, d)) if looks_like_type(t) => {
+                        (Some(t.trim().to_string()), d.trim().to_string())
+                    }
                     _ => (None, text),
                 };
                 out.returns = Some((ty, desc));
@@ -437,7 +520,10 @@ fn parse_google(lines: &[String], out: &mut ParsedDocstring) {
             "Raises" | "Raise" | "Except" | "Exceptions" => {
                 for (head, cont) in section_entries(&body) {
                     if let Some(c) = GOOGLE_RAISE.captures(&head) {
-                        let mut desc = c.get(2).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
+                        let mut desc = c
+                            .get(2)
+                            .map(|m| m.as_str().trim().to_string())
+                            .unwrap_or_default();
                         let more = join_desc(&cont);
                         if !more.is_empty() {
                             if !desc.is_empty() {
@@ -445,7 +531,10 @@ fn parse_google(lines: &[String], out: &mut ParsedDocstring) {
                             }
                             desc.push_str(&more);
                         }
-                        out.raises.push((c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default(), desc));
+                        out.raises.push((
+                            c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default(),
+                            desc,
+                        ));
                     } else {
                         out.raises.push((head, join_desc(&cont)));
                     }
@@ -454,7 +543,10 @@ fn parse_google(lines: &[String], out: &mut ParsedDocstring) {
             "Attributes" | "Methods" => {
                 for (head, cont) in section_entries(&body) {
                     if let Some(c) = GOOGLE_ARG.captures(&head) {
-                        let mut desc = c.get(3).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
+                        let mut desc = c
+                            .get(3)
+                            .map(|m| m.as_str().trim().to_string())
+                            .unwrap_or_default();
                         let more = join_desc(&cont);
                         if !more.is_empty() {
                             if !desc.is_empty() {
@@ -462,7 +554,10 @@ fn parse_google(lines: &[String], out: &mut ParsedDocstring) {
                             }
                             desc.push_str(&more);
                         }
-                        out.attributes.push((c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default(), desc));
+                        out.attributes.push((
+                            c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default(),
+                            desc,
+                        ));
                     } else {
                         out.attributes.push((head, join_desc(&cont)));
                     }
@@ -486,12 +581,26 @@ fn parse_google(lines: &[String], out: &mut ParsedDocstring) {
 }
 
 fn dedent(lines: &[String]) -> String {
-    let indent = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| indent_of(l)).min().unwrap_or(0);
-    lines.iter().map(|l| strip_indent(l, indent).to_string()).collect::<Vec<_>>().join("\n")
+    let indent = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| indent_of(l))
+        .min()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .map(|l| strip_indent(l, indent).to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn parse_numpy(lines: &[String], out: &mut ParsedDocstring) {
-    let is_header = |i: usize| NUMPY_SECTION.is_match(&lines[i]) && lines.get(i + 1).is_some_and(|n| is_underline(n, '-') || is_underline(n, '='));
+    let is_header = |i: usize| {
+        NUMPY_SECTION.is_match(&lines[i])
+            && lines
+                .get(i + 1)
+                .is_some_and(|n| is_underline(n, '-') || is_underline(n, '='))
+    };
     let (summary, start) = split_summary(lines, &is_header);
     out.summary = summary;
     let mut description: Vec<String> = Vec::new();
@@ -520,13 +629,23 @@ fn parse_numpy(lines: &[String], out: &mut ParsedDocstring) {
                     let (pname, ty) = match head.split_once(" : ") {
                         Some((n, t)) => (n.trim().to_string(), Some(t.trim().to_string())),
                         None => match head.split_once(':') {
-                            Some((n, t)) if !n.trim().contains(' ') => (n.trim().to_string(), Some(t.trim().to_string())),
+                            Some((n, t)) if !n.trim().contains(' ') => {
+                                (n.trim().to_string(), Some(t.trim().to_string()))
+                            }
                             _ => (head.trim().to_string(), None),
                         },
                     };
-                    let names: Vec<String> = pname.split(',').map(|n| n.trim().trim_start_matches('*').to_string()).filter(|n| !n.is_empty()).collect();
+                    let names: Vec<String> = pname
+                        .split(',')
+                        .map(|n| n.trim().trim_start_matches('*').to_string())
+                        .filter(|n| !n.is_empty())
+                        .collect();
                     for n in names {
-                        out.params.push((n, ty.clone().filter(|t| !t.is_empty()), join_desc(&cont)));
+                        out.params.push((
+                            n,
+                            ty.clone().filter(|t| !t.is_empty()),
+                            join_desc(&cont),
+                        ));
                     }
                 }
             }
@@ -595,13 +714,21 @@ type ParamDoc = (String, Option<String>, String);
 /// Returns the parameters and the lines outside such lists.
 fn clinic_params(lines: &[String]) -> (Vec<ParamDoc>, Vec<String>) {
     let blank = |i: usize| lines.get(i).is_none_or(|l| l.trim().is_empty());
-    let deeper = |i: usize, k: usize| lines.get(i).is_some_and(|l| !l.trim().is_empty() && indent_of(l) > k);
+    let deeper = |i: usize, k: usize| {
+        lines
+            .get(i)
+            .is_some_and(|l| !l.trim().is_empty() && indent_of(l) > k)
+    };
     // A parameter name (lowercase, unlike section titles such as `Returns`)
     // at indentation `k`, followed directly by its description.
     let item_at = |i: usize, k: usize| {
         let line = &lines[i];
         let name = line.trim().trim_start_matches('*');
-        indent_of(line) == k && line.trim().len() - name.len() <= 2 && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && deeper(i + 1, k)
+        indent_of(line) == k
+            && line.trim().len() - name.len() <= 2
+            && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && deeper(i + 1, k)
     };
     let mut params = Vec::new();
     let mut rest = Vec::new();
@@ -631,9 +758,14 @@ fn clinic_params(lines: &[String]) -> (Vec<ParamDoc>, Vec<String>) {
 /// Parses `doc` in the given format.
 pub fn parse_with(doc: &str, format: DocstringFormat) -> ParsedDocstring {
     let lines = clean(doc);
-    let mut out = ParsedDocstring { format, ..Default::default() };
+    let mut out = ParsedDocstring {
+        format,
+        ..Default::default()
+    };
     match format {
-        DocstringFormat::ReStructuredText | DocstringFormat::Epytext => parse_fields(&lines, &mut out),
+        DocstringFormat::ReStructuredText | DocstringFormat::Epytext => {
+            parse_fields(&lines, &mut out)
+        }
         DocstringFormat::Google => parse_google(&lines, &mut out),
         DocstringFormat::NumPy => parse_numpy(&lines, &mut out),
         DocstringFormat::Plain => parse_plain(&lines, &mut out),
@@ -811,8 +943,13 @@ struct FuncFacts {
 }
 
 fn func_at(root: &SyntaxNode, offset: TextSize) -> Option<ast::FuncDef> {
-    let tok = root.token_at_offset(offset).right_biased().or_else(|| root.token_at_offset(offset).left_biased())?;
-    let node = tok.parent_ancestors().find(|n| n.kind() == SyntaxKind::FUNC_DEF)?;
+    let tok = root
+        .token_at_offset(offset)
+        .right_biased()
+        .or_else(|| root.token_at_offset(offset).left_biased())?;
+    let node = tok
+        .parent_ancestors()
+        .find(|n| n.kind() == SyntaxKind::FUNC_DEF)?;
     ast::FuncDef::cast(node)
 }
 
@@ -820,7 +957,13 @@ fn facts_for(file: &FileInfo, f: &ast::FuncDef) -> Option<FuncFacts> {
     let text: &str = &file.text;
     let body = f.body()?;
     let first = body.statements().next()?;
-    let first_tok = first.syntax().first_token().map(|t| if t.kind().is_trivia() { t.next_token().unwrap_or(t) } else { t })?;
+    let first_tok = first.syntax().first_token().map(|t| {
+        if t.kind().is_trivia() {
+            t.next_token().unwrap_or(t)
+        } else {
+            t
+        }
+    })?;
     let start = usize::from(first_tok.text_range().start());
     let line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
     let body_indent = text[line_start..start].to_string();
@@ -851,35 +994,65 @@ fn facts_for(file: &FileInfo, f: &ast::FuncDef) -> Option<FuncFacts> {
         Some(a) if a == "None" => None,
         Some(a) => Some(Some(a)),
         None => {
-            if returns_value(f) { Some(None) } else { None }
+            if returns_value(f) {
+                Some(None)
+            } else {
+                None
+            }
         }
     };
     let mut raises: Vec<String> = Vec::new();
-    for n in f.syntax().descendants().filter(|n| n.kind() == SyntaxKind::RAISE_STMT) {
-        if n.ancestors().skip(1).find(|a| a.kind() == SyntaxKind::FUNC_DEF).as_ref() != Some(f.syntax()) {
+    for n in f
+        .syntax()
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::RAISE_STMT)
+    {
+        if n.ancestors()
+            .skip(1)
+            .find(|a| a.kind() == SyntaxKind::FUNC_DEF)
+            .as_ref()
+            != Some(f.syntax())
+        {
             continue;
         }
-        let Some(r) = ast::RaiseStmt::cast(n) else { continue };
+        let Some(r) = ast::RaiseStmt::cast(n) else {
+            continue;
+        };
         let Some(e) = r.exception() else { continue };
         let name = match &e {
             ast::Expr::Call(c) => c.callee().map(|c| c.syntax().text().to_string()),
             other => Some(other.syntax().text().to_string()),
         };
-        if let Some(n) = name.filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')) {
+        if let Some(n) = name.filter(|n| {
+            n.chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        }) {
             if !raises.contains(&n) {
                 raises.push(n);
             }
         }
     }
-    Some(FuncFacts { params, returns, raises, body_indent })
+    Some(FuncFacts {
+        params,
+        returns,
+        raises,
+        body_indent,
+    })
 }
 
 /// Whether `f` itself (not nested functions) has `return <value>`.
 fn returns_value(f: &ast::FuncDef) -> bool {
-    f.syntax().descendants().filter(|n| n.kind() == SyntaxKind::RETURN_STMT).any(|n| {
-        let owner = n.ancestors().skip(1).find(|a| a.kind() == SyntaxKind::FUNC_DEF);
-        owner.as_ref() == Some(f.syntax()) && ast::ReturnStmt::cast(n).and_then(|r| r.value()).is_some()
-    })
+    f.syntax()
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::RETURN_STMT)
+        .any(|n| {
+            let owner = n
+                .ancestors()
+                .skip(1)
+                .find(|a| a.kind() == SyntaxKind::FUNC_DEF);
+            owner.as_ref() == Some(f.syntax())
+                && ast::ReturnStmt::cast(n).and_then(|r| r.value()).is_some()
+        })
 }
 
 fn strip_stars(name: &str) -> &str {
@@ -987,7 +1160,12 @@ fn stub_lines(format: DocstringFormat, facts: &FuncFacts) -> Vec<String> {
 /// text). An empty docstring (`""""""`, e.g. just typed with auto-closed
 /// quotes) is replaced by the stub instead. `None` when the function already
 /// has a docstring or the body is on the `def` line.
-pub fn generate(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, format: DocstringFormat) -> Option<(TextRange, String)> {
+pub fn generate(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    func_offset: TextSize,
+    format: DocstringFormat,
+) -> Option<(TextRange, String)> {
     let func_offset = crate::clamp_offset(file, func_offset);
     let _ = db;
     let root = file.parse.syntax_node();
@@ -1000,7 +1178,13 @@ pub fn generate(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, form
     let facts = facts_for(file, &f)?;
     let body = f.body()?;
     let first = body.statements().next()?;
-    let first_tok = first.syntax().first_token().map(|t| if t.kind().is_trivia() { t.next_token().unwrap_or(t) } else { t })?;
+    let first_tok = first.syntax().first_token().map(|t| {
+        if t.kind().is_trivia() {
+            t.next_token().unwrap_or(t)
+        } else {
+            t
+        }
+    })?;
     let at = first_tok.text_range().start();
     let indent = &facts.body_indent;
     let lines = stub_lines(format, &facts);
@@ -1026,7 +1210,12 @@ pub fn generate(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, form
 /// Adds the parameters missing from the existing docstring of the function at
 /// `func_offset` (in the docstring's own format when it has one, else
 /// `format`). `None` when nothing is missing or there is no docstring.
-pub fn update(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, format: DocstringFormat) -> Option<(TextRange, String)> {
+pub fn update(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    func_offset: TextSize,
+    format: DocstringFormat,
+) -> Option<(TextRange, String)> {
     let func_offset = crate::clamp_offset(file, func_offset);
     let _ = db;
     let root = file.parse.syntax_node();
@@ -1040,7 +1229,11 @@ pub fn update(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, format
     };
     let parsed = parse_with(&value, fmt);
     let documented: Vec<&str> = parsed.params.iter().map(|p| p.0.as_str()).collect();
-    let missing: Vec<&(String, Option<String>)> = facts.params.iter().filter(|(n, _)| !documented.contains(&strip_stars(n))).collect();
+    let missing: Vec<&(String, Option<String>)> = facts
+        .params
+        .iter()
+        .filter(|(n, _)| !documented.contains(&strip_stars(n)))
+        .collect();
     if missing.is_empty() {
         return None;
     }
@@ -1052,15 +1245,45 @@ pub fn update(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, format
     let single_line = raw_lines.len() == 1;
     // Lines to insert (without indentation).
     let new_lines: Vec<String> = match fmt {
-        DocstringFormat::ReStructuredText => missing.iter().map(|(n, _)| format!(":param {}: ", strip_stars(n))).collect(),
-        DocstringFormat::Epytext => missing.iter().map(|(n, _)| format!("@param {}: ", strip_stars(n))).collect(),
-        DocstringFormat::Google => missing.iter().map(|(n, t)| match t { Some(t) => format!("    {n} ({t}): "), None => format!("    {n}: ") }).collect(),
-        DocstringFormat::NumPy => missing.iter().flat_map(|(n, t)| vec![match t { Some(t) => format!("{n} : {t}"), None => n.clone() }, "    ".to_string()]).collect(),
-        DocstringFormat::Plain => missing.iter().map(|(n, _)| format!(":param {}: ", strip_stars(n))).collect(),
+        DocstringFormat::ReStructuredText => missing
+            .iter()
+            .map(|(n, _)| format!(":param {}: ", strip_stars(n)))
+            .collect(),
+        DocstringFormat::Epytext => missing
+            .iter()
+            .map(|(n, _)| format!("@param {}: ", strip_stars(n)))
+            .collect(),
+        DocstringFormat::Google => missing
+            .iter()
+            .map(|(n, t)| match t {
+                Some(t) => format!("    {n} ({t}): "),
+                None => format!("    {n}: "),
+            })
+            .collect(),
+        DocstringFormat::NumPy => missing
+            .iter()
+            .flat_map(|(n, t)| {
+                vec![
+                    match t {
+                        Some(t) => format!("{n} : {t}"),
+                        None => n.clone(),
+                    },
+                    "    ".to_string(),
+                ]
+            })
+            .collect(),
+        DocstringFormat::Plain => missing
+            .iter()
+            .map(|(n, _)| format!(":param {}: ", strip_stars(n)))
+            .collect(),
     };
     if single_line {
         // `"""Summary."""` → multi-line with a field block.
-        let quote_len = if raw.ends_with("\"\"\"") || raw.ends_with("'''") { 3 } else { 1 };
+        let quote_len = if raw.ends_with("\"\"\"") || raw.ends_with("'''") {
+            3
+        } else {
+            1
+        };
         let at = node_range.end() - TextSize::new(quote_len as u32);
         let mut t = String::from("\n");
         let (section_head, section_tail): (Vec<String>, Vec<String>) = match fmt {
@@ -1068,7 +1291,11 @@ pub fn update(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, format
             DocstringFormat::NumPy => (vec!["Parameters".into(), "----------".into()], Vec::new()),
             _ => (Vec::new(), Vec::new()),
         };
-        for l in section_head.iter().chain(new_lines.iter()).chain(section_tail.iter()) {
+        for l in section_head
+            .iter()
+            .chain(new_lines.iter())
+            .chain(section_tail.iter())
+        {
             t.push('\n');
             t.push_str(&indent);
             t.push_str(l);
@@ -1079,8 +1306,12 @@ pub fn update(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, format
     }
     // Multi-line: find where to insert (line index within the raw docstring).
     let is_param_line = |l: &str| match fmt {
-        DocstringFormat::ReStructuredText => l.trim_start().starts_with(":param") || l.trim_start().starts_with(":type"),
-        DocstringFormat::Epytext => l.trim_start().starts_with("@param") || l.trim_start().starts_with("@type"),
+        DocstringFormat::ReStructuredText => {
+            l.trim_start().starts_with(":param") || l.trim_start().starts_with(":type")
+        }
+        DocstringFormat::Epytext => {
+            l.trim_start().starts_with("@param") || l.trim_start().starts_with("@type")
+        }
         _ => false,
     };
     let closing_idx = raw_lines.len() - 1;
@@ -1091,19 +1322,41 @@ pub fn update(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, format
             if let Some(last) = raw_lines.iter().rposition(|l| is_param_line(l)) {
                 // Skip continuation lines of the last field.
                 let mut idx = last + 1;
-                while idx < closing_idx && !raw_lines[idx].trim().is_empty() && !raw_lines[idx].trim_start().starts_with([':', '@']) {
+                while idx < closing_idx
+                    && !raw_lines[idx].trim().is_empty()
+                    && !raw_lines[idx].trim_start().starts_with([':', '@'])
+                {
                     idx += 1;
                 }
                 insert_idx = Some(idx);
-            } else if let Some(ret) = raw_lines.iter().position(|l| l.trim_start().starts_with(":return") || l.trim_start().starts_with(":rtype") || l.trim_start().starts_with("@return") || l.trim_start().starts_with(":raise") || l.trim_start().starts_with("@raise")) {
+            } else if let Some(ret) = raw_lines.iter().position(|l| {
+                l.trim_start().starts_with(":return")
+                    || l.trim_start().starts_with(":rtype")
+                    || l.trim_start().starts_with("@return")
+                    || l.trim_start().starts_with(":raise")
+                    || l.trim_start().starts_with("@raise")
+            }) {
                 insert_idx = Some(ret);
             }
         }
         DocstringFormat::Google => {
-            if let Some(head) = raw_lines.iter().position(|l| GOOGLE_SECTION.captures(l).is_some_and(|c| matches!(c.get(2).map(|m| m.as_str()), Some("Args" | "Arguments" | "Parameters" | "Params")))) {
+            if let Some(head) = raw_lines.iter().position(|l| {
+                GOOGLE_SECTION.captures(l).is_some_and(|c| {
+                    matches!(
+                        c.get(2).map(|m| m.as_str()),
+                        Some("Args" | "Arguments" | "Parameters" | "Params")
+                    )
+                })
+            }) {
                 let header_indent = indent_of(raw_lines[head]);
                 let mut idx = head + 1;
-                while idx < closing_idx && (raw_lines[idx].trim().is_empty() || indent_of(raw_lines[idx]) > header_indent) && !(raw_lines[idx].trim().is_empty() && idx + 1 < closing_idx && indent_of(raw_lines[idx + 1]) <= header_indent) {
+                while idx < closing_idx
+                    && (raw_lines[idx].trim().is_empty()
+                        || indent_of(raw_lines[idx]) > header_indent)
+                    && !(raw_lines[idx].trim().is_empty()
+                        && idx + 1 < closing_idx
+                        && indent_of(raw_lines[idx + 1]) <= header_indent)
+                {
                     idx += 1;
                 }
                 // Back over trailing blank lines inside the section.
@@ -1119,9 +1372,18 @@ pub fn update(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, format
             }
         }
         DocstringFormat::NumPy => {
-            if let Some(head) = raw_lines.iter().position(|l| l.trim() == "Parameters" || l.trim() == "Other Parameters") {
+            if let Some(head) = raw_lines
+                .iter()
+                .position(|l| l.trim() == "Parameters" || l.trim() == "Other Parameters")
+            {
                 let mut idx = head + 2;
-                while idx < closing_idx && !(raw_lines[idx].trim().is_empty() && raw_lines.get(idx + 1).is_some_and(|n| NUMPY_SECTION.is_match(n))) && !NUMPY_SECTION.is_match(raw_lines[idx]) {
+                while idx < closing_idx
+                    && !(raw_lines[idx].trim().is_empty()
+                        && raw_lines
+                            .get(idx + 1)
+                            .is_some_and(|n| NUMPY_SECTION.is_match(n)))
+                    && !NUMPY_SECTION.is_match(raw_lines[idx])
+                {
                     idx += 1;
                 }
                 while idx > head + 2 && raw_lines[idx - 1].trim().is_empty() {
@@ -1131,7 +1393,10 @@ pub fn update(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, format
             } else {
                 extra_head.push("Parameters".into());
                 extra_head.push("----------".into());
-                if let Some(sec) = raw_lines.iter().enumerate().position(|(i, l)| NUMPY_SECTION.is_match(l) && raw_lines.get(i + 1).is_some_and(|n| is_underline(n, '-'))) {
+                if let Some(sec) = raw_lines.iter().enumerate().position(|(i, l)| {
+                    NUMPY_SECTION.is_match(l)
+                        && raw_lines.get(i + 1).is_some_and(|n| is_underline(n, '-'))
+                }) {
                     insert_idx = Some(sec);
                 }
             }
@@ -1145,10 +1410,19 @@ pub fn update(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, format
     let line_offset: usize = raw_lines[..idx].iter().map(|l| l.len() + 1).sum();
     let at = node_range.start() + TextSize::new(line_offset as u32);
     let prev_blank = idx > 0 && raw_lines[idx - 1].trim().is_empty();
-    let next_is_section = !before_closing && idx < closing_idx && (GOOGLE_SECTION.is_match(raw_lines[idx]) || NUMPY_SECTION.is_match(raw_lines[idx]));
+    let next_is_section = !before_closing
+        && idx < closing_idx
+        && (GOOGLE_SECTION.is_match(raw_lines[idx]) || NUMPY_SECTION.is_match(raw_lines[idx]));
     let mut t = String::new();
     // A new section, or fields appended at the end, start after a blank line.
-    if !prev_blank && (!extra_head.is_empty() || (before_closing && matches!(fmt, DocstringFormat::ReStructuredText | DocstringFormat::Epytext))) {
+    if !prev_blank
+        && (!extra_head.is_empty()
+            || (before_closing
+                && matches!(
+                    fmt,
+                    DocstringFormat::ReStructuredText | DocstringFormat::Epytext
+                )))
+    {
         t.push('\n');
     }
     for l in extra_head.iter().chain(new_lines.iter()) {
@@ -1176,8 +1450,13 @@ pub fn docstring_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<(TextRange
     let root = file.parse.syntax_node();
     let text: &str = &file.text;
     let mut out = Vec::new();
-    for node in root.descendants().filter(|n| n.kind() == SyntaxKind::FUNC_DEF) {
-        let Some(f) = ast::FuncDef::cast(node) else { continue };
+    for node in root
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::FUNC_DEF)
+    {
+        let Some(f) = ast::FuncDef::cast(node) else {
+            continue;
+        };
         let Some(doc) = f.docstring() else { continue };
         let value = doc.value();
         let parsed = parse(&value);
@@ -1200,8 +1479,19 @@ pub fn docstring_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<(TextRange
         }
         for (name, _, _) in &parsed.params {
             if !actual.iter().any(|(n, _)| n == name) {
-                let range = raw.find(name.as_str()).map(|i| TextRange::at(doc_range.start() + TextSize::new(i as u32), TextSize::new(name.len() as u32))).unwrap_or(doc_range);
-                out.push((range, format!("Parameter '{name}' is documented but not declared")));
+                let range = raw
+                    .find(name.as_str())
+                    .map(|i| {
+                        TextRange::at(
+                            doc_range.start() + TextSize::new(i as u32),
+                            TextSize::new(name.len() as u32),
+                        )
+                    })
+                    .unwrap_or(doc_range);
+                out.push((
+                    range,
+                    format!("Parameter '{name}' is documented but not declared"),
+                ));
             }
         }
         if !parsed.params.is_empty() {
@@ -1216,11 +1506,33 @@ pub fn docstring_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<(TextRange
             let returns_nothing = match ann.as_deref() {
                 Some("None") => true,
                 Some(_) => false,
-                None => !returns_value(&f) && !f.syntax().descendants().any(|n| matches!(n.kind(), SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR)),
+                None => {
+                    !returns_value(&f)
+                        && !f.syntax().descendants().any(|n| {
+                            matches!(
+                                n.kind(),
+                                SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR
+                            )
+                        })
+                }
             };
             if returns_nothing {
-                let range = raw.find(":return").or_else(|| raw.find("@return")).or_else(|| raw.find("Returns")).map(|i| TextRange::at(doc_range.start() + TextSize::new(i as u32), TextSize::new(7))).unwrap_or(doc_range);
-                out.push((range, "Docstring documents a return value, but the function does not return anything".into()));
+                let range = raw
+                    .find(":return")
+                    .or_else(|| raw.find("@return"))
+                    .or_else(|| raw.find("Returns"))
+                    .map(|i| {
+                        TextRange::at(
+                            doc_range.start() + TextSize::new(i as u32),
+                            TextSize::new(7),
+                        )
+                    })
+                    .unwrap_or(doc_range);
+                out.push((
+                    range,
+                    "Docstring documents a return value, but the function does not return anything"
+                        .into(),
+                ));
             }
         }
     }
@@ -1241,7 +1553,10 @@ mod tests {
 
     fn apply(src: &str, edit: &(TextRange, String)) -> String {
         let mut s = src.to_string();
-        s.replace_range(usize::from(edit.0.start())..usize::from(edit.0.end()), &edit.1);
+        s.replace_range(
+            usize::from(edit.0.start())..usize::from(edit.0.end()),
+            &edit.1,
+        );
         s
     }
 
@@ -1253,7 +1568,10 @@ mod tests {
         assert_eq!(p.format, DocstringFormat::Plain);
         let names: Vec<&str> = p.params.iter().map(|x| x.0.as_str()).collect();
         assert_eq!(names, vec!["sep", "end", "file", "flush"]);
-        assert_eq!(p.params[0].2, "string inserted between values, default a space.");
+        assert_eq!(
+            p.params[0].2,
+            "string inserted between values, default a space."
+        );
         assert!(p.description.is_empty(), "{:?}", p.description);
         let md = render_markdown(print, DocstringFormat::Plain);
         assert!(md.contains("**Parameters**\n\n- `sep` – string inserted between values, default a space.\n- `end` –"), "{md}");
@@ -1262,12 +1580,26 @@ mod tests {
         let split = "Return a list of the substrings in the string, using sep as the separator string.\n\n  sep\n    The separator used to split the string.\n\n    When set to None (the default value), will split on any whitespace\n    character and will discard empty strings from the result.\n  maxsplit\n    Maximum number of splits.\n    -1 (the default value) means no limit.\n\nSplitting starts at the front of the string and works to the end.";
         let p = parse(split);
         assert_eq!(p.params, vec![("sep".to_string(), None, "The separator used to split the string. When set to None (the default value), will split on any whitespace character and will discard empty strings from the result.".to_string()), ("maxsplit".to_string(), None, "Maximum number of splits. -1 (the default value) means no limit.".to_string())]);
-        assert_eq!(p.description, "Splitting starts at the front of the string and works to the end.");
+        assert_eq!(
+            p.description,
+            "Splitting starts at the front of the string and works to the end."
+        );
         let to_bytes = "Return an array of bytes representing an integer.\n\nlength\n  Length of bytes object to use.\nbyteorder\n  The byte order used to represent the integer.\n*args\n  More.";
-        assert_eq!(parse(to_bytes).params.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["length", "byteorder", "*args"]);
+        assert_eq!(
+            parse(to_bytes)
+                .params
+                .iter()
+                .map(|x| x.0.as_str())
+                .collect::<Vec<_>>(),
+            vec!["length", "byteorder", "*args"]
+        );
         // Not parameter lists: a section title, a wrapped sentence, an indented
         // literal block after a sentence.
-        for doc in ["Summary.\n\nReturns\n    The value.", "Summary.\n\nSomething that wraps onto a\nsecond\n    indented line.", "Summary.\n\nRun it like this::\n\n    tool --all"] {
+        for doc in [
+            "Summary.\n\nReturns\n    The value.",
+            "Summary.\n\nSomething that wraps onto a\nsecond\n    indented line.",
+            "Summary.\n\nRun it like this::\n\n    tool --all",
+        ] {
             let p = parse(doc);
             assert!(p.params.is_empty(), "{doc:?} → {:?}", p.params);
         }
@@ -1275,14 +1607,29 @@ mod tests {
 
     #[test]
     fn detects_formats() {
-        assert_eq!(detect_one("Summary.\n\n:param x: the x\n:return: y\n"), DocstringFormat::ReStructuredText);
-        assert_eq!(detect_one("Summary.\n\n@param x: the x\n@return: y\n"), DocstringFormat::Epytext);
-        assert_eq!(detect_one("Summary.\n\nArgs:\n    x (int): the x\n\nReturns:\n    int: y\n"), DocstringFormat::Google);
-        assert_eq!(detect_one("Summary.\n\nParameters\n----------\nx : int\n    the x\n"), DocstringFormat::NumPy);
+        assert_eq!(
+            detect_one("Summary.\n\n:param x: the x\n:return: y\n"),
+            DocstringFormat::ReStructuredText
+        );
+        assert_eq!(
+            detect_one("Summary.\n\n@param x: the x\n@return: y\n"),
+            DocstringFormat::Epytext
+        );
+        assert_eq!(
+            detect_one("Summary.\n\nArgs:\n    x (int): the x\n\nReturns:\n    int: y\n"),
+            DocstringFormat::Google
+        );
+        assert_eq!(
+            detect_one("Summary.\n\nParameters\n----------\nx : int\n    the x\n"),
+            DocstringFormat::NumPy
+        );
         assert_eq!(detect_one("Just a summary."), DocstringFormat::Plain);
         let module = "\"\"\"Module.\"\"\"\n\ndef f(x):\n    \"\"\"F.\n\n    Args:\n        x: the x\n    \"\"\"\n\ndef g(y):\n    \"\"\"G.\n\n    Args:\n        y: the y\n    \"\"\"\n";
         assert_eq!(detect(module), DocstringFormat::Google);
-        assert_eq!(detect("def f():\n    '''Plain.'''\n"), DocstringFormat::Plain);
+        assert_eq!(
+            detect("def f():\n    '''Plain.'''\n"),
+            DocstringFormat::Plain
+        );
     }
 
     #[test]
@@ -1292,15 +1639,51 @@ mod tests {
         assert_eq!(p.format, DocstringFormat::ReStructuredText);
         assert_eq!(p.summary, "Compute things.");
         assert_eq!(p.description, "Longer description\non two lines.");
-        assert_eq!(p.params, vec![("x".to_string(), Some("int".to_string()), "the x value continued here".to_string()), ("y".to_string(), Some("str".to_string()), "the y".to_string())]);
-        assert_eq!(p.returns, Some((Some("float".to_string()), "the sum".to_string())));
-        assert_eq!(p.raises, vec![("ValueError".to_string(), "when bad".to_string())]);
-        assert_eq!(p.attributes, vec![("count".to_string(), "number".to_string())]);
+        assert_eq!(
+            p.params,
+            vec![
+                (
+                    "x".to_string(),
+                    Some("int".to_string()),
+                    "the x value continued here".to_string()
+                ),
+                (
+                    "y".to_string(),
+                    Some("str".to_string()),
+                    "the y".to_string()
+                )
+            ]
+        );
+        assert_eq!(
+            p.returns,
+            Some((Some("float".to_string()), "the sum".to_string()))
+        );
+        assert_eq!(
+            p.raises,
+            vec![("ValueError".to_string(), "when bad".to_string())]
+        );
+        assert_eq!(
+            p.attributes,
+            vec![("count".to_string(), "number".to_string())]
+        );
         let e = parse("Summary.\n\n@param x: the x\n@type x: int\n@return: result\n@rtype: bool\n@raise KeyError: missing\n");
         assert_eq!(e.format, DocstringFormat::Epytext);
-        assert_eq!(e.params, vec![("x".to_string(), Some("int".to_string()), "the x".to_string())]);
-        assert_eq!(e.returns, Some((Some("bool".to_string()), "result".to_string())));
-        assert_eq!(e.raises, vec![("KeyError".to_string(), "missing".to_string())]);
+        assert_eq!(
+            e.params,
+            vec![(
+                "x".to_string(),
+                Some("int".to_string()),
+                "the x".to_string()
+            )]
+        );
+        assert_eq!(
+            e.returns,
+            Some((Some("bool".to_string()), "result".to_string()))
+        );
+        assert_eq!(
+            e.raises,
+            vec![("KeyError".to_string(), "missing".to_string())]
+        );
     }
 
     #[test]
@@ -1310,17 +1693,57 @@ mod tests {
         assert_eq!(p.format, DocstringFormat::Google);
         assert_eq!(p.summary, "Fetch a thing.");
         assert_eq!(p.description, "More text.");
-        assert_eq!(p.params, vec![("url".to_string(), Some("str".to_string()), "where to fetch from, really.".to_string()), ("retries".to_string(), None, "how many".to_string()), ("args".to_string(), None, "extra".to_string())]);
-        assert_eq!(p.returns, Some((Some("bytes".to_string()), "the payload".to_string())));
-        assert_eq!(p.raises, vec![("IOError".to_string(), "on failure".to_string())]);
-        assert_eq!(p.attributes, vec![("size".to_string(), "bytes".to_string())]);
+        assert_eq!(
+            p.params,
+            vec![
+                (
+                    "url".to_string(),
+                    Some("str".to_string()),
+                    "where to fetch from, really.".to_string()
+                ),
+                ("retries".to_string(), None, "how many".to_string()),
+                ("args".to_string(), None, "extra".to_string())
+            ]
+        );
+        assert_eq!(
+            p.returns,
+            Some((Some("bytes".to_string()), "the payload".to_string()))
+        );
+        assert_eq!(
+            p.raises,
+            vec![("IOError".to_string(), "on failure".to_string())]
+        );
+        assert_eq!(
+            p.attributes,
+            vec![("size".to_string(), "bytes".to_string())]
+        );
         assert_eq!(p.examples, vec![">>> fetch('x')\nb''".to_string()]);
         let n = "Add numbers.\n\nParameters\n----------\na : int\n    first\nb : int, optional\n    second\n\nReturns\n-------\nint\n    the sum\n\nRaises\n------\nValueError\n    if negative\n\nExamples\n--------\n>>> add(1, 2)\n3\n";
         let p = parse(n);
         assert_eq!(p.format, DocstringFormat::NumPy);
-        assert_eq!(p.params, vec![("a".to_string(), Some("int".to_string()), "first".to_string()), ("b".to_string(), Some("int, optional".to_string()), "second".to_string())]);
-        assert_eq!(p.returns, Some((Some("int".to_string()), "the sum".to_string())));
-        assert_eq!(p.raises, vec![("ValueError".to_string(), "if negative".to_string())]);
+        assert_eq!(
+            p.params,
+            vec![
+                (
+                    "a".to_string(),
+                    Some("int".to_string()),
+                    "first".to_string()
+                ),
+                (
+                    "b".to_string(),
+                    Some("int, optional".to_string()),
+                    "second".to_string()
+                )
+            ]
+        );
+        assert_eq!(
+            p.returns,
+            Some((Some("int".to_string()), "the sum".to_string()))
+        );
+        assert_eq!(
+            p.raises,
+            vec![("ValueError".to_string(), "if negative".to_string())]
+        );
         assert_eq!(p.examples, vec![">>> add(1, 2)\n3".to_string()]);
     }
 
@@ -1339,9 +1762,16 @@ mod tests {
         let (r, t) = generate(&db, &f, at, DocstringFormat::NumPy).unwrap();
         let out = apply(src, &(r, t));
         assert!(out.contains("        Parameters\n        ----------\n        x : int\n            \n        name\n            \n"), "{out}");
-        assert!(out.contains("        Returns\n        -------\n        bool\n            \n"), "{out}");
+        assert!(
+            out.contains("        Returns\n        -------\n        bool\n            \n"),
+            "{out}"
+        );
         let (_, t) = generate(&db, &f, at, DocstringFormat::Epytext).unwrap();
-        assert!(t.contains("@param x: ") && t.contains("@return: ") && t.contains("@raise ValueError: "));
+        assert!(
+            t.contains("@param x: ")
+                && t.contains("@return: ")
+                && t.contains("@raise ValueError: ")
+        );
         let (_, t) = generate(&db, &f, at, DocstringFormat::Plain).unwrap();
         assert_eq!(t, "\"\"\"\n        \n        \"\"\"\n        ");
         // Re-parse the generated reST stub: it must round-trip the parameters.
@@ -1360,10 +1790,19 @@ mod tests {
         let (db, f) = setup(src);
         let at = TextSize::new(src.find("\"\"\"").unwrap() as u32 + 3);
         let (r, t) = generate(&db, &f, at, DocstringFormat::ReStructuredText).unwrap();
-        assert_eq!(&src[r], "\"\"\"\n    \"\"\"", "the empty docstring is replaced");
-        assert_eq!(apply(src, &(r, t)), "def f(a):\n    \"\"\"\n    \n\n    :param a: \n    \"\"\"\n");
+        assert_eq!(
+            &src[r], "\"\"\"\n    \"\"\"",
+            "the empty docstring is replaced"
+        );
+        assert_eq!(
+            apply(src, &(r, t)),
+            "def f(a):\n    \"\"\"\n    \n\n    :param a: \n    \"\"\"\n"
+        );
         let (db2, f2) = setup("def f(a):\n    \"\"\"Doc.\"\"\"\n");
-        assert!(generate(&db2, &f2, at, DocstringFormat::ReStructuredText).is_none(), "a real docstring is kept");
+        assert!(
+            generate(&db2, &f2, at, DocstringFormat::ReStructuredText).is_none(),
+            "a real docstring is kept"
+        );
     }
 
     #[test]
@@ -1373,7 +1812,12 @@ mod tests {
         let at = TextSize::new(src.find("def f").unwrap() as u32 + 4);
         let edit = update(&db, &f, at, DocstringFormat::ReStructuredText).unwrap();
         let out = apply(src, &edit);
-        assert!(out.contains("    :param a: first\n    :param b: \n    :param c: \n    :return: nothing\n"), "{out}");
+        assert!(
+            out.contains(
+                "    :param a: first\n    :param b: \n    :param c: \n    :return: nothing\n"
+            ),
+            "{out}"
+        );
         let (db2, f2) = setup(&out);
         assert!(update(&db2, &f2, at, DocstringFormat::ReStructuredText).is_none());
         // Google section.
@@ -1381,19 +1825,28 @@ mod tests {
         let (db, f) = setup(g);
         let edit = update(&db, &f, at, DocstringFormat::Google).unwrap();
         let out = apply(g, &edit);
-        assert!(out.contains("    Args:\n        a: first\n        b: \n\n    Returns:"), "{out}");
+        assert!(
+            out.contains("    Args:\n        a: first\n        b: \n\n    Returns:"),
+            "{out}"
+        );
         // Single-line docstring becomes multi-line.
         let s = "def f(a):\n    \"\"\"Do it.\"\"\"\n    return a\n";
         let (db, f) = setup(s);
         let edit = update(&db, &f, at, DocstringFormat::ReStructuredText).unwrap();
         let out = apply(s, &edit);
-        assert_eq!(out, "def f(a):\n    \"\"\"Do it.\n\n    :param a: \n    \"\"\"\n    return a\n");
+        assert_eq!(
+            out,
+            "def f(a):\n    \"\"\"Do it.\n\n    :param a: \n    \"\"\"\n    return a\n"
+        );
         // NumPy without a Parameters section.
         let n = "def f(a):\n    \"\"\"Do it.\n\n    Returns\n    -------\n    int\n        x\n    \"\"\"\n    return a\n";
         let (db, f) = setup(n);
         let edit = update(&db, &f, at, DocstringFormat::NumPy).unwrap();
         let out = apply(n, &edit);
-        assert!(out.contains("    Parameters\n    ----------\n    a\n        \n\n    Returns\n"), "{out}");
+        assert!(
+            out.contains("    Parameters\n    ----------\n    a\n        \n\n    Returns\n"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1402,9 +1855,19 @@ mod tests {
         let (db, f) = setup(src);
         let probs = docstring_problems(&db, &f);
         let msgs: Vec<&str> = probs.iter().map(|p| p.1.as_str()).collect();
-        assert!(msgs.contains(&"Parameter 'zzz' is documented but not declared"), "{msgs:?}");
-        assert!(msgs.contains(&"Missing parameter 'b' in docstring"), "{msgs:?}");
-        assert!(msgs.iter().any(|m| m.starts_with("Docstring documents a return value")), "{msgs:?}");
+        assert!(
+            msgs.contains(&"Parameter 'zzz' is documented but not declared"),
+            "{msgs:?}"
+        );
+        assert!(
+            msgs.contains(&"Missing parameter 'b' in docstring"),
+            "{msgs:?}"
+        );
+        assert!(
+            msgs.iter()
+                .any(|m| m.starts_with("Docstring documents a return value")),
+            "{msgs:?}"
+        );
         assert_eq!(msgs.len(), 3);
         let ghost = probs.iter().find(|p| p.1.contains("zzz")).unwrap();
         assert_eq!(&src[ghost.0], "zzz");
@@ -1418,9 +1881,15 @@ mod tests {
         let md = render_markdown(doc, DocstringFormat::Plain);
         assert!(md.starts_with("Compute `x` with `helper`."), "{md}");
         assert!(md.contains("```\ncompute(1)\n```"), "{md}");
-        assert!(md.contains("**Parameters**\n\n- `x` (*int*) – the value"), "{md}");
+        assert!(
+            md.contains("**Parameters**\n\n- `x` (*int*) – the value"),
+            "{md}"
+        );
         assert!(md.contains("**Returns**\n\nthe result"), "{md}");
-        assert!(md.contains("**Raises**\n\n- `ValueError` – when bad"), "{md}");
+        assert!(
+            md.contains("**Raises**\n\n- `ValueError` – when bad"),
+            "{md}"
+        );
         let g = "Summary.\n\nArgs:\n    a (int): first\n\nReturns:\n    int: the sum\n\nExamples:\n    >>> f(1)\n    1\n";
         let md = render_markdown(g, DocstringFormat::Google);
         assert!(md.contains("- `a` (*int*) – first"), "{md}");

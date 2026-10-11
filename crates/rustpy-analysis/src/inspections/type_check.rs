@@ -18,15 +18,48 @@ const ARGS: &str = "PyArgumentList";
 const TYPES: &str = "PyTypeChecker";
 
 /// Decorators that keep the decorated function's call signature.
-const SIGNATURE_PRESERVING: &[&str] = &["staticmethod", "classmethod", "abstractmethod", "abc.abstractmethod", "overload", "typing.overload", "lru_cache", "functools.lru_cache", "cache", "functools.cache", "wraps", "functools.wraps", "final", "typing.final", "override", "typing.override", "property", "contextmanager", "contextlib.contextmanager", "asynccontextmanager", "contextlib.asynccontextmanager"];
+const SIGNATURE_PRESERVING: &[&str] = &[
+    "staticmethod",
+    "classmethod",
+    "abstractmethod",
+    "abc.abstractmethod",
+    "overload",
+    "typing.overload",
+    "lru_cache",
+    "functools.lru_cache",
+    "cache",
+    "functools.cache",
+    "wraps",
+    "functools.wraps",
+    "final",
+    "typing.final",
+    "override",
+    "typing.override",
+    "property",
+    "contextmanager",
+    "contextlib.contextmanager",
+    "asynccontextmanager",
+    "contextlib.asynccontextmanager",
+];
 
 pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
     let db = inf.db;
     let root = file.parse.syntax_node();
-    let env = if file.is_stub { db.resolver.static_env() } else { db.resolver.static_env().for_user_code() };
+    let env = if file.is_stub {
+        db.resolver.static_env()
+    } else {
+        db.resolver.static_env().for_user_code()
+    };
     for node in root.descendants() {
         // Version/platform branches that cannot run on the target interpreter.
-        if matches!(node.kind(), SyntaxKind::CALL_EXPR | SyntaxKind::FUNC_DEF | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::ATTRIBUTE_EXPR) && rustpy_semantic::static_cond::in_dead_branch(&node, &env) {
+        if matches!(
+            node.kind(),
+            SyntaxKind::CALL_EXPR
+                | SyntaxKind::FUNC_DEF
+                | SyntaxKind::ANN_ASSIGN_STMT
+                | SyntaxKind::ATTRIBUTE_EXPR
+        ) && rustpy_semantic::static_cond::in_dead_branch(&node, &env)
+        {
             continue;
         }
         match node.kind() {
@@ -49,14 +82,22 @@ struct Checkable {
 }
 
 /// Signature to check a call against, if it is known precisely enough.
-fn callable_signature(inf: &Inferer<'_>, file: &Arc<FileInfo>, callee: &ast::Expr, callee_ty: &Type) -> Option<Checkable> {
+fn callable_signature(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    callee: &ast::Expr,
+    callee_ty: &Type,
+) -> Option<Checkable> {
     // `X.__new__(cls, ...)`, `Base.__init__(self, ...)` and friends bind
     // differently from ordinary attribute access.
     let attr_name = match callee {
         ast::Expr::Attribute(a) => Some(a.attr_text()),
         _ => None,
     };
-    if attr_name.as_deref().is_some_and(|n| n.starts_with("__") && n.ends_with("__")) {
+    if attr_name
+        .as_deref()
+        .is_some_and(|n| n.starts_with("__") && n.ends_with("__"))
+    {
         return None;
     }
     let sig = match callee_ty {
@@ -69,16 +110,34 @@ fn callable_signature(inf: &Inferer<'_>, file: &Arc<FileInfo>, callee: &ast::Exp
             // Generated `__init__`: checked for the stdlib forms, whose fields
             // are fully known when every base class resolves.
             if let Some((sig, kind)) = inf.generated_constructor(c) {
-                if !matches!(kind, SynthKind::Dataclass | SynthKind::NamedTuple | SynthKind::TypedDict) || inf.has_unknown_base_ignoring(c, &["TypedDict"]) {
+                if !matches!(
+                    kind,
+                    SynthKind::Dataclass | SynthKind::NamedTuple | SynthKind::TypedDict
+                ) || inf.has_unknown_base_ignoring(c, &["TypedDict"])
+                {
                     return None;
                 }
-                let annotated = sig.params.iter().filter(|p| !p.ty.is_unknown()).map(|p| p.name.to_string()).collect();
-                return Some(Checkable { sig, annotated, mapping_arg: kind == SynthKind::TypedDict });
+                let annotated = sig
+                    .params
+                    .iter()
+                    .filter(|p| !p.ty.is_unknown())
+                    .map(|p| p.name.to_string())
+                    .collect();
+                return Some(Checkable {
+                    sig,
+                    annotated,
+                    mapping_arg: kind == SynthKind::TypedDict,
+                });
             }
             if info.is_dataclass || !info.keywords.is_empty() {
                 return None;
             }
-            if inf.mro(c).iter().any(|k| matches!(k.name.as_str(), "NamedTuple" | "TypedDict" | "Enum" | "type" | "Protocol")) {
+            if inf.mro(c).iter().any(|k| {
+                matches!(
+                    k.name.as_str(),
+                    "NamedTuple" | "TypedDict" | "Enum" | "type" | "Protocol"
+                )
+            }) {
                 return None;
             }
             match inf.constructor(c)? {
@@ -92,7 +151,9 @@ fn callable_signature(inf: &Inferer<'_>, file: &Arc<FileInfo>, callee: &ast::Exp
     let mut annotated: Vec<String> = Vec::new();
     if let Some(def) = &sig.def {
         let f = inf.db.file(def.file)?;
-        let node = rustpy_semantic::edit_helpers::node_with_range(&f.parse.syntax_node(), def.range).and_then(ast::FuncDef::cast)?;
+        let node =
+            rustpy_semantic::edit_helpers::node_with_range(&f.parse.syntax_node(), def.range)
+                .and_then(ast::FuncDef::cast)?;
         for d in node.decorators() {
             let name = d.name_text().unwrap_or_default();
             if !SIGNATURE_PRESERVING.contains(&name.as_str()) {
@@ -124,33 +185,52 @@ fn callable_signature(inf: &Inferer<'_>, file: &Arc<FileInfo>, callee: &ast::Exp
     if let ast::Expr::Attribute(a) = callee {
         let obj = a.object().map(|o| o.unparen())?;
         let ok = match &obj {
-            ast::Expr::Name(n) => matches!(n.name_text().as_str(), "self" | "cls") || single_binding(file, &obj),
-            ast::Expr::Call(_) | ast::Expr::Literal(_) | ast::Expr::String(_) | ast::Expr::List(_) | ast::Expr::Dict(_) | ast::Expr::Set(_) | ast::Expr::Tuple(_) => true,
+            ast::Expr::Name(n) => {
+                matches!(n.name_text().as_str(), "self" | "cls") || single_binding(file, &obj)
+            }
+            ast::Expr::Call(_)
+            | ast::Expr::Literal(_)
+            | ast::Expr::String(_)
+            | ast::Expr::List(_)
+            | ast::Expr::Dict(_)
+            | ast::Expr::Set(_)
+            | ast::Expr::Tuple(_) => true,
             _ => false,
         };
         if !ok {
             return None;
         }
     }
-    Some(Checkable { sig, annotated, mapping_arg: false })
+    Some(Checkable {
+        sig,
+        annotated,
+        mapping_arg: false,
+    })
 }
 
 /// True when some scope declares `name` global (its module value may change at runtime).
 fn declared_global(file: &FileInfo, name: &str) -> bool {
-    file.scopes.scopes.iter().any(|s| s.globals.iter().any(|g| g == name) || s.nonlocals.iter().any(|g| g == name))
+    file.scopes
+        .scopes
+        .iter()
+        .any(|s| s.globals.iter().any(|g| g == name) || s.nonlocals.iter().any(|g| g == name))
 }
 
 /// True when exactly one binding of `expr` (a name) reaches it, so its
 /// inferred type is precise (flow-sensitive; names bound once in their
 /// scope where flow analysis does not apply).
 fn single_binding(file: &FileInfo, expr: &ast::Expr) -> bool {
-    let ast::Expr::Name(n) = expr else { return false };
+    let ast::Expr::Name(n) = expr else {
+        return false;
+    };
     if std::env::var("RUSTPY_TC_GATE").as_deref() != Ok("base") {
         if let Some(ids) = rustpy_semantic::narrow::reaching_bindings(file, n) {
             return ids.len() == 1 && !declared_global(file, &n.name_text());
         }
     }
-    let Some(r) = file.scopes.reference_at(n.text_range().start()) else { return false };
+    let Some(r) = file.scopes.reference_at(n.text_range().start()) else {
+        return false;
+    };
     let Some(bid) = r.resolved else { return false };
     let b = file.scopes.binding(bid);
     file.scopes.bindings_in(b.scope, &b.name).len() == 1 && !declared_global(file, &b.name)
@@ -165,20 +245,36 @@ fn precise_arg(inf: &Inferer<'_>, file: &Arc<FileInfo>, arg: &ast::Expr) -> bool
     }
     match &e {
         ast::Expr::Name(_) => single_binding(file, &e),
-        ast::Expr::Call(c) => c.callee().is_some_and(|callee| matches!(inf.type_of_expr(file, &callee), Type::Class(..))),
+        ast::Expr::Call(c) => c
+            .callee()
+            .is_some_and(|callee| matches!(inf.type_of_expr(file, &callee), Type::Class(..))),
         _ => false,
     }
 }
 
 fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: &mut Sink) {
-    let Some(call) = ast::CallExpr::cast(node.clone()) else { return };
-    let (Some(callee), Some(arg_list)) = (call.callee(), call.arg_list()) else { return };
+    let Some(call) = ast::CallExpr::cast(node.clone()) else {
+        return;
+    };
+    let (Some(callee), Some(arg_list)) = (call.callee(), call.arg_list()) else {
+        return;
+    };
     // `super().__init__(...)` and class bases are checked loosely by inference; skip decorators too.
-    if node.parent().is_some_and(|p| p.kind() == SyntaxKind::DECORATOR) {
+    if node
+        .parent()
+        .is_some_and(|p| p.kind() == SyntaxKind::DECORATOR)
+    {
         return;
     }
     let callee_ty = inf.type_of_expr(file, &callee);
-    let Some(Checkable { sig, annotated, mapping_arg }) = callable_signature(inf, file, &callee, &callee_ty) else { return };
+    let Some(Checkable {
+        sig,
+        annotated,
+        mapping_arg,
+    }) = callable_signature(inf, file, &callee, &callee_ty)
+    else {
+        return;
+    };
     let typed = |p: &rustpy_semantic::types::Param| annotated.iter().any(|a| *a == p.name.as_str());
     let mut positional: Vec<ast::Expr> = Vec::new();
     let mut keywords: Vec<ast::KeywordArg> = Vec::new();
@@ -205,7 +301,12 @@ fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: 
         return;
     }
     let params = &sig.params;
-    let positional_slots: Vec<usize> = params.iter().enumerate().filter(|(_, p)| matches!(p.kind, ParamKind::PositionalOnly | ParamKind::Normal)).map(|(i, _)| i).collect();
+    let positional_slots: Vec<usize> = params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| matches!(p.kind, ParamKind::PositionalOnly | ParamKind::Normal))
+        .map(|(i, _)| i)
+        .collect();
     let varargs = params.iter().find(|p| p.kind == ParamKind::VarArgs);
     let kwargs = params.iter().find(|p| p.kind == ParamKind::KwArgs);
     let mut filled = vec![false; params.len()];
@@ -220,7 +321,13 @@ fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: 
                 check_arg_type(inf, file, arg, &v.ty, sink);
             }
         } else if !has_star {
-            sink.push(arg.text_range(), Severity::Error, ARGS, "Unexpected argument", Vec::new());
+            sink.push(
+                arg.text_range(),
+                Severity::Error,
+                ARGS,
+                "Unexpected argument",
+                Vec::new(),
+            );
         }
     }
     let mut seen_kw: Vec<String> = Vec::new();
@@ -231,10 +338,18 @@ fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: 
             continue;
         }
         seen_kw.push(name.clone());
-        match params.iter().position(|p| p.name == name.as_str() && matches!(p.kind, ParamKind::Normal | ParamKind::KeywordOnly)) {
+        match params.iter().position(|p| {
+            p.name == name.as_str() && matches!(p.kind, ParamKind::Normal | ParamKind::KeywordOnly)
+        }) {
             Some(j) => {
                 if filled[j] {
-                    sink.push(k.text_range(), Severity::Error, ARGS, format!("Multiple values for parameter '{name}'"), Vec::new());
+                    sink.push(
+                        k.text_range(),
+                        Severity::Error,
+                        ARGS,
+                        format!("Multiple values for parameter '{name}'"),
+                        Vec::new(),
+                    );
                 } else {
                     filled[j] = true;
                     if let Some(v) = k.value() {
@@ -245,7 +360,10 @@ fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: 
                 }
             }
             None => {
-                if params.iter().any(|p| p.name == name.as_str() && p.kind == ParamKind::PositionalOnly) {
+                if params
+                    .iter()
+                    .any(|p| p.name == name.as_str() && p.kind == ParamKind::PositionalOnly)
+                {
                     sink.push(k.text_range(), Severity::Error, ARGS, format!("Positional-only parameter '{name}' cannot be passed as a keyword argument"), Vec::new());
                 } else if let Some(kw) = kwargs {
                     if let Some(v) = k.value() {
@@ -254,7 +372,13 @@ fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: 
                         }
                     }
                 } else if !has_star_star {
-                    sink.push(k.text_range(), Severity::Error, ARGS, format!("Unexpected argument '{name}'"), Vec::new());
+                    sink.push(
+                        k.text_range(),
+                        Severity::Error,
+                        ARGS,
+                        format!("Unexpected argument '{name}'"),
+                        Vec::new(),
+                    );
                 }
             }
         }
@@ -272,13 +396,36 @@ fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: 
             .map(|(_, p)| p.name.as_str())
             .collect();
         if !missing.is_empty() {
-            let msg = if missing.len() == 1 { format!("Parameter '{}' unfilled", missing[0]) } else { format!("Parameters {} unfilled", missing.iter().map(|m| format!("'{m}'")).collect::<Vec<_>>().join(", ")) };
-            sink.push(arg_list.text_range(), Severity::Error, ARGS, msg, Vec::new());
+            let msg = if missing.len() == 1 {
+                format!("Parameter '{}' unfilled", missing[0])
+            } else {
+                format!(
+                    "Parameters {} unfilled",
+                    missing
+                        .iter()
+                        .map(|m| format!("'{m}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            sink.push(
+                arg_list.text_range(),
+                Severity::Error,
+                ARGS,
+                msg,
+                Vec::new(),
+            );
         }
     }
 }
 
-fn check_arg_type(inf: &Inferer<'_>, file: &Arc<FileInfo>, arg: &ast::Expr, param: &Type, sink: &mut Sink) {
+fn check_arg_type(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    arg: &ast::Expr,
+    param: &Type,
+    sink: &mut Sink,
+) {
     if !is_simple_param(inf, param) || !precise_arg(inf, file, arg) {
         return;
     }
@@ -288,7 +435,20 @@ fn check_arg_type(inf: &Inferer<'_>, file: &Arc<FileInfo>, arg: &ast::Expr, para
     }
 }
 
-const CONCRETE_BUILTINS: &[&str] = &["int", "float", "complex", "bool", "str", "bytes", "bytearray", "list", "dict", "set", "frozenset", "tuple"];
+const CONCRETE_BUILTINS: &[&str] = &[
+    "int",
+    "float",
+    "complex",
+    "bool",
+    "str",
+    "bytes",
+    "bytearray",
+    "list",
+    "dict",
+    "set",
+    "frozenset",
+    "tuple",
+];
 
 /// Parameter types precise enough to report mismatches against: concrete
 /// builtin classes, classes defined in project files, `None`, and unions of
@@ -297,7 +457,9 @@ fn is_simple_param(inf: &Inferer<'_>, t: &Type) -> bool {
     match t {
         Type::None => true,
         Type::Instance(c, _) => {
-            let Some(info) = inf.class_info(c) else { return false };
+            let Some(info) = inf.class_info(c) else {
+                return false;
+            };
             if info.is_protocol {
                 return false;
             }
@@ -315,7 +477,14 @@ fn is_simple_param(inf: &Inferer<'_>, t: &Type) -> bool {
 
 fn is_concrete_arg(t: &Type) -> bool {
     match t {
-        Type::Instance(..) | Type::Literal(_) | Type::None | Type::Tuple(_) | Type::Class(..) | Type::Function(_) | Type::BoundMethod(..) | Type::Module(_) => true,
+        Type::Instance(..)
+        | Type::Literal(_)
+        | Type::None
+        | Type::Tuple(_)
+        | Type::Class(..)
+        | Type::Function(_)
+        | Type::BoundMethod(..)
+        | Type::Module(_) => true,
         Type::Union(ts) => !ts.is_empty() && ts.iter().all(is_concrete_arg),
         _ => false,
     }
@@ -327,8 +496,22 @@ fn compatible(inf: &Inferer<'_>, arg: &Type, param: &Type) -> bool {
     }
     // Promotions accepted by the type system but not modelled by `is_compatible`.
     match (arg, param) {
-        (Type::Instance(a, _), Type::Instance(p, _)) => matches!((a.name.as_str(), p.name.as_str()), ("bytearray", "bytes") | ("memoryview", "bytes") | ("bool", "float") | ("bool", "complex") | ("int", "complex") | ("float", "complex")),
-        (Type::Literal(l), Type::Instance(p, _)) => matches!((l, p.name.as_str()), (LiteralValue::Bool(_), "float") | (LiteralValue::Bool(_), "complex") | (LiteralValue::Int(_), "complex") | (LiteralValue::Int(_), "float")),
+        (Type::Instance(a, _), Type::Instance(p, _)) => matches!(
+            (a.name.as_str(), p.name.as_str()),
+            ("bytearray", "bytes")
+                | ("memoryview", "bytes")
+                | ("bool", "float")
+                | ("bool", "complex")
+                | ("int", "complex")
+                | ("float", "complex")
+        ),
+        (Type::Literal(l), Type::Instance(p, _)) => matches!(
+            (l, p.name.as_str()),
+            (LiteralValue::Bool(_), "float")
+                | (LiteralValue::Bool(_), "complex")
+                | (LiteralValue::Int(_), "complex")
+                | (LiteralValue::Int(_), "float")
+        ),
         (Type::Union(ts), _) => ts.iter().all(|t| compatible(inf, t, param)),
         (_, Type::Union(ps)) => ps.iter().any(|p| compatible(inf, arg, p)),
         _ => false,
@@ -355,33 +538,66 @@ fn incompatible_message(inf: &Inferer<'_>, arg: &Type, param: &Type) -> Option<S
     if compatible(inf, arg, param) {
         return None;
     }
-    Some(format!("Expected type '{}', got '{}' instead", display(param), display(arg)))
+    Some(format!(
+        "Expected type '{}', got '{}' instead",
+        display(param),
+        display(arg)
+    ))
 }
 
 /// Literals and displays whose type is obvious from the source.
 fn is_literal_like(e: &ast::Expr) -> bool {
     match e {
         ast::Expr::Literal(l) => l.kind() != Some(SyntaxKind::ELLIPSIS),
-        ast::Expr::String(_) | ast::Expr::FString(_) | ast::Expr::ConcatString(_) | ast::Expr::List(_) | ast::Expr::Dict(_) | ast::Expr::Set(_) | ast::Expr::Tuple(_) => true,
-        ast::Expr::Unary(u) => u.operand().is_some_and(|o| matches!(o, ast::Expr::Literal(_))),
+        ast::Expr::String(_)
+        | ast::Expr::FString(_)
+        | ast::Expr::ConcatString(_)
+        | ast::Expr::List(_)
+        | ast::Expr::Dict(_)
+        | ast::Expr::Set(_)
+        | ast::Expr::Tuple(_) => true,
+        ast::Expr::Unary(u) => u
+            .operand()
+            .is_some_and(|o| matches!(o, ast::Expr::Literal(_))),
         ast::Expr::Paren(p) => p.inner().is_some_and(|i| is_literal_like(&i)),
         _ => false,
     }
 }
 
 fn check_returns(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: &mut Sink) {
-    let Some(f) = ast::FuncDef::cast(node.clone()) else { return };
-    let Some(ann) = f.return_annotation() else { return };
+    let Some(f) = ast::FuncDef::cast(node.clone()) else {
+        return;
+    };
+    let Some(ann) = f.return_annotation() else {
+        return;
+    };
     let Some(body) = f.body() else { return };
-    let own = |n: &SyntaxNode| !n.ancestors().take_while(|a| a != node).any(|a| matches!(a.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::LAMBDA_EXPR | SyntaxKind::CLASS_DEF));
-    if body.syntax().descendants().any(|n| matches!(n.kind(), SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR) && own(&n)) {
+    let own = |n: &SyntaxNode| {
+        !n.ancestors().take_while(|a| a != node).any(|a| {
+            matches!(
+                a.kind(),
+                SyntaxKind::FUNC_DEF | SyntaxKind::LAMBDA_EXPR | SyntaxKind::CLASS_DEF
+            )
+        })
+    };
+    if body.syntax().descendants().any(|n| {
+        matches!(
+            n.kind(),
+            SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR
+        ) && own(&n)
+    }) {
         return;
     }
     let ann_ty = inf.annotation_type(file, &ann);
     if !is_simple_param(inf, &ann_ty) {
         return;
     }
-    for ret in body.syntax().descendants().filter(|n| n.kind() == SyntaxKind::RETURN_STMT && own(n)).filter_map(ast::ReturnStmt::cast) {
+    for ret in body
+        .syntax()
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::RETURN_STMT && own(n))
+        .filter_map(ast::ReturnStmt::cast)
+    {
         match ret.value() {
             Some(v) if is_literal_like(&v) => {
                 let t = inf.type_of_expr(file, &v);
@@ -400,25 +616,48 @@ fn check_returns(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sin
 }
 
 fn check_ann_assign(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: &mut Sink) {
-    let Some(a) = ast::AnnAssignStmt::cast(node.clone()) else { return };
-    let (Some(ann), Some(value)) = (a.annotation(), a.value()) else { return };
+    let Some(a) = ast::AnnAssignStmt::cast(node.clone()) else {
+        return;
+    };
+    let (Some(ann), Some(value)) = (a.annotation(), a.value()) else {
+        return;
+    };
     if !is_literal_like(&value) {
         return;
     }
     let ann_ty = inf.annotation_type(file, &ann);
     let t = inf.type_of_expr(file, &value);
     if let Some(msg) = incompatible_message(inf, &t, &ann_ty) {
-        sink.push(value.text_range(), Severity::Warning, TYPES, msg, Vec::new());
+        sink.push(
+            value.text_range(),
+            Severity::Warning,
+            TYPES,
+            msg,
+            Vec::new(),
+        );
     }
 }
 
 /// `x = None` … `x.attr` where `x` is never assigned anything else.
-fn check_none_attribute(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: &mut Sink) {
-    let Some(attr) = ast::AttributeExpr::cast(node.clone()) else { return };
-    let (Some(obj), Some(name_tok)) = (attr.object(), attr.attr()) else { return };
+fn check_none_attribute(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    node: &SyntaxNode,
+    sink: &mut Sink,
+) {
+    let Some(attr) = ast::AttributeExpr::cast(node.clone()) else {
+        return;
+    };
+    let (Some(obj), Some(name_tok)) = (attr.object(), attr.attr()) else {
+        return;
+    };
     let ast::Expr::Name(n) = obj else { return };
-    let Some(reference) = file.scopes.reference_at(n.text_range().start()) else { return };
-    let Some(bid) = reference.resolved else { return };
+    let Some(reference) = file.scopes.reference_at(n.text_range().start()) else {
+        return;
+    };
+    let Some(bid) = reference.resolved else {
+        return;
+    };
     let b = file.scopes.binding(bid);
     let ids = file.scopes.bindings_in(b.scope, &b.name);
     if ids.is_empty() {
@@ -427,13 +666,26 @@ fn check_none_attribute(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNo
     let text: &str = &file.text;
     let all_none = ids.iter().all(|id| {
         let b = file.scopes.binding(*id);
-        b.kind == BindingKind::Assignment && b.value.is_some_and(|v| text[usize::from(v.start())..usize::from(v.end())].trim() == "None")
+        b.kind == BindingKind::Assignment
+            && b.value.is_some_and(|v| {
+                text[usize::from(v.start())..usize::from(v.end())].trim() == "None"
+            })
     });
-    if !all_none || file.scopes.scopes.iter().any(|s| s.globals.iter().any(|g| g == &b.name) || s.nonlocals.iter().any(|g| g == &b.name)) {
+    if !all_none
+        || file.scopes.scopes.iter().any(|s| {
+            s.globals.iter().any(|g| g == &b.name) || s.nonlocals.iter().any(|g| g == &b.name)
+        })
+    {
         return;
     }
     if inf.lookup_member(&Type::None, name_tok.text()).is_some() {
         return;
     }
-    sink.push(name_tok.text_range(), Severity::Warning, "PyUnresolvedReferences", format!("Cannot find reference '{}' in 'None'", name_tok.text()), Vec::new());
+    sink.push(
+        name_tok.text_range(),
+        Severity::Warning,
+        "PyUnresolvedReferences",
+        format!("Cannot find reference '{}' in 'None'", name_tok.text()),
+        Vec::new(),
+    );
 }

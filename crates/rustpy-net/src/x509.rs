@@ -13,7 +13,11 @@ pub struct DistinguishedName {
 
 impl DistinguishedName {
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.attributes.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.attributes
+            .iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 
     pub fn common_name(&self) -> Option<&str> {
@@ -117,7 +121,11 @@ impl CertificateInfo {
     }
 
     pub fn issuer_name(&self) -> String {
-        self.issuer.common_name().or_else(|| self.issuer.organization()).map(str::to_string).unwrap_or_else(|| self.issuer.to_string())
+        self.issuer
+            .common_name()
+            .or_else(|| self.issuer.organization())
+            .map(str::to_string)
+            .unwrap_or_else(|| self.issuer.to_string())
     }
 
     pub fn sha256_hex(&self) -> String {
@@ -138,7 +146,10 @@ impl CertificateInfo {
 
     /// "Valid from 2024-01-01 to 2025-01-01" style period (dates only).
     pub fn validity_text(&self) -> String {
-        let d = |t: Option<i64>| t.map(|t| format_time(t)[..10].to_string()).unwrap_or_else(|| "?".into());
+        let d = |t: Option<i64>| {
+            t.map(|t| format_time(t)[..10].to_string())
+                .unwrap_or_else(|| "?".into())
+        };
         format!("{} – {}", d(self.not_before), d(self.not_after))
     }
 
@@ -171,7 +182,11 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
 
 /// `AB:CD:…` upper-case hex.
 pub fn hex_colon(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 /// `2026-10-10 12:00:00 UTC`.
@@ -179,7 +194,12 @@ pub fn format_time(unix: i64) -> String {
     let days = unix.div_euclid(86_400);
     let secs = unix.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", secs / 3600, secs / 60 % 60, secs % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    )
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's algorithm).
@@ -261,7 +281,10 @@ impl<'a> Der<'a> {
                 (len, 2 + count)
             }
         };
-        let end = header.checked_add(len).filter(|e| *e <= d.len()).ok_or("truncated DER")?;
+        let end = header
+            .checked_add(len)
+            .filter(|e| *e <= d.len())
+            .ok_or("truncated DER")?;
         self.data = &d[end..];
         Ok((tag, &d[header..end]))
     }
@@ -307,7 +330,11 @@ fn oid_string(bytes: &[u8]) -> String {
             break;
         }
     }
-    parts.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(".")
+    parts
+        .iter()
+        .map(|p| p.to_string())
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn attribute_name(oid: &str) -> String {
@@ -371,11 +398,17 @@ fn string_value(tag: u8, v: &[u8]) -> String {
         0x14 => v.iter().map(|b| *b as char).collect(),
         // BMPString: UTF-16BE.
         0x1e => {
-            let units: Vec<u16> = v.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            let units: Vec<u16> = v
+                .chunks_exact(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .collect();
             String::from_utf16_lossy(&units)
         }
         // UniversalString: UTF-32BE.
-        0x1c => v.chunks_exact(4).filter_map(|c| char::from_u32(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))).collect(),
+        0x1c => v
+            .chunks_exact(4)
+            .filter_map(|c| char::from_u32(u32::from_be_bytes([c[0], c[1], c[2], c[3]])))
+            .collect(),
         _ => hex_colon(v),
     }
 }
@@ -419,7 +452,12 @@ fn parse_time(tag: u8, v: &[u8]) -> Option<i64> {
     let hour = digits(rest.get(4..6)?)?;
     let minute = digits(rest.get(6..8)?)?;
     let second = rest.get(8..10).and_then(digits).unwrap_or(0);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
         return None;
     }
     Some(days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second)
@@ -480,11 +518,14 @@ fn parse_extensions(v: &[u8], info: &mut CertificateInfo) -> Result<(), String> 
                     match tag {
                         0x82 => info.dns_names.push(String::from_utf8_lossy(n).into_owned()),
                         0x87 => match n.len() {
-                            4 => info.ip_addresses.push(std::net::Ipv4Addr::new(n[0], n[1], n[2], n[3]).to_string()),
+                            4 => info
+                                .ip_addresses
+                                .push(std::net::Ipv4Addr::new(n[0], n[1], n[2], n[3]).to_string()),
                             16 => {
                                 let mut b = [0u8; 16];
                                 b.copy_from_slice(n);
-                                info.ip_addresses.push(std::net::Ipv6Addr::from(b).to_string());
+                                info.ip_addresses
+                                    .push(std::net::Ipv6Addr::from(b).to_string());
                             }
                             _ => {}
                         },
@@ -514,7 +555,9 @@ fn parse_certificate(der: &[u8]) -> Result<CertificateInfo, String> {
     let mut c = Der::new(cert);
     let tbs = c.expect(SEQUENCE, "TBSCertificate")?;
     let sig_alg = c.expect(SEQUENCE, "signature algorithm")?;
-    let signature_algorithm = Der::new(sig_alg).expect(OID, "signature algorithm id").map(|o| algorithm_name(&oid_string(o)))?;
+    let signature_algorithm = Der::new(sig_alg)
+        .expect(OID, "signature algorithm id")
+        .map(|o| algorithm_name(&oid_string(o)))?;
 
     let mut t = Der::new(tbs);
     if t.peek_tag() == Some(0xa0) {
@@ -579,17 +622,25 @@ mod tests {
         assert_eq!(info.subject.get("C"), Some("DE"));
         assert!(info.self_signed);
         assert!(!info.is_ca);
-        assert_eq!(info.dns_names, vec!["localhost".to_string(), "self.test".to_string()]);
+        assert_eq!(
+            info.dns_names,
+            vec!["localhost".to_string(), "self.test".to_string()]
+        );
         assert_eq!(info.ip_addresses, vec!["127.0.0.1".to_string()]);
         assert_eq!(info.public_key, "EC P-256");
         assert_eq!(info.signature_algorithm, "SHA256withECDSA");
         assert_eq!(info.display_name(), "localhost");
-        assert_eq!(info.subject.to_string(), "CN=localhost, O=RustPy Test, C=DE");
+        assert_eq!(
+            info.subject.to_string(),
+            "CN=localhost, O=RustPy Test, C=DE"
+        );
         // Valid from 2026 for 100 years: the end date needs GeneralizedTime.
         let (nb, na) = (info.not_before.unwrap(), info.not_after.unwrap());
         assert!(format_time(nb).starts_with("2026-"), "{}", format_time(nb));
         assert!(format_time(na).starts_with("2126-"), "{}", format_time(na));
-        assert!(!info.is_expired(nb + 1) && info.is_expired(na + 1) && info.is_not_yet_valid(nb - 1));
+        assert!(
+            !info.is_expired(nb + 1) && info.is_expired(na + 1) && info.is_not_yet_valid(nb - 1)
+        );
         assert_eq!(info.sha256, sha256(&der));
         assert_eq!(info.sha256_hex().len(), 32 * 3 - 1);
     }
@@ -619,7 +670,13 @@ mod tests {
 
     #[test]
     fn garbage_keeps_fingerprints() {
-        for bad in [&b""[..], b"\x30", b"\x30\x84\xff\xff\xff\xff", b"\x30\x03\x02\x01", b"not a certificate"] {
+        for bad in [
+            &b""[..],
+            b"\x30",
+            b"\x30\x84\xff\xff\xff\xff",
+            b"\x30\x03\x02\x01",
+            b"not a certificate",
+        ] {
             let info = CertificateInfo::from_der(bad);
             assert!(info.parse_error.is_some(), "{bad:?}");
             assert_eq!(info.sha256, sha256(bad));
@@ -637,7 +694,10 @@ mod tests {
         assert_eq!(parse_time(UTC_TIME, b"700101000000Z"), Some(0));
         assert_eq!(parse_time(UTC_TIME, b"491231235959Z"), Some(2_524_607_999));
         assert_eq!(parse_time(UTC_TIME, b"500101000000Z"), Some(-631_152_000));
-        assert_eq!(parse_time(GENERALIZED_TIME, b"20261010120000Z"), Some(1_791_633_600));
+        assert_eq!(
+            parse_time(GENERALIZED_TIME, b"20261010120000Z"),
+            Some(1_791_633_600)
+        );
         assert_eq!(parse_time(GENERALIZED_TIME, b"2026101012Z"), None);
         assert_eq!(parse_time(UTC_TIME, b"7013010000Z"), None);
         assert_eq!(format_time(1_791_633_600), "2026-10-10 12:00:00 UTC");
@@ -651,7 +711,13 @@ mod tests {
     #[test]
     fn oids() {
         assert_eq!(oid_string(&[0x55, 0x04, 0x03]), "2.5.4.3");
-        assert_eq!(oid_string(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]), "1.2.840.113549.1.1.11");
-        assert_eq!(oid_string(&[0x09, 0x92, 0x26, 0x89, 0x93, 0xf2, 0x2c, 0x64, 0x01, 0x19]), "0.9.2342.19200300.100.1.25");
+        assert_eq!(
+            oid_string(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]),
+            "1.2.840.113549.1.1.11"
+        );
+        assert_eq!(
+            oid_string(&[0x09, 0x92, 0x26, 0x89, 0x93, 0xf2, 0x2c, 0x64, 0x01, 0x19]),
+            "0.9.2342.19200300.100.1.25"
+        );
     }
 }

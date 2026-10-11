@@ -36,7 +36,12 @@ impl CancellationToken {
     /// A token cancelled when `self` (or any of its ancestors) is, or when
     /// it is cancelled itself. Cancelling the child leaves `self` untouched.
     pub fn child(&self) -> Self {
-        Self { inner: Arc::new(Node { cancelled: AtomicBool::new(false), parent: Some(self.inner.clone()) }) }
+        Self {
+            inner: Arc::new(Node {
+                cancelled: AtomicBool::new(false),
+                parent: Some(self.inner.clone()),
+            }),
+        }
     }
 
     pub fn cancel(&self) {
@@ -76,7 +81,9 @@ impl CancellationToken {
 
 impl fmt::Debug for CancellationToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CancellationToken").field("cancelled", &self.is_cancelled()).finish()
+        f.debug_struct("CancellationToken")
+            .field("cancelled", &self.is_cancelled())
+            .finish()
     }
 }
 

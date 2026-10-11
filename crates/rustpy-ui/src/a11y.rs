@@ -47,8 +47,14 @@ pub fn button(resp: &egui::Response, label: &str) {
 
 /// A tab drawn with the painter: role Tab, selected when it is the active one.
 pub fn tab(resp: &egui::Response, title: &str, selected: bool, modified: bool) {
-    let label = if modified { format!("{title}, modified") } else { title.to_string() };
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &label));
+    let label = if modified {
+        format!("{title}, modified")
+    } else {
+        title.to_string()
+    };
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &label)
+    });
     resp.ctx.accesskit_node_builder(resp.id, |node| {
         node.set_role(Role::Tab);
         node.clear_toggled();
@@ -58,8 +64,16 @@ pub fn tab(resp: &egui::Response, title: &str, selected: bool, modified: bool) {
 
 /// A row of a tree drawn with the painter: role TreeItem, its level (1 for
 /// the root), expanded or collapsed for folders, and selected.
-pub fn tree_item(resp: &egui::Response, label: &str, level: usize, expanded: Option<bool>, selected: bool) {
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label));
+pub fn tree_item(
+    resp: &egui::Response,
+    label: &str,
+    level: usize,
+    expanded: Option<bool>,
+    selected: bool,
+) {
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
+    });
     resp.ctx.accesskit_node_builder(resp.id, |node| {
         node.set_role(Role::TreeItem);
         node.clear_toggled();
@@ -92,12 +106,27 @@ mod tests {
 
     #[test]
     fn hints_split_into_name_and_shortcut() {
-        assert_eq!(split_hint("Run (Shift+F10)"), ("Run".to_string(), Some("Shift+F10".to_string())));
-        assert_eq!(split_hint("Hide (Shift+Escape)"), ("Hide".to_string(), Some("Shift+Escape".to_string())));
-        assert_eq!(split_hint("Collapse All"), ("Collapse All".to_string(), None));
-        assert_eq!(split_hint("Next Occurrence (F3)"), ("Next Occurrence".to_string(), Some("F3".to_string())));
+        assert_eq!(
+            split_hint("Run (Shift+F10)"),
+            ("Run".to_string(), Some("Shift+F10".to_string()))
+        );
+        assert_eq!(
+            split_hint("Hide (Shift+Escape)"),
+            ("Hide".to_string(), Some("Shift+Escape".to_string()))
+        );
+        assert_eq!(
+            split_hint("Collapse All"),
+            ("Collapse All".to_string(), None)
+        );
+        assert_eq!(
+            split_hint("Next Occurrence (F3)"),
+            ("Next Occurrence".to_string(), Some("F3".to_string()))
+        );
         // Parentheses that are not a trailing shortcut stay in the name.
-        assert_eq!(split_hint("Open (in a new window) now"), ("Open (in a new window) now".to_string(), None));
+        assert_eq!(
+            split_hint("Open (in a new window) now"),
+            ("Open (in a new window) now".to_string(), None)
+        );
         assert_eq!(split_hint("(F3)"), ("(F3)".to_string(), None));
         assert_eq!(split_hint("Stop ()"), ("Stop ()".to_string(), None));
     }
@@ -110,28 +139,59 @@ mod tests {
         let mut tab_id = None;
         let tree_id = egui::Id::new("test-tree");
         let mut output = ctx.run_ui(Default::default(), |ui| {
-            let resp = ui.scope_builder(egui::UiBuilder::new().id(tree_id).sense(egui::Sense::FOCUSABLE), |ui| {
-                let (_, row) = ui.allocate_exact_size(egui::vec2(100.0, 20.0), egui::Sense::CLICK);
-                tree_item(&row, "pkg", 2, Some(false), true);
-                row_id = Some(row.id);
-                let (_, t) = ui.allocate_exact_size(egui::vec2(100.0, 20.0), egui::Sense::click());
-                tab(&t, "main.py", true, true);
-                tab_id = Some(t.id);
-            });
+            let resp = ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id(tree_id)
+                    .sense(egui::Sense::FOCUSABLE),
+                |ui| {
+                    let (_, row) =
+                        ui.allocate_exact_size(egui::vec2(100.0, 20.0), egui::Sense::CLICK);
+                    tree_item(&row, "pkg", 2, Some(false), true);
+                    row_id = Some(row.id);
+                    let (_, t) =
+                        ui.allocate_exact_size(egui::vec2(100.0, 20.0), egui::Sense::click());
+                    tab(&t, "main.py", true, true);
+                    tab_id = Some(t.id);
+                },
+            );
             tree(ui.ctx(), resp.response.id, "Project", row_id);
         });
         output.textures_delta.clear();
-        let update = output.platform_output.accesskit_update.expect("accesskit is enabled");
-        let node = |id: egui::Id| update.nodes.iter().find(|(n, _)| *n == id.accesskit_id()).map(|(_, node)| node.clone()).expect("node");
+        let update = output
+            .platform_output
+            .accesskit_update
+            .expect("accesskit is enabled");
+        let node = |id: egui::Id| {
+            update
+                .nodes
+                .iter()
+                .find(|(n, _)| *n == id.accesskit_id())
+                .map(|(_, node)| node.clone())
+                .expect("node")
+        };
         let row = node(row_id.unwrap());
         assert_eq!(row.role(), Role::TreeItem);
         assert_eq!(row.label(), Some("pkg"));
-        assert_eq!((row.level(), row.is_expanded(), row.is_selected(), row.toggled()), (Some(2), Some(false), Some(true), None));
+        assert_eq!(
+            (
+                row.level(),
+                row.is_expanded(),
+                row.is_selected(),
+                row.toggled()
+            ),
+            (Some(2), Some(false), Some(true), None)
+        );
         let tree_node = node(tree_id);
         assert_eq!(tree_node.role(), Role::Tree);
         assert_eq!(tree_node.label(), Some("Project"));
-        assert_eq!(tree_node.active_descendant(), Some(row_id.unwrap().accesskit_id()));
+        assert_eq!(
+            tree_node.active_descendant(),
+            Some(row_id.unwrap().accesskit_id())
+        );
         let t = node(tab_id.unwrap());
-        assert_eq!((t.role(), t.label(), t.is_selected()), (Role::Tab, Some("main.py, modified"), Some(true)));
+        assert_eq!(
+            (t.role(), t.label(), t.is_selected()),
+            (Role::Tab, Some("main.py, modified"), Some(true))
+        );
     }
 }

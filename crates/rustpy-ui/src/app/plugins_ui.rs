@@ -8,7 +8,10 @@
 
 use std::sync::mpsc::{channel, Receiver};
 
-use rustpy_plugins::{Catalog, CatalogEntry, Contributions, InstallOutcome, InstalledPlugin, PluginError, PluginRegistry};
+use rustpy_plugins::{
+    Catalog, CatalogEntry, Contributions, InstallOutcome, InstalledPlugin, PluginError,
+    PluginRegistry,
+};
 
 use super::*;
 use crate::plugin_host;
@@ -78,9 +81,17 @@ fn contribution_summary(c: &Contributions) -> String {
     };
     let parts: Vec<String> = [
         count(c.color_schemes.len(), "color scheme", "color schemes"),
-        count(c.all_live_templates().len(), "live template", "live templates"),
+        count(
+            c.all_live_templates().len(),
+            "live template",
+            "live templates",
+        ),
         count(c.keymaps.len(), "keymap", "keymaps"),
-        count(c.textmate_grammars.len(), "TextMate grammar", "TextMate grammars"),
+        count(
+            c.textmate_grammars.len(),
+            "TextMate grammar",
+            "TextMate grammars",
+        ),
         count(c.external_tools.len(), "external tool", "external tools"),
         count(c.file_templates.len(), "file template", "file templates"),
     ]
@@ -96,7 +107,15 @@ fn contribution_summary(c: &Contributions) -> String {
 
 /// Whether an installed plugin matches the search text.
 fn plugin_matches(p: &InstalledPlugin, needle: &str) -> bool {
-    needle.is_empty() || [p.name(), p.id.as_str(), p.manifest.description.as_str(), p.manifest.vendor.as_str()].iter().any(|f| f.to_lowercase().contains(needle))
+    needle.is_empty()
+        || [
+            p.name(),
+            p.id.as_str(),
+            p.manifest.description.as_str(),
+            p.manifest.vendor.as_str(),
+        ]
+        .iter()
+        .any(|f| f.to_lowercase().contains(needle))
 }
 
 /// `~/x` → `<home>/x`; surrounding quotes (from a pasted path) are dropped.
@@ -111,7 +130,9 @@ fn disk_path(input: &str) -> PathBuf {
 /// An error for the message line: every validation problem, not just the first.
 fn error_text(e: &PluginError) -> String {
     match e {
-        PluginError::Invalid { problems } if problems.len() > 1 => format!("Invalid plugin:\n• {}", problems.join("\n• ")),
+        PluginError::Invalid { problems } if problems.len() > 1 => {
+            format!("Invalid plugin:\n• {}", problems.join("\n• "))
+        }
         other => other.to_string(),
     }
 }
@@ -133,11 +154,19 @@ fn apply_shortcuts(keymap: &mut Keymap, custom: &[(String, Vec<String>)]) {
 /// The editor scheme to use after the plugins changed, when the current one
 /// (`name`) is a plugin's: its new version, or — when its plugin is gone —
 /// the builtin scheme for the theme. `None` keeps builtin and user schemes.
-pub(super) fn scheme_after_plugin_change(name: &str, dark: bool, is_user_scheme: bool, plugins: &Contributions) -> Option<ColorScheme> {
+pub(super) fn scheme_after_plugin_change(
+    name: &str,
+    dark: bool,
+    is_user_scheme: bool,
+    plugins: &Contributions,
+) -> Option<ColorScheme> {
     if ColorScheme::by_name(name).is_some() || is_user_scheme {
         return None;
     }
-    plugins.color_scheme(name).cloned().or_else(|| ColorScheme::by_name(if dark { "Darcula" } else { "IntelliJ Light" }))
+    plugins
+        .color_scheme(name)
+        .cloned()
+        .or_else(|| ColorScheme::by_name(if dark { "Darcula" } else { "IntelliJ Light" }))
 }
 
 /// The keymap name to use after the plugins changed: a plugin keymap that is
@@ -158,24 +187,45 @@ impl IdeApp {
         let mut notes = Vec::new();
         self.templates = super::load_templates();
         let plugins = plugin_host::contributions();
-        let user_scheme = |name: &str| Settings::config_dir().join("colors").join(format!("{name}.json")).is_file();
-        if let Some(s) = scheme_after_plugin_change(&self.scheme.name, self.scheme.dark, user_scheme(&self.scheme.name), &plugins) {
+        let user_scheme = |name: &str| {
+            Settings::config_dir()
+                .join("colors")
+                .join(format!("{name}.json"))
+                .is_file()
+        };
+        if let Some(s) = scheme_after_plugin_change(
+            &self.scheme.name,
+            self.scheme.dark,
+            user_scheme(&self.scheme.name),
+            &plugins,
+        ) {
             if s.name != self.scheme.name {
-                notes.push(format!("the color scheme \"{}\" is no longer available, using {}", self.scheme.name, s.name));
+                notes.push(format!(
+                    "the color scheme \"{}\" is no longer available, using {}",
+                    self.scheme.name, s.name
+                ));
             }
             self.settings.editor.color_scheme = s.name.clone();
             self.scheme = s;
         }
         let fallback = keymap_after_plugin_change(&self.settings.keymap, &plugins);
         if let Some(name) = &fallback {
-            notes.push(format!("the keymap \"{}\" is no longer available, using {name}", self.settings.keymap));
+            notes.push(format!(
+                "the keymap \"{}\" is no longer available, using {name}",
+                self.settings.keymap
+            ));
             self.settings.keymap = name.clone();
         }
         if fallback.is_some() || plugin_host::is_plugin_keymap(&self.settings.keymap, &plugins) {
             self.apply_custom_shortcuts();
         }
         if let Some(snap) = self.settings_ui.snapshot.as_mut() {
-            if let Some(s) = scheme_after_plugin_change(&snap.scheme.name, snap.scheme.dark, user_scheme(&snap.scheme.name), &plugins) {
+            if let Some(s) = scheme_after_plugin_change(
+                &snap.scheme.name,
+                snap.scheme.dark,
+                user_scheme(&snap.scheme.name),
+                &plugins,
+            ) {
                 snap.settings.editor.color_scheme = s.name.clone();
                 snap.scheme = s;
             }
@@ -183,7 +233,8 @@ impl IdeApp {
             if let Some(name) = &fallback {
                 snap.settings.keymap = name.clone();
             }
-            if fallback.is_some() || plugin_host::is_plugin_keymap(&snap.settings.keymap, &plugins) {
+            if fallback.is_some() || plugin_host::is_plugin_keymap(&snap.settings.keymap, &plugins)
+            {
                 snap.keymap = plugin_host::keymap(&snap.settings.keymap);
                 apply_shortcuts(&mut snap.keymap, &snap.settings.custom_shortcuts);
             }
@@ -200,7 +251,9 @@ impl IdeApp {
                     st.catalog = Some(loaded);
                     st.catalog_job = None;
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100))
+                }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => st.catalog_job = None,
             }
         }
@@ -211,12 +264,16 @@ impl IdeApp {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     None
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("the install stopped unexpectedly".into())),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("the install stopped unexpectedly".into()))
+                }
             },
             None => None,
         };
         let Some(result) = finished else { return };
-        let Some(job) = self.settings_ui.plugins.install_job.take() else { return };
+        let Some(job) = self.settings_ui.plugins.install_job.take() else {
+            return;
+        };
         // The install wrote to disk through its own registry: read the plugins again.
         plugin_host::reload();
         let notes = self.apply_plugin_changes();
@@ -229,7 +286,11 @@ impl IdeApp {
                     st.disk_path.clear();
                     st.tab = PluginsTab::Installed;
                 }
-                let name = if job.from_disk { plugin_host::plugin_name(&outcome.id) } else { job.label };
+                let name = if job.from_disk {
+                    plugin_host::plugin_name(&outcome.id)
+                } else {
+                    job.label
+                };
                 Ok(installed_text(&name, &outcome))
             }
             Err(e) => Err(format!("Cannot install {}: {e}", job.label)),
@@ -248,15 +309,26 @@ impl IdeApp {
     }
 
     /// Runs `install` on a background thread; [`Self::poll_plugin_jobs`] picks up the result.
-    fn start_install(&mut self, label: String, from_disk: bool, install: impl FnOnce() -> Result<InstallOutcome, PluginError> + Send + 'static) {
+    fn start_install(
+        &mut self,
+        label: String,
+        from_disk: bool,
+        install: impl FnOnce() -> Result<InstallOutcome, PluginError> + Send + 'static,
+    ) {
         let (tx, rx) = channel();
-        let spawned = std::thread::Builder::new().name("plugin-install".into()).spawn(move || {
-            let _ = tx.send(install().map_err(|e| error_text(&e)));
-        });
+        let spawned = std::thread::Builder::new()
+            .name("plugin-install".into())
+            .spawn(move || {
+                let _ = tx.send(install().map_err(|e| error_text(&e)));
+            });
         match spawned {
             Ok(_) => {
                 self.settings_ui.plugins.message = Some((format!("Installing {label}…"), false));
-                self.settings_ui.plugins.install_job = Some(InstallJob { label, from_disk, rx });
+                self.settings_ui.plugins.install_job = Some(InstallJob {
+                    label,
+                    from_disk,
+                    rx,
+                });
             }
             Err(e) => self.show_plugin_message(Err(format!("Cannot install {label}: {e}"))),
         }
@@ -266,32 +338,63 @@ impl IdeApp {
         let theme = self.theme.clone();
         let registry = plugin_host::registry();
         let mut requests: Vec<Request> = Vec::new();
-        if self.settings_ui.plugins.catalog.is_none() && self.settings_ui.plugins.catalog_job.is_none() {
+        if self.settings_ui.plugins.catalog.is_none()
+            && self.settings_ui.plugins.catalog_job.is_none()
+        {
             requests.push(Request::LoadCatalog);
         }
         {
             let st = &mut self.settings_ui.plugins;
             ui.horizontal(|ui| {
                 let installed = format!("Installed ({})", registry.plugins().len());
-                if ui.selectable_label(st.tab == PluginsTab::Installed, egui::RichText::new(installed).strong()).clicked() {
+                if ui
+                    .selectable_label(
+                        st.tab == PluginsTab::Installed,
+                        egui::RichText::new(installed).strong(),
+                    )
+                    .clicked()
+                {
                     st.tab = PluginsTab::Installed;
                 }
-                if ui.selectable_label(st.tab == PluginsTab::Marketplace, egui::RichText::new("Marketplace").strong()).clicked() {
+                if ui
+                    .selectable_label(
+                        st.tab == PluginsTab::Marketplace,
+                        egui::RichText::new("Marketplace").strong(),
+                    )
+                    .clicked()
+                {
                     st.tab = PluginsTab::Marketplace;
                 }
                 ui.add_space(12.0);
-                ui.add(egui::TextEdit::singleline(&mut st.search).hint_text("🔍 Search plugins").desired_width(180.0));
-                if ui.selectable_label(st.show_disk, "Install Plugin from Disk…").on_hover_text("A plugin folder (with plugin.json) or a .rpplugin bundle").clicked() {
+                ui.add(
+                    egui::TextEdit::singleline(&mut st.search)
+                        .hint_text("🔍 Search plugins")
+                        .desired_width(180.0),
+                );
+                if ui
+                    .selectable_label(st.show_disk, "Install Plugin from Disk…")
+                    .on_hover_text("A plugin folder (with plugin.json) or a .rpplugin bundle")
+                    .clicked()
+                {
                     st.show_disk = !st.show_disk;
                 }
             });
             if st.show_disk {
                 ui.horizontal(|ui| {
                     ui.label("Plugin folder or .rpplugin file:");
-                    let r = ui.add(egui::TextEdit::singleline(&mut st.disk_path).hint_text("~/plugins/my-plugin").desired_width(300.0));
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut st.disk_path)
+                            .hint_text("~/plugins/my-plugin")
+                            .desired_width(300.0),
+                    );
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let ready = !st.disk_path.trim().is_empty() && st.install_job.is_none();
-                    if (ui.add_enabled(ready, egui::Button::new("Install")).clicked() || enter) && ready {
+                    if (ui
+                        .add_enabled(ready, egui::Button::new("Install"))
+                        .clicked()
+                        || enter)
+                        && ready
+                    {
                         requests.push(Request::InstallFromDisk(st.disk_path.clone()));
                     }
                     if ui.button("Cancel").clicked() {
@@ -300,12 +403,23 @@ impl IdeApp {
                 });
             }
             if let Some((text, is_error)) = &st.message {
-                ui.label(egui::RichText::new(text).color(if *is_error { theme.error } else { theme.success }));
+                ui.label(egui::RichText::new(text).color(if *is_error {
+                    theme.error
+                } else {
+                    theme.success
+                }));
             }
             ui.separator();
             match st.tab {
                 PluginsTab::Installed => installed_tab(ui, st, &theme, &registry, &mut requests),
-                PluginsTab::Marketplace => marketplace_tab(ui, st, &theme, &registry, &mut self.settings.plugin_catalog_url, &mut requests),
+                PluginsTab::Marketplace => marketplace_tab(
+                    ui,
+                    st,
+                    &theme,
+                    &registry,
+                    &mut self.settings.plugin_catalog_url,
+                    &mut requests,
+                ),
             }
         }
         for request in requests {
@@ -318,7 +432,10 @@ impl IdeApp {
             Request::SetEnabled(id, on) => {
                 let name = plugin_host::plugin_name(&id);
                 match plugin_host::update(|r| r.set_enabled(&id, on)) {
-                    Ok(()) => Ok(format!("{name} {}", if on { "enabled" } else { "disabled" })),
+                    Ok(()) => Ok(format!(
+                        "{name} {}",
+                        if on { "enabled" } else { "disabled" }
+                    )),
                     Err(e) => Err(error_text(&e)),
                 }
             }
@@ -336,12 +453,16 @@ impl IdeApp {
             Request::InstallFromDisk(input) => {
                 let path = disk_path(&input);
                 let config_dir = plugin_host::config_dir();
-                self.start_install(path.display().to_string(), true, move || PluginRegistry::load(&config_dir).install_from_path(&path));
+                self.start_install(path.display().to_string(), true, move || {
+                    PluginRegistry::load(&config_dir).install_from_path(&path)
+                });
                 return;
             }
             Request::Install(entry) => {
                 let config_dir = plugin_host::config_dir();
-                self.start_install(entry.name.clone(), false, move || rustpy_plugins::download_and_install(&entry, &config_dir));
+                self.start_install(entry.name.clone(), false, move || {
+                    rustpy_plugins::download_and_install(&entry, &config_dir)
+                });
                 return;
             }
             Request::LoadCatalog => {
@@ -359,14 +480,26 @@ impl IdeApp {
         let url = self.settings.plugin_catalog_url.trim().to_string();
         let st = &mut self.settings_ui.plugins;
         if url.is_empty() {
-            st.catalog = Some(LoadedCatalog { catalog: Catalog::bundled(), url: None, error: None });
+            st.catalog = Some(LoadedCatalog {
+                catalog: Catalog::bundled(),
+                url: None,
+                error: None,
+            });
             return;
         }
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let loaded = match Catalog::fetch(&url) {
-                Ok(catalog) => LoadedCatalog { catalog, url: Some(url), error: None },
-                Err(e) => LoadedCatalog { catalog: Catalog::bundled(), url: None, error: Some(format!("Cannot load the catalog: {e}")) },
+                Ok(catalog) => LoadedCatalog {
+                    catalog,
+                    url: Some(url),
+                    error: None,
+                },
+                Err(e) => LoadedCatalog {
+                    catalog: Catalog::bundled(),
+                    url: None,
+                    error: Some(format!("Cannot load the catalog: {e}")),
+                },
             };
             let _ = tx.send(loaded);
         });
@@ -383,11 +516,18 @@ impl IdeApp {
         ui.label(egui::RichText::new("From plugins").strong());
         let registry = plugin_host::registry();
         for c in &plugins.external_tools {
-            let command = registry.get(&c.plugin_id).map(|p| declared_command(p, &c.tool)).unwrap_or_else(|| plugin_host::tool_command_line(&c.tool));
+            let command = registry
+                .get(&c.plugin_id)
+                .map(|p| declared_command(p, &c.tool))
+                .unwrap_or_else(|| plugin_host::tool_command_line(&c.tool));
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{} › {}", c.tool.group, c.tool.name));
                 ui.label(egui::RichText::new(command).monospace().small());
-                ui.label(egui::RichText::new(format!("({})", plugin_host::plugin_name(&c.plugin_id))).color(self.theme.text_dim).small());
+                ui.label(
+                    egui::RichText::new(format!("({})", plugin_host::plugin_name(&c.plugin_id)))
+                        .color(self.theme.text_dim)
+                        .small(),
+                );
             });
         }
         if ui.small_button("Manage in Settings › Plugins").clicked() {
@@ -404,7 +544,23 @@ impl IdeApp {
         ui.menu_button("New from Plugin Template", |ui| {
             for (label, kind) in entries {
                 if ui.button(label).clicked() {
-                    let dir = self.project.as_ref().map(|p| p.tree.selected.clone().map(|s| if s.is_dir() { s } else { s.parent().map(Path::to_path_buf).unwrap_or_default() }).unwrap_or_else(|| p.root.clone())).unwrap_or_else(|| PathBuf::from("."));
+                    let dir = self
+                        .project
+                        .as_ref()
+                        .map(|p| {
+                            p.tree
+                                .selected
+                                .clone()
+                                .map(|s| {
+                                    if s.is_dir() {
+                                        s
+                                    } else {
+                                        s.parent().map(Path::to_path_buf).unwrap_or_default()
+                                    }
+                                })
+                                .unwrap_or_else(|| p.root.clone())
+                        })
+                        .unwrap_or_else(|| PathBuf::from("."));
                     let name = plugin_host::default_file_name(kind).unwrap_or_default();
                     self.dialog = Dialog::NewFileKind { dir, kind, name };
                     ui.close();
@@ -431,14 +587,32 @@ fn with_notes(message: Result<String, String>, notes: &[String]) -> Result<Strin
 }
 
 /// The Installed tab: plugins on the left, the selected one's details on the right.
-fn installed_tab(ui: &mut egui::Ui, st: &mut PluginsPage, theme: &UiTheme, registry: &PluginRegistry, requests: &mut Vec<Request>) {
+fn installed_tab(
+    ui: &mut egui::Ui,
+    st: &mut PluginsPage,
+    theme: &UiTheme,
+    registry: &PluginRegistry,
+    requests: &mut Vec<Request>,
+) {
     for e in registry.errors() {
         ui.label(egui::RichText::new(e).color(theme.error));
     }
     let needle = st.search.trim().to_lowercase();
-    let plugins: Vec<&InstalledPlugin> = registry.plugins().iter().filter(|p| plugin_matches(p, &needle)).collect();
-    let updates = st.catalog.as_ref().map(|c| c.catalog.updates(registry)).unwrap_or_default();
-    if st.selected.as_ref().is_none_or(|id| registry.get(id).is_none()) {
+    let plugins: Vec<&InstalledPlugin> = registry
+        .plugins()
+        .iter()
+        .filter(|p| plugin_matches(p, &needle))
+        .collect();
+    let updates = st
+        .catalog
+        .as_ref()
+        .map(|c| c.catalog.updates(registry))
+        .unwrap_or_default();
+    if st
+        .selected
+        .as_ref()
+        .is_none_or(|id| registry.get(id).is_none())
+    {
         st.selected = plugins.first().map(|p| p.id.clone());
     }
     if registry.plugins().is_empty() {
@@ -447,64 +621,113 @@ fn installed_tab(ui: &mut egui::Ui, st: &mut PluginsPage, theme: &UiTheme, regis
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(LIST_WIDTH);
-            egui::ScrollArea::vertical().id_salt("plugins_installed_list").max_height(360.0).show(ui, |ui| {
-                for p in &plugins {
-                    ui.horizontal(|ui| {
-                        let mut on = p.enabled;
-                        if ui.add(egui::Checkbox::without_text(&mut on)).on_hover_text(if p.enabled { "Enabled: uncheck to disable" } else { "Disabled: check to enable" }).changed() {
-                            requests.push(Request::SetEnabled(p.id.clone(), on));
-                        }
-                        let mut name = egui::RichText::new(shortened(p.name(), 28)).strong();
-                        if !p.is_valid() {
-                            name = name.color(theme.error);
+            egui::ScrollArea::vertical()
+                .id_salt("plugins_installed_list")
+                .max_height(360.0)
+                .show(ui, |ui| {
+                    for p in &plugins {
+                        ui.horizontal(|ui| {
+                            let mut on = p.enabled;
+                            if ui
+                                .add(egui::Checkbox::without_text(&mut on))
+                                .on_hover_text(if p.enabled {
+                                    "Enabled: uncheck to disable"
+                                } else {
+                                    "Disabled: check to enable"
+                                })
+                                .changed()
+                            {
+                                requests.push(Request::SetEnabled(p.id.clone(), on));
+                            }
+                            let mut name = egui::RichText::new(shortened(p.name(), 28)).strong();
+                            if !p.is_valid() {
+                                name = name.color(theme.error);
+                            } else if !p.enabled {
+                                name = name.color(theme.text_dim);
+                            }
+                            if ui
+                                .selectable_label(
+                                    st.selected.as_deref() == Some(p.id.as_str()),
+                                    name,
+                                )
+                                .clicked()
+                            {
+                                st.selected = Some(p.id.clone());
+                            }
+                            ui.label(
+                                egui::RichText::new(&p.manifest.version)
+                                    .color(theme.text_dim)
+                                    .small(),
+                            );
+                            if updates.iter().any(|u| u.id == p.id) {
+                                ui.label(egui::RichText::new("update").color(theme.accent).small());
+                            }
+                        });
+                        let status = if !p.is_valid() {
+                            egui::RichText::new(format!("{} problem(s)", p.errors.len()))
+                                .color(theme.error)
                         } else if !p.enabled {
-                            name = name.color(theme.text_dim);
-                        }
-                        if ui.selectable_label(st.selected.as_deref() == Some(p.id.as_str()), name).clicked() {
-                            st.selected = Some(p.id.clone());
-                        }
-                        ui.label(egui::RichText::new(&p.manifest.version).color(theme.text_dim).small());
-                        if updates.iter().any(|u| u.id == p.id) {
-                            ui.label(egui::RichText::new("update").color(theme.accent).small());
-                        }
-                    });
-                    let status = if !p.is_valid() {
-                        egui::RichText::new(format!("{} problem(s)", p.errors.len())).color(theme.error)
-                    } else if !p.enabled {
-                        egui::RichText::new("disabled").color(theme.text_dim)
-                    } else {
-                        egui::RichText::new(contribution_summary(p.contributions())).color(theme.text_dim)
-                    };
-                    ui.horizontal(|ui| {
-                        ui.add_space(26.0);
-                        ui.add(egui::Label::new(status.small()).wrap());
-                    });
-                }
-            });
+                            egui::RichText::new("disabled").color(theme.text_dim)
+                        } else {
+                            egui::RichText::new(contribution_summary(p.contributions()))
+                                .color(theme.text_dim)
+                        };
+                        ui.horizontal(|ui| {
+                            ui.add_space(26.0);
+                            ui.add(egui::Label::new(status.small()).wrap());
+                        });
+                    }
+                });
         });
         ui.separator();
         ui.vertical(|ui| {
             // Long texts (paths, commands) wrap instead of widening the dialog.
             ui.set_max_width(ui.available_width());
             if let Some(p) = st.selected.as_ref().and_then(|id| registry.get(id)) {
-                let update = updates.iter().find(|u| u.id == p.id).map(|u| u.entry.clone());
+                let update = updates
+                    .iter()
+                    .find(|u| u.id == p.id)
+                    .map(|u| u.entry.clone());
                 plugin_details(ui, st, theme, p, update, requests);
             }
         });
     });
     ui.add_space(8.0);
-    egui::CollapsingHeader::new(egui::RichText::new("Built-in features").strong()).id_salt("plugins_builtin").default_open(false).show(ui, |ui| {
-        for (name, desc) in [("Python", "Parser, type inference, inspections, refactorings"), ("Git", "Version control (libgit2)"), ("Terminal", "Embedded terminal emulator"), ("Debugger", "debugpy / DAP client"), ("Test Runner", "pytest and unittest"), ("Live Templates", "Live, surround and postfix templates"), ("Markdown", "Editor with preview"), ("Database Tools", "SQLite"), ("HTTP Client", ".http request files")] {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(name).strong());
-                ui.label(egui::RichText::new(desc).color(theme.text_dim));
-            });
-        }
-    });
+    egui::CollapsingHeader::new(egui::RichText::new("Built-in features").strong())
+        .id_salt("plugins_builtin")
+        .default_open(false)
+        .show(ui, |ui| {
+            for (name, desc) in [
+                (
+                    "Python",
+                    "Parser, type inference, inspections, refactorings",
+                ),
+                ("Git", "Version control (libgit2)"),
+                ("Terminal", "Embedded terminal emulator"),
+                ("Debugger", "debugpy / DAP client"),
+                ("Test Runner", "pytest and unittest"),
+                ("Live Templates", "Live, surround and postfix templates"),
+                ("Markdown", "Editor with preview"),
+                ("Database Tools", "SQLite"),
+                ("HTTP Client", ".http request files"),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(name).strong());
+                    ui.label(egui::RichText::new(desc).color(theme.text_dim));
+                });
+            }
+        });
 }
 
 /// Name, version, actions, description, contributions and problems of an installed plugin.
-fn plugin_details(ui: &mut egui::Ui, st: &mut PluginsPage, theme: &UiTheme, p: &InstalledPlugin, update: Option<CatalogEntry>, requests: &mut Vec<Request>) {
+fn plugin_details(
+    ui: &mut egui::Ui,
+    st: &mut PluginsPage,
+    theme: &UiTheme,
+    p: &InstalledPlugin,
+    update: Option<CatalogEntry>,
+    requests: &mut Vec<Request>,
+) {
     ui.heading(p.name());
     let mut facts = vec![p.id.clone(), format!("version {}", p.manifest.version)];
     if !p.manifest.vendor.trim().is_empty() {
@@ -522,17 +745,30 @@ fn plugin_details(ui: &mut egui::Ui, st: &mut PluginsPage, theme: &UiTheme, p: &
         }
         if st.confirm_uninstall.as_deref() == Some(p.id.as_str()) {
             ui.label(egui::RichText::new(format!("Uninstall {}?", p.name())).color(theme.warning));
-            if ui.add_enabled(!busy, egui::Button::new("Uninstall")).clicked() {
+            if ui
+                .add_enabled(!busy, egui::Button::new("Uninstall"))
+                .clicked()
+            {
                 requests.push(Request::Uninstall(p.id.clone()));
             }
             if ui.button("Keep").clicked() {
                 st.confirm_uninstall = None;
             }
-        } else if ui.add_enabled(!busy, egui::Button::new("Uninstall…")).on_disabled_hover_text("Wait for the install to finish").clicked() {
+        } else if ui
+            .add_enabled(!busy, egui::Button::new("Uninstall…"))
+            .on_disabled_hover_text("Wait for the install to finish")
+            .clicked()
+        {
             st.confirm_uninstall = Some(p.id.clone());
         }
         if let Some(entry) = update {
-            if ui.add_enabled(!busy, egui::Button::new(format!("Update to {}", entry.version))).clicked() {
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Button::new(format!("Update to {}", entry.version)),
+                )
+                .clicked()
+            {
                 requests.push(Request::Install(Box::new(entry)));
             }
         }
@@ -547,14 +783,54 @@ fn plugin_details(ui: &mut egui::Ui, st: &mut PluginsPage, theme: &UiTheme, p: &
     let c = p.contributions();
     if !c.is_empty() {
         ui.add_space(6.0);
-        ui.label(egui::RichText::new(if p.is_active() { "Contributes" } else { "Contributes when enabled" }).strong());
+        ui.label(
+            egui::RichText::new(if p.is_active() {
+                "Contributes"
+            } else {
+                "Contributes when enabled"
+            })
+            .strong(),
+        );
         let rows = [
-            ("Color schemes", c.color_schemes.iter().map(|s| s.scheme.name.clone()).collect::<Vec<_>>()),
-            ("Live templates", c.all_live_templates().iter().map(|t| t.abbreviation.clone()).collect()),
-            ("Keymaps", c.keymaps.iter().map(|k| k.name.clone()).collect()),
-            ("TextMate grammars", c.textmate_grammars.iter().map(|g| format!("{} (.{})", g.language, g.extensions.join(", ."))).collect()),
-            ("External tools", c.external_tools.iter().map(|t| format!("{} ({})", t.tool.name, declared_command(p, &t.tool))).collect()),
-            ("File templates", c.file_templates.iter().map(|t| format!("{} (.{})", t.name, t.extension)).collect()),
+            (
+                "Color schemes",
+                c.color_schemes
+                    .iter()
+                    .map(|s| s.scheme.name.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "Live templates",
+                c.all_live_templates()
+                    .iter()
+                    .map(|t| t.abbreviation.clone())
+                    .collect(),
+            ),
+            (
+                "Keymaps",
+                c.keymaps.iter().map(|k| k.name.clone()).collect(),
+            ),
+            (
+                "TextMate grammars",
+                c.textmate_grammars
+                    .iter()
+                    .map(|g| format!("{} (.{})", g.language, g.extensions.join(", .")))
+                    .collect(),
+            ),
+            (
+                "External tools",
+                c.external_tools
+                    .iter()
+                    .map(|t| format!("{} ({})", t.tool.name, declared_command(p, &t.tool)))
+                    .collect(),
+            ),
+            (
+                "File templates",
+                c.file_templates
+                    .iter()
+                    .map(|t| format!("{} (.{})", t.name, t.extension))
+                    .collect(),
+            ),
         ];
         for (label, items) in rows.iter().filter(|(_, items)| !items.is_empty()) {
             ui.horizontal_wrapped(|ui| {
@@ -565,21 +841,48 @@ fn plugin_details(ui: &mut egui::Ui, st: &mut PluginsPage, theme: &UiTheme, p: &
     }
     let mut warnings = p.warnings.clone();
     for k in &c.keymaps {
-        warnings.extend(plugin_host::keymap_from_contribution(k).1.into_iter().map(|w| format!("keymap {}: {w}", k.name)));
+        warnings.extend(
+            plugin_host::keymap_from_contribution(k)
+                .1
+                .into_iter()
+                .map(|w| format!("keymap {}: {w}", k.name)),
+        );
     }
     for w in &warnings {
-        ui.add(egui::Label::new(egui::RichText::new(format!("⚠ {w}")).color(theme.warning).small()).wrap());
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("⚠ {w}"))
+                    .color(theme.warning)
+                    .small(),
+            )
+            .wrap(),
+        );
     }
     ui.add_space(4.0);
-    ui.add(egui::Label::new(egui::RichText::new(p.dir.display().to_string()).color(theme.text_dim).small()).wrap());
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(p.dir.display().to_string())
+                .color(theme.text_dim)
+                .small(),
+        )
+        .wrap(),
+    );
 }
 
 /// The command of a plugin tool as its manifest declares it (`$PluginDir$/bin/x
 /// $FilePath$`), which reads better than the resolved one with the full
 /// plugin path.
 fn declared_command(p: &InstalledPlugin, tool: &rustpy_settings::ExternalTool) -> String {
-    match p.manifest.contributes.external_tools.iter().find(|d| d.name.trim() == tool.name) {
-        Some(d) => format!("{} {}", d.program.trim(), d.arguments.trim()).trim_end().to_string(),
+    match p
+        .manifest
+        .contributes
+        .external_tools
+        .iter()
+        .find(|d| d.name.trim() == tool.name)
+    {
+        Some(d) => format!("{} {}", d.program.trim(), d.arguments.trim())
+            .trim_end()
+            .to_string(),
         None => plugin_host::tool_command_line(tool),
     }
 }
@@ -596,12 +899,28 @@ fn shortened(text: &str, max: usize) -> String {
 }
 
 /// The Marketplace tab: catalog source, entries on the left, the selected entry on the right.
-fn marketplace_tab(ui: &mut egui::Ui, st: &mut PluginsPage, theme: &UiTheme, registry: &PluginRegistry, catalog_url: &mut String, requests: &mut Vec<Request>) {
+fn marketplace_tab(
+    ui: &mut egui::Ui,
+    st: &mut PluginsPage,
+    theme: &UiTheme,
+    registry: &PluginRegistry,
+    catalog_url: &mut String,
+    requests: &mut Vec<Request>,
+) {
     ui.horizontal(|ui| {
         ui.label("Catalog URL:");
-        let r = ui.add(egui::TextEdit::singleline(catalog_url).hint_text("empty: the catalog bundled with RustPy").desired_width(300.0));
+        let r = ui.add(
+            egui::TextEdit::singleline(catalog_url)
+                .hint_text("empty: the catalog bundled with RustPy")
+                .desired_width(300.0),
+        );
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if (ui.add_enabled(st.catalog_job.is_none(), egui::Button::new("Refresh")).clicked() || enter) && st.catalog_job.is_none() {
+        if (ui
+            .add_enabled(st.catalog_job.is_none(), egui::Button::new("Refresh"))
+            .clicked()
+            || enter)
+            && st.catalog_job.is_none()
+        {
             requests.push(Request::LoadCatalog);
         }
     });
@@ -616,32 +935,62 @@ fn marketplace_tab(ui: &mut egui::Ui, st: &mut PluginsPage, theme: &UiTheme, reg
     match (&loaded.error, &loaded.url) {
         (Some(e), _) => {
             ui.label(egui::RichText::new(e).color(theme.error));
-            ui.label(egui::RichText::new("Showing the catalog bundled with RustPy.").color(theme.text_dim).small());
+            ui.label(
+                egui::RichText::new("Showing the catalog bundled with RustPy.")
+                    .color(theme.text_dim)
+                    .small(),
+            );
         }
         (None, Some(url)) => {
-            ui.label(egui::RichText::new(format!("{} plugins from {url}", loaded.catalog.listing().len())).color(theme.text_dim).small());
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} plugins from {url}",
+                    loaded.catalog.listing().len()
+                ))
+                .color(theme.text_dim)
+                .small(),
+            );
         }
         (None, None) => {
-            ui.label(egui::RichText::new("The catalog bundled with RustPy: its plugins install without a network.").color(theme.text_dim).small());
+            ui.label(
+                egui::RichText::new(
+                    "The catalog bundled with RustPy: its plugins install without a network.",
+                )
+                .color(theme.text_dim)
+                .small(),
+            );
         }
     }
     for problem in &loaded.catalog.problems {
-        ui.label(egui::RichText::new(format!("⚠ skipped {problem}")).color(theme.warning).small());
+        ui.label(
+            egui::RichText::new(format!("⚠ skipped {problem}"))
+                .color(theme.warning)
+                .small(),
+        );
     }
     let entries = loaded.catalog.search(&st.search);
     if entries.is_empty() {
         ui.label(egui::RichText::new("No plugins match.").color(theme.text_dim));
         return;
     }
-    if st.selected_entry.as_ref().is_none_or(|id| !entries.iter().any(|e| &e.id == id)) {
+    if st
+        .selected_entry
+        .as_ref()
+        .is_none_or(|id| !entries.iter().any(|e| &e.id == id))
+    {
         st.selected_entry = entries.first().map(|e| e.id.clone());
     }
     let busy = st.install_job.is_some();
     // (label, enabled) of an entry's install button.
     let action = |e: &CatalogEntry| -> (String, bool) {
         match registry.get(&e.id) {
-            Some(p) => match (p.manifest.parsed_version(), rustpy_plugins::Version::parse(&e.version).ok()) {
-                (Some(have), Some(offered)) if offered > have => (format!("Update to {}", e.version), e.is_compatible()),
+            Some(p) => match (
+                p.manifest.parsed_version(),
+                rustpy_plugins::Version::parse(&e.version).ok(),
+            ) {
+                (Some(have), Some(offered)) if offered > have => {
+                    (format!("Update to {}", e.version), e.is_compatible())
+                }
                 _ => ("Installed".into(), false),
             },
             None => ("Install".into(), e.is_compatible()),
@@ -650,34 +999,64 @@ fn marketplace_tab(ui: &mut egui::Ui, st: &mut PluginsPage, theme: &UiTheme, reg
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(LIST_WIDTH);
-            egui::ScrollArea::vertical().id_salt("plugins_market_list").max_height(360.0).show(ui, |ui| {
-                for e in &entries {
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(st.selected_entry.as_deref() == Some(e.id.as_str()), egui::RichText::new(shortened(&e.name, 26)).strong()).clicked() {
-                            st.selected_entry = Some(e.id.clone());
-                        }
-                        ui.label(egui::RichText::new(shortened(&e.version, 12)).color(theme.text_dim).small());
-                        let (label, enabled) = action(e);
-                        if ui.add_enabled(enabled && !busy, egui::Button::new(egui::RichText::new(label).small())).clicked() {
-                            requests.push(Request::Install(Box::new((*e).clone())));
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.add_space(4.0);
-                        let mut line = e.vendor.clone();
-                        if !e.tags.is_empty() {
-                            line = format!("{line} · {}", e.tags.join(", "));
-                        }
-                        ui.add(egui::Label::new(egui::RichText::new(line).color(theme.text_dim).small()).wrap());
-                    });
-                }
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("plugins_market_list")
+                .max_height(360.0)
+                .show(ui, |ui| {
+                    for e in &entries {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(
+                                    st.selected_entry.as_deref() == Some(e.id.as_str()),
+                                    egui::RichText::new(shortened(&e.name, 26)).strong(),
+                                )
+                                .clicked()
+                            {
+                                st.selected_entry = Some(e.id.clone());
+                            }
+                            ui.label(
+                                egui::RichText::new(shortened(&e.version, 12))
+                                    .color(theme.text_dim)
+                                    .small(),
+                            );
+                            let (label, enabled) = action(e);
+                            if ui
+                                .add_enabled(
+                                    enabled && !busy,
+                                    egui::Button::new(egui::RichText::new(label).small()),
+                                )
+                                .clicked()
+                            {
+                                requests.push(Request::Install(Box::new((*e).clone())));
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add_space(4.0);
+                            let mut line = e.vendor.clone();
+                            if !e.tags.is_empty() {
+                                line = format!("{line} · {}", e.tags.join(", "));
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(line).color(theme.text_dim).small(),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    }
+                });
         });
         ui.separator();
         ui.vertical(|ui| {
             // Long texts (URLs, checksums) wrap instead of widening the dialog.
             ui.set_max_width(ui.available_width());
-            let Some(e) = st.selected_entry.as_ref().and_then(|id| entries.iter().find(|e| &e.id == id)) else { return };
+            let Some(e) = st
+                .selected_entry
+                .as_ref()
+                .and_then(|id| entries.iter().find(|e| &e.id == id))
+            else {
+                return;
+            };
             ui.heading(&e.name);
             let mut facts = vec![e.id.clone(), format!("version {}", e.version)];
             if !e.vendor.trim().is_empty() {
@@ -689,7 +1068,10 @@ fn marketplace_tab(ui: &mut egui::Ui, st: &mut PluginsPage, theme: &UiTheme, reg
             }
             ui.horizontal(|ui| {
                 let (label, enabled) = action(e);
-                if ui.add_enabled(enabled && !busy, egui::Button::new(label)).clicked() {
+                if ui
+                    .add_enabled(enabled && !busy, egui::Button::new(label))
+                    .clicked()
+                {
                     requests.push(Request::Install(Box::new((*e).clone())));
                 }
                 if let Some(job) = &st.install_job {
@@ -698,20 +1080,43 @@ fn marketplace_tab(ui: &mut egui::Ui, st: &mut PluginsPage, theme: &UiTheme, reg
                 }
             });
             if !e.is_compatible() {
-                ui.label(egui::RichText::new(format!("Requires RustPy {} or newer (this is {}).", e.min_ide_version.as_deref().unwrap_or("?"), rustpy_plugins::IDE_VERSION)).color(theme.error));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Requires RustPy {} or newer (this is {}).",
+                        e.min_ide_version.as_deref().unwrap_or("?"),
+                        rustpy_plugins::IDE_VERSION
+                    ))
+                    .color(theme.error),
+                );
             } else if let Some(min) = &e.min_ide_version {
-                ui.label(egui::RichText::new(format!("Compatible: RustPy {min} or newer")).color(theme.text_dim).small());
+                ui.label(
+                    egui::RichText::new(format!("Compatible: RustPy {min} or newer"))
+                        .color(theme.text_dim)
+                        .small(),
+                );
             }
             if !e.description.trim().is_empty() {
                 ui.add_space(4.0);
                 ui.label(&e.description);
             }
             if !e.tags.is_empty() {
-                ui.label(egui::RichText::new(format!("Tags: {}", e.tags.join(", "))).color(theme.text_dim).small());
+                ui.label(
+                    egui::RichText::new(format!("Tags: {}", e.tags.join(", ")))
+                        .color(theme.text_dim)
+                        .small(),
+                );
             }
             ui.add_space(4.0);
-            let source = if rustpy_plugins::shipped_bundle(e).is_some() { "shipped with RustPy".to_string() } else { e.download_url.clone() };
-            ui.label(egui::RichText::new(format!("Bundle: {source}\nSHA-256: {}", e.sha256)).color(theme.text_dim).small());
+            let source = if rustpy_plugins::shipped_bundle(e).is_some() {
+                "shipped with RustPy".to_string()
+            } else {
+                e.download_url.clone()
+            };
+            ui.label(
+                egui::RichText::new(format!("Bundle: {source}\nSHA-256: {}", e.sha256))
+                    .color(theme.text_dim)
+                    .small(),
+            );
         });
     });
 }
@@ -726,10 +1131,19 @@ mod tests {
         if let Some(name) = scheme {
             let mut s = ColorScheme::intellij_light();
             s.name = name.into();
-            c.color_schemes.push(ColorSchemeContribution { plugin_id: "com.x".into(), path: PathBuf::from("/p"), scheme: s });
+            c.color_schemes.push(ColorSchemeContribution {
+                plugin_id: "com.x".into(),
+                path: PathBuf::from("/p"),
+                scheme: s,
+            });
         }
         if let Some(name) = keymap {
-            c.keymaps.push(KeymapContribution { plugin_id: "com.x".into(), path: PathBuf::from("/p"), name: name.into(), bindings: Default::default() });
+            c.keymaps.push(KeymapContribution {
+                plugin_id: "com.x".into(),
+                path: PathBuf::from("/p"),
+                name: name.into(),
+                bindings: Default::default(),
+            });
         }
         c
     }
@@ -739,13 +1153,28 @@ mod tests {
         let with = plugins_with(Some("Paper"), None);
         let without = Contributions::default();
         // Builtin and user schemes are never touched.
-        assert_eq!(scheme_after_plugin_change("Darcula", true, false, &without), None);
-        assert_eq!(scheme_after_plugin_change("Mine", true, true, &without), None);
+        assert_eq!(
+            scheme_after_plugin_change("Darcula", true, false, &without),
+            None
+        );
+        assert_eq!(
+            scheme_after_plugin_change("Mine", true, true, &without),
+            None
+        );
         // A plugin scheme is re-read (it may have been updated)…
-        assert_eq!(scheme_after_plugin_change("Paper", false, false, &with).map(|s| s.name), Some("Paper".into()));
+        assert_eq!(
+            scheme_after_plugin_change("Paper", false, false, &with).map(|s| s.name),
+            Some("Paper".into())
+        );
         // …and replaced by the theme's builtin scheme when its plugin is gone.
-        assert_eq!(scheme_after_plugin_change("Paper", false, false, &without).map(|s| s.name), Some("IntelliJ Light".into()));
-        assert_eq!(scheme_after_plugin_change("Paper", true, false, &without).map(|s| s.name), Some("Darcula".into()));
+        assert_eq!(
+            scheme_after_plugin_change("Paper", false, false, &without).map(|s| s.name),
+            Some("IntelliJ Light".into())
+        );
+        assert_eq!(
+            scheme_after_plugin_change("Paper", true, false, &without).map(|s| s.name),
+            Some("Darcula".into())
+        );
     }
 
     #[test]
@@ -753,35 +1182,62 @@ mod tests {
         let with = plugins_with(None, Some("Emacs"));
         let without = Contributions::default();
         assert_eq!(keymap_after_plugin_change("Emacs", &with), None);
-        assert_eq!(keymap_after_plugin_change("Emacs", &without).as_deref(), Some("Default"));
+        assert_eq!(
+            keymap_after_plugin_change("Emacs", &without).as_deref(),
+            Some("Default")
+        );
         for builtin in ["", "Default", "VS Code", "macOS"] {
-            assert_eq!(keymap_after_plugin_change(builtin, &without), None, "{builtin:?}");
+            assert_eq!(
+                keymap_after_plugin_change(builtin, &without),
+                None,
+                "{builtin:?}"
+            );
         }
     }
 
     #[test]
     fn summaries_and_paths() {
-        assert_eq!(contribution_summary(&Contributions::default()), "no contributions");
+        assert_eq!(
+            contribution_summary(&Contributions::default()),
+            "no contributions"
+        );
         let c = plugins_with(Some("Paper"), Some("Emacs"));
         assert_eq!(contribution_summary(&c), "1 color scheme, 1 keymap");
-        assert_eq!(disk_path(" '/tmp/x y.rpplugin' "), PathBuf::from("/tmp/x y.rpplugin"));
+        assert_eq!(
+            disk_path(" '/tmp/x y.rpplugin' "),
+            PathBuf::from("/tmp/x y.rpplugin")
+        );
         if let Some(home) = dirs::home_dir() {
             assert_eq!(disk_path("~/p"), home.join("p"));
         }
-        let e = PluginError::Invalid { problems: vec!["a".into(), "b".into()] };
+        let e = PluginError::Invalid {
+            problems: vec!["a".into(), "b".into()],
+        };
         assert_eq!(error_text(&e), "Invalid plugin:\n• a\n• b");
     }
 
     #[test]
     fn messages_and_labels() {
-        let notes = vec!["the color scheme \"Paper\" is no longer available, using Darcula".to_string()];
+        let notes =
+            vec!["the color scheme \"Paper\" is no longer available, using Darcula".to_string()];
         assert_eq!(with_notes(Ok("Paper Kit disabled".into()), &notes), Ok("Paper Kit disabled; the color scheme \"Paper\" is no longer available, using Darcula".into()));
         assert_eq!(with_notes(Err("Cannot".into()), &[]), Err("Cannot".into()));
         assert_eq!(shortened("Demo Kit", 28), "Demo Kit");
-        assert_eq!(shortened("A very long plugin name indeed", 10), "A very lo…");
+        assert_eq!(
+            shortened("A very long plugin name indeed", 10),
+            "A very lo…"
+        );
         assert_eq!(shortened("äöü", 2), "ä…");
-        let outcome = |previous: Option<&str>| InstallOutcome { id: "com.x".into(), version: "2.0".into(), previous_version: previous.map(str::to_string), dir: PathBuf::from("/p") };
+        let outcome = |previous: Option<&str>| InstallOutcome {
+            id: "com.x".into(),
+            version: "2.0".into(),
+            previous_version: previous.map(str::to_string),
+            dir: PathBuf::from("/p"),
+        };
         assert_eq!(installed_text("X", &outcome(None)), "X 2.0 installed");
-        assert_eq!(installed_text("X", &outcome(Some("1.0"))), "X updated from 1.0 to 2.0");
+        assert_eq!(
+            installed_text("X", &outcome(Some("1.0"))),
+            "X updated from 1.0 to 2.0"
+        );
     }
 }

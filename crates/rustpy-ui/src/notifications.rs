@@ -62,7 +62,19 @@ pub enum NotificationAction {
 
 /// Groups the IDE posts to (Settings › Appearance & Behavior › Notifications
 /// lists them even before they posted anything).
-pub const KNOWN_GROUPS: &[&str] = &["Background Tasks", "Docker", "External Tools", "File Watcher", "Git", "Project Setup", "Project Structure", "Python Interpreter", "Python Packages", "Safe Mode", "Settings"];
+pub const KNOWN_GROUPS: &[&str] = &[
+    "Background Tasks",
+    "Docker",
+    "External Tools",
+    "File Watcher",
+    "Git",
+    "Project Setup",
+    "Project Structure",
+    "Python Interpreter",
+    "Python Packages",
+    "Safe Mode",
+    "Settings",
+];
 
 #[derive(Clone, Debug)]
 pub struct Notification {
@@ -123,7 +135,12 @@ pub struct NotificationCenter {
 impl NotificationCenter {
     pub fn set_disabled_groups(&mut self, groups: &[String]) {
         self.disabled_groups = groups.iter().cloned().collect();
-        self.balloons.retain(|b| self.items.iter().find(|n| n.id == b.id).is_none_or(|n| !self.disabled_groups.contains(&n.group)));
+        self.balloons.retain(|b| {
+            self.items
+                .iter()
+                .find(|n| n.id == b.id)
+                .is_none_or(|n| !self.disabled_groups.contains(&n.group))
+        });
     }
 
     pub fn disabled_groups(&self) -> Vec<String> {
@@ -137,7 +154,15 @@ impl NotificationCenter {
     /// Posts a notification at UI time `now` and shows it as a balloon unless its
     /// group is disabled. An identical notification whose balloon is still up is
     /// merged into it (its count goes up) instead of stacking. Returns the id.
-    pub fn notify(&mut self, now: f64, kind: NotificationKind, group: &str, title: &str, body: &str, actions: Vec<(String, NotificationAction)>) -> u64 {
+    pub fn notify(
+        &mut self,
+        now: f64,
+        kind: NotificationKind,
+        group: &str,
+        title: &str,
+        body: &str,
+        actions: Vec<(String, NotificationAction)>,
+    ) -> u64 {
         if let Some(n) = self.items.last_mut() {
             let showing = self.balloons.iter().any(|b| b.id == n.id);
             if showing && n.kind == kind && n.group == group && n.title == title && n.body == body {
@@ -154,7 +179,19 @@ impl NotificationCenter {
         }
         self.next_id += 1;
         let id = self.next_id;
-        self.items.push(Notification { id, group: group.to_string(), kind, title: title.to_string(), body: body.to_string(), actions, posted: now, clock: clock_now(), read: false, sticky: false, count: 1 });
+        self.items.push(Notification {
+            id,
+            group: group.to_string(),
+            kind,
+            title: title.to_string(),
+            body: body.to_string(),
+            actions,
+            posted: now,
+            clock: clock_now(),
+            read: false,
+            sticky: false,
+            count: 1,
+        });
         if self.items.len() > MAX_ITEMS {
             let drop = self.items.len() - MAX_ITEMS;
             let gone: Vec<u64> = self.items.drain(..drop).map(|n| n.id).collect();
@@ -196,7 +233,10 @@ impl NotificationCenter {
 
     /// Unread errors (the status-bar bell turns red).
     pub fn unread_errors(&self) -> usize {
-        self.items.iter().filter(|n| !n.read && n.kind == NotificationKind::Error).count()
+        self.items
+            .iter()
+            .filter(|n| !n.read && n.kind == NotificationKind::Error)
+            .count()
     }
 
     pub fn mark_all_read(&mut self) {
@@ -222,7 +262,12 @@ impl NotificationCenter {
     /// Stops showing balloons of `group` (its notifications still reach the timeline).
     pub fn disable_group(&mut self, group: &str) {
         self.disabled_groups.insert(group.to_string());
-        let ids: Vec<u64> = self.items.iter().filter(|n| n.group == group).map(|n| n.id).collect();
+        let ids: Vec<u64> = self
+            .items
+            .iter()
+            .filter(|n| n.group == group)
+            .map(|n| n.id)
+            .collect();
         self.balloons.retain(|b| !ids.contains(&b.id));
     }
 
@@ -234,11 +279,15 @@ impl NotificationCenter {
     /// warnings after [`WARNING_BALLOON_SECS`]; errors and sticky ones stay.
     pub fn expire(&mut self, now: f64) {
         let items = &self.items;
-        self.balloons.retain(|b| match items.iter().find(|n| n.id == b.id) {
-            Some(n) if n.sticky => true,
-            Some(n) => n.kind.balloon_secs().is_none_or(|secs| now - b.since < secs),
-            None => false,
-        });
+        self.balloons
+            .retain(|b| match items.iter().find(|n| n.id == b.id) {
+                Some(n) if n.sticky => true,
+                Some(n) => n
+                    .kind
+                    .balloon_secs()
+                    .is_none_or(|secs| now - b.since < secs),
+                None => false,
+            });
     }
 
     /// Seconds until the next balloon expires (to schedule a repaint).
@@ -263,7 +312,12 @@ impl NotificationCenter {
     }
 
     /// Draws the balloons at the bottom right of the window.
-    pub fn show_balloons(&mut self, ctx: &egui::Context, theme: &UiTheme, now: f64) -> Vec<NotificationEvent> {
+    pub fn show_balloons(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &UiTheme,
+        now: f64,
+    ) -> Vec<NotificationEvent> {
         self.expire(now);
         let mut events = Vec::new();
         if self.balloons.is_empty() {
@@ -271,7 +325,11 @@ impl NotificationCenter {
         }
         let mut close: Vec<u64> = Vec::new();
         let mut hovered: Vec<u64> = Vec::new();
-        let shown: Vec<Notification> = self.balloons.iter().filter_map(|b| self.get(b.id).cloned()).collect();
+        let shown: Vec<Notification> = self
+            .balloons
+            .iter()
+            .filter_map(|b| self.get(b.id).cloned())
+            .collect();
         egui::Area::new(egui::Id::new("notification_balloons")).order(egui::Order::Foreground).anchor(Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -34.0)).show(ctx, |ui| {
             ui.set_width(BALLOON_WIDTH);
             for n in &shown {
@@ -337,28 +395,52 @@ impl NotificationCenter {
         let mut events = Vec::new();
         ui.horizontal(|ui| {
             let unread = self.unread();
-            ui.label(egui::RichText::new(format!("{} notification(s), {unread} unread", self.items.len())).color(theme.text_dim));
-            if ui.add_enabled(unread > 0, egui::Button::new("Mark All as Read")).clicked() {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} notification(s), {unread} unread",
+                    self.items.len()
+                ))
+                .color(theme.text_dim),
+            );
+            if ui
+                .add_enabled(unread > 0, egui::Button::new("Mark All as Read"))
+                .clicked()
+            {
                 self.mark_all_read();
             }
-            if ui.add_enabled(!self.items.is_empty(), egui::Button::new("Clear All")).clicked() {
+            if ui
+                .add_enabled(!self.items.is_empty(), egui::Button::new("Clear All"))
+                .clicked()
+            {
                 self.clear();
             }
             let groups = self.groups();
             let current = self.filter.clone().unwrap_or_else(|| "All groups".into());
-            egui::ComboBox::from_id_salt("notification_group_filter").selected_text(current).show_ui(ui, |ui| {
-                if ui.selectable_label(self.filter.is_none(), "All groups").clicked() {
-                    self.filter = None;
-                }
-                for g in &groups {
-                    if ui.selectable_label(self.filter.as_deref() == Some(g.as_str()), g).clicked() {
-                        self.filter = Some(g.clone());
+            egui::ComboBox::from_id_salt("notification_group_filter")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(self.filter.is_none(), "All groups")
+                        .clicked()
+                    {
+                        self.filter = None;
                     }
-                }
-            });
+                    for g in &groups {
+                        if ui
+                            .selectable_label(self.filter.as_deref() == Some(g.as_str()), g)
+                            .clicked()
+                        {
+                            self.filter = Some(g.clone());
+                        }
+                    }
+                });
             if !self.disabled_groups.is_empty() {
                 ui.menu_button("Balloons Off", |ui| {
-                    ui.label(egui::RichText::new("These groups only log to this window:").color(theme.text_dim).small());
+                    ui.label(
+                        egui::RichText::new("These groups only log to this window:")
+                            .color(theme.text_dim)
+                            .small(),
+                    );
                     for g in self.disabled_groups.clone() {
                         if ui.button(format!("Show balloons for \"{g}\"")).clicked() {
                             self.enable_group(&g);
@@ -414,7 +496,13 @@ fn kind_badge(ui: &mut egui::Ui, kind: NotificationKind, theme: &UiTheme) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
     let c = rect.center();
     ui.painter().circle_filled(c, 7.5, kind.color(theme));
-    ui.painter().text(Pos2::new(c.x, c.y), Align2::CENTER_CENTER, kind.glyph(), egui::FontId::proportional(10.5), Color32::WHITE);
+    ui.painter().text(
+        Pos2::new(c.x, c.y),
+        Align2::CENTER_CENTER,
+        kind.glyph(),
+        egui::FontId::proportional(10.5),
+        Color32::WHITE,
+    );
 }
 
 fn truncate_lines(text: &str, max: usize) -> String {
@@ -433,7 +521,13 @@ fn clock_now() -> String {
 mod tests {
     use super::*;
 
-    fn post(c: &mut NotificationCenter, now: f64, kind: NotificationKind, group: &str, title: &str) -> u64 {
+    fn post(
+        c: &mut NotificationCenter,
+        now: f64,
+        kind: NotificationKind,
+        group: &str,
+        title: &str,
+    ) -> u64 {
         c.notify(now, kind, group, title, "", Vec::new())
     }
 
@@ -441,7 +535,13 @@ mod tests {
     fn info_expires_errors_stay() {
         let mut c = NotificationCenter::default();
         let info = post(&mut c, 0.0, NotificationKind::Info, "Git", "Pushed");
-        let warn = post(&mut c, 0.0, NotificationKind::Warning, "Safe Mode", "Not trusted");
+        let warn = post(
+            &mut c,
+            0.0,
+            NotificationKind::Warning,
+            "Safe Mode",
+            "Not trusted",
+        );
         let err = post(&mut c, 0.0, NotificationKind::Error, "Git", "Push failed");
         assert_eq!(c.balloon_ids(), vec![info, warn, err]);
         assert_eq!(c.next_expiry(1.0), Some(INFO_BALLOON_SECS - 1.0));
@@ -469,10 +569,22 @@ mod tests {
     #[test]
     fn dont_show_again_suppresses_balloons_not_the_log() {
         let mut c = NotificationCenter::default();
-        let first = post(&mut c, 0.0, NotificationKind::Error, "Docker", "docker ps failed");
+        let first = post(
+            &mut c,
+            0.0,
+            NotificationKind::Error,
+            "Docker",
+            "docker ps failed",
+        );
         c.disable_group("Docker");
         assert!(c.balloon_ids().is_empty(), "the group's balloons close");
-        post(&mut c, 1.0, NotificationKind::Error, "Docker", "docker images failed");
+        post(
+            &mut c,
+            1.0,
+            NotificationKind::Error,
+            "Docker",
+            "docker images failed",
+        );
         assert!(c.balloon_ids().is_empty());
         assert_eq!(c.items().len(), 2);
         assert!(c.items().iter().any(|n| n.id == first));
@@ -480,29 +592,69 @@ mod tests {
         let git = post(&mut c, 2.0, NotificationKind::Info, "Git", "Pushed");
         assert_eq!(c.balloon_ids(), vec![git], "other groups are not affected");
         c.enable_group("Docker");
-        let again = post(&mut c, 3.0, NotificationKind::Error, "Docker", "docker ps failed");
+        let again = post(
+            &mut c,
+            3.0,
+            NotificationKind::Error,
+            "Docker",
+            "docker ps failed",
+        );
         assert!(c.balloon_ids().contains(&again));
         c.set_disabled_groups(&["Git".to_string()]);
-        assert_eq!(c.balloon_ids(), vec![again], "loading the settings closes balloons of disabled groups");
+        assert_eq!(
+            c.balloon_ids(),
+            vec![again],
+            "loading the settings closes balloons of disabled groups"
+        );
         assert_eq!(c.groups(), vec!["Docker".to_string(), "Git".to_string()]);
     }
 
     #[test]
     fn repeats_merge_and_old_balloons_leave_the_stack() {
         let mut c = NotificationCenter::default();
-        let a = post(&mut c, 0.0, NotificationKind::Error, "File Watchers", "black failed");
-        let b = post(&mut c, 1.0, NotificationKind::Error, "File Watchers", "black failed");
-        assert_eq!(a, b, "an identical notification with its balloon up is merged");
+        let a = post(
+            &mut c,
+            0.0,
+            NotificationKind::Error,
+            "File Watchers",
+            "black failed",
+        );
+        let b = post(
+            &mut c,
+            1.0,
+            NotificationKind::Error,
+            "File Watchers",
+            "black failed",
+        );
+        assert_eq!(
+            a, b,
+            "an identical notification with its balloon up is merged"
+        );
         assert_eq!(c.items().len(), 1);
         assert_eq!(c.items()[0].count, 2);
         for i in 0..6 {
-            post(&mut c, 2.0 + i as f64, NotificationKind::Error, "Run", &format!("failure {i}"));
+            post(
+                &mut c,
+                2.0 + i as f64,
+                NotificationKind::Error,
+                "Run",
+                &format!("failure {i}"),
+            );
         }
         assert_eq!(c.balloon_ids().len(), MAX_BALLOONS);
-        assert!(!c.balloon_ids().contains(&a), "the oldest balloons go first");
+        assert!(
+            !c.balloon_ids().contains(&a),
+            "the oldest balloons go first"
+        );
         assert_eq!(c.items().len(), 7);
         for i in 0..(MAX_ITEMS + 5) {
-            post(&mut c, 100.0 + i as f64, NotificationKind::Info, "Bulk", &format!("n{i}"));
+            post(
+                &mut c,
+                100.0 + i as f64,
+                NotificationKind::Info,
+                "Bulk",
+                &format!("n{i}"),
+            );
         }
         assert_eq!(c.items().len(), MAX_ITEMS);
         assert!(c.balloon_ids().iter().all(|id| c.get(*id).is_some()));

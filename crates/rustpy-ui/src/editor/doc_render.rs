@@ -87,7 +87,11 @@ pub struct DocRender {
 
 impl std::fmt::Debug for DocRender {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DocRender").field("reader", &self.reader).field("default", &self.default).field("flipped", &self.flipped.len()).finish()
+        f.debug_struct("DocRender")
+            .field("reader", &self.reader)
+            .field("default", &self.default)
+            .field("flipped", &self.flipped.len())
+            .finish()
     }
 }
 
@@ -104,7 +108,11 @@ pub fn regions(state: &mut EditorState) -> Arc<Vec<DocRegion>> {
             return r.clone();
         }
     }
-    let regions = Arc::new(if supported(state) { compute_regions(state) } else { Vec::new() });
+    let regions = Arc::new(if supported(state) {
+        compute_regions(state)
+    } else {
+        Vec::new()
+    });
     state.doc_render.regions = Some((version, regions.clone()));
     regions
 }
@@ -119,7 +127,9 @@ fn compute_regions(state: &mut EditorState) -> Vec<DocRegion> {
     for n in root.descendants() {
         match n.kind() {
             SyntaxKind::FUNC_DEF => docs.extend(ast::FuncDef::cast(n).and_then(|f| f.docstring())),
-            SyntaxKind::CLASS_DEF => docs.extend(ast::ClassDef::cast(n).and_then(|c| c.docstring())),
+            SyntaxKind::CLASS_DEF => {
+                docs.extend(ast::ClassDef::cast(n).and_then(|c| c.docstring()))
+            }
             _ => {}
         }
     }
@@ -127,7 +137,9 @@ fn compute_regions(state: &mut EditorState) -> Vec<DocRegion> {
     let mut out: Vec<DocRegion> = docs
         .into_iter()
         .filter_map(|d| {
-            let ast::StringLike::Single(s) = d else { return None };
+            let ast::StringLike::Single(s) = d else {
+                return None;
+            };
             if s.is_bytes() {
                 return None;
             }
@@ -145,7 +157,14 @@ fn compute_regions(state: &mut EditorState) -> Vec<DocRegion> {
             let literal: Arc<str> = doc.slice(range).into();
             let mut h = std::collections::hash_map::DefaultHasher::new();
             literal.hash(&mut h);
-            Some(DocRegion { start, end, first_line, last_line, literal, hash: h.finish() })
+            Some(DocRegion {
+                start,
+                end,
+                first_line,
+                last_line,
+                literal,
+                hash: h.finish(),
+            })
         })
         .collect();
     out.sort_by_key(|r| r.start);
@@ -169,8 +188,14 @@ pub fn sync(state: &mut EditorState, settings: &EditorSettings) {
     }
     let read_only = state.doc.is_read_only();
     let dr = &mut state.doc_render;
-    dr.reader = dr.reader_pinned.unwrap_or(settings.reader_mode.enabled && (read_only || (dr.library_source && !dr.unlocked)));
-    let want = if dr.reader { settings.reader_mode.render_docs } else { settings.render_doc_comments };
+    dr.reader = dr.reader_pinned.unwrap_or(
+        settings.reader_mode.enabled && (read_only || (dr.library_source && !dr.unlocked)),
+    );
+    let want = if dr.reader {
+        settings.reader_mode.render_docs
+    } else {
+        settings.render_doc_comments
+    };
     let changed = dr.settings_default != Some(want);
     if changed {
         dr.settings_default = Some(want);
@@ -198,7 +223,15 @@ fn remap_anchors(state: &mut EditorState) {
             Some(changes) => {
                 let mut anchors: Vec<TextSize> = dr.flipped.drain().collect();
                 for edits in changes {
-                    anchors = anchors.into_iter().filter(|&a| !edits.iter().any(|e| e.range.start() < a && a < e.range.end())).map(|a| map_offset(edits, a, true)).collect();
+                    anchors = anchors
+                        .into_iter()
+                        .filter(|&a| {
+                            !edits
+                                .iter()
+                                .any(|e| e.range.start() < a && a < e.range.end())
+                        })
+                        .map(|a| map_offset(edits, a, true))
+                        .collect();
                 }
                 dr.flipped = anchors.into_iter().collect();
             }
@@ -232,7 +265,11 @@ pub fn is_rendered(state: &EditorState, start: TextSize) -> bool {
 
 /// Line and offset of every caret.
 fn caret_positions(state: &EditorState) -> Vec<(usize, TextSize)> {
-    state.carets.iter().map(|c| (state.doc.line_of(c.head()), c.head())).collect()
+    state
+        .carets
+        .iter()
+        .map(|c| (state.doc.line_of(c.head()), c.head()))
+        .collect()
 }
 
 /// First lines of the folded fold regions.
@@ -241,7 +278,12 @@ fn folded_first_lines(state: &mut EditorState) -> HashSet<usize> {
     if folded.is_empty() {
         return HashSet::new();
     }
-    state.fold_regions().iter().filter(|f| folded.contains(&f.range.start())).map(|f| f.first_line).collect()
+    state
+        .fold_regions()
+        .iter()
+        .filter(|f| folded.contains(&f.range.start()))
+        .map(|f| f.first_line)
+        .collect()
 }
 
 /// The docstrings to draw rendered now: set to render, not inside a folded
@@ -255,9 +297,17 @@ pub fn shown_regions(state: &mut EditorState, hidden: &[(usize, usize)]) -> Vec<
     let folded_lines = folded_first_lines(state);
     all.iter()
         .filter(|r| is_rendered(state, r.start))
-        .filter(|r| !hidden.iter().any(|(a, b)| *a <= r.last_line && r.first_line <= *b))
+        .filter(|r| {
+            !hidden
+                .iter()
+                .any(|(a, b)| *a <= r.last_line && r.first_line <= *b)
+        })
         .filter(|r| !folded_lines.contains(&r.first_line))
-        .filter(|r| !carets.iter().any(|(line, off)| r.contains_caret(*line, *off)))
+        .filter(|r| {
+            !carets
+                .iter()
+                .any(|(line, off)| r.contains_caret(*line, *off))
+        })
         .cloned()
         .collect()
 }
@@ -265,7 +315,11 @@ pub fn shown_regions(state: &mut EditorState, hidden: &[(usize, usize)]) -> Vec<
 /// Whether `region` is drawn rendered now (its own line being visible): set
 /// to render, not folded and without a caret inside.
 fn displayed(state: &mut EditorState, region: &DocRegion) -> bool {
-    is_rendered(state, region.start) && !caret_positions(state).iter().any(|(line, off)| region.contains_caret(*line, *off)) && !folded_first_lines(state).contains(&region.first_line)
+    is_rendered(state, region.start)
+        && !caret_positions(state)
+            .iter()
+            .any(|(line, off)| region.contains_caret(*line, *off))
+        && !folded_first_lines(state).contains(&region.first_line)
 }
 
 /// Where a click on line `line` of a rendered docstring puts the caret: after
@@ -273,16 +327,28 @@ fn displayed(state: &mut EditorState, region: &DocRegion) -> bool {
 pub fn source_offset(state: &EditorState, region: &DocRegion, line: usize) -> TextSize {
     let line = line.clamp(region.first_line, region.last_line);
     if line == region.first_line {
-        let opening = region.literal.bytes().take_while(|b| b.is_ascii_alphabetic()).count();
-        let quotes = region.literal[opening..].bytes().take_while(|b| *b == b'"' || *b == b'\'').count().min(3);
+        let opening = region
+            .literal
+            .bytes()
+            .take_while(|b| b.is_ascii_alphabetic())
+            .count();
+        let quotes = region.literal[opening..]
+            .bytes()
+            .take_while(|b| *b == b'"' || *b == b'\'')
+            .count()
+            .min(3);
         return (region.start + TextSize::new((opening + quotes) as u32)).min(region.end);
     }
     let text = state.doc.line_text(line);
-    state.doc.line_range(line).start() + TextSize::new((text.len() - text.trim_start().len()) as u32)
+    state.doc.line_range(line).start()
+        + TextSize::new((text.len() - text.trim_start().len()) as u32)
 }
 
 /// Sorted, merged hidden line ranges with `extra` (inclusive ranges) added.
-pub fn merge_hidden(hidden: &[(usize, usize)], extra: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
+pub fn merge_hidden(
+    hidden: &[(usize, usize)],
+    extra: impl Iterator<Item = (usize, usize)>,
+) -> Vec<(usize, usize)> {
     let mut all: Vec<(usize, usize)> = hidden.iter().copied().chain(extra).collect();
     all.sort_unstable();
     let mut out: Vec<(usize, usize)> = Vec::with_capacity(all.len());
@@ -314,7 +380,12 @@ pub fn set_rendered(state: &mut EditorState, region: &DocRegion, render: bool) {
 /// Unfolds the fold regions starting on the first line of `regions` (the docstrings' own folds).
 fn unfold(state: &mut EditorState, regions: &[DocRegion]) {
     let lines: HashSet<usize> = regions.iter().map(|r| r.first_line).collect();
-    let starts: Vec<TextSize> = state.fold_regions().iter().filter(|f| lines.contains(&f.first_line)).map(|f| f.range.start()).collect();
+    let starts: Vec<TextSize> = state
+        .fold_regions()
+        .iter()
+        .filter(|f| lines.contains(&f.first_line))
+        .map(|f| f.range.start())
+        .collect();
     for s in starts {
         state.unfold_start(s);
     }
@@ -343,7 +414,10 @@ fn move_carets_out(state: &mut EditorState, regions: &[DocRegion]) {
 
 /// The docstring on `line` (any of its lines).
 pub fn region_at_line(state: &mut EditorState, line: usize) -> Option<DocRegion> {
-    regions(state).iter().find(|r| r.first_line <= line && line <= r.last_line).cloned()
+    regions(state)
+        .iter()
+        .find(|r| r.first_line <= line && line <= r.last_line)
+        .cloned()
 }
 
 /// Shows `region` the other way from how it shows now: its source while it
@@ -375,7 +449,13 @@ pub fn toggle_at_caret(state: &mut EditorState) -> bool {
     while next < state.doc.line_count() && state.doc.line_text(next).trim().is_empty() {
         next += 1;
     }
-    let Some(r) = regions.iter().find(|r| r.first_line <= line && line <= r.last_line).or_else(|| regions.iter().find(|r| r.first_line == next)) else { return false };
+    let Some(r) = regions
+        .iter()
+        .find(|r| r.first_line <= line && line <= r.last_line)
+        .or_else(|| regions.iter().find(|r| r.first_line == next))
+    else {
+        return false;
+    };
     flip(state, r);
     true
 }
@@ -404,12 +484,26 @@ pub fn toggle_all(state: &mut EditorState) {
 /// the deepest project root do not classify its own sources as libraries;
 /// installed packages inside that project's virtual environment still do.
 pub fn is_library_file(path: &Path, search_paths: &[PathBuf], roots: &[PathBuf]) -> bool {
-    if path.starts_with("<typeshed>") { return true; }
-    let under = |dirs: &[PathBuf]| dirs.iter().any(|d| !d.as_os_str().is_empty() && path.starts_with(d));
-    let project_root = roots.iter().filter(|r| !r.as_os_str().is_empty() && path.starts_with(r)).max_by_key(|r| r.components().count());
-    let relative = project_root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);
-    relative.components().any(|c| matches!(c.as_os_str().to_str(), Some("site-packages" | "dist-packages")))
-        || (project_root.is_none() && under(search_paths))
+    if path.starts_with("<typeshed>") {
+        return true;
+    }
+    let under = |dirs: &[PathBuf]| {
+        dirs.iter()
+            .any(|d| !d.as_os_str().is_empty() && path.starts_with(d))
+    };
+    let project_root = roots
+        .iter()
+        .filter(|r| !r.as_os_str().is_empty() && path.starts_with(r))
+        .max_by_key(|r| r.components().count());
+    let relative = project_root
+        .and_then(|r| path.strip_prefix(r).ok())
+        .unwrap_or(path);
+    relative.components().any(|c| {
+        matches!(
+            c.as_os_str().to_str(),
+            Some("site-packages" | "dist-packages")
+        )
+    }) || (project_root.is_none() && under(search_paths))
 }
 
 /// Whether a file opened from disk starts read-only, and so in reader mode:
@@ -428,7 +522,11 @@ pub fn opens_read_only(path: &Path, search_paths: &[PathBuf], roots: &[PathBuf])
 /// stubs and hex or image views stay read-only), which also ends reader mode
 /// unless it was chosen for this editor. Returns whether it became writable.
 pub fn make_writable(state: &mut EditorState) -> bool {
-    let library_source = state.language == Language::Python && state.path.as_ref().is_some_and(|p| !p.starts_with("<typeshed>"));
+    let library_source = state.language == Language::Python
+        && state
+            .path
+            .as_ref()
+            .is_some_and(|p| !p.starts_with("<typeshed>"));
     if !library_source || !state.doc.is_read_only() {
         return false;
     }
@@ -441,7 +539,12 @@ pub fn make_writable(state: &mut EditorState) -> bool {
 /// library source becomes read-only like the ones opened afterwards (editors
 /// restored at startup open before the interpreter is found), unless the
 /// user made it writable.
-pub fn lock_library_file(state: &mut EditorState, search_paths: &[PathBuf], roots: &[PathBuf], protect: bool) {
+pub fn lock_library_file(
+    state: &mut EditorState,
+    search_paths: &[PathBuf],
+    roots: &[PathBuf],
+    protect: bool,
+) {
     let Some(path) = &state.path else { return };
     if path.starts_with("<typeshed>") {
         return; // Bundled stubs always remain protected.
@@ -494,7 +597,11 @@ impl<'a> DocStyle<'a> {
         scheme.editor.background.hash(&mut h);
         scheme.editor.foreground.hash(&mut h);
         scheme.styles.hash(&mut h);
-        Self { scheme, font_size, key: h.finish() }
+        Self {
+            scheme,
+            font_size,
+            key: h.finish(),
+        }
     }
 }
 
@@ -512,7 +619,11 @@ impl DocStyle<'_> {
     }
     /// Background of a rendered docstring.
     pub fn background(&self) -> Color32 {
-        mix(self.bg_editor(), self.fg_editor(), if self.scheme.dark { 0.055 } else { 0.035 })
+        mix(
+            self.bg_editor(),
+            self.fg_editor(),
+            if self.scheme.dark { 0.055 } else { 0.035 },
+        )
     }
     /// The bar along the left edge of a rendered docstring.
     pub fn border(&self) -> Color32 {
@@ -522,13 +633,29 @@ impl DocStyle<'_> {
         mix(self.fg_editor(), self.bg_editor(), 0.08)
     }
     fn strong(&self) -> Color32 {
-        mix(self.fg_editor(), if self.scheme.dark { Color32::WHITE } else { Color32::BLACK }, 0.45)
+        mix(
+            self.fg_editor(),
+            if self.scheme.dark {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            },
+            0.45,
+        )
     }
     fn dim(&self) -> Color32 {
         mix(self.fg_editor(), self.bg_editor(), 0.35)
     }
     fn code_bg(&self) -> Color32 {
-        mix(self.background(), if self.scheme.dark { Color32::BLACK } else { Color32::from_rgb(0x60, 0x70, 0x90) }, if self.scheme.dark { 0.22 } else { 0.08 })
+        mix(
+            self.background(),
+            if self.scheme.dark {
+                Color32::BLACK
+            } else {
+                Color32::from_rgb(0x60, 0x70, 0x90)
+            },
+            if self.scheme.dark { 0.22 } else { 0.08 },
+        )
     }
     fn link(&self) -> Color32 {
         if self.scheme.dark {
@@ -580,23 +707,38 @@ pub struct RenderedDoc {
 impl RenderedDoc {
     /// The docstring line (relative to its first line) at `rel` (content coordinates).
     pub fn line_at(&self, rel: Vec2) -> usize {
-        self.items.iter().take_while(|it| it.pos.y <= rel.y).last().or(self.items.first()).map_or(0, |it| it.line)
+        self.items
+            .iter()
+            .take_while(|it| it.pos.y <= rel.y)
+            .last()
+            .or(self.items.first())
+            .map_or(0, |it| it.line)
     }
 
     /// The URL of the link at `rel`, if any.
     pub fn link_at(&self, ctx: &egui::Context, rel: Vec2) -> Option<&str> {
-        self.items.iter().filter(|it| !it.links.is_empty()).find_map(|it| {
-            let local = rel - it.pos;
-            if !Rect::from_min_size(Pos2::ZERO, it.size).contains(local.to_pos2()) {
-                return None;
-            }
-            let galley = ctx.fonts_mut(|f| f.layout_job(it.job.clone()));
-            let idx = galley.cursor_from_pos(local).index.0;
-            // The cursor lands between characters: check the character under the pointer.
-            let glyph_left = galley.pos_from_cursor(CCursor::new(idx)).min.x;
-            let ch = if local.x < glyph_left { idx.saturating_sub(1) } else { idx };
-            it.links.iter().find(|(r, _)| r.contains(&ch)).map(|(_, url)| url.as_str())
-        })
+        self.items
+            .iter()
+            .filter(|it| !it.links.is_empty())
+            .find_map(|it| {
+                let local = rel - it.pos;
+                if !Rect::from_min_size(Pos2::ZERO, it.size).contains(local.to_pos2()) {
+                    return None;
+                }
+                let galley = ctx.fonts_mut(|f| f.layout_job(it.job.clone()));
+                let idx = galley.cursor_from_pos(local).index.0;
+                // The cursor lands between characters: check the character under the pointer.
+                let glyph_left = galley.pos_from_cursor(CCursor::new(idx)).min.x;
+                let ch = if local.x < glyph_left {
+                    idx.saturating_sub(1)
+                } else {
+                    idx
+                };
+                it.links
+                    .iter()
+                    .find(|(r, _)| r.contains(&ch))
+                    .map(|(_, url)| url.as_str())
+            })
     }
 
     /// Paints the docstring content with its top-left at `origin`.
@@ -612,7 +754,10 @@ impl RenderedDoc {
             match it.kind {
                 ItemKind::Code => {
                     let r = Rect::from_min_size(pos, it.size).expand2(Vec2::new(6.0, 3.0));
-                    let r = Rect::from_min_max(r.min, Pos2::new(origin.x + self.width.max(r.width()), r.max.y));
+                    let r = Rect::from_min_max(
+                        r.min,
+                        Pos2::new(origin.x + self.width.max(r.width()), r.max.y),
+                    );
                     painter.rect_filled(r, 3.0, style.code_bg());
                     painter.galley(pos, galley, text);
                 }
@@ -639,7 +784,15 @@ fn layout_key(region: &DocRegion, style: &DocStyle) -> u64 {
 /// Laying out is costly (egui lays out some 0.5 MB of text a second), so it
 /// happens only when `now` allows; otherwise a layout made for another width
 /// stands in, if there is one. The flag tells whether the result is up to date.
-pub fn layout_region(ui: &egui::Ui, state: &mut EditorState, region: &DocRegion, width: f32, style: &DocStyle, used: &mut HashSet<u64>, now: bool) -> (Option<Arc<RenderedDoc>>, bool) {
+pub fn layout_region(
+    ui: &egui::Ui,
+    state: &mut EditorState,
+    region: &DocRegion,
+    width: f32,
+    style: &DocStyle,
+    used: &mut HashSet<u64>,
+    now: bool,
+) -> (Option<Arc<RenderedDoc>>, bool) {
     let key = layout_key(region, style);
     used.insert(key);
     match state.doc_render.layouts.get(&key) {
@@ -661,7 +814,14 @@ pub fn retain_layouts(state: &mut EditorState, used: &HashSet<u64>) {
 }
 
 /// Appends spans to `job`, recording link ranges (in characters).
-fn append_spans(job: &mut LayoutJob, links: &mut Vec<(Range<usize>, String)>, chars: &mut usize, spans: &[Span], style: &DocStyle, base: &TextFormat) {
+fn append_spans(
+    job: &mut LayoutJob,
+    links: &mut Vec<(Range<usize>, String)>,
+    chars: &mut usize,
+    spans: &[Span],
+    style: &DocStyle,
+    base: &TextFormat,
+) {
     for s in spans {
         let mut f = base.clone();
         match s.style {
@@ -693,13 +853,21 @@ fn append_plain(job: &mut LayoutJob, chars: &mut usize, text: &str, format: Text
 fn code_job(text: &str, python: bool, style: &DocStyle, width: f32) -> LayoutJob {
     let font = FontId::new(style.font_size * 0.92, mono_family(false, false));
     let fg = rgb(style.scheme.editor.foreground);
-    let plain = TextFormat { font_id: font.clone(), color: fg, line_height: Some((style.font_size * 1.3).round()), ..Default::default() };
+    let plain = TextFormat {
+        font_id: font.clone(),
+        color: fg,
+        line_height: Some((style.font_size * 1.3).round()),
+        ..Default::default()
+    };
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
     let mut pos = 0;
     if python {
         for s in rustpy_highlight::highlight_python(text) {
-            let (a, b) = (usize::from(s.range.start()).min(text.len()), usize::from(s.range.end()).min(text.len()));
+            let (a, b) = (
+                usize::from(s.range.start()).min(text.len()),
+                usize::from(s.range.end()).min(text.len()),
+            );
             if a < pos || !text.is_char_boundary(a) || !text.is_char_boundary(b) {
                 continue;
             }
@@ -726,7 +894,12 @@ fn code_job(text: &str, python: bool, style: &DocStyle, width: f32) -> LayoutJob
 pub fn layout(ui: &egui::Ui, blocks: &[DocBlock], width: f32, style: &DocStyle) -> RenderedDoc {
     let lh = style.line_height();
     let indent_step = (style.font_size * 1.4).round();
-    let base = TextFormat { font_id: FontId::new(style.font_size, FontFamily::Proportional), color: style.text(), line_height: Some(lh), ..Default::default() };
+    let base = TextFormat {
+        font_id: FontId::new(style.font_size, FontFamily::Proportional),
+        color: style.text(),
+        line_height: Some(lh),
+        ..Default::default()
+    };
     let mut items: Vec<DocItem> = Vec::new();
     let mut y = 0.0f32;
     let mut prev: Option<&BlockKind> = None;
@@ -757,63 +930,164 @@ pub fn layout(ui: &egui::Ui, blocks: &[DocBlock], width: f32, style: &DocStyle) 
                 let term = matches!(b.kind, BlockKind::Term(_));
                 let mut job = LayoutJob::default();
                 job.wrap.max_width = w;
-                let format = if term { TextFormat { color: style.strong(), ..base.clone() } } else { base.clone() };
+                let format = if term {
+                    TextFormat {
+                        color: style.strong(),
+                        ..base.clone()
+                    }
+                } else {
+                    base.clone()
+                };
                 append_spans(&mut job, &mut links, &mut chars, spans, style, &format);
                 let (job, size) = measure(job);
-                items.push(DocItem { pos: Vec2::new(x, y), job, size, kind: if term { ItemKind::Heading } else { ItemKind::Text }, line: b.line, links });
+                items.push(DocItem {
+                    pos: Vec2::new(x, y),
+                    job,
+                    size,
+                    kind: if term {
+                        ItemKind::Heading
+                    } else {
+                        ItemKind::Text
+                    },
+                    line: b.line,
+                    links,
+                });
                 y += size.y;
             }
             BlockKind::Heading(text) => {
                 let mut job = LayoutJob::default();
                 job.wrap.max_width = w;
-                append_plain(&mut job, &mut chars, text, TextFormat { color: style.strong(), ..base.clone() });
+                append_plain(
+                    &mut job,
+                    &mut chars,
+                    text,
+                    TextFormat {
+                        color: style.strong(),
+                        ..base.clone()
+                    },
+                );
                 let (job, size) = measure(job);
-                items.push(DocItem { pos: Vec2::new(x, y), job, size, kind: ItemKind::Heading, line: b.line, links });
+                items.push(DocItem {
+                    pos: Vec2::new(x, y),
+                    job,
+                    size,
+                    kind: ItemKind::Heading,
+                    line: b.line,
+                    links,
+                });
                 y += size.y;
             }
             BlockKind::Field { name, ty, desc } => {
                 let mut job = LayoutJob::default();
                 job.wrap.max_width = w;
-                let mono = |bold: bool, italic: bool| FontId::new(style.font_size * 0.92, mono_family(bold, italic));
+                let mono = |bold: bool, italic: bool| {
+                    FontId::new(style.font_size * 0.92, mono_family(bold, italic))
+                };
                 if !name.is_empty() {
-                    append_plain(&mut job, &mut chars, name, TextFormat { font_id: mono(true, false), color: style.strong(), ..base.clone() });
+                    append_plain(
+                        &mut job,
+                        &mut chars,
+                        name,
+                        TextFormat {
+                            font_id: mono(true, false),
+                            color: style.strong(),
+                            ..base.clone()
+                        },
+                    );
                 }
                 if let Some(t) = ty {
-                    let shown = if name.is_empty() { t.clone() } else { format!(" ({t})") };
-                    append_plain(&mut job, &mut chars, &shown, TextFormat { font_id: mono(false, true), color: style.dim(), ..base.clone() });
+                    let shown = if name.is_empty() {
+                        t.clone()
+                    } else {
+                        format!(" ({t})")
+                    };
+                    append_plain(
+                        &mut job,
+                        &mut chars,
+                        &shown,
+                        TextFormat {
+                            font_id: mono(false, true),
+                            color: style.dim(),
+                            ..base.clone()
+                        },
+                    );
                 }
                 if !desc.is_empty() {
-                    let sep = if name.is_empty() && ty.is_none() { "" } else { " – " };
+                    let sep = if name.is_empty() && ty.is_none() {
+                        ""
+                    } else {
+                        " – "
+                    };
                     append_plain(&mut job, &mut chars, sep, base.clone());
                     append_spans(&mut job, &mut links, &mut chars, desc, style, &base);
                 }
                 let (job, size) = measure(job);
-                items.push(DocItem { pos: Vec2::new(x, y), job, size, kind: ItemKind::Text, line: b.line, links });
+                items.push(DocItem {
+                    pos: Vec2::new(x, y),
+                    job,
+                    size,
+                    kind: ItemKind::Text,
+                    line: b.line,
+                    links,
+                });
                 y += size.y;
             }
             BlockKind::Item { marker, spans } => {
                 let mut mjob = LayoutJob::default();
-                append_plain(&mut mjob, &mut 0, marker, TextFormat { color: style.dim(), ..base.clone() });
+                append_plain(
+                    &mut mjob,
+                    &mut 0,
+                    marker,
+                    TextFormat {
+                        color: style.dim(),
+                        ..base.clone()
+                    },
+                );
                 let (mjob, msize) = measure(mjob);
                 let mw = msize.x.max(style.font_size * 0.6) + 6.0;
-                items.push(DocItem { pos: Vec2::new(x, y), job: mjob, size: msize, kind: ItemKind::Text, line: b.line, links: Vec::new() });
+                items.push(DocItem {
+                    pos: Vec2::new(x, y),
+                    job: mjob,
+                    size: msize,
+                    kind: ItemKind::Text,
+                    line: b.line,
+                    links: Vec::new(),
+                });
                 let mut job = LayoutJob::default();
                 job.wrap.max_width = (w - mw).max(40.0);
                 append_spans(&mut job, &mut links, &mut chars, spans, style, &base);
                 let (job, size) = measure(job);
-                items.push(DocItem { pos: Vec2::new(x + mw, y), job, size, kind: ItemKind::Text, line: b.line, links });
+                items.push(DocItem {
+                    pos: Vec2::new(x + mw, y),
+                    job,
+                    size,
+                    kind: ItemKind::Text,
+                    line: b.line,
+                    links,
+                });
                 y += size.y;
             }
             BlockKind::Code { text, python } => {
                 y += 3.0;
                 let (job, size) = measure(code_job(text, *python, style, (w - 12.0).max(40.0)));
-                items.push(DocItem { pos: Vec2::new(x + 6.0, y), job, size, kind: ItemKind::Code, line: b.line, links });
+                items.push(DocItem {
+                    pos: Vec2::new(x + 6.0, y),
+                    job,
+                    size,
+                    kind: ItemKind::Code,
+                    line: b.line,
+                    links,
+                });
                 y += size.y + 3.0;
             }
         }
         prev = Some(&b.kind);
     }
-    RenderedDoc { items, width, height: y.max(lh) }
+    RenderedDoc {
+        items,
+        width,
+        height: y.max(lh),
+    }
 }
 
 #[cfg(test)]
@@ -828,7 +1102,10 @@ mod tests {
     }
 
     fn rendering_on() -> EditorSettings {
-        EditorSettings { render_doc_comments: true, ..Default::default() }
+        EditorSettings {
+            render_doc_comments: true,
+            ..Default::default()
+        }
     }
 
     /// First lines of the docstrings drawn rendered now.
@@ -837,19 +1114,34 @@ mod tests {
     }
 
     fn insert(s: &mut EditorState, at: TextSize, text: &str, caret: TextSize) {
-        s.apply(vec![Edit::insert(at, text)], vec![Caret::at(caret)], EditGroup::Separate, None);
+        s.apply(
+            vec![Edit::insert(at, text)],
+            vec![Caret::at(caret)],
+            EditGroup::Separate,
+            None,
+        );
     }
 
     #[test]
     fn finds_docstrings_on_lines_of_their_own() {
         let mut s = editor(SRC);
-        let lines: Vec<(usize, usize)> = regions(&mut s).iter().map(|r| (r.first_line, r.last_line)).collect();
+        let lines: Vec<(usize, usize)> = regions(&mut s)
+            .iter()
+            .map(|r| (r.first_line, r.last_line))
+            .collect();
         // Module, function and class docstrings; not the one after `def g(self):`, not
         // the one with a trailing comment, not a bytes literal.
         assert_eq!(lines, vec![(0, 0), (6, 10), (15, 15)]);
-        assert_eq!(&*regions(&mut s)[1].literal, "\"\"\"Do f.\n\n    Args:\n        x: the x\n    \"\"\"");
+        assert_eq!(
+            &*regions(&mut s)[1].literal,
+            "\"\"\"Do f.\n\n    Args:\n        x: the x\n    \"\"\""
+        );
         assert!(regions(&mut editor("x = 1\n")).is_empty());
-        assert!(regions(&mut EditorState::from_text("\"\"\"Doc.\"\"\"\n", Language::PlainText)).is_empty());
+        assert!(regions(&mut EditorState::from_text(
+            "\"\"\"Doc.\"\"\"\n",
+            Language::PlainText
+        ))
+        .is_empty());
     }
 
     #[test]
@@ -866,7 +1158,13 @@ mod tests {
         assert_eq!(shown(&mut s), vec![0, 15]);
         // Folded or hidden regions are not drawn rendered.
         s.set_carets(vec![Caret::at(TextSize::new(0))]);
-        assert_eq!(shown_regions(&mut s, &[(7, 11)]).iter().map(|r| r.first_line).collect::<Vec<_>>(), vec![0, 15]);
+        assert_eq!(
+            shown_regions(&mut s, &[(7, 11)])
+                .iter()
+                .map(|r| r.first_line)
+                .collect::<Vec<_>>(),
+            vec![0, 15]
+        );
         // Switching the setting off shows every source again.
         sync(&mut s, &EditorSettings::default());
         assert!(shown(&mut s).is_empty());
@@ -878,7 +1176,12 @@ mod tests {
         sync(&mut s, &rendering_on());
         // A new function: its docstring shows its source while the caret is in it...
         let end = s.doc.len();
-        insert(&mut s, end, "\n\ndef z():\n    \"\"\"New.\n    \"\"\"\n", end + TextSize::new(22));
+        insert(
+            &mut s,
+            end,
+            "\n\ndef z():\n    \"\"\"New.\n    \"\"\"\n",
+            end + TextSize::new(22),
+        );
         sync(&mut s, &rendering_on());
         assert_eq!(shown(&mut s), vec![0, 6, 15]);
         // ...and renders once the caret leaves, like the others.
@@ -896,7 +1199,11 @@ mod tests {
         toggle_at_line(&mut s, 6);
         let r = region_at_line(&mut s, 6).unwrap();
         assert!(is_rendered(&s, r.start));
-        assert_eq!(s.primary().head(), r.start, "the caret moves before the docstring");
+        assert_eq!(
+            s.primary().head(),
+            r.start,
+            "the caret moves before the docstring"
+        );
         assert_eq!(shown(&mut s), vec![6]);
         toggle_at_line(&mut s, 7);
         assert!(!is_rendered(&s, r.start));
@@ -930,7 +1237,12 @@ mod tests {
         toggle_all(&mut s);
         assert_eq!(shown(&mut s), vec![0, 6, 15]);
         let end = s.doc.len();
-        insert(&mut s, end, "\n\ndef z():\n    \"\"\"New.\"\"\"\n", TextSize::new(0));
+        insert(
+            &mut s,
+            end,
+            "\n\ndef z():\n    \"\"\"New.\"\"\"\n",
+            TextSize::new(0),
+        );
         sync(&mut s, &EditorSettings::default());
         assert_eq!(shown(&mut s), vec![0, 6, 15, 27]);
     }
@@ -945,7 +1257,10 @@ mod tests {
         // Its gutter icon shows it is not rendered; clicking it renders it.
         toggle_at_line(&mut s, 6);
         assert_eq!(shown(&mut s), vec![0, 6, 15]);
-        assert!(s.hidden_line_ranges().is_empty(), "the docstring fold opened");
+        assert!(
+            s.hidden_line_ranges().is_empty(),
+            "the docstring fold opened"
+        );
     }
 
     #[test]
@@ -963,13 +1278,28 @@ mod tests {
         insert(&mut s, TextSize::new(0), "  ", TextSize::new(0));
         sync(&mut s, &EditorSettings::default());
         let module_doc = regions(&mut s)[0].clone();
-        assert_eq!((module_doc.start, module_doc.first_line), (TextSize::new(2), 0));
+        assert_eq!(
+            (module_doc.start, module_doc.first_line),
+            (TextSize::new(2), 0)
+        );
         assert!(is_rendered(&s, module_doc.start));
         // ...and deleting a docstring's text drops it.
         let r = region_at_line(&mut s, 8).unwrap();
-        s.apply(vec![Edit::replace(rustpy_core::TextRange::new(r.start - TextSize::new(1), r.end), String::new())], vec![Caret::at(TextSize::new(0))], EditGroup::Separate, None);
+        s.apply(
+            vec![Edit::replace(
+                rustpy_core::TextRange::new(r.start - TextSize::new(1), r.end),
+                String::new(),
+            )],
+            vec![Caret::at(TextSize::new(0))],
+            EditGroup::Separate,
+            None,
+        );
         sync(&mut s, &EditorSettings::default());
-        assert_eq!(s.doc_render.flipped.len(), 1, "only the module docstring is still switched");
+        assert_eq!(
+            s.doc_render.flipped.len(),
+            1,
+            "only the module docstring is still switched"
+        );
     }
 
     #[test]
@@ -1012,23 +1342,48 @@ mod tests {
 
     #[test]
     fn library_files() {
-        let search = vec![PathBuf::from("/usr/lib/python3.12"), PathBuf::from("/home/u/proj/src")];
+        let search = vec![
+            PathBuf::from("/usr/lib/python3.12"),
+            PathBuf::from("/home/u/proj/src"),
+        ];
         let roots = vec![PathBuf::from("/home/u/proj")];
         let lib = |p: &str| is_library_file(Path::new(p), &search, &roots);
         assert!(lib("/usr/lib/python3.12/os.py"));
-        assert!(lib("/home/u/proj/.venv/lib/python3.12/site-packages/requests/api.py"));
+        assert!(lib(
+            "/home/u/proj/.venv/lib/python3.12/site-packages/requests/api.py"
+        ));
         assert!(lib("C:/Python312/Lib/site-packages/x.py"));
         assert!(lib("<typeshed>/os/path.pyi"));
         // An editable install puts the project's `src` on the search path: still project code.
         assert!(!lib("/home/u/proj/src/pkg/mod.py"));
         assert!(!lib("/home/u/other/x.py"));
         // A project inside a search path is project code.
-        assert!(!is_library_file(Path::new("/usr/lib/python3.12/mine/a.py"), &search, &[PathBuf::from("/usr/lib/python3.12/mine")]));
+        assert!(!is_library_file(
+            Path::new("/usr/lib/python3.12/mine/a.py"),
+            &search,
+            &[PathBuf::from("/usr/lib/python3.12/mine")]
+        ));
         // Only Python sources open read-only (and so in reader mode).
-        assert!(opens_read_only(Path::new("/usr/lib/python3.12/os.py"), &search, &roots));
-        assert!(opens_read_only(Path::new("/usr/lib/python3.12/site-packages/x/__init__.pyi"), &search, &roots));
-        assert!(!opens_read_only(Path::new("/usr/lib/python3.12/site-packages/x/README.md"), &search, &roots));
-        assert!(!opens_read_only(Path::new("/home/u/proj/src/pkg/mod.py"), &search, &roots));
+        assert!(opens_read_only(
+            Path::new("/usr/lib/python3.12/os.py"),
+            &search,
+            &roots
+        ));
+        assert!(opens_read_only(
+            Path::new("/usr/lib/python3.12/site-packages/x/__init__.pyi"),
+            &search,
+            &roots
+        ));
+        assert!(!opens_read_only(
+            Path::new("/usr/lib/python3.12/site-packages/x/README.md"),
+            &search,
+            &roots
+        ));
+        assert!(!opens_read_only(
+            Path::new("/home/u/proj/src/pkg/mod.py"),
+            &search,
+            &roots
+        ));
     }
 
     #[test]
@@ -1039,17 +1394,42 @@ mod tests {
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join("main.py");
             std::fs::write(&path, "x = 1\n").unwrap();
-            assert!(!opens_read_only(&path, std::slice::from_ref(&root), std::slice::from_ref(&root)));
+            assert!(!opens_read_only(
+                &path,
+                std::slice::from_ref(&root),
+                std::slice::from_ref(&root)
+            ));
             let installed = root.join(".venv/lib/python3.12/site-packages/vendor.py");
-            assert!(opens_read_only(&installed, &[], std::slice::from_ref(&root)));
+            assert!(opens_read_only(
+                &installed,
+                &[],
+                std::slice::from_ref(&root)
+            ));
             // An explicitly selected installed package becomes project source.
-            assert!(!opens_read_only(&installed, &[], &[root.clone(), installed.parent().unwrap().to_path_buf()]));
-            assert!(opens_read_only(&dir.path().join(component).join("other.py"), &[], std::slice::from_ref(&root)));
+            assert!(!opens_read_only(
+                &installed,
+                &[],
+                &[root.clone(), installed.parent().unwrap().to_path_buf()]
+            ));
+            assert!(opens_read_only(
+                &dir.path().join(component).join("other.py"),
+                &[],
+                std::slice::from_ref(&root)
+            ));
             let mut state = editor("x = 1\n");
             state.path = Some(path.clone());
-            lock_library_file(&mut state, std::slice::from_ref(&root), std::slice::from_ref(&root), true);
+            lock_library_file(
+                &mut state,
+                std::slice::from_ref(&root),
+                std::slice::from_ref(&root),
+                true,
+            );
             assert!(!state.doc.is_read_only());
-            assert!(opens_read_only(Path::new("<typeshed>/abc.pyi"), &[], &[PathBuf::from("<typeshed>")]));
+            assert!(opens_read_only(
+                Path::new("<typeshed>/abc.pyi"),
+                &[],
+                &[PathBuf::from("<typeshed>")]
+            ));
         }
     }
 
@@ -1095,7 +1475,10 @@ mod tests {
         assert!(s.doc.is_read_only() && reader_mode(&s));
         settings.reader_mode.enabled = false;
         sync(&mut s, &settings);
-        assert!(s.doc.is_read_only() && !reader_mode(&s), "rendering preference does not remove protection");
+        assert!(
+            s.doc.is_read_only() && !reader_mode(&s),
+            "rendering preference does not remove protection"
+        );
         settings.reader_mode.protect_library_sources = false;
         sync(&mut s, &settings);
         assert!(!s.doc.is_read_only());
@@ -1103,18 +1486,30 @@ mod tests {
         s.doc.reset(&src);
         lock_library_file(&mut s, &[], &[], false);
         sync(&mut s, &settings);
-        assert!(!s.doc.is_read_only(), "reload and interpreter discovery honor the global policy");
+        assert!(
+            !s.doc.is_read_only(),
+            "reload and interpreter discovery honor the global policy"
+        );
         settings.reader_mode.enabled = true;
         sync(&mut s, &settings);
-        assert!(reader_mode(&s) && !s.doc.is_read_only(), "editing and reader presentation are independent");
+        assert!(
+            reader_mode(&s) && !s.doc.is_read_only(),
+            "editing and reader presentation are independent"
+        );
         let mut reopened = editor(SRC);
         reopened.path = s.path.clone();
         lock_library_file(&mut reopened, &[], &[], false);
         sync(&mut reopened, &settings);
-        assert!(!reopened.doc.is_read_only(), "the persisted setting applies to reopened files");
+        assert!(
+            !reopened.doc.is_read_only(),
+            "the persisted setting applies to reopened files"
+        );
         settings.reader_mode.protect_library_sources = true;
         sync(&mut s, &settings);
-        assert!(s.doc.is_read_only(), "reenabling protection locks clean library sources");
+        assert!(
+            s.doc.is_read_only(),
+            "reenabling protection locks clean library sources"
+        );
         let mut stub = editor(SRC);
         stub.path = Some("<typeshed>/demo.pyi".into());
         stub.doc.set_read_only(true);
@@ -1137,7 +1532,10 @@ mod tests {
         lock_library_file(&mut unlocked, &[], &[], true);
         assert!(make_writable(&mut unlocked));
         sync(&mut unlocked, &EditorSettings::default());
-        assert!(!unlocked.doc.is_read_only(), "the explicit per-file unlock remains honored");
+        assert!(
+            !unlocked.doc.is_read_only(),
+            "the explicit per-file unlock remains honored"
+        );
     }
 
     #[test]
@@ -1162,7 +1560,10 @@ mod tests {
             let style = DocStyle::new(&scheme, 13.0);
             let mut used = HashSet::new();
             // Out of time this frame: nothing to show yet (the docstring shows its source).
-            assert!(matches!(layout_region(ui, &mut s, &region, 400.0, &style, &mut used, false), (None, false)));
+            assert!(matches!(
+                layout_region(ui, &mut s, &region, 400.0, &style, &mut used, false),
+                (None, false)
+            ));
             let (doc, fresh) = layout_region(ui, &mut s, &region, 400.0, &style, &mut used, true);
             assert!(fresh && doc.is_some_and(|d| d.width == 400.0));
             // Another width: the old layout stands in until there is time to lay it out again.
@@ -1171,9 +1572,31 @@ mod tests {
             let (doc, fresh) = layout_region(ui, &mut s, &region, 480.0, &style, &mut used, true);
             assert!(fresh && doc.is_some_and(|d| d.width == 480.0));
             // Another font size or color scheme needs its own layout.
-            assert!(matches!(layout_region(ui, &mut s, &region, 480.0, &DocStyle::new(&scheme, 16.0), &mut used, false), (None, false)));
+            assert!(matches!(
+                layout_region(
+                    ui,
+                    &mut s,
+                    &region,
+                    480.0,
+                    &DocStyle::new(&scheme, 16.0),
+                    &mut used,
+                    false
+                ),
+                (None, false)
+            ));
             let light = ColorScheme::intellij_light();
-            assert!(matches!(layout_region(ui, &mut s, &region, 480.0, &DocStyle::new(&light, 13.0), &mut used, false), (None, false)));
+            assert!(matches!(
+                layout_region(
+                    ui,
+                    &mut s,
+                    &region,
+                    480.0,
+                    &DocStyle::new(&light, 13.0),
+                    &mut used,
+                    false
+                ),
+                (None, false)
+            ));
         });
         full.drop_without_applying_deltas();
         // Layouts not used in a frame are dropped.
@@ -1200,7 +1623,13 @@ mod tests {
         // The URL at the end of the field is a link.
         let field = doc.items.last().unwrap();
         let end = field.size;
-        assert_eq!(doc.link_at(&ctx, field.pos + Vec2::new(end.x - 4.0, end.y / 2.0)), Some("https://example.org"));
-        assert_eq!(doc.link_at(&ctx, field.pos + Vec2::new(2.0, end.y / 2.0)), None);
+        assert_eq!(
+            doc.link_at(&ctx, field.pos + Vec2::new(end.x - 4.0, end.y / 2.0)),
+            Some("https://example.org")
+        );
+        assert_eq!(
+            doc.link_at(&ctx, field.pos + Vec2::new(2.0, end.y / 2.0)),
+            None
+        );
     }
 }

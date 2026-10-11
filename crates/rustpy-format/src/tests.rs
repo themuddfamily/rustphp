@@ -363,8 +363,15 @@ def run(source):
     return output.getvalue(), values
 assert run(before) == run(after)
 "#;
-    let result = std::process::Command::new("python3").args(["-W", "ignore", "-c", script, before, after]).output().expect("Python 3 is required for independent formatter regressions");
-    assert!(result.status.success(), "CPython rejected the transformation: {}", String::from_utf8_lossy(&result.stderr));
+    let result = std::process::Command::new("python3")
+        .args(["-W", "ignore", "-c", script, before, after])
+        .output()
+        .expect("Python 3 is required for independent formatter regressions");
+    assert!(
+        result.status.success(),
+        "CPython rejected the transformation: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }
 
 #[test]
@@ -374,10 +381,22 @@ fn partial_ranges_preserve_complete_transformations_and_boundaries() {
     // A single list item used to become a deletion, silently changing [1, 2]
     // into [2]. The opening line alone used to leave unmatched brackets.
     for (start, end) in [(6, 11), (0, 6)] {
-        assert!(matches!(format_range(src, TextRange::new(TextSize::new(start), TextSize::new(end)), &opts), Err(FormatError::Unsafe(_))));
+        assert!(matches!(
+            format_range(
+                src,
+                TextRange::new(TextSize::new(start), TextSize::new(end)),
+                &opts
+            ),
+            Err(FormatError::Unsafe(_))
+        ));
     }
     let list_end = src.find("print").unwrap();
-    let edits = format_range(src, TextRange::new(TextSize::new(0), TextSize::new(list_end as u32)), &opts).unwrap();
+    let edits = format_range(
+        src,
+        TextRange::new(TextSize::new(0), TextSize::new(list_end as u32)),
+        &opts,
+    )
+    .unwrap();
     let applied = apply_format_edits(src, &edits);
     assert_eq!(applied, "x = [1, 2]\nprint(x)\n");
     assert_python_equivalent(src, &applied);
@@ -386,14 +405,25 @@ fn partial_ranges_preserve_complete_transformations_and_boundaries() {
     for (start, end, expected) in [(0, 4, "x = 1\ny=2\nz=3\n"), (4, 8, "x=1\ny = 2\nz=3\n")] {
         let range = TextRange::new(TextSize::new(start), TextSize::new(end));
         let applied = apply_format_edits(adjacent, &format_range(adjacent, range, &opts).unwrap());
-        assert_eq!(applied, expected, "the line at the selection's ending boundary is excluded");
+        assert_eq!(
+            applied, expected,
+            "the line at the selection's ending boundary is excluded"
+        );
         assert_python_equivalent(adjacent, &applied);
     }
     // The complete selected statement must format independently of an
     // unselected adjacent statement that also happens to need formatting.
     let adjacent_collapse = "x = [\n  1,\n  2\n]\ny=3\n";
-    for (start, end, expected) in [(0, 17, "x = [1, 2]\ny=3\n"), (17, 21, "x = [\n  1,\n  2\n]\ny = 3\n")] {
-        let edits = format_range(adjacent_collapse, TextRange::new(TextSize::new(start), TextSize::new(end)), &opts).unwrap();
+    for (start, end, expected) in [
+        (0, 17, "x = [1, 2]\ny=3\n"),
+        (17, 21, "x = [\n  1,\n  2\n]\ny = 3\n"),
+    ] {
+        let edits = format_range(
+            adjacent_collapse,
+            TextRange::new(TextSize::new(start), TextSize::new(end)),
+            &opts,
+        )
+        .unwrap();
         let applied = apply_format_edits(adjacent_collapse, &edits);
         assert_eq!(applied, expected);
         assert_python_equivalent(adjacent_collapse, &applied);
@@ -406,9 +436,21 @@ fn partial_ranges_validate_the_resulting_block_indentation() {
     let opts = FormatOptions::black();
     // The equal-length line pairing is insufficient by itself: this would
     // indent x by four spaces while leaving y at two, producing invalid Python.
-    assert!(matches!(format_range(src, TextRange::new(TextSize::new(9), TextSize::new(15)), &opts), Err(FormatError::Unsafe(_))));
+    assert!(matches!(
+        format_range(
+            src,
+            TextRange::new(TextSize::new(9), TextSize::new(15)),
+            &opts
+        ),
+        Err(FormatError::Unsafe(_))
+    ));
     let block_end = src.find("print").unwrap();
-    let edits = format_range(src, TextRange::new(TextSize::new(0), TextSize::new(block_end as u32)), &opts).unwrap();
+    let edits = format_range(
+        src,
+        TextRange::new(TextSize::new(0), TextSize::new(block_end as u32)),
+        &opts,
+    )
+    .unwrap();
     let applied = apply_format_edits(src, &edits);
     assert_eq!(applied, "if True:\n    x = 1\n    y = 2\nprint(x,y)\n");
     assert_python_equivalent(src, &applied);
@@ -450,18 +492,37 @@ fn bytes_literals_preserve_cpython_values_and_literal_unicode_spelling() {
 b']
 "#;
     for quote in [QuoteStyle::Double, QuoteStyle::Preserve, QuoteStyle::Single] {
-        let opts = FormatOptions { quote, ..FormatOptions::black() };
+        let opts = FormatOptions {
+            quote,
+            ..FormatOptions::black()
+        };
         let out = format_source(src, &opts).unwrap();
-        assert!(out.contains(r"\uABCD") && out.contains(r"\U0001FACE") && out.contains(r"\N{en dash}"));
+        assert!(
+            out.contains(r"\uABCD") && out.contains(r"\U0001FACE") && out.contains(r"\N{en dash}")
+        );
         assert_python_equivalent(src, &out);
     }
-    for (before, after) in [(r"b'\uABCD'", r"b'\uabcd'"), (r"b'\U0001FACE'", r"b'\U0001face'"), (r"b'\N{en dash}'", r"b'\N{EN DASH}'")] {
+    for (before, after) in [
+        (r"b'\uABCD'", r"b'\uabcd'"),
+        (r"b'\U0001FACE'", r"b'\U0001face'"),
+        (r"b'\N{en dash}'", r"b'\N{EN DASH}'"),
+    ] {
         let before = format!("x = {before}\n");
         let after = format!("x = {after}\n");
         assert_ne!(semantic_fingerprint(&before), semantic_fingerprint(&after));
-        assert!(matches!(check_equivalent(&rustpy_syntax::parse(&before).syntax_node(), &after), Err(FormatError::Unsafe(_))), "the independent safety check must catch a broken normalizer");
+        assert!(
+            matches!(
+                check_equivalent(&rustpy_syntax::parse(&before).syntax_node(), &after),
+                Err(FormatError::Unsafe(_))
+            ),
+            "the independent safety check must catch a broken normalizer"
+        );
     }
-    for (before, after) in [(r"b'\777'", r"b'\xff'"), (r"b'\01'", r"b'\x01'"), (r"br'\xAB'", r"b'\\xAB'")] {
+    for (before, after) in [
+        (r"b'\777'", r"b'\xff'"),
+        (r"b'\01'", r"b'\x01'"),
+        (r"br'\xAB'", r"b'\\xAB'"),
+    ] {
         let before = format!("x = {before}\n");
         let after = format!("x = {after}\n");
         assert_eq!(semantic_fingerprint(&before), semantic_fingerprint(&after));
@@ -469,8 +530,14 @@ b']
     }
     // Cover every three-digit octal escape, including CPython's byte wrap,
     // against a separate hexadecimal spelling and CPython's actual values.
-    let octal = (0..512).map(|n| format!("b'\\{n:03o}'")).collect::<Vec<_>>().join(", ");
-    let hex = (0..512).map(|n| format!("b'\\x{:02x}'", n & 255)).collect::<Vec<_>>().join(", ");
+    let octal = (0..512)
+        .map(|n| format!("b'\\{n:03o}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let hex = (0..512)
+        .map(|n| format!("b'\\x{:02x}'", n & 255))
+        .collect::<Vec<_>>()
+        .join(", ");
     let before = format!("values = [{octal}]\n");
     let after = format!("values = [{hex}]\n");
     assert_eq!(semantic_fingerprint(&before), semantic_fingerprint(&after));
@@ -596,10 +663,7 @@ fn black_blank_lines_user_counts_capped() {
         "if x:\n\n    y = 1\nwhile z:\n\n\n    pass\n",
         "if x:\n\n    y = 1\nwhile z:\n\n    pass\n",
     );
-    check(
-        "def f():\n\n    x = 1\n",
-        "def f():\n\n    x = 1\n",
-    );
+    check("def f():\n\n    x = 1\n", "def f():\n\n    x = 1\n");
 }
 
 /// Module docstrings get one blank line after them; class docstrings too; function docstrings none before.
@@ -832,10 +896,7 @@ fn black_docstrings() {
         "def f():\n    \"\"\"\"\"\"\n",
         "def f():\n    \"\"\"\"\"\"\n",
     );
-    check(
-        "def f():\n    ''\n",
-        "def f():\n    \"\"\"\"\"\"\n",
-    );
+    check("def f():\n    ''\n", "def f():\n    \"\"\"\"\"\"\n");
     check(
         "def f():\n    r'''Raw \\d docstring.'''\n",
         "def f():\n    r\"\"\"Raw \\d docstring.\"\"\"\n",
@@ -874,10 +935,7 @@ fn black_comments() {
 /// Comments inside brackets: trailing ones move behind the joined line, standalone ones force a split.
 #[test]
 fn black_comments_inside_brackets() {
-    check(
-        "call(a,   # c1\n  b)\n",
-        "call(a, b)  # c1\n",
-    );
+    check("call(a,   # c1\n  b)\n", "call(a, b)  # c1\n");
     check(
         "x = [  # opening\n    1, 2,\n]\n",
         "x = [  # opening\n    1,\n    2,\n]\n",
@@ -1230,26 +1288,11 @@ fn black_return_annotations() {
 /// Empty input stays empty; whitespace-only input becomes a single newline; trailing whitespace goes.
 #[test]
 fn black_empty_and_whitespace_only_files() {
-    check(
-        "",
-        "",
-    );
-    check(
-        "\n\n",
-        "\n",
-    );
-    check(
-        "   \n",
-        "\n",
-    );
-    check(
-        "x = 1   \ny = 2\t\n\n\n\n",
-        "x = 1\ny = 2\n",
-    );
-    check(
-        "x = 1",
-        "x = 1\n",
-    );
+    check("", "");
+    check("\n\n", "\n");
+    check("   \n", "\n");
+    check("x = 1   \ny = 2\t\n\n\n\n", "x = 1\ny = 2\n");
+    check("x = 1", "x = 1\n");
 }
 
 /// Like Black's `assert_stable`, output that one more pass would change is
@@ -1259,7 +1302,10 @@ fn black_empty_and_whitespace_only_files() {
 fn black_unstable_output_is_refused() {
     let src = "class A:\n    def f(self):\n        (np.frombuffer(surface.get_data(), np.uint32)\n         .reshape((sh, sw))[sly, slx]) = region._data\n";
     assert!(
-        matches!(format_source(src, &FormatOptions::black()), Err(FormatError::Unsafe(_))),
+        matches!(
+            format_source(src, &FormatOptions::black()),
+            Err(FormatError::Unsafe(_))
+        ),
         "Black refuses this file"
     );
 }
@@ -1271,7 +1317,10 @@ fn black_unstable_output_is_refused() {
 fn black_type_comments_are_not_merged() {
     let merges_ignores = "def f():\n    return (\n        g(a)  # type: ignore[x]\n        or (  # type: ignore[y]\n            b\n        )\n    )\n";
     assert!(
-        matches!(format_source(merges_ignores, &FormatOptions::black()), Err(FormatError::Unsafe(_))),
+        matches!(
+            format_source(merges_ignores, &FormatOptions::black()),
+            Err(FormatError::Unsafe(_))
+        ),
         "Black refuses this file"
     );
     check(
@@ -1288,12 +1337,18 @@ fn black_type_comments_are_not_merged() {
         "def f():\n    return (\n        g(a)  # type: int\n        or (  # noqa\n            b\n        )\n    )\n",
         "def f():\n    return g(a) or (  # type: int  # noqa\n        b\n    )\n",
     );
-    check("x = [1,\n 2]  # type: List[int]\n", "x = [1, 2]  # type: List[int]\n");
+    check(
+        "x = [1,\n 2]  # type: List[int]\n",
+        "x = [1, 2]  # type: List[int]\n",
+    );
     check(
         "def f(a,  # type: int\n      b):\n    # type: (...) -> None\n    pass\n",
         "def f(\n    a,  # type: int\n    b,\n):\n    # type: (...) -> None\n    pass\n",
     );
-    check("x = 1  #type:ignore\ny = 2  # type:  int  \n", "x = 1  # type: ignore\ny = 2  # type: int\n");
+    check(
+        "x = 1  #type:ignore\ny = 2  # type:  int  \n",
+        "x = 1  # type: ignore\ny = 2  # type: int\n",
+    );
 }
 
 /// Where Python accepts a `# type:` comment (verdicts from CPython 3.12's
@@ -1316,23 +1371,35 @@ fn type_comment_positions_match_cpython() {
         ("while x:  # type: int\n    pass\n", false),
         ("class A:  # type: int\n    pass\n", false),
         ("for x in y:  # type: int\n    pass\n", true),
-        ("async def f():\n    async for x in y:  # type: int\n        pass\n", true),
+        (
+            "async def f():\n    async for x in y:  # type: int\n        pass\n",
+            true,
+        ),
         ("for x in y: z = 1  # type: int\n", true),
-        ("for x in y:\n    pass\nelse:  # type: int\n    pass\n", false),
+        (
+            "for x in y:\n    pass\nelse:  # type: int\n    pass\n",
+            false,
+        ),
         ("with a as b:  # type: int\n    pass\n", true),
         ("with a as b, c as d:  # type: int\n    pass\n", true),
         ("with (a as b):  # type: int\n    pass\n", false),
         ("with (a):  # type: int\n    pass\n", true),
         ("with (a, b):  # type: int\n    pass\n", true),
         ("with (a as b, c):  # type: int\n    pass\n", false),
-        ("async def f():\n    async with a as b:  # type: int\n        pass\n", true),
+        (
+            "async def f():\n    async with a as b:  # type: int\n        pass\n",
+            true,
+        ),
         ("def f():  # type: int\n    pass\n", true),
         ("async def f():  # type: int\n    pass\n", true),
         ("def f():\n    # type: int\n    pass\n", true),
         ("def f():\n    # hello\n    # type: int\n    pass\n", true),
         ("def f():\n\n    # type: int\n    pass\n", true),
         ("def f():  # type: int\n    # type: int\n    pass\n", false),
-        ("def f():\n    # type: int\n    # type: int\n    pass\n", false),
+        (
+            "def f():\n    # type: int\n    # type: int\n    pass\n",
+            false,
+        ),
         ("def f():\n    pass\n    # type: int\n", false),
         ("def f():\n    x = 1\n    # type: int\n", false),
         ("def f(): pass  # type: int\n", false),
@@ -1343,7 +1410,10 @@ fn type_comment_positions_match_cpython() {
         ("def f(a,  # type: int\n      ):\n    pass\n", true),
         ("def f(  # type: int\n      a):\n    pass\n", false),
         ("def f(a=1,  # type: int\n      b=2):\n    pass\n", true),
-        ("def f(a: int = 1,  # type: int\n      b=2):\n    pass\n", true),
+        (
+            "def f(a: int = 1,  # type: int\n      b=2):\n    pass\n",
+            true,
+        ),
         ("def f(*args,  # type: int\n      **kw):\n    pass\n", true),
         ("def f(*args  # type: int\n      ):\n    pass\n", true),
         ("def f(**kw  # type: int\n      ):\n    pass\n", true),
@@ -1365,7 +1435,10 @@ fn type_comment_positions_match_cpython() {
         ("def f[T](a,  # type: int\n         b):\n    pass\n", true),
         ("def f(a) -> int:  # type: int\n    pass\n", true),
         ("try:  # type: int\n    pass\nexcept E:\n    pass\n", false),
-        ("x = 1  # type: ignore\ny = [1,  # type: ignore\n  2]\n", true),
+        (
+            "x = 1  # type: ignore\ny = [1,  # type: ignore\n  2]\n",
+            true,
+        ),
         ("x = 1  # foo  # type: int\n", true),
         ("x = 1  #type:int\n", true),
         ("x = 1  # type: ignoreme\n", true),
@@ -1382,9 +1455,15 @@ fn type_comment_positions_match_cpython() {
     // Values: ignores by count, other type comments by value (trailing
     // whitespace removed), in order.
     let fp = |s: &str| semantic_fingerprint(s).unwrap();
-    assert_eq!(fp("x = 1  # type: ignore[a]\n"), fp("x = 1  #type:ignore\n"));
+    assert_eq!(
+        fp("x = 1  # type: ignore[a]\n"),
+        fp("x = 1  #type:ignore\n")
+    );
     assert_ne!(fp("x = 1  # type: ignore\n"), fp("x = 1\n"));
-    assert_ne!(fp("x = 1  # type: ignore\n"), fp("x = 1  # type: ignoreme\n"));
+    assert_ne!(
+        fp("x = 1  # type: ignore\n"),
+        fp("x = 1  # type: ignoreme\n")
+    );
     assert_eq!(fp("x = 1  # type: int  \n"), fp("x = 1  # type:int\n"));
     assert_ne!(fp("x = 1  # type: int\n"), fp("x = 1  # type: str\n"));
     assert_eq!(fp("x = 1  # noqa  # type: ignore\n"), fp("x = 1  # noqa\n"));

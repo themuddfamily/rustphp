@@ -15,7 +15,11 @@ use rustpy_syntax::rowan::NodeOrToken;
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
 use rustpy_semantic::db::{Analysis, FileInfo};
-use rustpy_semantic::edit_helpers::{ts, rng, line_start, indent_at, stmt_lines, deletion_range, statement_removals, after_last_line, slice, normalize, reindent, is_identifier, to_snake, token_at, ancestor_at, node_with_range, stmt_of, enclosing_func, is_assignment_target, substitution_text, element_with_comma};
+use rustpy_semantic::edit_helpers::{
+    after_last_line, ancestor_at, deletion_range, element_with_comma, enclosing_func, indent_at,
+    is_assignment_target, is_identifier, line_start, node_with_range, normalize, reindent, rng,
+    slice, statement_removals, stmt_lines, stmt_of, substitution_text, to_snake, token_at, ts,
+};
 pub use rustpy_semantic::edit_helpers::{apply_edits, try_apply_edits, Edit};
 use rustpy_semantic::scope::{BindingId, BindingKind, ScopeId, ScopeKind};
 use rustpy_semantic::usages::{self, Symbol};
@@ -35,7 +39,10 @@ pub struct Refactoring {
 pub(crate) fn expr_at(file: &FileInfo, range: TextRange) -> Option<ast::Expr> {
     let text: &str = &file.text;
     let root = file.parse.syntax_node();
-    let (mut s, mut e) = (usize::from(range.start()).min(text.len()), usize::from(range.end()).min(text.len()));
+    let (mut s, mut e) = (
+        usize::from(range.start()).min(text.len()),
+        usize::from(range.end()).min(text.len()),
+    );
     if e < s {
         std::mem::swap(&mut s, &mut e);
     }
@@ -52,7 +59,10 @@ pub(crate) fn expr_at(file: &FileInfo, range: TextRange) -> Option<ast::Expr> {
         loop {
             let node = expr.syntax().clone();
             let Some(parent) = node.parent() else { break };
-            let climb = matches!(parent.kind(), SyntaxKind::CALL_EXPR | SyntaxKind::ATTRIBUTE_EXPR | SyntaxKind::SUBSCRIPT_EXPR) && parent.children().next().as_ref() == Some(&node);
+            let climb = matches!(
+                parent.kind(),
+                SyntaxKind::CALL_EXPR | SyntaxKind::ATTRIBUTE_EXPR | SyntaxKind::SUBSCRIPT_EXPR
+            ) && parent.children().next().as_ref() == Some(&node);
             if !climb {
                 break;
             }
@@ -65,7 +75,8 @@ pub(crate) fn expr_at(file: &FileInfo, range: TextRange) -> Option<ast::Expr> {
         NodeOrToken::Node(n) => n,
         NodeOrToken::Token(t) => t.parent()?,
     };
-    node.ancestors().find_map(|n| ast::Expr::cast(n).filter(|x| x.text_range() == sel))
+    node.ancestors()
+        .find_map(|n| ast::Expr::cast(n).filter(|x| x.text_range() == sel))
 }
 
 /// Expression ranges containing the caret, innermost first (for an
@@ -73,10 +84,15 @@ pub(crate) fn expr_at(file: &FileInfo, range: TextRange) -> Option<ast::Expr> {
 pub fn expression_candidates(file: &FileInfo, offset: TextSize) -> Vec<TextRange> {
     let offset = rustpy_semantic::clamp_offset(file, offset);
     let root = file.parse.syntax_node();
-    let Some(tok) = token_at(&root, offset) else { return Vec::new() };
+    let Some(tok) = token_at(&root, offset) else {
+        return Vec::new();
+    };
     let mut out: Vec<TextRange> = Vec::new();
     for n in tok.parent_ancestors() {
-        if ast::Expr::can_cast(n.kind()) && !is_assignment_target(&n) && !matches!(n.kind(), SyntaxKind::STAR_EXPR | SyntaxKind::SLICE_EXPR) {
+        if ast::Expr::can_cast(n.kind())
+            && !is_assignment_target(&n)
+            && !matches!(n.kind(), SyntaxKind::STAR_EXPR | SyntaxKind::SLICE_EXPR)
+        {
             let r = n.text_range();
             if out.last() != Some(&r) {
                 out.push(r);
@@ -101,7 +117,16 @@ fn shadowable_names(file: &FileInfo, scope: ScopeId) -> HashSet<String> {
             }
         }
     };
-    file.scopes.references.iter().filter(|r| within(r.scope) && r.resolved.is_none_or(|b| !within(file.scopes.binding(b).scope))).map(|r| r.name.to_string()).collect()
+    file.scopes
+        .references
+        .iter()
+        .filter(|r| {
+            within(r.scope)
+                && r.resolved
+                    .is_none_or(|b| !within(file.scopes.binding(b).scope))
+        })
+        .map(|r| r.name.to_string())
+        .collect()
 }
 
 /// Names bound in the scope chain at `offset`.
@@ -134,7 +159,10 @@ fn base_name(expr: &ast::Expr) -> String {
     if let Some(p) = expr.syntax().parent() {
         if p.kind() == SyntaxKind::KEYWORD_ARG {
             if let Some(k) = ast::KeywordArg::cast(p) {
-                if matches!(expr, ast::Expr::Literal(_) | ast::Expr::String(_) | ast::Expr::Unary(_)) {
+                if matches!(
+                    expr,
+                    ast::Expr::Literal(_) | ast::Expr::String(_) | ast::Expr::Unary(_)
+                ) {
                     return k.name_text();
                 }
             }
@@ -163,7 +191,10 @@ fn base_name(expr: &ast::Expr) -> String {
                 "enumerate" | "zip" | "map" | "filter" => "pairs".into(),
                 _ => {
                     let mut n = callee.clone();
-                    for p in ["get_", "make_", "create_", "build_", "compute_", "fetch_", "load_", "read_", "find_", "new_", "to_", "as_"] {
+                    for p in [
+                        "get_", "make_", "create_", "build_", "compute_", "fetch_", "load_",
+                        "read_", "find_", "new_", "to_", "as_",
+                    ] {
                         if let Some(rest) = n.strip_prefix(p) {
                             if !rest.is_empty() {
                                 n = rest.to_string();
@@ -190,7 +221,13 @@ fn base_name(expr: &ast::Expr) -> String {
             _ => "item".into(),
         },
         ast::Expr::String(s) => {
-            let words: Vec<String> = s.value().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(3).map(|w| w.to_lowercase()).collect();
+            let words: Vec<String> = s
+                .value()
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .take(3)
+                .map(|w| w.to_lowercase())
+                .collect();
             if words.is_empty() {
                 "text".into()
             } else {
@@ -200,7 +237,9 @@ fn base_name(expr: &ast::Expr) -> String {
         ast::Expr::FString(_) | ast::Expr::ConcatString(_) => "text".into(),
         ast::Expr::Literal(l) => match l.kind() {
             Some(SyntaxKind::TRUE_KW) | Some(SyntaxKind::FALSE_KW) => "flag".into(),
-            Some(SyntaxKind::INT_NUMBER) | Some(SyntaxKind::FLOAT_NUMBER) | Some(SyntaxKind::COMPLEX_NUMBER) => "number".into(),
+            Some(SyntaxKind::INT_NUMBER)
+            | Some(SyntaxKind::FLOAT_NUMBER)
+            | Some(SyntaxKind::COMPLEX_NUMBER) => "number".into(),
             _ => "value".into(),
         },
         ast::Expr::Compare(_) | ast::Expr::Not(_) | ast::Expr::BoolOp(_) => "condition".into(),
@@ -209,9 +248,18 @@ fn base_name(expr: &ast::Expr) -> String {
         ast::Expr::Dict(_) | ast::Expr::DictComp(_) => "mapping".into(),
         ast::Expr::Set(_) | ast::Expr::SetComp(_) | ast::Expr::Tuple(_) => "values".into(),
         ast::Expr::Binary(_) => "result".into(),
-        ast::Expr::Unary(u) => u.operand().map(|o| base_name(&o)).unwrap_or_else(|| "value".into()),
-        ast::Expr::Await(a) => a.expr().map(|o| base_name(&o)).unwrap_or_else(|| "result".into()),
-        ast::Expr::Paren(p) => p.inner().map(|o| base_name(&o)).unwrap_or_else(|| "value".into()),
+        ast::Expr::Unary(u) => u
+            .operand()
+            .map(|o| base_name(&o))
+            .unwrap_or_else(|| "value".into()),
+        ast::Expr::Await(a) => a
+            .expr()
+            .map(|o| base_name(&o))
+            .unwrap_or_else(|| "result".into()),
+        ast::Expr::Paren(p) => p
+            .inner()
+            .map(|o| base_name(&o))
+            .unwrap_or_else(|| "value".into()),
         _ => "value".into(),
     }
 }
@@ -220,7 +268,11 @@ fn base_name(expr: &ast::Expr) -> String {
 pub fn suggest_name(expr: &ast::Expr, taken: &HashSet<String>, constant: bool) -> String {
     let mut base = to_snake(&base_name(expr));
     if base.is_empty() || !is_identifier(&base) || base.starts_with(|c: char| c.is_ascii_digit()) {
-        base = if constant { "constant".into() } else { "value".into() };
+        base = if constant {
+            "constant".into()
+        } else {
+            "value".into()
+        };
     }
     if constant {
         base = base.to_uppercase();
@@ -271,13 +323,28 @@ fn scope_node(file: &FileInfo, scope: ScopeId) -> SyntaxNode {
     node_with_range(&root, range).unwrap_or(root)
 }
 
-fn check_not_in_comprehension(file: &FileInfo, expr: &ast::Expr, anchor: &SyntaxNode) -> Result<(), String> {
-    for n in expr.syntax().descendants().filter(|n| n.kind() == SyntaxKind::NAME_EXPR) {
-        let Some(r) = file.scopes.reference_at(n.text_range().start()) else { continue };
+fn check_not_in_comprehension(
+    file: &FileInfo,
+    expr: &ast::Expr,
+    anchor: &SyntaxNode,
+) -> Result<(), String> {
+    for n in expr
+        .syntax()
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::NAME_EXPR)
+    {
+        let Some(r) = file.scopes.reference_at(n.text_range().start()) else {
+            continue;
+        };
         let Some(b) = r.resolved else { continue };
         let s = file.scopes.scope(file.scopes.binding(b).scope);
-        if matches!(s.kind, ScopeKind::Comprehension | ScopeKind::Lambda) && anchor.text_range().contains_range(s.range) {
-            return Err(format!("Cannot extract: the expression depends on '{}' bound in a comprehension or lambda", r.name));
+        if matches!(s.kind, ScopeKind::Comprehension | ScopeKind::Lambda)
+            && anchor.text_range().contains_range(s.range)
+        {
+            return Err(format!(
+                "Cannot extract: the expression depends on '{}' bound in a comprehension or lambda",
+                r.name
+            ));
         }
     }
     Ok(())
@@ -289,21 +356,42 @@ fn anchor_stmt(first: &SyntaxNode, occurrences: &[TextRange]) -> Option<SyntaxNo
     let mut cand = first.ancestors().find(|n| ast::Stmt::can_cast(n.kind()))?;
     loop {
         let parent = cand.parent()?;
-        if occurrences.iter().all(|r| parent.text_range().contains_range(*r)) {
+        if occurrences
+            .iter()
+            .all(|r| parent.text_range().contains_range(*r))
+        {
             return Some(cand);
         }
-        cand = parent.ancestors().skip(1).find(|n| ast::Stmt::can_cast(n.kind()))?;
+        cand = parent
+            .ancestors()
+            .skip(1)
+            .find(|n| ast::Stmt::can_cast(n.kind()))?;
     }
 }
 
 fn check_extractable(expr: &ast::Expr) -> Result<(), String> {
-    if matches!(expr, ast::Expr::Star(_) | ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) | ast::Expr::Named(_) | ast::Expr::Slice(_)) {
+    if matches!(
+        expr,
+        ast::Expr::Star(_)
+            | ast::Expr::Yield(_)
+            | ast::Expr::YieldFrom(_)
+            | ast::Expr::Named(_)
+            | ast::Expr::Slice(_)
+    ) {
         return Err("This expression cannot be extracted".into());
     }
     if is_assignment_target(expr.syntax()) {
         return Err("Cannot extract an assignment target".into());
     }
-    if expr.syntax().ancestors().any(|n| matches!(n.kind(), SyntaxKind::FSTRING_REPLACEMENT)) && expr.syntax().parent().is_some_and(|p| p.kind() != SyntaxKind::FSTRING_REPLACEMENT) {
+    if expr
+        .syntax()
+        .ancestors()
+        .any(|n| matches!(n.kind(), SyntaxKind::FSTRING_REPLACEMENT))
+        && expr
+            .syntax()
+            .parent()
+            .is_some_and(|p| p.kind() != SyntaxKind::FSTRING_REPLACEMENT)
+    {
         // Nested inside an f-string replacement field: allow only the whole field expression.
         return Err("Select the whole f-string replacement field".into());
     }
@@ -338,10 +426,17 @@ pub fn replace_all_by_default(file: &FileInfo, range: TextRange) -> bool {
     if is_trivial_literal(file, range) {
         return false;
     }
-    let Some(expr) = expr_at(file, range) else { return false };
+    let Some(expr) = expr_at(file, range) else {
+        return false;
+    };
     !expr.syntax().descendants().any(|n| match n.kind() {
-        SyntaxKind::CALL_EXPR => ast::CallExpr::cast(n).is_none_or(|c| call_effect(&c) != CallEffect::Pure),
-        SyntaxKind::AWAIT_EXPR | SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR | SyntaxKind::NAMED_EXPR => true,
+        SyntaxKind::CALL_EXPR => {
+            ast::CallExpr::cast(n).is_none_or(|c| call_effect(&c) != CallEffect::Pure)
+        }
+        SyntaxKind::AWAIT_EXPR
+        | SyntaxKind::YIELD_EXPR
+        | SyntaxKind::YIELD_FROM_EXPR
+        | SyntaxKind::NAMED_EXPR => true,
         _ => false,
     })
 }
@@ -361,7 +456,9 @@ pub fn replace_all_by_default(file: &FileInfo, range: TextRange) -> bool {
 /// A constant skips docstrings, annotations, `match` patterns and places
 /// where a local name would shadow it.
 pub fn extract_occurrences(file: &FileInfo, range: TextRange, constant: bool) -> Vec<TextRange> {
-    let Some(expr) = expr_at(file, range) else { return Vec::new() };
+    let Some(expr) = expr_at(file, range) else {
+        return Vec::new();
+    };
     if constant {
         let name = constant_name(file, &expr);
         constant_occurrences(file, &expr, &name)
@@ -376,7 +473,9 @@ fn variable_occurrences(file: &FileInfo, expr: &ast::Expr) -> Vec<TextRange> {
     if matches!(expr, ast::Expr::Name(_)) {
         return vec![sel];
     }
-    let Some(stmt) = stmt_of(expr.syntax()) else { return vec![sel] };
+    let Some(stmt) = stmt_of(expr.syntax()) else {
+        return vec![sel];
+    };
     let root = file.parse.syntax_node();
     let scope = file.scopes.scope_at(sel.start());
     let region = scope_node(file, scope);
@@ -387,7 +486,11 @@ fn variable_occurrences(file: &FileInfo, expr: &ast::Expr) -> Vec<TextRange> {
         .filter(|n| n.kind() == expr.syntax().kind())
         .filter(|n| {
             let r = n.text_range();
-            r != sel && r.start() >= from && file.scopes.scope_at(r.start()) == scope && !is_assignment_target(n) && normalize(slice(text, r)) == norm
+            r != sel
+                && r.start() >= from
+                && file.scopes.scope_at(r.start()) == scope
+                && !is_assignment_target(n)
+                && normalize(slice(text, r)) == norm
         })
         .map(|n| n.text_range())
         .collect();
@@ -396,14 +499,21 @@ fn variable_occurrences(file: &FileInfo, expr: &ast::Expr) -> Vec<TextRange> {
     let barriers = mutation_barriers(file, expr, scope, &region);
     let mut chosen = vec![sel];
     for c in candidates {
-        if chosen.iter().any(|o| o.intersect(c).is_some_and(|i| !i.is_empty())) {
+        if chosen
+            .iter()
+            .any(|o| o.intersect(c).is_some_and(|i| !i.is_empty()))
+        {
             continue;
         }
         let mut trial = chosen.clone();
         trial.push(c);
         trial.sort_by_key(|r| r.start());
-        let Some(first) = node_with_range(&root, trial[0]) else { continue };
-        let Some(anchor) = anchor_stmt(&first, &trial) else { continue };
+        let Some(first) = node_with_range(&root, trial[0]) else {
+            continue;
+        };
+        let Some(anchor) = anchor_stmt(&first, &trial) else {
+            continue;
+        };
         if hoisting_is_safe(&root, &anchor, &trial, &barriers) {
             chosen = trial;
         }
@@ -426,16 +536,143 @@ enum CallEffect {
 /// Builtins without side effects on their arguments.
 /// (Not `all`, `any`, `max`, `min`, `sorted`, `sum`, `tuple` or `frozenset`:
 /// given an iterator or a file they consume it.)
-const PURE_BUILTINS: &[&str] = &["abs", "ascii", "bin", "bool", "callable", "chr", "complex", "divmod", "float", "format", "getattr", "hasattr", "hash", "hex", "id", "int", "isinstance", "issubclass", "len", "oct", "ord", "pow", "repr", "round", "str", "type"];
+const PURE_BUILTINS: &[&str] = &[
+    "abs",
+    "ascii",
+    "bin",
+    "bool",
+    "callable",
+    "chr",
+    "complex",
+    "divmod",
+    "float",
+    "format",
+    "getattr",
+    "hasattr",
+    "hash",
+    "hex",
+    "id",
+    "int",
+    "isinstance",
+    "issubclass",
+    "len",
+    "oct",
+    "ord",
+    "pow",
+    "repr",
+    "round",
+    "str",
+    "type",
+];
 /// Builtins that consume or change their arguments, or do I/O.
-const MUTATING_BUILTINS: &[&str] = &["anext", "breakpoint", "delattr", "exec", "input", "next", "open", "print", "setattr"];
+const MUTATING_BUILTINS: &[&str] = &[
+    "anext",
+    "breakpoint",
+    "delattr",
+    "exec",
+    "input",
+    "next",
+    "open",
+    "print",
+    "setattr",
+];
 /// Methods that only read their receiver (strings, bytes, numbers, sequences, dict views).
 const PURE_METHODS: &[&str] = &[
-    "as_integer_ratio", "bit_length", "capitalize", "casefold", "center", "conjugate", "count", "decode", "encode", "endswith", "expandtabs", "find", "format", "format_map", "index", "is_integer", "isalnum", "isalpha", "isascii", "isdecimal", "isdigit", "isdisjoint", "isidentifier", "islower", "isnumeric", "isprintable", "isspace", "issubset", "issuperset", "istitle", "isupper", "items", "keys", "ljust", "lower", "lstrip", "partition", "removeprefix", "removesuffix", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split", "splitlines", "startswith", "strip", "swapcase", "title", "translate", "upper", "values", "zfill",
+    "as_integer_ratio",
+    "bit_length",
+    "capitalize",
+    "casefold",
+    "center",
+    "conjugate",
+    "count",
+    "decode",
+    "encode",
+    "endswith",
+    "expandtabs",
+    "find",
+    "format",
+    "format_map",
+    "index",
+    "is_integer",
+    "isalnum",
+    "isalpha",
+    "isascii",
+    "isdecimal",
+    "isdigit",
+    "isdisjoint",
+    "isidentifier",
+    "islower",
+    "isnumeric",
+    "isprintable",
+    "isspace",
+    "issubset",
+    "issuperset",
+    "istitle",
+    "isupper",
+    "items",
+    "keys",
+    "ljust",
+    "lower",
+    "lstrip",
+    "partition",
+    "removeprefix",
+    "removesuffix",
+    "rfind",
+    "rindex",
+    "rjust",
+    "rpartition",
+    "rsplit",
+    "rstrip",
+    "split",
+    "splitlines",
+    "startswith",
+    "strip",
+    "swapcase",
+    "title",
+    "translate",
+    "upper",
+    "values",
+    "zfill",
 ];
 /// Methods that change their receiver or consume from it (containers, iterators, files, queues, locks).
 const MUTATING_METHODS: &[&str] = &[
-    "__next__", "acquire", "add", "append", "appendleft", "clear", "close", "difference_update", "discard", "extend", "extendleft", "flush", "get_nowait", "insert", "intersection_update", "pop", "popitem", "popleft", "put", "put_nowait", "read", "readline", "readlines", "release", "remove", "reverse", "rotate", "seek", "send", "setdefault", "sort", "symmetric_difference_update", "throw", "truncate", "update", "write", "writelines",
+    "__next__",
+    "acquire",
+    "add",
+    "append",
+    "appendleft",
+    "clear",
+    "close",
+    "difference_update",
+    "discard",
+    "extend",
+    "extendleft",
+    "flush",
+    "get_nowait",
+    "insert",
+    "intersection_update",
+    "pop",
+    "popitem",
+    "popleft",
+    "put",
+    "put_nowait",
+    "read",
+    "readline",
+    "readlines",
+    "release",
+    "remove",
+    "reverse",
+    "rotate",
+    "seek",
+    "send",
+    "setdefault",
+    "sort",
+    "symmetric_difference_update",
+    "throw",
+    "truncate",
+    "update",
+    "write",
+    "writelines",
 ];
 
 fn call_effect(call: &ast::CallExpr) -> CallEffect {
@@ -469,18 +706,35 @@ struct Barrier {
 /// their methods or receiving them as arguments, except side-effect-free
 /// ones (`len(items)`, `name.strip()`). Calls through aliases (`other =
 /// items; other.append(x)`) count too.
-fn mutation_barriers(file: &FileInfo, expr: &ast::Expr, scope: ScopeId, region: &SyntaxNode) -> Vec<Barrier> {
+fn mutation_barriers(
+    file: &FileInfo,
+    expr: &ast::Expr,
+    scope: ScopeId,
+    region: &SyntaxNode,
+) -> Vec<Barrier> {
     let root = file.parse.syntax_node();
-    let names: HashSet<String> = expr.syntax().descendants().filter_map(ast::NameExpr::cast).map(|n| n.name_text()).collect();
+    let names: HashSet<String> = expr
+        .syntax()
+        .descendants()
+        .filter_map(ast::NameExpr::cast)
+        .map(|n| n.name_text())
+        .collect();
     // Names bound to one of those values (`other = items`), transitively.
     let mut watched = names.clone();
     loop {
         let before = watched.len();
         for b in &file.scopes.bindings {
-            if b.scope != scope || b.kind != BindingKind::Assignment || watched.contains(b.name.as_str()) {
+            if b.scope != scope
+                || b.kind != BindingKind::Assignment
+                || watched.contains(b.name.as_str())
+            {
                 continue;
             }
-            if b.value.and_then(|v| node_with_range(&root, v)).and_then(ast::NameExpr::cast).is_some_and(|n| watched.contains(&n.name_text())) {
+            if b.value
+                .and_then(|v| node_with_range(&root, v))
+                .and_then(ast::NameExpr::cast)
+                .is_some_and(|n| watched.contains(&n.name_text()))
+            {
                 watched.insert(b.name.to_string());
             }
         }
@@ -495,29 +749,54 @@ fn mutation_barriers(file: &FileInfo, expr: &ast::Expr, scope: ScopeId, region: 
         }
         // `x = f(x)` reads `x` before writing it: the write lands after the statement.
         let at = match b.kind {
-            BindingKind::Assignment | BindingKind::AugAssignment | BindingKind::Annotation | BindingKind::TypeAlias => b.node_range.end(),
+            BindingKind::Assignment
+            | BindingKind::AugAssignment
+            | BindingKind::Annotation
+            | BindingKind::TypeAlias => b.node_range.end(),
             _ => b.range.end(),
         };
-        out.push(Barrier { at, range: b.range, certain: true });
+        out.push(Barrier {
+            at,
+            range: b.range,
+            certain: true,
+        });
     }
     for r in &file.scopes.references {
         if r.scope == scope && r.is_write && names.contains(r.name.as_str()) {
-            out.push(Barrier { at: r.range.end(), range: r.range, certain: true });
+            out.push(Barrier {
+                at: r.range.end(),
+                range: r.range,
+                certain: true,
+            });
         }
     }
     let call_barrier = |call: &SyntaxNode| {
-        let effect = ast::CallExpr::cast(call.clone()).map_or(CallEffect::Unknown, |c| call_effect(&c));
-        (effect != CallEffect::Pure).then(|| Barrier { at: call.text_range().end(), range: call.text_range(), certain: effect == CallEffect::Mutating })
+        let effect =
+            ast::CallExpr::cast(call.clone()).map_or(CallEffect::Unknown, |c| call_effect(&c));
+        (effect != CallEffect::Pure).then(|| Barrier {
+            at: call.text_range().end(),
+            range: call.text_range(),
+            certain: effect == CallEffect::Mutating,
+        })
     };
-    for n in region.descendants().filter(|n| n.kind() == SyntaxKind::NAME_EXPR) {
-        let Some(name) = ast::NameExpr::cast(n.clone()).map(|x| x.name_text()) else { continue };
+    for n in region
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::NAME_EXPR)
+    {
+        let Some(name) = ast::NameExpr::cast(n.clone()).map(|x| x.name_text()) else {
+            continue;
+        };
         if !watched.contains(&name) || file.scopes.scope_at(n.text_range().start()) != scope {
             continue;
         }
         // The attribute / subscript chain rooted at the name.
         let mut cur = n.clone();
         while let Some(p) = cur.parent() {
-            if matches!(p.kind(), SyntaxKind::ATTRIBUTE_EXPR | SyntaxKind::SUBSCRIPT_EXPR) && p.children().next().as_ref() == Some(&cur) {
+            if matches!(
+                p.kind(),
+                SyntaxKind::ATTRIBUTE_EXPR | SyntaxKind::SUBSCRIPT_EXPR
+            ) && p.children().next().as_ref() == Some(&cur)
+            {
                 cur = p;
             } else {
                 break;
@@ -525,12 +804,30 @@ fn mutation_barriers(file: &FileInfo, expr: &ast::Expr, scope: ScopeId, region: 
         }
         let Some(parent) = cur.parent() else { continue };
         if cur != n && is_assignment_target(&cur) {
-            let at = stmt_of(&cur).map(|s| s.syntax().text_range().end()).unwrap_or(cur.text_range().end());
-            out.push(Barrier { at, range: cur.text_range(), certain: true });
-        } else if cur != n && parent.kind() == SyntaxKind::CALL_EXPR && parent.children().next().as_ref() == Some(&cur) {
+            let at = stmt_of(&cur)
+                .map(|s| s.syntax().text_range().end())
+                .unwrap_or(cur.text_range().end());
+            out.push(Barrier {
+                at,
+                range: cur.text_range(),
+                certain: true,
+            });
+        } else if cur != n
+            && parent.kind() == SyntaxKind::CALL_EXPR
+            && parent.children().next().as_ref() == Some(&cur)
+        {
             out.extend(call_barrier(&parent));
-        } else if matches!(parent.kind(), SyntaxKind::ARG | SyntaxKind::KEYWORD_ARG | SyntaxKind::STAR_ARG | SyntaxKind::STAR_STAR_ARG) {
-            if let Some(call) = parent.ancestors().find(|a| a.kind() == SyntaxKind::CALL_EXPR) {
+        } else if matches!(
+            parent.kind(),
+            SyntaxKind::ARG
+                | SyntaxKind::KEYWORD_ARG
+                | SyntaxKind::STAR_ARG
+                | SyntaxKind::STAR_STAR_ARG
+        ) {
+            if let Some(call) = parent
+                .ancestors()
+                .find(|a| a.kind() == SyntaxKind::CALL_EXPR)
+            {
                 out.extend(call_barrier(&call));
             }
         }
@@ -540,23 +837,39 @@ fn mutation_barriers(file: &FileInfo, expr: &ast::Expr, scope: ScopeId, region: 
 
 /// Whether computing the expression once, right before `anchor`, gives every
 /// occurrence the value it computes today.
-fn hoisting_is_safe(root: &SyntaxNode, anchor: &SyntaxNode, occurrences: &[TextRange], barriers: &[Barrier]) -> bool {
+fn hoisting_is_safe(
+    root: &SyntaxNode,
+    anchor: &SyntaxNode,
+    occurrences: &[TextRange],
+    barriers: &[Barrier],
+) -> bool {
     let start = anchor.text_range().start();
     // A change an occurrence may make happens either way, unless it is
     // certain (`items.pop()`): then the occurrences after it see another value.
-    let live: Vec<&Barrier> = barriers.iter().filter(|b| b.certain || !occurrences.iter().any(|o| o.contains_range(b.range))).collect();
+    let live: Vec<&Barrier> = barriers
+        .iter()
+        .filter(|b| b.certain || !occurrences.iter().any(|o| o.contains_range(b.range)))
+        .collect();
     for occ in occurrences {
         if live.iter().any(|b| b.at >= start && b.at <= occ.start()) {
             return false;
         }
         // A loop between the new variable (inserted in the anchor's block) and
         // the occurrence used to re-evaluate the expression on every iteration.
-        let Some(node) = node_with_range(root, *occ) else { return false };
+        let Some(node) = node_with_range(root, *occ) else {
+            return false;
+        };
         let block = anchor.parent();
         for l in node.ancestors().take_while(|a| Some(a) != block.as_ref()) {
             let repeated = match l.kind() {
-                SyntaxKind::FOR_STMT => l.children().find(|c| c.kind() == SyntaxKind::BLOCK).is_some_and(|b| b.text_range().contains_range(*occ)),
-                SyntaxKind::WHILE_STMT => l.children().find(|c| c.kind() == SyntaxKind::ELSE_CLAUSE).is_none_or(|e| !e.text_range().contains_range(*occ)),
+                SyntaxKind::FOR_STMT => l
+                    .children()
+                    .find(|c| c.kind() == SyntaxKind::BLOCK)
+                    .is_some_and(|b| b.text_range().contains_range(*occ)),
+                SyntaxKind::WHILE_STMT => l
+                    .children()
+                    .find(|c| c.kind() == SyntaxKind::ELSE_CLAUSE)
+                    .is_none_or(|e| !e.text_range().contains_range(*occ)),
                 _ => false,
             };
             if repeated && live.iter().any(|b| l.text_range().contains_range(b.range)) {
@@ -571,7 +884,13 @@ fn hoisting_is_safe(root: &SyntaxNode, anchor: &SyntaxNode, occurrences: &[TextR
 /// the scopes around the literal).
 fn constant_name(file: &FileInfo, expr: &ast::Expr) -> String {
     let mut taken = taken_names(file, expr.text_range().start());
-    taken.extend(file.scopes.scope(file.scopes.module_scope()).bindings.keys().map(|k| k.to_string()));
+    taken.extend(
+        file.scopes
+            .scope(file.scopes.module_scope())
+            .bindings
+            .keys()
+            .map(|k| k.to_string()),
+    );
     suggest_name(expr, &taken, true)
 }
 
@@ -580,7 +899,12 @@ fn constant_occurrences(file: &FileInfo, expr: &ast::Expr, name: &str) -> Vec<Te
     let sel = expr.text_range();
     let norm = normalize(slice(text, sel));
     let mut out = vec![sel];
-    for n in file.parse.syntax_node().descendants().filter(|n| n.kind() == expr.syntax().kind()) {
+    for n in file
+        .parse
+        .syntax_node()
+        .descendants()
+        .filter(|n| n.kind() == expr.syntax().kind())
+    {
         let r = n.text_range();
         if r != sel && normalize(slice(text, r)) == norm && constant_can_replace(file, &n, name) {
             out.push(r);
@@ -595,7 +919,16 @@ fn constant_occurrences(file: &FileInfo, expr: &ast::Expr, name: &str) -> Vec<Te
 fn constant_can_replace(file: &FileInfo, node: &SyntaxNode, name: &str) -> bool {
     // Docstrings stay; `Literal[1]` in annotations stays; in `case 1:` a bare
     // name would turn the value pattern into a capture pattern.
-    if node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXPR_STMT) || node.ancestors().any(|a| matches!(a.kind(), SyntaxKind::ANNOTATION | SyntaxKind::RETURN_ANNOTATION) || a.kind().is_pattern()) {
+    if node
+        .parent()
+        .is_some_and(|p| p.kind() == SyntaxKind::EXPR_STMT)
+        || node.ancestors().any(|a| {
+            matches!(
+                a.kind(),
+                SyntaxKind::ANNOTATION | SyntaxKind::RETURN_ANNOTATION
+            ) || a.kind().is_pattern()
+        })
+    {
         return false;
     }
     // A local binding of the same name would shadow the constant.
@@ -617,31 +950,54 @@ fn constant_can_replace(file: &FileInfo, node: &SyntaxNode, name: &str) -> bool 
 /// Extracts the expression selected by `range` (or at the caret when empty)
 /// into a local variable introduced before the containing statement. With
 /// `replace_all`, the occurrences of [`extract_occurrences`] are replaced too.
-pub fn extract_variable(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, replace_all: bool) -> Result<Refactoring, String> {
+pub fn extract_variable(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    range: TextRange,
+    replace_all: bool,
+) -> Result<Refactoring, String> {
     let _ = db;
     let text: &str = &file.text;
     let root = file.parse.syntax_node();
     let expr = expr_at(file, range).ok_or("Select an expression to extract")?;
     check_extractable(&expr)?;
-    let stmt = stmt_of(expr.syntax()).ok_or("Cannot find the statement containing the expression")?;
+    let stmt =
+        stmt_of(expr.syntax()).ok_or("Cannot find the statement containing the expression")?;
     check_not_in_comprehension(file, &expr, stmt.syntax())?;
-    let occurrences = if replace_all { variable_occurrences(file, &expr) } else { vec![expr.text_range()] };
+    let occurrences = if replace_all {
+        variable_occurrences(file, &expr)
+    } else {
+        vec![expr.text_range()]
+    };
     let first = occurrences[0];
     let first_node = node_with_range(&root, first).ok_or("Cannot locate the expression")?;
-    let anchor = anchor_stmt(&first_node, &occurrences).ok_or("Cannot find a place for the new variable")?;
+    let anchor =
+        anchor_stmt(&first_node, &occurrences).ok_or("Cannot find a place for the new variable")?;
     let mut taken = taken_names(file, expr.text_range().start());
-    taken.extend(shadowable_names(file, file.scopes.scope_at(anchor.text_range().start())));
+    taken.extend(shadowable_names(
+        file,
+        file.scopes.scope_at(anchor.text_range().start()),
+    ));
     let name = suggest_name(&expr, &taken, false);
     let indent = indent_at(text, anchor.text_range().start().into());
     let insert_at = line_start(text, anchor.text_range().start().into());
     let expr_text = slice(text, expr.text_range()).trim().to_string();
     let mut ed = Edits::default();
-    ed.add_marked(rng(insert_at, insert_at), format!("{indent}{name} = {expr_text}\n"), vec![(indent.len(), name.len())]);
+    ed.add_marked(
+        rng(insert_at, insert_at),
+        format!("{indent}{name} = {expr_text}\n"),
+        vec![(indent.len(), name.len())],
+    );
     for occ in &occurrences {
         ed.add_marked(*occ, name.clone(), vec![(0, name.len())]);
     }
     let (edits, rename_ranges) = ed.finish();
-    Ok(Refactoring { title: format!("Extract variable '{name}'"), edits, rename_ranges, name })
+    Ok(Refactoring {
+        title: format!("Extract variable '{name}'"),
+        edits,
+        rename_ranges,
+        name,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -650,18 +1006,28 @@ pub fn extract_variable(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, r
 
 /// Inlines the local variable at `offset` (a single simple assignment) into
 /// all its reads and removes the assignment.
-pub fn inline_variable(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<Refactoring, String> {
+pub fn inline_variable(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+) -> Result<Refactoring, String> {
     let offset = rustpy_semantic::clamp_offset(file, offset);
     let text: &str = &file.text;
     let root = file.parse.syntax_node();
     let sym = usages::symbol_at(db, file, offset).ok_or("Place the caret on a variable")?;
-    let Symbol::Name { def, name } = sym else { return Err("Only variables can be inlined".into()) };
+    let Symbol::Name { def, name } = sym else {
+        return Err("Only variables can be inlined".into());
+    };
     if def.file.path != file.path {
         return Err(format!("'{name}' is defined in another file"));
     }
     let scope = def.binding().scope;
     let ids: Vec<BindingId> = file.scopes.bindings_in(scope, &name).to_vec();
-    let defs: Vec<BindingId> = ids.iter().copied().filter(|i| file.scopes.binding(*i).is_definition()).collect();
+    let defs: Vec<BindingId> = ids
+        .iter()
+        .copied()
+        .filter(|i| file.scopes.binding(*i).is_definition())
+        .collect();
     if defs.len() != 1 {
         return Err(format!("'{name}' is assigned more than once"));
     }
@@ -676,7 +1042,9 @@ pub fn inline_variable(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) ->
             let a = ast::AssignStmt::cast(node.clone()).unwrap();
             let targets = a.targets();
             if targets.len() != 1 || !matches!(targets[0], ast::Expr::Name(_)) {
-                return Err(format!("'{name}' is not a simple assignment (tuple or chained target)"));
+                return Err(format!(
+                    "'{name}' is not a simple assignment (tuple or chained target)"
+                ));
             }
             (a.value().ok_or("Assignment has no value")?, a.text_range())
         }
@@ -686,7 +1054,13 @@ pub fn inline_variable(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) ->
         }
         _ => return Err(format!("'{name}' is not a simple assignment")),
     };
-    let reads: Vec<TextRange> = file.scopes.references_to(id).into_iter().filter(|r| !r.is_write && !b.node_range.contains_range(r.range)).map(|r| r.range).collect();
+    let reads: Vec<TextRange> = file
+        .scopes
+        .references_to(id)
+        .into_iter()
+        .filter(|r| !r.is_write && !b.node_range.contains_range(r.range))
+        .map(|r| r.range)
+        .collect();
     if reads.is_empty() {
         return Err(format!("'{name}' has no usages"));
     }
@@ -696,11 +1070,18 @@ pub fn inline_variable(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) ->
     let mut ed = Edits::default();
     ed.add(stmt_lines(text, stmt_range), "");
     for r in reads {
-        let at = node_with_range(&root, r).and_then(|n| n.ancestors().find(|a| a.kind() == SyntaxKind::NAME_EXPR)).ok_or("Cannot locate a usage")?;
+        let at = node_with_range(&root, r)
+            .and_then(|n| n.ancestors().find(|a| a.kind() == SyntaxKind::NAME_EXPR))
+            .ok_or("Cannot locate a usage")?;
         ed.add(at.text_range(), substitution_text(text, &value, &at));
     }
     let (edits, _) = ed.finish();
-    Ok(Refactoring { title: format!("Inline variable '{name}'"), edits, rename_ranges: Vec::new(), name })
+    Ok(Refactoring {
+        title: format!("Inline variable '{name}'"),
+        edits,
+        rename_ranges: Vec::new(),
+        name,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -708,10 +1089,16 @@ pub fn inline_variable(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) ->
 // ---------------------------------------------------------------------------
 
 /// Whole statements (children of one block) covered by `range`.
-fn selected_statements(file: &FileInfo, range: TextRange) -> Result<(Vec<ast::Stmt>, SyntaxNode), String> {
+fn selected_statements(
+    file: &FileInfo,
+    range: TextRange,
+) -> Result<(Vec<ast::Stmt>, SyntaxNode), String> {
     let text: &str = &file.text;
     let root = file.parse.syntax_node();
-    let (mut s, mut e) = (usize::from(range.start()).min(text.len()), usize::from(range.end()).min(text.len()));
+    let (mut s, mut e) = (
+        usize::from(range.start()).min(text.len()),
+        usize::from(range.end()).min(text.len()),
+    );
     if e < s {
         std::mem::swap(&mut s, &mut e);
     }
@@ -726,13 +1113,25 @@ fn selected_statements(file: &FileInfo, range: TextRange) -> Result<(Vec<ast::St
         return Err("Select the statements to extract".into());
     }
     let tok = token_at(&root, ts(s)).ok_or("Select the statements to extract")?;
-    let first = tok.parent_ancestors().find_map(ast::Stmt::cast).ok_or("Select whole statements")?;
+    let first = tok
+        .parent_ancestors()
+        .find_map(ast::Stmt::cast)
+        .ok_or("Select whole statements")?;
     let block = first.syntax().parent().ok_or("Select whole statements")?;
     if !matches!(block.kind(), SyntaxKind::BLOCK | SyntaxKind::MODULE) {
         return Err("Select whole statements".into());
     }
     let sel = rng(s, e);
-    let stmts: Vec<ast::Stmt> = block.children().filter_map(ast::Stmt::cast).filter(|st| st.text_range().intersect(sel).is_some_and(|i| !i.is_empty()) || st.text_range().start() >= sel.start() && st.text_range().start() < sel.end()).collect();
+    let stmts: Vec<ast::Stmt> = block
+        .children()
+        .filter_map(ast::Stmt::cast)
+        .filter(|st| {
+            st.text_range()
+                .intersect(sel)
+                .is_some_and(|i| !i.is_empty())
+                || st.text_range().start() >= sel.start() && st.text_range().start() < sel.end()
+        })
+        .collect();
     if stmts.is_empty() {
         return Err("Select whole statements".into());
     }
@@ -771,7 +1170,12 @@ fn has_descendant(node: &SyntaxNode, kinds: &[SyntaxKind], stop_at: &[SyntaxKind
 
 /// Extracts the whole statements covered by `range` into a new function
 /// `name` (a method when inside a method), replacing them with a call.
-pub fn extract_method(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, name: &str) -> Result<Refactoring, String> {
+pub fn extract_method(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    range: TextRange,
+    name: &str,
+) -> Result<Refactoring, String> {
     let _ = db;
     if !is_identifier(name) {
         return Err(format!("'{name}' is not a valid function name"));
@@ -781,37 +1185,78 @@ pub fn extract_method(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, nam
     let first_range = stmts[0].text_range();
     let last_range = stmts.last().unwrap().text_range();
     let sel = TextRange::new(first_range.start(), last_range.end());
-    let sel_lines = rng(line_start(text, first_range.start().into()), usize::from(stmt_lines(text, last_range).end()));
+    let sel_lines = rng(
+        line_start(text, first_range.start().into()),
+        usize::from(stmt_lines(text, last_range).end()),
+    );
     let func = block.ancestors().find_map(ast::FuncDef::cast);
-    let scope_id = file.scopes.scope_at(first_range.start() + ts(1).min(first_range.len()));
+    let scope_id = file
+        .scopes
+        .scope_at(first_range.start() + ts(1).min(first_range.len()));
     let scope_kind = file.scopes.scope(scope_id).kind;
     if scope_kind == ScopeKind::Class {
         return Err("Cannot extract statements from a class body".into());
     }
-    if block.kind() == SyntaxKind::BLOCK && block.parent().is_some_and(|p| p.kind() == SyntaxKind::CLASS_DEF) {
+    if block.kind() == SyntaxKind::BLOCK
+        && block
+            .parent()
+            .is_some_and(|p| p.kind() == SyntaxKind::CLASS_DEF)
+    {
         return Err("Cannot extract statements from a class body".into());
     }
-    let nested_scopes = [SyntaxKind::FUNC_DEF, SyntaxKind::LAMBDA_EXPR, SyntaxKind::CLASS_DEF];
+    let nested_scopes = [
+        SyntaxKind::FUNC_DEF,
+        SyntaxKind::LAMBDA_EXPR,
+        SyntaxKind::CLASS_DEF,
+    ];
     for st in &stmts {
         let n = st.syntax();
         if has_descendant(n, &[SyntaxKind::RETURN_STMT], &nested_scopes) {
             return Err("The selection contains a 'return' statement".into());
         }
-        if has_descendant(n, &[SyntaxKind::YIELD_EXPR, SyntaxKind::YIELD_FROM_EXPR], &nested_scopes) {
+        if has_descendant(
+            n,
+            &[SyntaxKind::YIELD_EXPR, SyntaxKind::YIELD_FROM_EXPR],
+            &nested_scopes,
+        ) {
             return Err("The selection contains 'yield'".into());
         }
-        if has_descendant(n, &[SyntaxKind::BREAK_STMT, SyntaxKind::CONTINUE_STMT], &[SyntaxKind::FUNC_DEF, SyntaxKind::LAMBDA_EXPR, SyntaxKind::CLASS_DEF, SyntaxKind::FOR_STMT, SyntaxKind::WHILE_STMT]) {
+        if has_descendant(
+            n,
+            &[SyntaxKind::BREAK_STMT, SyntaxKind::CONTINUE_STMT],
+            &[
+                SyntaxKind::FUNC_DEF,
+                SyntaxKind::LAMBDA_EXPR,
+                SyntaxKind::CLASS_DEF,
+                SyntaxKind::FOR_STMT,
+                SyntaxKind::WHILE_STMT,
+            ],
+        ) {
             return Err("The selection contains 'break' or 'continue' outside a loop".into());
         }
-        if has_descendant(n, &[SyntaxKind::GLOBAL_STMT, SyntaxKind::NONLOCAL_STMT], &nested_scopes) {
+        if has_descendant(
+            n,
+            &[SyntaxKind::GLOBAL_STMT, SyntaxKind::NONLOCAL_STMT],
+            &nested_scopes,
+        ) {
             return Err("The selection contains 'global' or 'nonlocal' declarations".into());
         }
     }
-    let contains_await = stmts.iter().any(|st| has_descendant(st.syntax(), &[SyntaxKind::AWAIT_EXPR], &nested_scopes));
+    let contains_await = stmts
+        .iter()
+        .any(|st| has_descendant(st.syntax(), &[SyntaxKind::AWAIT_EXPR], &nested_scopes));
     // Method context.
     let is_method = func.as_ref().is_some_and(|f| f.is_method());
-    let first_param = func.as_ref().and_then(|f| f.params()).and_then(|p| p.plain_params().next()).map(|p| p.name_text());
-    let self_name = if is_method { first_param.filter(|p| p == "self" || p == "cls") } else { None };
+    let first_param = func
+        .as_ref()
+        .and_then(|f| f.params())
+        .and_then(|p| p.plain_params().next())
+        .map(|p| p.name_text());
+    let self_name = if is_method {
+        first_param.filter(|p| p == "self" || p == "cls")
+    } else {
+        None
+    };
     let scope = file.scopes.scope(scope_id);
     // Earliest event per local name inside the selection: (offset, is_read).
     let mut events: BTreeMap<String, (usize, bool)> = BTreeMap::new();
@@ -825,7 +1270,9 @@ pub fn extract_method(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, nam
             continue;
         }
         let off: usize = r.range.start().into();
-        let e = events.entry(r.name.to_string()).or_insert((off, !r.is_write));
+        let e = events
+            .entry(r.name.to_string())
+            .or_insert((off, !r.is_write));
         if off < e.0 {
             *e = (off, !r.is_write);
         }
@@ -844,7 +1291,15 @@ pub fn extract_method(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, nam
         }
         assigned.insert(b.name.to_string());
     }
-    let mut params: Vec<(usize, String)> = events.iter().filter(|(n, (_, read))| *read && Some(n.as_str()) != self_name.as_deref() && !scope.globals.iter().any(|g| g == n.as_str())).map(|(n, (off, _))| (*off, n.clone())).collect();
+    let mut params: Vec<(usize, String)> = events
+        .iter()
+        .filter(|(n, (_, read))| {
+            *read
+                && Some(n.as_str()) != self_name.as_deref()
+                && !scope.globals.iter().any(|g| g == n.as_str())
+        })
+        .map(|(n, (off, _))| (*off, n.clone()))
+        .collect();
     params.sort();
     let params: Vec<String> = params.into_iter().map(|(_, n)| n).collect();
     // Outputs: assigned in the selection and read afterwards in this scope.
@@ -854,9 +1309,22 @@ pub fn extract_method(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, nam
             continue;
         }
         let ids = file.scopes.bindings_in(scope_id, n);
-        let read_after = file.scopes.references.iter().any(|r| r.range.start() >= sel.end() && !r.is_write && r.resolved.is_some_and(|id| ids.contains(&id)));
+        let read_after = file.scopes.references.iter().any(|r| {
+            r.range.start() >= sel.end()
+                && !r.is_write
+                && r.resolved.is_some_and(|id| ids.contains(&id))
+        });
         if read_after {
-            let first_bind = file.scopes.bindings.iter().filter(|b| b.name.as_str() == n && b.scope == scope_id && sel.contains_range(b.range)).map(|b| usize::from(b.range.start())).min().unwrap_or(0);
+            let first_bind = file
+                .scopes
+                .bindings
+                .iter()
+                .filter(|b| {
+                    b.name.as_str() == n && b.scope == scope_id && sel.contains_range(b.range)
+                })
+                .map(|b| usize::from(b.range.start()))
+                .min()
+                .unwrap_or(0);
             outputs.push((first_bind, n.clone()));
         }
     }
@@ -883,8 +1351,15 @@ pub fn extract_method(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, nam
         new_fn.push_str(&format!("{def_indent}@staticmethod\n"));
     }
     let def_line_off = new_fn.len() + def_indent.len() + async_kw.len() + 4;
-    new_fn.push_str(&format!("{def_indent}{async_kw}def {name}({}):\n", sig_params.join(", ")));
-    new_fn.push_str(&reindent(slice(text, sel_lines), &base_indent, &body_indent));
+    new_fn.push_str(&format!(
+        "{def_indent}{async_kw}def {name}({}):\n",
+        sig_params.join(", ")
+    ));
+    new_fn.push_str(&reindent(
+        slice(text, sel_lines),
+        &base_indent,
+        &body_indent,
+    ));
     if !new_fn.ends_with('\n') {
         new_fn.push('\n');
     }
@@ -894,26 +1369,59 @@ pub fn extract_method(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, nam
     let (ins_at, prefix, suffix) = match &func {
         Some(f) => {
             let at = after_last_line(text, f.text_range().end().into());
-            let nl = if at == text.len() && !text.ends_with('\n') { "\n" } else { "" };
-            (at, format!("{nl}{}", if is_method { "\n" } else { "\n\n" }), String::new())
+            let nl = if at == text.len() && !text.ends_with('\n') {
+                "\n"
+            } else {
+                ""
+            };
+            (
+                at,
+                format!("{nl}{}", if is_method { "\n" } else { "\n\n" }),
+                String::new(),
+            )
         }
-        None => (usize::from(sel_lines.start()), String::new(), "\n\n".to_string()),
+        None => (
+            usize::from(sel_lines.start()),
+            String::new(),
+            "\n\n".to_string(),
+        ),
     };
     let insert_text = format!("{prefix}{new_fn}{suffix}");
-    let class_name = func.as_ref().and_then(|f| f.syntax().parent()).and_then(|b| b.parent()).and_then(ast::ClassDef::cast).map(|c| c.name_text());
+    let class_name = func
+        .as_ref()
+        .and_then(|f| f.syntax().parent())
+        .and_then(|b| b.parent())
+        .and_then(ast::ClassDef::cast)
+        .map(|c| c.name_text());
     let call_prefix = match (&self_name, static_method, class_name) {
         (Some(s), _, _) => format!("{s}."),
         (None, true, Some(c)) => format!("{c}."),
         _ => String::new(),
     };
-    let targets = if outputs.is_empty() { String::new() } else { format!("{} = ", outputs.join(", ")) };
-    let call = format!("{base_indent}{targets}{await_kw}{call_prefix}{name}({})\n", params.join(", "));
+    let targets = if outputs.is_empty() {
+        String::new()
+    } else {
+        format!("{} = ", outputs.join(", "))
+    };
+    let call = format!(
+        "{base_indent}{targets}{await_kw}{call_prefix}{name}({})\n",
+        params.join(", ")
+    );
     let call_name_off = base_indent.len() + targets.len() + await_kw.len() + call_prefix.len();
     let mut ed = Edits::default();
     ed.add_marked(sel_lines, call, vec![(call_name_off, name.len())]);
-    ed.add_marked(rng(ins_at, ins_at), insert_text, vec![(prefix.len() + def_line_off, name.len())]);
+    ed.add_marked(
+        rng(ins_at, ins_at),
+        insert_text,
+        vec![(prefix.len() + def_line_off, name.len())],
+    );
     let (edits, rename_ranges) = ed.finish();
-    Ok(Refactoring { title: format!("Extract method '{name}'"), edits, rename_ranges, name: name.to_string() })
+    Ok(Refactoring {
+        title: format!("Extract method '{name}'"),
+        edits,
+        rename_ranges,
+        name: name.to_string(),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -923,7 +1431,10 @@ pub fn extract_method(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, nam
 fn is_literal_like(expr: &ast::Expr) -> bool {
     match expr {
         ast::Expr::Literal(_) | ast::Expr::String(_) | ast::Expr::ConcatString(_) => true,
-        ast::Expr::Unary(u) => u.operand().as_ref().is_some_and(|o| matches!(o, ast::Expr::Literal(_))),
+        ast::Expr::Unary(u) => u
+            .operand()
+            .as_ref()
+            .is_some_and(|o| matches!(o, ast::Expr::Literal(_))),
         ast::Expr::Tuple(t) => t.elements().all(|e| is_literal_like(&e)),
         _ => false,
     }
@@ -931,41 +1442,73 @@ fn is_literal_like(expr: &ast::Expr) -> bool {
 
 /// Introduces a module-level `CONSTANT = <literal>` after the imports. With
 /// `replace_all`, the occurrences of [`extract_occurrences`] are replaced too.
-pub fn introduce_constant(file: &Arc<FileInfo>, range: TextRange, replace_all: bool) -> Result<Refactoring, String> {
+pub fn introduce_constant(
+    file: &Arc<FileInfo>,
+    range: TextRange,
+    replace_all: bool,
+) -> Result<Refactoring, String> {
     let text: &str = &file.text;
     let expr = expr_at(file, range).ok_or("Select a literal to extract")?;
     if !is_literal_like(&expr) {
         return Err("Only literals can be introduced as constants".into());
     }
-    if expr.syntax().parent().is_some_and(|p| p.kind() == SyntaxKind::EXPR_STMT) {
+    if expr
+        .syntax()
+        .parent()
+        .is_some_and(|p| p.kind() == SyntaxKind::EXPR_STMT)
+    {
         return Err("A docstring cannot be introduced as a constant".into());
     }
     let name = constant_name(file, &expr);
     if !constant_can_replace(file, expr.syntax(), &name) {
-        return Err("This literal cannot be replaced by a name here (annotation or match pattern)".into());
+        return Err(
+            "This literal cannot be replaced by a name here (annotation or match pattern)".into(),
+        );
     }
     let insert_at: usize = rustpy_semantic::import_placement::import_insert_offset(file).into();
-    let occurrences = if replace_all { constant_occurrences(file, &expr, &name) } else { vec![expr.text_range()] };
-    if occurrences.iter().any(|r| usize::from(r.start()) < insert_at) {
+    let occurrences = if replace_all {
+        constant_occurrences(file, &expr, &name)
+    } else {
+        vec![expr.text_range()]
+    };
+    if occurrences
+        .iter()
+        .any(|r| usize::from(r.start()) < insert_at)
+    {
         return Err("The literal is used before the import block".into());
     }
     let literal = slice(text, expr.text_range()).trim().to_string();
     let follows_blank = text[insert_at..].starts_with('\n') || insert_at >= text.len();
-    let decl = format!("{name} = {literal}\n{}", if follows_blank { "" } else { "\n" });
+    let decl = format!(
+        "{name} = {literal}\n{}",
+        if follows_blank { "" } else { "\n" }
+    );
     let mut ed = Edits::default();
     ed.add_marked(rng(insert_at, insert_at), decl, vec![(0, name.len())]);
     for occ in &occurrences {
         ed.add_marked(*occ, name.clone(), vec![(0, name.len())]);
     }
     let (edits, rename_ranges) = ed.finish();
-    Ok(Refactoring { title: format!("Introduce constant '{name}'"), edits, rename_ranges, name })
+    Ok(Refactoring {
+        title: format!("Introduce constant '{name}'"),
+        edits,
+        rename_ranges,
+        name,
+    })
 }
 
 fn names_resolving_to_scope(file: &FileInfo, expr: &ast::Expr, scope: ScopeId) -> Vec<String> {
     let mut out = Vec::new();
-    for n in expr.syntax().descendants().filter(|n| n.kind() == SyntaxKind::NAME_EXPR) {
+    for n in expr
+        .syntax()
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::NAME_EXPR)
+    {
         if let Some(r) = file.scopes.reference_at(n.text_range().start()) {
-            if r.resolved.is_some_and(|b| file.scopes.binding(b).scope == scope) && !out.contains(&r.name.to_string()) {
+            if r.resolved
+                .is_some_and(|b| file.scopes.binding(b).scope == scope)
+                && !out.contains(&r.name.to_string())
+            {
                 out.push(r.name.to_string());
             }
         }
@@ -975,51 +1518,107 @@ fn names_resolving_to_scope(file: &FileInfo, expr: &ast::Expr, scope: ScopeId) -
 
 /// Introduces `self.<name> = <expr>` (in `__init__` when the expression does
 /// not depend on locals of the current method) and replaces the expression.
-pub fn introduce_field(db: &Analysis, file: &Arc<FileInfo>, range: TextRange) -> Result<Refactoring, String> {
+pub fn introduce_field(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    range: TextRange,
+) -> Result<Refactoring, String> {
     let _ = db;
     let text: &str = &file.text;
     let expr = expr_at(file, range).ok_or("Select an expression")?;
     check_extractable(&expr)?;
     let stmt = stmt_of(expr.syntax()).ok_or("Cannot find the containing statement")?;
-    let func = enclosing_func(expr.syntax()).filter(|f| f.is_method()).ok_or("Place the caret inside a method")?;
-    let class = func.syntax().parent().and_then(|b| b.parent()).and_then(ast::ClassDef::cast).ok_or("Place the caret inside a method")?;
-    let self_name = func.params().and_then(|p| p.plain_params().next()).map(|p| p.name_text()).filter(|n| n == "self").ok_or("The method has no 'self' parameter")?;
+    let func = enclosing_func(expr.syntax())
+        .filter(|f| f.is_method())
+        .ok_or("Place the caret inside a method")?;
+    let class = func
+        .syntax()
+        .parent()
+        .and_then(|b| b.parent())
+        .and_then(ast::ClassDef::cast)
+        .ok_or("Place the caret inside a method")?;
+    let self_name = func
+        .params()
+        .and_then(|p| p.plain_params().next())
+        .map(|p| p.name_text())
+        .filter(|n| n == "self")
+        .ok_or("The method has no 'self' parameter")?;
     check_not_in_comprehension(file, &expr, stmt.syntax())?;
     // Names already used on the instance.
-    let mut taken: HashSet<String> = class.syntax().descendants().filter_map(ast::AttributeExpr::cast).filter(|a| matches!(a.object(), Some(ast::Expr::Name(n)) if n.name_text() == "self")).map(|a| a.attr_text()).collect();
+    let mut taken: HashSet<String> = class
+        .syntax()
+        .descendants()
+        .filter_map(ast::AttributeExpr::cast)
+        .filter(|a| matches!(a.object(), Some(ast::Expr::Name(n)) if n.name_text() == "self"))
+        .map(|a| a.attr_text())
+        .collect();
     if let Some(cs) = file.scopes.scope_for_node(class.syntax().text_range()) {
         taken.extend(file.scopes.scope(cs).bindings.keys().map(|k| k.to_string()));
     }
     let name = suggest_name(&expr, &taken, false);
     let func_scope = file.scopes.scope_at(expr.text_range().start());
-    let locals: Vec<String> = names_resolving_to_scope(file, &expr, func_scope).into_iter().filter(|n| *n != self_name).collect();
+    let locals: Vec<String> = names_resolving_to_scope(file, &expr, func_scope)
+        .into_iter()
+        .filter(|n| *n != self_name)
+        .collect();
     let init = class.methods().find(|m| m.name_text() == "__init__");
     let expr_text = slice(text, expr.text_range()).trim().to_string();
     let (insert_at, insert_text, mark) = match init {
-        Some(init) if locals.is_empty() && init.syntax().text_range() != func.syntax().text_range() => {
+        Some(init)
+            if locals.is_empty() && init.syntax().text_range() != func.syntax().text_range() =>
+        {
             let body = init.body().ok_or("__init__ has no body")?;
             let last = body.statements().last().ok_or("__init__ has no body")?;
             let at = usize::from(stmt_lines(text, last.text_range()).end());
             let ind = indent_at(text, last.text_range().start().into());
-            let nl = if at == text.len() && !text.ends_with('\n') { "\n" } else { "" };
-            (at, format!("{nl}{ind}self.{name} = {expr_text}\n"), nl.len() + ind.len() + 5)
+            let nl = if at == text.len() && !text.ends_with('\n') {
+                "\n"
+            } else {
+                ""
+            };
+            (
+                at,
+                format!("{nl}{ind}self.{name} = {expr_text}\n"),
+                nl.len() + ind.len() + 5,
+            )
         }
         _ => {
             let at = line_start(text, stmt.text_range().start().into());
             let ind = indent_at(text, stmt.text_range().start().into());
-            (at, format!("{ind}self.{name} = {expr_text}\n"), ind.len() + 5)
+            (
+                at,
+                format!("{ind}self.{name} = {expr_text}\n"),
+                ind.len() + 5,
+            )
         }
     };
     let mut ed = Edits::default();
-    ed.add_marked(rng(insert_at, insert_at), insert_text, vec![(mark, name.len())]);
-    ed.add_marked(expr.text_range(), format!("self.{name}"), vec![(5, name.len())]);
+    ed.add_marked(
+        rng(insert_at, insert_at),
+        insert_text,
+        vec![(mark, name.len())],
+    );
+    ed.add_marked(
+        expr.text_range(),
+        format!("self.{name}"),
+        vec![(5, name.len())],
+    );
     let (edits, rename_ranges) = ed.finish();
-    Ok(Refactoring { title: format!("Introduce field 'self.{name}'"), edits, rename_ranges, name })
+    Ok(Refactoring {
+        title: format!("Introduce field 'self.{name}'"),
+        edits,
+        rename_ranges,
+        name,
+    })
 }
 
 /// Adds a parameter with the expression as its default value and replaces
 /// the expression with the parameter name.
-pub fn introduce_parameter(db: &Analysis, file: &Arc<FileInfo>, range: TextRange) -> Result<Refactoring, String> {
+pub fn introduce_parameter(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    range: TextRange,
+) -> Result<Refactoring, String> {
     let _ = db;
     let text: &str = &file.text;
     let expr = expr_at(file, range).ok_or("Select an expression")?;
@@ -1032,7 +1631,10 @@ pub fn introduce_parameter(db: &Analysis, file: &Arc<FileInfo>, range: TextRange
     let func_scope = file.scopes.scope_at(expr.text_range().start());
     let locals = names_resolving_to_scope(file, &expr, func_scope);
     if !locals.is_empty() {
-        return Err(format!("The expression depends on local variable(s): {}", locals.join(", ")));
+        return Err(format!(
+            "The expression depends on local variable(s): {}",
+            locals.join(", ")
+        ));
     }
     let mut taken = taken_names(file, expr.text_range().start());
     if let Some(fs) = file.scopes.scope_for_node(func.syntax().text_range()) {
@@ -1047,9 +1649,17 @@ pub fn introduce_parameter(db: &Analysis, file: &Arc<FileInfo>, range: TextRange
     });
     let any_param = params.params().next().is_some();
     let (at, ptext, mark) = match star_star {
-        Some(s) => (usize::from(s.text_range().start()), format!("{name}={expr_text}, "), 0),
+        Some(s) => (
+            usize::from(s.text_range().start()),
+            format!("{name}={expr_text}, "),
+            0,
+        ),
         None => {
-            let close = params.syntax().last_token().filter(|t| t.kind() == SyntaxKind::R_PAREN).ok_or("Malformed parameter list")?;
+            let close = params
+                .syntax()
+                .last_token()
+                .filter(|t| t.kind() == SyntaxKind::R_PAREN)
+                .ok_or("Malformed parameter list")?;
             let at: usize = close.text_range().start().into();
             let sep = if any_param { ", " } else { "" };
             (at, format!("{sep}{name}={expr_text}"), sep.len())
@@ -1059,7 +1669,12 @@ pub fn introduce_parameter(db: &Analysis, file: &Arc<FileInfo>, range: TextRange
     ed.add_marked(rng(at, at), ptext, vec![(mark, name.len())]);
     ed.add_marked(expr.text_range(), name.clone(), vec![(0, name.len())]);
     let (edits, rename_ranges) = ed.finish();
-    Ok(Refactoring { title: format!("Introduce parameter '{name}'"), edits, rename_ranges, name })
+    Ok(Refactoring {
+        title: format!("Introduce parameter '{name}'"),
+        edits,
+        rename_ranges,
+        name,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1068,26 +1683,37 @@ pub fn introduce_parameter(db: &Analysis, file: &Arc<FileInfo>, range: TextRange
 
 fn func_at(file: &FileInfo, offset: TextSize) -> Result<ast::FuncDef, String> {
     let root = file.parse.syntax_node();
-    ancestor_at::<ast::FuncDef>(&root, offset).ok_or_else(|| "Place the caret on a function".to_string())
+    ancestor_at::<ast::FuncDef>(&root, offset)
+        .ok_or_else(|| "Place the caret on a function".to_string())
 }
 
 /// Call sites of `func` in this file: `(arg list, called through an instance/attribute)`.
-fn call_sites(db: &Analysis, file: &Arc<FileInfo>, func: &ast::FuncDef) -> Vec<(ast::ArgList, bool)> {
+fn call_sites(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    func: &ast::FuncDef,
+) -> Vec<(ast::ArgList, bool)> {
     let root = file.parse.syntax_node();
-    let Some(name_tok) = func.name() else { return Vec::new() };
+    let Some(name_tok) = func.name() else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for u in usages::usages_in_file(db, file, name_tok.text_range().start()) {
         if u.is_definition {
             continue;
         }
-        let Some(tok) = token_at(&root, u.range.start()) else { continue };
+        let Some(tok) = token_at(&root, u.range.start()) else {
+            continue;
+        };
         let Some(parent) = tok.parent() else { continue };
         let (callee, via_attr) = match parent.kind() {
             SyntaxKind::NAME_EXPR => (parent, false),
             SyntaxKind::ATTRIBUTE_EXPR => (parent, true),
             _ => continue,
         };
-        let Some(call) = callee.parent().and_then(ast::CallExpr::cast) else { continue };
+        let Some(call) = callee.parent().and_then(ast::CallExpr::cast) else {
+            continue;
+        };
         if call.callee().map(|c| c.text_range()) != Some(callee.text_range()) {
             continue;
         }
@@ -1106,7 +1732,13 @@ fn line_no(text: &str, off: usize) -> usize {
 /// the parameter is optional and call sites are untouched; without one it
 /// becomes a required positional parameter and every call in this file gets
 /// a placeholder argument named like the parameter.
-pub fn add_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, name: &str, default: Option<&str>) -> Result<Refactoring, String> {
+pub fn add_parameter(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    func_offset: TextSize,
+    name: &str,
+    default: Option<&str>,
+) -> Result<Refactoring, String> {
     let func_offset = rustpy_semantic::clamp_offset(file, func_offset);
     if !is_identifier(name) {
         return Err(format!("'{name}' is not a valid parameter name"));
@@ -1114,11 +1746,18 @@ pub fn add_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize,
     let text: &str = &file.text;
     let func = func_at(file, func_offset)?;
     let params = func.params().ok_or("The function has no parameter list")?;
-    if params.params().any(|p| p.name().is_some_and(|t| t.text() == name)) {
+    if params
+        .params()
+        .any(|p| p.name().is_some_and(|t| t.text() == name))
+    {
         return Err(format!("Parameter '{name}' already exists"));
     }
     let all: Vec<ast::AnyParam> = params.params().collect();
-    let close = params.syntax().last_token().filter(|t| t.kind() == SyntaxKind::R_PAREN).ok_or("Malformed parameter list")?;
+    let close = params
+        .syntax()
+        .last_token()
+        .filter(|t| t.kind() == SyntaxKind::R_PAREN)
+        .ok_or("Malformed parameter list")?;
     let mut ed = Edits::default();
     let (at, ptext, mark) = match default {
         Some(d) => {
@@ -1130,7 +1769,11 @@ pub fn add_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize,
                 Some(s) => (usize::from(s), format!("{name}={d}, "), 0),
                 None => {
                     let sep = if all.is_empty() { "" } else { ", " };
-                    (usize::from(close.text_range().start()), format!("{sep}{name}={d}"), sep.len())
+                    (
+                        usize::from(close.text_range().start()),
+                        format!("{sep}{name}={d}"),
+                        sep.len(),
+                    )
                 }
             }
         }
@@ -1143,22 +1786,40 @@ pub fn add_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize,
             match last_required {
                 Some(end) => (usize::from(end), format!(", {name}"), 2),
                 None => {
-                    let open = params.syntax().first_token().filter(|t| t.kind() == SyntaxKind::L_PAREN).ok_or("Malformed parameter list")?;
+                    let open = params
+                        .syntax()
+                        .first_token()
+                        .filter(|t| t.kind() == SyntaxKind::L_PAREN)
+                        .ok_or("Malformed parameter list")?;
                     let sep = if all.is_empty() { "" } else { ", " };
-                    (usize::from(open.text_range().end()), format!("{name}{sep}"), 0)
+                    (
+                        usize::from(open.text_range().end()),
+                        format!("{name}{sep}"),
+                        0,
+                    )
                 }
             }
         }
     };
     ed.add_marked(rng(at, at), ptext, vec![(mark, name.len())]);
     if default.is_none() {
-        let required_before = all.iter().filter(|p| matches!(p, ast::AnyParam::Plain(pp) if pp.default().is_none())).count();
+        let required_before = all
+            .iter()
+            .filter(|p| matches!(p, ast::AnyParam::Plain(pp) if pp.default().is_none()))
+            .count();
         for (args, via_attr) in call_sites(db, file, &func) {
             let shift = usize::from(via_attr && func.is_method());
             let index = required_before.saturating_sub(shift);
-            let positional: Vec<ast::Arg> = args.syntax().children().filter_map(ast::Arg::cast).collect();
+            let positional: Vec<ast::Arg> = args
+                .syntax()
+                .children()
+                .filter_map(ast::Arg::cast)
+                .collect();
             if args.args().any(|a| matches!(a, ast::AnyArg::Star(_))) {
-                return Err(format!("Call at line {} uses *args and cannot be updated automatically", line_no(text, args.text_range().start().into())));
+                return Err(format!(
+                    "Call at line {} uses *args and cannot be updated automatically",
+                    line_no(text, args.text_range().start().into())
+                ));
             }
             if index < positional.len() && index > 0 {
                 let end: usize = positional[index - 1].text_range().end().into();
@@ -1167,32 +1828,55 @@ pub fn add_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize,
                 let end: usize = last.text_range().end().into();
                 ed.add(rng(end, end), format!(", {name}"));
             } else {
-                let open = args.syntax().first_token().filter(|t| t.kind() == SyntaxKind::L_PAREN).ok_or("Malformed call")?;
+                let open = args
+                    .syntax()
+                    .first_token()
+                    .filter(|t| t.kind() == SyntaxKind::L_PAREN)
+                    .ok_or("Malformed call")?;
                 let at: usize = open.text_range().end().into();
-                let sep = if args.args().next().is_some() { ", " } else { "" };
+                let sep = if args.args().next().is_some() {
+                    ", "
+                } else {
+                    ""
+                };
                 ed.add(rng(at, at), format!("{name}{sep}"));
             }
         }
     }
     let (edits, rename_ranges) = ed.finish();
-    Ok(Refactoring { title: format!("Add parameter '{name}'"), edits, rename_ranges, name: name.to_string() })
+    Ok(Refactoring {
+        title: format!("Add parameter '{name}'"),
+        edits,
+        rename_ranges,
+        name: name.to_string(),
+    })
 }
 
 /// Removes the plain parameter at `index` (counting `self`) from the function
 /// at `func_offset` and from every call in this file.
-pub fn remove_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, index: usize) -> Result<Refactoring, String> {
+pub fn remove_parameter(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    func_offset: TextSize,
+    index: usize,
+) -> Result<Refactoring, String> {
     let func_offset = rustpy_semantic::clamp_offset(file, func_offset);
     let text: &str = &file.text;
     let func = func_at(file, func_offset)?;
     let params = func.params().ok_or("The function has no parameter list")?;
     let plain: Vec<ast::Param> = params.plain_params().collect();
-    let param = plain.get(index).ok_or_else(|| format!("No parameter #{index}"))?;
+    let param = plain
+        .get(index)
+        .ok_or_else(|| format!("No parameter #{index}"))?;
     let pname = param.name_text();
     if func.is_method() && index == 0 && (pname == "self" || pname == "cls") {
         return Err(format!("Cannot remove '{pname}'"));
     }
     if let Some(body) = func.body() {
-        let used = body.syntax().descendants().any(|n| n.kind() == SyntaxKind::NAME_EXPR && n.text().to_string() == pname);
+        let used = body
+            .syntax()
+            .descendants()
+            .any(|n| n.kind() == SyntaxKind::NAME_EXPR && n.text().to_string() == pname);
         if used {
             return Err(format!("'{pname}' is used in the function body"));
         }
@@ -1205,9 +1889,16 @@ pub fn remove_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSi
             continue;
         }
         let pos_index = index - shift;
-        let positional: Vec<ast::Arg> = args.syntax().children().filter_map(ast::Arg::cast).collect();
+        let positional: Vec<ast::Arg> = args
+            .syntax()
+            .children()
+            .filter_map(ast::Arg::cast)
+            .collect();
         if args.args().any(|a| matches!(a, ast::AnyArg::Star(_))) && pos_index >= positional.len() {
-            return Err(format!("Call at line {} uses *args and cannot be updated automatically", line_no(text, args.text_range().start().into())));
+            return Err(format!(
+                "Call at line {} uses *args and cannot be updated automatically",
+                line_no(text, args.text_range().start().into())
+            ));
         }
         if let Some(a) = positional.get(pos_index) {
             ed.add(element_with_comma(text, a.syntax()), "");
@@ -1216,20 +1907,34 @@ pub fn remove_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSi
         }
     }
     let (edits, _) = ed.finish();
-    Ok(Refactoring { title: format!("Remove parameter '{pname}'"), edits, rename_ranges: Vec::new(), name: pname })
+    Ok(Refactoring {
+        title: format!("Remove parameter '{pname}'"),
+        edits,
+        rename_ranges: Vec::new(),
+        name: pname,
+    })
 }
 
 /// Reorders the plain parameters: `order[i]` is the current index of the
 /// parameter that becomes the `i`-th one. Positional arguments at call
 /// sites are permuted accordingly.
-pub fn reorder_parameters(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, order: &[usize]) -> Result<Refactoring, String> {
+pub fn reorder_parameters(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    func_offset: TextSize,
+    order: &[usize],
+) -> Result<Refactoring, String> {
     let func_offset = rustpy_semantic::clamp_offset(file, func_offset);
     let text: &str = &file.text;
     let func = func_at(file, func_offset)?;
     let params = func.params().ok_or("The function has no parameter list")?;
     let plain: Vec<ast::Param> = params.plain_params().collect();
     if order.len() != plain.len() {
-        return Err(format!("Expected {} indices, got {}", plain.len(), order.len()));
+        return Err(format!(
+            "Expected {} indices, got {}",
+            plain.len(),
+            order.len()
+        ));
     }
     let mut seen = vec![false; plain.len()];
     for &o in order {
@@ -1260,16 +1965,30 @@ pub fn reorder_parameters(db: &Analysis, file: &Arc<FileInfo>, func_offset: Text
     for (args, via_attr) in call_sites(db, file, &func) {
         let shift = usize::from(via_attr && is_method);
         if args.args().any(|a| matches!(a, ast::AnyArg::Star(_))) {
-            return Err(format!("Call at line {} uses *args and cannot be updated automatically", line_no(text, args.text_range().start().into())));
+            return Err(format!(
+                "Call at line {} uses *args and cannot be updated automatically",
+                line_no(text, args.text_range().start().into())
+            ));
         }
-        let positional: Vec<ast::Arg> = args.syntax().children().filter_map(ast::Arg::cast).collect();
+        let positional: Vec<ast::Arg> = args
+            .syntax()
+            .children()
+            .filter_map(ast::Arg::cast)
+            .collect();
         let n = positional.len();
-        let positional_ok = (0..n).all(|j| order.get(j + shift).is_some_and(|&src| src >= shift && src - shift < n));
+        let positional_ok = (0..n).all(|j| {
+            order
+                .get(j + shift)
+                .is_some_and(|&src| src >= shift && src - shift < n)
+        });
         if positional_ok {
             for j in 0..n {
                 let from = order[j + shift] - shift;
                 if from != j {
-                    ed.add(positional[j].text_range(), positional[from].text().to_string());
+                    ed.add(
+                        positional[j].text_range(),
+                        positional[from].text().to_string(),
+                    );
                 }
             }
         } else {
@@ -1281,7 +2000,12 @@ pub fn reorder_parameters(db: &Analysis, file: &Arc<FileInfo>, func_offset: Text
         }
     }
     let (edits, _) = ed.finish();
-    Ok(Refactoring { title: "Reorder parameters".into(), edits, rename_ranges: Vec::new(), name: func.name_text() })
+    Ok(Refactoring {
+        title: "Reorder parameters".into(),
+        edits,
+        rename_ranges: Vec::new(),
+        name: func.name_text(),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1294,7 +2018,10 @@ pub enum SafeDeleteError {
     /// Nothing that can be deleted at the caret.
     Invalid(String),
     /// The symbol is still used: every usage across the project.
-    Used { name: String, usages: Vec<usages::Usage> },
+    Used {
+        name: String,
+        usages: Vec<usages::Usage>,
+    },
 }
 
 impl std::fmt::Display for SafeDeleteError {
@@ -1302,8 +2029,14 @@ impl std::fmt::Display for SafeDeleteError {
         match self {
             SafeDeleteError::Invalid(m) => f.write_str(m),
             SafeDeleteError::Used { name, usages } => {
-                let files: HashSet<&std::path::Path> = usages.iter().map(|u| u.path.as_path()).collect();
-                write!(f, "'{name}' has {} usage(s) in {} file(s)", usages.len(), files.len())
+                let files: HashSet<&std::path::Path> =
+                    usages.iter().map(|u| u.path.as_path()).collect();
+                write!(
+                    f,
+                    "'{name}' has {} usage(s) in {} file(s)",
+                    usages.len(),
+                    files.len()
+                )
             }
         }
     }
@@ -1331,18 +2064,41 @@ struct DeletePlan {
     import_binding: Option<BindingId>,
 }
 
-fn plan_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<DeletePlan, String> {
+fn plan_delete(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+) -> Result<DeletePlan, String> {
     let text: &str = &file.text;
     let root = file.parse.syntax_node();
     // Import aliases: `import os` / `from m import x` (resolved through the scope model).
-    if let Some((id, b)) = file.scopes.binding_at(offset).filter(|(_, b)| matches!(b.kind, BindingKind::Import(_))) {
+    if let Some((id, b)) = file
+        .scopes
+        .binding_at(offset)
+        .filter(|(_, b)| matches!(b.kind, BindingKind::Import(_)))
+    {
         let name = b.name.to_string();
         let alias = node_with_range(&root, b.node_range).ok_or("Cannot find the import")?;
-        let alias = alias.ancestors().find(|n| n.kind() == SyntaxKind::IMPORT_ALIAS).ok_or("Cannot find the import")?;
+        let alias = alias
+            .ancestors()
+            .find(|n| n.kind() == SyntaxKind::IMPORT_ALIAS)
+            .ok_or("Cannot find the import")?;
         let stmt = alias.parent().ok_or("Malformed import")?;
-        let aliases = stmt.children().filter(|c| c.kind() == SyntaxKind::IMPORT_ALIAS).count();
-        let edits = if aliases <= 1 { statement_removals(text, &[stmt]) } else { vec![(element_with_comma(text, &alias), String::new())] };
-        return Ok(DeletePlan { name, def_range: alias.text_range(), edits, import_binding: Some(id) });
+        let aliases = stmt
+            .children()
+            .filter(|c| c.kind() == SyntaxKind::IMPORT_ALIAS)
+            .count();
+        let edits = if aliases <= 1 {
+            statement_removals(text, &[stmt])
+        } else {
+            vec![(element_with_comma(text, &alias), String::new())]
+        };
+        return Ok(DeletePlan {
+            name,
+            def_range: alias.text_range(),
+            edits,
+            import_binding: Some(id),
+        });
     }
     let sym = usages::symbol_at(db, file, offset).ok_or("Place the caret on a definition")?;
     let name = sym.name().to_string();
@@ -1358,10 +2114,22 @@ fn plan_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<
             }
             node_with_range(&root, b.node_range).ok_or("Cannot find the definition")?
         }
-        Symbol::Member { decl: Some((f, r)), .. } if f.path == file.path => {
+        Symbol::Member {
+            decl: Some((f, r)), ..
+        } if f.path == file.path => {
             // The declaration range is the name token (`def grow`, `self.size = ...`).
             let tok = token_at(&root, r.start()).ok_or("Cannot find the definition")?;
-            tok.parent_ancestors().find(|a| matches!(a.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::ASSIGN_STMT | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::CLASS_DEF)).ok_or("Cannot find the definition")?
+            tok.parent_ancestors()
+                .find(|a| {
+                    matches!(
+                        a.kind(),
+                        SyntaxKind::FUNC_DEF
+                            | SyntaxKind::ASSIGN_STMT
+                            | SyntaxKind::ANN_ASSIGN_STMT
+                            | SyntaxKind::CLASS_DEF
+                    )
+                })
+                .ok_or("Cannot find the definition")?
         }
         _ => return Err(format!("Cannot determine the definition of '{name}'")),
     };
@@ -1370,7 +2138,10 @@ fn plan_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<
     match def_node.kind() {
         SyntaxKind::IMPORT_ALIAS => {
             let stmt = def_node.parent().ok_or("Malformed import")?;
-            let aliases = stmt.children().filter(|c| c.kind() == SyntaxKind::IMPORT_ALIAS).count();
+            let aliases = stmt
+                .children()
+                .filter(|c| c.kind() == SyntaxKind::IMPORT_ALIAS)
+                .count();
             if aliases <= 1 {
                 for (r, t) in statement_removals(text, &[stmt]) {
                     ed.add(r, t);
@@ -1383,7 +2154,10 @@ fn plan_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<
             return Err("Use Change Signature to remove a parameter".into());
         }
         _ => {
-            let stmt = def_node.ancestors().find(|n| ast::Stmt::can_cast(n.kind())).ok_or("Cannot find the definition statement")?;
+            let stmt = def_node
+                .ancestors()
+                .find(|n| ast::Stmt::can_cast(n.kind()))
+                .ok_or("Cannot find the definition statement")?;
             if let Some(a) = ast::AssignStmt::cast(stmt.clone()) {
                 if a.targets().len() != 1 || !matches!(a.targets()[0], ast::Expr::Name(_)) {
                     return Err("Cannot delete one target of a multiple assignment".into());
@@ -1395,46 +2169,97 @@ fn plan_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<
         }
     }
     let (edits, _) = ed.finish();
-    Ok(DeletePlan { name, def_range, edits, import_binding })
+    Ok(DeletePlan {
+        name,
+        def_range,
+        edits,
+        import_binding,
+    })
 }
 
 /// Usages that keep the definition of `plan` alive, across the project.
-fn delete_blockers(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, plan: &DeletePlan, project_files: &[std::path::PathBuf]) -> Vec<usages::Usage> {
+fn delete_blockers(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    plan: &DeletePlan,
+    project_files: &[std::path::PathBuf],
+) -> Vec<usages::Usage> {
     let mut out: Vec<usages::Usage> = match plan.import_binding {
         // An import binding: its uses in this file, and in files importing it
         // from here (a re-export, `from .core import Engine` in `pkg/__init__.py`).
         Some(id) => {
-            let mut v: Vec<usages::Usage> = file.scopes.references_to(id).into_iter().map(|r| usages::usage_at(file, r.range, r.is_write, false)).collect();
-            v.extend(rustpy_search::usages::reexport_usages(db, &rustpy_semantic::infer::Definition { file: file.clone(), binding: id }, project_files));
+            let mut v: Vec<usages::Usage> = file
+                .scopes
+                .references_to(id)
+                .into_iter()
+                .map(|r| usages::usage_at(file, r.range, r.is_write, false))
+                .collect();
+            v.extend(rustpy_search::usages::reexport_usages(
+                db,
+                &rustpy_semantic::infer::Definition {
+                    file: file.clone(),
+                    binding: id,
+                },
+                project_files,
+            ));
             v
         }
-        None => rustpy_search::usages::find_usages(db, file, offset, project_files).into_iter().filter(|u| !u.is_definition && !(u.path == file.path && plan.def_range.contains_range(u.range))).collect(),
+        None => rustpy_search::usages::find_usages(db, file, offset, project_files)
+            .into_iter()
+            .filter(|u| {
+                !u.is_definition && !(u.path == file.path && plan.def_range.contains_range(u.range))
+            })
+            .collect(),
     };
-    out.sort_by(|a, b| a.path.cmp(&b.path).then(a.range.start().cmp(&b.range.start())));
+    out.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then(a.range.start().cmp(&b.range.start()))
+    });
     out.dedup_by(|a, b| a.path == b.path && a.range == b.range);
     out
 }
 
 /// Deletes the definition at `offset` when nothing in the project uses it;
 /// otherwise reports every usage ([`SafeDeleteError::Used`]).
-pub fn safe_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[std::path::PathBuf]) -> Result<Refactoring, SafeDeleteError> {
+pub fn safe_delete(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    project_files: &[std::path::PathBuf],
+) -> Result<Refactoring, SafeDeleteError> {
     let offset = rustpy_semantic::clamp_offset(file, offset);
     let plan = plan_delete(db, file, offset)?;
     let usages = delete_blockers(db, file, offset, &plan, project_files);
     if !usages.is_empty() {
-        return Err(SafeDeleteError::Used { name: plan.name, usages });
+        return Err(SafeDeleteError::Used {
+            name: plan.name,
+            usages,
+        });
     }
-    Ok(Refactoring { title: format!("Safe delete '{}'", plan.name), edits: plan.edits, rename_ranges: Vec::new(), name: plan.name })
+    Ok(Refactoring {
+        title: format!("Safe delete '{}'", plan.name),
+        edits: plan.edits,
+        rename_ranges: Vec::new(),
+        name: plan.name,
+    })
 }
 
 /// "Delete Anyway": deletes the definition (or re-exporting import) at
 /// `offset` although it is still used, and removes the `from module import
 /// name` imports of it from other files, which would otherwise fail when the
 /// importing module loads. A block left without statements keeps a `pass`.
-pub fn safe_delete_anyway(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[std::path::PathBuf]) -> Result<crate::refactor2::MultiFileRefactoring, String> {
+pub fn safe_delete_anyway(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    project_files: &[std::path::PathBuf],
+) -> Result<crate::refactor2::MultiFileRefactoring, String> {
     let offset = rustpy_semantic::clamp_offset(file, offset);
     let plan = plan_delete(db, file, offset)?;
-    let mut changes: Vec<(std::path::PathBuf, Vec<Edit>)> = vec![(file.path.clone(), plan.edits.clone())];
+    let mut changes: Vec<(std::path::PathBuf, Vec<Edit>)> =
+        vec![(file.path.clone(), plan.edits.clone())];
     // Import aliases naming the symbol, grouped by importing statement:
     // (file, statement start) -> (file, statement, removed aliases).
     type Removals = (Arc<FileInfo>, TextRange, Vec<TextRange>);
@@ -1443,11 +2268,27 @@ pub fn safe_delete_anyway(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize,
         if u.path == file.path {
             continue;
         }
-        let Some(f) = db.file_for_path(&u.path) else { continue };
-        let Some(tok) = token_at(&f.parse.syntax_node(), u.range.start()) else { continue };
-        let Some(alias) = tok.parent().filter(|p| p.kind() == SyntaxKind::IMPORT_ALIAS) else { continue };
-        let Some(stmt) = alias.parent().filter(|p| p.kind() == SyntaxKind::IMPORT_FROM_STMT) else { continue };
-        let entry = by_stmt.entry((u.path.clone(), stmt.text_range().start())).or_insert_with(|| (f.clone(), stmt.text_range(), Vec::new()));
+        let Some(f) = db.file_for_path(&u.path) else {
+            continue;
+        };
+        let Some(tok) = token_at(&f.parse.syntax_node(), u.range.start()) else {
+            continue;
+        };
+        let Some(alias) = tok
+            .parent()
+            .filter(|p| p.kind() == SyntaxKind::IMPORT_ALIAS)
+        else {
+            continue;
+        };
+        let Some(stmt) = alias
+            .parent()
+            .filter(|p| p.kind() == SyntaxKind::IMPORT_FROM_STMT)
+        else {
+            continue;
+        };
+        let entry = by_stmt
+            .entry((u.path.clone(), stmt.text_range().start()))
+            .or_insert_with(|| (f.clone(), stmt.text_range(), Vec::new()));
         if !entry.2.contains(&alias.text_range()) {
             entry.2.push(alias.text_range());
         }
@@ -1458,18 +2299,35 @@ pub fn safe_delete_anyway(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize,
     let mut by_file: BTreeMap<std::path::PathBuf, FileRemovals> = BTreeMap::new();
     for ((path, _), (f, stmt_range, removed)) in by_stmt {
         let text: &str = &f.text;
-        let Some(node) = node_with_range(&f.parse.syntax_node(), stmt_range) else { continue };
-        let Some(stmt) = ast::ImportFromStmt::cast(node.clone()) else { continue };
+        let Some(node) = node_with_range(&f.parse.syntax_node(), stmt_range) else {
+            continue;
+        };
+        let Some(stmt) = ast::ImportFromStmt::cast(node.clone()) else {
+            continue;
+        };
         let all: Vec<ast::ImportAlias> = stmt.aliases().collect();
-        let entry = by_file.entry(path).or_insert_with(|| (f.clone(), Vec::new(), Vec::new()));
+        let entry = by_file
+            .entry(path)
+            .or_insert_with(|| (f.clone(), Vec::new(), Vec::new()));
         if removed.len() >= all.len() {
             entry.1.push(node);
         } else if let [only] = removed.as_slice() {
-            let Some(alias) = all.iter().find(|a| a.syntax().text_range() == *only) else { continue };
-            entry.2.push((element_with_comma(text, alias.syntax()), String::new()));
+            let Some(alias) = all.iter().find(|a| a.syntax().text_range() == *only) else {
+                continue;
+            };
+            entry
+                .2
+                .push((element_with_comma(text, alias.syntax()), String::new()));
         } else {
-            let keep: Vec<String> = all.iter().filter(|a| !removed.contains(&a.syntax().text_range())).map(|a| a.syntax().text().to_string()).collect();
-            entry.2.push((stmt_range, format!("from {} import {}", stmt.module_path(), keep.join(", "))));
+            let keep: Vec<String> = all
+                .iter()
+                .filter(|a| !removed.contains(&a.syntax().text_range()))
+                .map(|a| a.syntax().text().to_string())
+                .collect();
+            entry.2.push((
+                stmt_range,
+                format!("from {} import {}", stmt.module_path(), keep.join(", ")),
+            ));
         }
     }
     for (path, (f, whole, mut edits)) in by_file {
@@ -1480,7 +2338,10 @@ pub fn safe_delete_anyway(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize,
             None => changes.push((path, edits)),
         }
     }
-    Ok(crate::refactor2::MultiFileRefactoring { title: format!("Safe delete '{}'", plan.name), changes })
+    Ok(crate::refactor2::MultiFileRefactoring {
+        title: format!("Safe delete '{}'", plan.name),
+        changes,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1507,11 +2368,16 @@ pub fn move_target_at(file: &FileInfo, offset: TextSize) -> Option<MoveTarget> {
             return Some(MoveTarget::NestedFunction(func.name_text()));
         }
     }
-    let top = tok.parent_ancestors().filter(|n| matches!(n.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF)).last()?;
+    let top = tok
+        .parent_ancestors()
+        .filter(|n| matches!(n.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF))
+        .last()?;
     if top.parent().map(|p| p.kind()) != Some(SyntaxKind::MODULE) {
         return None;
     }
-    let name = ast::FuncDef::cast(top.clone()).map(|f| f.name_text()).or_else(|| ast::ClassDef::cast(top).map(|c| c.name_text()))?;
+    let name = ast::FuncDef::cast(top.clone())
+        .map(|f| f.name_text())
+        .or_else(|| ast::ClassDef::cast(top).map(|c| c.name_text()))?;
     (!name.is_empty()).then_some(MoveTarget::TopLevel(name))
 }
 
@@ -1526,7 +2392,10 @@ pub fn move_to_top_level(file: &Arc<FileInfo>, offset: TextSize) -> Result<Refac
     }
     let outer = enclosing_func(func.syntax()).ok_or("The function is already at the top level")?;
     let _ = outer;
-    let body_start = func.body().map(|b| b.text_range().start()).unwrap_or(func.text_range().end());
+    let body_start = func
+        .body()
+        .map(|b| b.text_range().start())
+        .unwrap_or(func.text_range().end());
     let func_scope = file.scopes.scope_at(body_start + ts(1));
     // Enclosing function scopes between the function and the module.
     let mut enclosing: Vec<ScopeId> = Vec::new();
@@ -1552,28 +2421,61 @@ pub fn move_to_top_level(file: &Arc<FileInfo>, offset: TextSize) -> Result<Refac
         }
     }
     if !free.is_empty() {
-        return Err(format!("'{name}' uses variable(s) of the enclosing function: {}", free.join(", ")));
+        return Err(format!(
+            "'{name}' uses variable(s) of the enclosing function: {}",
+            free.join(", ")
+        ));
     }
-    if func.syntax().descendants().any(|n| n.kind() == SyntaxKind::NONLOCAL_STMT) {
+    if func
+        .syntax()
+        .descendants()
+        .any(|n| n.kind() == SyntaxKind::NONLOCAL_STMT)
+    {
         return Err(format!("'{name}' declares nonlocal variables"));
     }
-    let top = func.syntax().ancestors().filter(|n| n.parent().is_some_and(|p| p.kind() == SyntaxKind::MODULE)).last().ok_or("Cannot find the top-level statement")?;
+    let top = func
+        .syntax()
+        .ancestors()
+        .filter(|n| n.parent().is_some_and(|p| p.kind() == SyntaxKind::MODULE))
+        .last()
+        .ok_or("Cannot find the top-level statement")?;
     let lines = stmt_lines(text, func.text_range());
     let indent = indent_at(text, func.text_range().start().into());
     let moved = reindent(slice(text, lines), &indent, "");
     let mut ed = Edits::default();
-    let siblings = func.syntax().parent().map(|p| p.children().filter(|c| ast::Stmt::can_cast(c.kind())).count()).unwrap_or(2);
+    let siblings = func
+        .syntax()
+        .parent()
+        .map(|p| {
+            p.children()
+                .filter(|c| ast::Stmt::can_cast(c.kind()))
+                .count()
+        })
+        .unwrap_or(2);
     if siblings <= 1 {
         ed.add(lines, format!("{indent}pass\n"));
     } else {
         ed.add(deletion_range(text, func.text_range()), "");
     }
     let at = after_last_line(text, top.text_range().end().into());
-    let nl = if at == text.len() && !text.ends_with('\n') { "\n" } else { "" };
+    let nl = if at == text.len() && !text.ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
     let def_off = moved.find("def ").map(|i| i + 4).unwrap_or(0);
-    ed.add_marked(rng(at, at), format!("{nl}\n\n{moved}"), vec![(nl.len() + 2 + def_off, name.len())]);
+    ed.add_marked(
+        rng(at, at),
+        format!("{nl}\n\n{moved}"),
+        vec![(nl.len() + 2 + def_off, name.len())],
+    );
     let (edits, rename_ranges) = ed.finish();
-    Ok(Refactoring { title: format!("Move '{name}' to the top level"), edits, rename_ranges, name })
+    Ok(Refactoring {
+        title: format!("Move '{name}' to the top level"),
+        edits,
+        rename_ranges,
+        name,
+    })
 }
 
 #[cfg(test)]
@@ -1638,15 +2540,22 @@ mod tests {
         let r = extract_variable(&db, &f, sel(src2, "compute()"), false).unwrap();
         // Not `compute = compute()`, which would replace the function it calls.
         assert_eq!(r.name, "compute1");
-        assert_eq!(apply_edits(src2, &r.edits), "compute1 = compute()\nvalue = compute1\n");
+        assert_eq!(
+            apply_edits(src2, &r.edits),
+            "compute1 = compute()\nvalue = compute1\n"
+        );
     }
 
     #[test]
     fn inline_variable_parenthesizes_when_needed() {
-        let src = "def f(a, b):\n    total = a + b\n    print(total * 2, total)\n    return total\n";
+        let src =
+            "def f(a, b):\n    total = a + b\n    print(total * 2, total)\n    return total\n";
         let (db, f) = setup(src);
         let r = inline_variable(&db, &f, at(src, "total * 2")).unwrap();
-        assert_eq!(apply_edits(src, &r.edits), "def f(a, b):\n    print((a + b) * 2, a + b)\n    return a + b\n");
+        assert_eq!(
+            apply_edits(src, &r.edits),
+            "def f(a, b):\n    print((a + b) * 2, a + b)\n    return a + b\n"
+        );
         let src = "def f(a):\n    x = 1\n    x = 2\n    return x\n";
         let (db, f) = setup(src);
         assert!(inline_variable(&db, &f, at(src, "return x") + ts(7)).is_err());
@@ -1691,7 +2600,9 @@ mod tests {
         let (db, f) = setup(src);
         let s = src.find("    if a").unwrap();
         let e = src.find("    return 2").unwrap();
-        assert!(extract_method(&db, &f, rng(s, e), "g").unwrap_err().contains("return"));
+        assert!(extract_method(&db, &f, rng(s, e), "g")
+            .unwrap_err()
+            .contains("return"));
         assert!(extract_method(&db, &f, rng(s + 2, e), "g").is_err());
         assert!(extract_method(&db, &f, rng(s, e), "1bad").is_err());
     }
@@ -1740,17 +2651,29 @@ mod tests {
         let src = "def f(a, b=1):\n    return a + b\n\nf(1)\nf(1, 2)\nf(1, b=3)\n";
         let (db, f) = setup(src);
         let r = add_parameter(&db, &f, at(src, "f(a"), "c", Some("0")).unwrap();
-        assert_eq!(apply_edits(src, &r.edits), "def f(a, b=1, c=0):\n    return a + b\n\nf(1)\nf(1, 2)\nf(1, b=3)\n");
+        assert_eq!(
+            apply_edits(src, &r.edits),
+            "def f(a, b=1, c=0):\n    return a + b\n\nf(1)\nf(1, 2)\nf(1, b=3)\n"
+        );
         let r = add_parameter(&db, &f, at(src, "f(a"), "c", None).unwrap();
-        assert_eq!(apply_edits(src, &r.edits), "def f(a, c, b=1):\n    return a + b\n\nf(1, c)\nf(1, c, 2)\nf(1, c, b=3)\n");
+        assert_eq!(
+            apply_edits(src, &r.edits),
+            "def f(a, c, b=1):\n    return a + b\n\nf(1, c)\nf(1, c, 2)\nf(1, c, b=3)\n"
+        );
         assert!(add_parameter(&db, &f, at(src, "f(a"), "a", None).is_err());
         let src2 = "def f(a, b, c=1):\n    return a + c\n\nf(1, 2)\nf(1, 2, c=3)\nf(1, b=2)\n";
         let (db, f) = setup(src2);
         let r = remove_parameter(&db, &f, at(src2, "f(a"), 1).unwrap();
-        assert_eq!(apply_edits(src2, &r.edits), "def f(a, c=1):\n    return a + c\n\nf(1)\nf(1, c=3)\nf(1)\n");
+        assert_eq!(
+            apply_edits(src2, &r.edits),
+            "def f(a, c=1):\n    return a + c\n\nf(1)\nf(1, c=3)\nf(1)\n"
+        );
         assert!(remove_parameter(&db, &f, at(src2, "f(a"), 0).is_err());
         let r = reorder_parameters(&db, &f, at(src2, "f(a"), &[1, 0, 2]).unwrap();
-        assert_eq!(apply_edits(src2, &r.edits), "def f(b, a, c=1):\n    return a + c\n\nf(2, 1)\nf(2, 1, c=3)\nf(a=1, b=2)\n");
+        assert_eq!(
+            apply_edits(src2, &r.edits),
+            "def f(b, a, c=1):\n    return a + c\n\nf(2, 1)\nf(2, 1, c=3)\nf(a=1, b=2)\n"
+        );
         assert!(reorder_parameters(&db, &f, at(src2, "f(a"), &[2, 0, 1]).is_err());
     }
 
@@ -1759,9 +2682,15 @@ mod tests {
         let src = "class C:\n    def m(self, a, b):\n        return a\n\nc = C()\nc.m(1, 2)\n";
         let (db, f) = setup(src);
         let r = remove_parameter(&db, &f, at(src, "m(self"), 2).unwrap();
-        assert_eq!(apply_edits(src, &r.edits), "class C:\n    def m(self, a):\n        return a\n\nc = C()\nc.m(1)\n");
+        assert_eq!(
+            apply_edits(src, &r.edits),
+            "class C:\n    def m(self, a):\n        return a\n\nc = C()\nc.m(1)\n"
+        );
         let r = add_parameter(&db, &f, at(src, "m(self"), "z", None).unwrap();
-        assert_eq!(apply_edits(src, &r.edits), "class C:\n    def m(self, a, b, z):\n        return a\n\nc = C()\nc.m(1, 2, z)\n");
+        assert_eq!(
+            apply_edits(src, &r.edits),
+            "class C:\n    def m(self, a, b, z):\n        return a\n\nc = C()\nc.m(1, 2, z)\n"
+        );
     }
 
     #[test]
@@ -1770,18 +2699,30 @@ mod tests {
         let (db, f) = setup(src);
         let files = vec![f.path.clone()];
         let r = safe_delete(&db, &f, at(src, "unused"), &files).unwrap();
-        assert_eq!(apply_edits(src, &r.edits), "import os, sys\n\ndef used():\n    return sys.argv\n\nused()\n");
+        assert_eq!(
+            apply_edits(src, &r.edits),
+            "import os, sys\n\ndef used():\n    return sys.argv\n\nused()\n"
+        );
         match safe_delete(&db, &f, at(src, "def used") + ts(4), &files).unwrap_err() {
             SafeDeleteError::Used { name, usages } => {
                 assert_eq!(name, "used");
-                assert_eq!(usages.iter().map(|u| u.line + 1).collect::<Vec<_>>(), vec![9]);
+                assert_eq!(
+                    usages.iter().map(|u| u.line + 1).collect::<Vec<_>>(),
+                    vec![9]
+                );
             }
             e => panic!("{e}"),
         }
         let r = safe_delete(&db, &f, at(src, "os"), &files).unwrap();
-        assert_eq!(apply_edits(src, &r.edits), "import sys\n\ndef unused():\n    pass\n\ndef used():\n    return sys.argv\n\nused()\n");
+        assert_eq!(
+            apply_edits(src, &r.edits),
+            "import sys\n\ndef unused():\n    pass\n\ndef used():\n    return sys.argv\n\nused()\n"
+        );
         // The import is used in this file: only this file is consulted.
-        assert!(matches!(safe_delete(&db, &f, at(src, "sys\n"), &files), Err(SafeDeleteError::Used { .. })));
+        assert!(matches!(
+            safe_delete(&db, &f, at(src, "sys\n"), &files),
+            Err(SafeDeleteError::Used { .. })
+        ));
     }
 
     #[test]
@@ -1804,12 +2745,24 @@ mod tests {
             e => panic!("{e}"),
         }
         // A method used through a typed instance in another file.
-        assert!(matches!(safe_delete(&db, &f, at(main, "grow"), &files), Err(SafeDeleteError::Used { .. })));
+        assert!(matches!(
+            safe_delete(&db, &f, at(main, "grow"), &files),
+            Err(SafeDeleteError::Used { .. })
+        ));
         assert!(safe_delete(&db, &f, at(main, "spare"), &files).is_ok());
-        assert!(matches!(safe_delete(&db, &f, at(main, "LIMIT"), &files), Err(SafeDeleteError::Used { .. })));
+        assert!(matches!(
+            safe_delete(&db, &f, at(main, "LIMIT"), &files),
+            Err(SafeDeleteError::Used { .. })
+        ));
         // Delete Anyway removes the definition and the import of it.
         let m = safe_delete_anyway(&db, &f, at(main, "helper():"), &files).unwrap();
-        let edits = |p: &PathBuf| m.changes.iter().find(|(q, _)| q == p).map(|(_, e)| e.clone()).unwrap_or_default();
+        let edits = |p: &PathBuf| {
+            m.changes
+                .iter()
+                .find(|(q, _)| q == p)
+                .map(|(_, e)| e.clone())
+                .unwrap_or_default()
+        };
         assert_eq!(apply_edits(main, &edits(&mp)), "LIMIT = 3\n\n\nclass Box:\n    def grow(self):\n        pass\n\n    def spare(self):\n        pass\n");
         assert_eq!(apply_edits(other, &edits(&op)), "from main import LIMIT\nfrom main import Box\n\n\ndef run(b: Box):\n    b.grow()\n    return helper(), LIMIT\n");
         let m = safe_delete_anyway(&db, &f, at(main, "class Box") + ts(6), &files).unwrap();
@@ -1829,7 +2782,10 @@ mod tests {
         assert_eq!(apply_edits(src, &r.edits), "def f(items, x):\n    length = len(items)\n    a = length + 1\n    print(len(items))\n    items.append(x)\n    b = len(items)\n    return a + b\n");
         // Starting after the mutation only reaches later occurrences.
         let third = src.rfind("len(items)").unwrap();
-        assert_eq!(extract_occurrences(&f, rng(third, third + 10), false), vec![rng(third, third + 10)]);
+        assert_eq!(
+            extract_occurrences(&f, rng(third, third + 10), false),
+            vec![rng(third, third + 10)]
+        );
         // An assignment to a name the expression reads.
         let src = "def g(n):\n    a = n * 2\n    n = n + 1\n    return a + n * 2\n";
         let (_, f) = setup(src);
@@ -1837,7 +2793,10 @@ mod tests {
         // A loop that mutates the list: the occurrence inside cannot be hoisted.
         let src = "def h(items):\n    total = sum(items)\n    for i in range(3):\n        print(sum(items))\n        items.append(i)\n";
         let (_, f) = setup(src);
-        assert_eq!(extract_occurrences(&f, sel(src, "sum(items)"), false).len(), 1);
+        assert_eq!(
+            extract_occurrences(&f, sel(src, "sum(items)"), false).len(),
+            1
+        );
         // Pure reuse is offered.
         let src = "def k(a, b):\n    if a:\n        return (a + b) * 2\n    return (a + b) * 3\n";
         let (_, f) = setup(src);
@@ -1869,19 +2828,38 @@ mod tests {
     fn move_target_depends_on_the_caret() {
         let src = "def outer():\n    def inner():\n        pass\n    return inner\n\n\nclass C:\n    def m(self):\n        pass\n\n\nX = 1\n";
         let (_, f) = setup(src);
-        assert_eq!(move_target_at(&f, at(src, "pass")), Some(MoveTarget::NestedFunction("inner".into())));
-        assert_eq!(move_target_at(&f, at(src, "return inner")), Some(MoveTarget::TopLevel("outer".into())));
-        assert_eq!(move_target_at(&f, at(src, "self")), Some(MoveTarget::TopLevel("C".into())));
+        assert_eq!(
+            move_target_at(&f, at(src, "pass")),
+            Some(MoveTarget::NestedFunction("inner".into()))
+        );
+        assert_eq!(
+            move_target_at(&f, at(src, "return inner")),
+            Some(MoveTarget::TopLevel("outer".into()))
+        );
+        assert_eq!(
+            move_target_at(&f, at(src, "self")),
+            Some(MoveTarget::TopLevel("C".into()))
+        );
         assert_eq!(move_target_at(&f, at(src, "X = 1")), None);
     }
 
     #[test]
     fn try_apply_edits_refuses_misfits() {
-        assert_eq!(try_apply_edits("abc", &[(rng(1, 2), "X".into())]).unwrap(), "aXc");
+        assert_eq!(
+            try_apply_edits("abc", &[(rng(1, 2), "X".into())]).unwrap(),
+            "aXc"
+        );
         assert!(try_apply_edits("abc", &[(rng(2, 9), "X".into())]).is_err());
         assert!(try_apply_edits("é", &[(rng(1, 2), "X".into())]).is_err());
-        assert!(try_apply_edits("abcdef", &[(rng(1, 4), "X".into()), (rng(2, 5), "Y".into())]).is_err());
-        assert_eq!(try_apply_edits("abc", &[(rng(1, 1), "X".into()), (rng(1, 2), "Y".into())]).unwrap(), "aXYc");
+        assert!(try_apply_edits(
+            "abcdef",
+            &[(rng(1, 4), "X".into()), (rng(2, 5), "Y".into())]
+        )
+        .is_err());
+        assert_eq!(
+            try_apply_edits("abc", &[(rng(1, 1), "X".into()), (rng(1, 2), "Y".into())]).unwrap(),
+            "aXYc"
+        );
     }
 
     #[test]
@@ -1895,7 +2873,9 @@ mod tests {
         assert_eq!(slice(&out, r.rename_ranges[0]), "helper");
         let src = "def outer(a):\n    def helper(x):\n        return x * a\n    return helper(1)\n";
         let (_, f) = setup(src);
-        assert!(move_to_top_level(&f, at(src, "helper(x)")).unwrap_err().contains('a'));
+        assert!(move_to_top_level(&f, at(src, "helper(x)"))
+            .unwrap_err()
+            .contains('a'));
     }
 
     #[test]

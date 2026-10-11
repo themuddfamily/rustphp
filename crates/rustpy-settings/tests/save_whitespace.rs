@@ -2,7 +2,10 @@ use rustpy_settings::{EditorSettings, Settings, StripTrailing};
 
 #[test]
 fn legacy_editor_settings_default_to_caret_line_protection() {
-    let editor: EditorSettings = serde_json::from_str(r#"{"strip_trailing_spaces_on_save":"All","ensure_newline_at_eof":false}"#).unwrap();
+    let editor: EditorSettings = serde_json::from_str(
+        r#"{"strip_trailing_spaces_on_save":"All","ensure_newline_at_eof":false}"#,
+    )
+    .unwrap();
     assert!(editor.keep_trailing_spaces_on_caret_line);
     assert_eq!(editor.strip_trailing_spaces_on_save, StripTrailing::All);
     assert!(!editor.ensure_newline_at_eof);
@@ -13,7 +16,11 @@ fn legacy_editor_settings_default_to_caret_line_protection() {
 
 #[test]
 fn caret_line_preference_roundtrips_independently_of_strip_and_newline() {
-    for strip in [StripTrailing::None, StripTrailing::ModifiedLines, StripTrailing::All] {
+    for strip in [
+        StripTrailing::None,
+        StripTrailing::ModifiedLines,
+        StripTrailing::All,
+    ] {
         for keep in [false, true] {
             for newline in [false, true] {
                 let mut settings = Settings::default();

@@ -11,11 +11,21 @@ fn main() {
     collect(&stdlib, &stdlib, &mut files);
     files.sort();
     let mut out = String::new();
-    writeln!(out, "/// `(relative path, contents)` of every bundled stub, sorted by path.").unwrap();
+    writeln!(
+        out,
+        "/// `(relative path, contents)` of every bundled stub, sorted by path."
+    )
+    .unwrap();
     writeln!(out, "pub static TYPESHED_STDLIB: &[(&str, &str)] = &[").unwrap();
     for rel in &files {
         let abs = stdlib.join(rel);
-        writeln!(out, "    ({:?}, include_str!({:?})),", rel.replace('\\', "/"), abs.display().to_string()).unwrap();
+        writeln!(
+            out,
+            "    ({:?}, include_str!({:?})),",
+            rel.replace('\\', "/"),
+            abs.display().to_string()
+        )
+        .unwrap();
     }
     writeln!(out, "];").unwrap();
     let dest = Path::new(&std::env::var("OUT_DIR").unwrap()).join("typeshed_data.rs");
@@ -23,14 +33,18 @@ fn main() {
 }
 
 fn collect(root: &Path, dir: &Path, out: &mut Vec<String>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
             if p.file_name().and_then(|n| n.to_str()) != Some("@tests") {
                 collect(root, &p, out);
             }
-        } else if p.extension().and_then(|e| e.to_str()) == Some("pyi") || p.file_name().and_then(|n| n.to_str()) == Some("VERSIONS") {
+        } else if p.extension().and_then(|e| e.to_str()) == Some("pyi")
+            || p.file_name().and_then(|n| n.to_str()) == Some("VERSIONS")
+        {
             out.push(p.strip_prefix(root).unwrap().to_string_lossy().into_owned());
         }
     }

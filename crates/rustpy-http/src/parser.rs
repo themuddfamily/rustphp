@@ -50,7 +50,26 @@ pub struct HttpRequest {
     pub save_response: Option<String>,
 }
 
-const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT", "LOCK", "UNLOCK", "PROPFIND", "PROPPATCH", "MKCOL", "COPY", "MOVE", "GRAPHQL", "WEBSOCKET"];
+const METHODS: &[&str] = &[
+    "GET",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "HEAD",
+    "OPTIONS",
+    "TRACE",
+    "CONNECT",
+    "LOCK",
+    "UNLOCK",
+    "PROPFIND",
+    "PROPPATCH",
+    "MKCOL",
+    "COPY",
+    "MOVE",
+    "GRAPHQL",
+    "WEBSOCKET",
+];
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Stage {
@@ -77,7 +96,12 @@ fn lines(text: &str) -> Vec<Line<'_>> {
     for (n, raw) in text.split('\n').enumerate() {
         let end_with_nl = start + raw.len();
         let trimmed = raw.strip_suffix('\r').unwrap_or(raw);
-        out.push(Line { text: trimmed, start, end: start + trimmed.len(), number: n + 1 });
+        out.push(Line {
+            text: trimmed,
+            start,
+            end: start + trimmed.len(),
+            number: n + 1,
+        });
         start = end_with_nl + 1;
     }
     out
@@ -91,7 +115,10 @@ fn is_comment(line: &str) -> bool {
 /// `# @name foo` / `// @no-redirect` → `Some(("name", "foo"))`.
 fn directive(line: &str) -> Option<(String, String)> {
     let t = line.trim_start();
-    let rest = t.strip_prefix('#').or_else(|| t.strip_prefix("//"))?.trim_start();
+    let rest = t
+        .strip_prefix('#')
+        .or_else(|| t.strip_prefix("//"))?
+        .trim_start();
     let rest = rest.strip_prefix('@')?;
     let mut parts = rest.splitn(2, char::is_whitespace);
     let key = parts.next()?.trim().to_string();
@@ -110,7 +137,8 @@ fn parse_request_line(line: &str) -> (String, String, Option<String>) {
         return ("GET".into(), String::new(), version);
     }
     let first = tokens[0];
-    let is_method = METHODS.contains(&first.to_ascii_uppercase().as_str()) || (first.len() <= 10 && first.chars().all(|c| c.is_ascii_uppercase()) && tokens.len() > 1);
+    let is_method = METHODS.contains(&first.to_ascii_uppercase().as_str())
+        || (first.len() <= 10 && first.chars().all(|c| c.is_ascii_uppercase()) && tokens.len() > 1);
     if is_method {
         (first.to_ascii_uppercase(), tokens[1..].join(" "), version)
     } else {
@@ -119,9 +147,16 @@ fn parse_request_line(line: &str) -> (String, String, Option<String>) {
 }
 
 fn is_header_line(line: &str) -> bool {
-    let Some((name, _)) = line.split_once(':') else { return false };
+    let Some((name, _)) = line.split_once(':') else {
+        return false;
+    };
     let name = name.trim();
-    !name.is_empty() && !name.contains(' ') && !name.starts_with('{') && !name.starts_with('<') && !name.starts_with('>') && !name.starts_with('/')
+    !name.is_empty()
+        && !name.contains(' ')
+        && !name.starts_with('{')
+        && !name.starts_with('<')
+        && !name.starts_with('>')
+        && !name.starts_with('/')
 }
 
 struct Builder {
@@ -136,7 +171,18 @@ struct Builder {
 
 impl Builder {
     fn new(block_start: usize, name: Option<String>) -> Self {
-        Self { req: HttpRequest { name, ..Default::default() }, block_start, content_end: block_start, stage: Stage::Preamble, body_lines: Vec::new(), handler_lines: Vec::new(), has_request_line: false }
+        Self {
+            req: HttpRequest {
+                name,
+                ..Default::default()
+            },
+            block_start,
+            content_end: block_start,
+            stage: Stage::Preamble,
+            body_lines: Vec::new(),
+            handler_lines: Vec::new(),
+            has_request_line: false,
+        }
     }
 
     fn finish(mut self) -> Option<HttpRequest> {
@@ -150,9 +196,14 @@ impl Builder {
         if !self.body_lines.is_empty() {
             let joined = self.body_lines.join("\n");
             let trimmed = joined.trim();
-            if self.body_lines.len() == 1 && trimmed.starts_with('<') && !trimmed.starts_with("<<") {
+            if self.body_lines.len() == 1 && trimmed.starts_with('<') && !trimmed.starts_with("<<")
+            {
                 let path = trimmed[1..].trim();
-                if !path.is_empty() && !path.contains(' ') || path.ends_with(".json") || path.ends_with(".txt") || path.ends_with(".xml") {
+                if !path.is_empty() && !path.contains(' ')
+                    || path.ends_with(".json")
+                    || path.ends_with(".txt")
+                    || path.ends_with(".xml")
+                {
                     self.req.body_file = Some(PathBuf::from(path));
                 } else {
                     self.req.body = Some(joined);
@@ -185,7 +236,14 @@ pub fn parse(text: &str) -> Vec<HttpRequest> {
                 out.push(r);
             }
             let name = trimmed.trim_start_matches('#').trim();
-            builder = Builder::new(line.end + 1, if name.is_empty() { None } else { Some(name.to_string()) });
+            builder = Builder::new(
+                line.end + 1,
+                if name.is_empty() {
+                    None
+                } else {
+                    Some(name.to_string())
+                },
+            );
             builder.block_start = (line.end + 1).min(text.len());
             builder.content_end = builder.block_start;
             continue;
@@ -260,7 +318,8 @@ pub fn parse(text: &str) -> Vec<HttpRequest> {
             }
             Stage::Body => {
                 if let Some(rest) = trimmed.strip_prefix(">>") {
-                    builder.req.save_response = Some(rest.trim_start_matches('!').trim().to_string());
+                    builder.req.save_response =
+                        Some(rest.trim_start_matches('!').trim().to_string());
                     builder.content_end = line.end;
                     continue;
                 }
@@ -303,7 +362,10 @@ fn push_header_or_body(builder: &mut Builder, raw: &str, trimmed: &str, end: usi
     }
     if is_header_line(trimmed) {
         let (name, value) = trimmed.split_once(':').unwrap();
-        builder.req.headers.push((name.trim().to_string(), value.trim().to_string()));
+        builder
+            .req
+            .headers
+            .push((name.trim().to_string(), value.trim().to_string()));
     } else {
         // Not a header: the body started without a blank line.
         builder.stage = Stage::Body;
@@ -317,8 +379,12 @@ pub fn file_variables(text: &str) -> HashMap<String, String> {
     let mut vars = HashMap::new();
     for line in text.lines() {
         let t = line.trim();
-        let Some(rest) = t.strip_prefix('@') else { continue };
-        let Some((name, value)) = rest.split_once('=') else { continue };
+        let Some(rest) = t.strip_prefix('@') else {
+            continue;
+        };
+        let Some((name, value)) = rest.split_once('=') else {
+            continue;
+        };
         let name = name.trim();
         if name.is_empty() || name.contains(char::is_whitespace) {
             continue;
@@ -333,9 +399,16 @@ pub fn file_variables(text: &str) -> HashMap<String, String> {
 pub fn resolve_request(req: &HttpRequest, vars: &HashMap<String, String>) -> HttpRequest {
     let mut r = req.clone();
     r.url = crate::env::substitute(&req.url, vars);
-    r.headers = req.headers.iter().map(|(k, v)| (k.clone(), crate::env::substitute(v, vars))).collect();
+    r.headers = req
+        .headers
+        .iter()
+        .map(|(k, v)| (k.clone(), crate::env::substitute(v, vars)))
+        .collect();
     r.body = req.body.as_ref().map(|b| crate::env::substitute(b, vars));
-    r.body_file = req.body_file.as_ref().map(|p| PathBuf::from(crate::env::substitute(&p.to_string_lossy(), vars)));
+    r.body_file = req
+        .body_file
+        .as_ref()
+        .map(|p| PathBuf::from(crate::env::substitute(&p.to_string_lossy(), vars)));
     r
 }
 
@@ -388,7 +461,10 @@ https://example.com/health
         assert_eq!(r0.method, "GET");
         assert_eq!(r0.url, "https://{{host}}/users?page=2&limit=10");
         assert_eq!(r0.headers.len(), 2);
-        assert_eq!(r0.headers[1], ("Authorization".into(), "Bearer {{token}}".into()));
+        assert_eq!(
+            r0.headers[1],
+            ("Authorization".into(), "Bearer {{token}}".into())
+        );
         assert!(r0.body.is_none());
         assert_eq!(r0.line, 5);
         assert!(!r0.no_redirect);
@@ -405,7 +481,10 @@ https://example.com/health
 
         let r2 = &reqs[2];
         assert_eq!(r2.method, "PUT");
-        assert_eq!(r2.body_file.as_deref(), Some(std::path::Path::new("./data.bin")));
+        assert_eq!(
+            r2.body_file.as_deref(),
+            Some(std::path::Path::new("./data.bin"))
+        );
         assert!(r2.body.is_none());
 
         let r3 = &reqs[3];
@@ -419,16 +498,26 @@ https://example.com/health
         let reqs = parse(SAMPLE);
         for r in &reqs {
             let slice = &SAMPLE[usize::from(r.range.start())..usize::from(r.range.end())];
-            assert!(slice.contains(r.url.split('?').next().unwrap()), "range for {:?} = {slice:?}", r.name);
+            assert!(
+                slice.contains(r.url.split('?').next().unwrap()),
+                "range for {:?} = {slice:?}",
+                r.name
+            );
             assert!(!slice.starts_with("###"));
         }
-        assert!(SAMPLE[usize::from(reqs[1].range.start())..usize::from(reqs[1].range.end())].ends_with("%}"));
+        assert!(
+            SAMPLE[usize::from(reqs[1].range.start())..usize::from(reqs[1].range.end())]
+                .ends_with("%}")
+        );
     }
 
     #[test]
     fn file_variables_and_resolution() {
         let vars = file_variables(SAMPLE);
-        assert_eq!(vars.get("host").map(String::as_str), Some("api.example.com"));
+        assert_eq!(
+            vars.get("host").map(String::as_str),
+            Some("api.example.com")
+        );
         assert_eq!(vars.get("token").map(String::as_str), Some("abc"));
         let reqs = parse(SAMPLE);
         let r = resolve_request(&reqs[0], &vars);
@@ -441,7 +530,10 @@ https://example.com/health
         let text = "GET https://a.b/c\r\nX-Test: 1\r\n\r\nbody line\r\n";
         let reqs = parse(text);
         assert_eq!(reqs.len(), 1);
-        assert_eq!(reqs[0].headers, vec![("X-Test".to_string(), "1".to_string())]);
+        assert_eq!(
+            reqs[0].headers,
+            vec![("X-Test".to_string(), "1".to_string())]
+        );
         assert_eq!(reqs[0].body.as_deref(), Some("body line"));
     }
 

@@ -75,7 +75,10 @@ mod tests {
             }
             let deadline = Instant::now() + Duration::from_secs(30);
             while started.load(Ordering::SeqCst) < threads {
-                assert!(Instant::now() < deadline, "the pool's workers never all started");
+                assert!(
+                    Instant::now() < deadline,
+                    "the pool's workers never all started"
+                );
                 std::thread::sleep(Duration::from_millis(2));
             }
             Self { gate }
@@ -91,7 +94,10 @@ mod tests {
     }
 
     /// Runs `op` on a fresh thread; `None` when it takes longer than `timeout`.
-    fn finishes_within<R: Send + 'static>(timeout: Duration, op: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    fn finishes_within<R: Send + 'static>(
+        timeout: Duration,
+        op: impl FnOnce() -> R + Send + 'static,
+    ) -> Option<R> {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(op());
@@ -102,20 +108,44 @@ mod tests {
     #[test]
     fn background_scans_and_the_global_pool_do_not_wait_for_each_other() {
         let pool = background_pool().expect("a pool");
-        assert_eq!(pool.current_num_threads(), std::thread::available_parallelism().map_or(2, |n| n.get()).saturating_sub(1).max(1));
+        assert_eq!(
+            pool.current_num_threads(),
+            std::thread::available_parallelism()
+                .map_or(2, |n| n.get())
+                .saturating_sub(1)
+                .max(1)
+        );
         // Parallel work inside runs on the pool's named threads.
-        let names: Vec<String> = in_background_pool(|| (0..64).into_par_iter().map(|_| std::thread::current().name().unwrap_or("").to_string()).collect());
-        assert!(names.iter().all(|n| n.starts_with(THREAD_NAME)), "{names:?}");
+        let names: Vec<String> = in_background_pool(|| {
+            (0..64)
+                .into_par_iter()
+                .map(|_| std::thread::current().name().unwrap_or("").to_string())
+                .collect()
+        });
+        assert!(
+            names.iter().all(|n| n.starts_with(THREAD_NAME)),
+            "{names:?}"
+        );
         let sum = |n: u64| (0..n).into_par_iter().sum::<u64>();
         // Every background worker busy (a long scan): the global pool still serves the UI.
         {
             let _busy = Saturated::new(pool.current_num_threads(), |job| pool.spawn(job));
-            assert_eq!(finishes_within(Duration::from_secs(20), move || sum(10_000)), Some(49_995_000), "global-pool work waited for the background pool");
+            assert_eq!(
+                finishes_within(Duration::from_secs(20), move || sum(10_000)),
+                Some(49_995_000),
+                "global-pool work waited for the background pool"
+            );
         }
         // And a busy global pool does not hold up background scans.
         {
             let _busy = Saturated::new(rayon::current_num_threads(), rayon::spawn);
-            assert_eq!(finishes_within(Duration::from_secs(20), move || in_background_pool(|| sum(10_000))), Some(49_995_000), "a background scan waited for the global pool");
+            assert_eq!(
+                finishes_within(Duration::from_secs(20), move || in_background_pool(|| sum(
+                    10_000
+                ))),
+                Some(49_995_000),
+                "a background scan waited for the global pool"
+            );
         }
     }
 }

@@ -10,18 +10,18 @@ pub mod indent_options;
 pub mod line_commands;
 pub mod paste_indent;
 pub mod python_indent;
-pub mod state;
 pub mod rich_copy;
 pub mod save_actions;
 pub mod session;
 pub mod smart_keys;
 pub mod soft_wrap;
+pub mod state;
 pub mod structure_moves;
 pub mod syntax_support;
-pub mod textmate;
 #[cfg(test)]
 mod tests;
 pub mod text_folding;
+pub mod textmate;
 pub mod view;
 
 pub use state::{Caret, EditOptions, EditorState, Language};

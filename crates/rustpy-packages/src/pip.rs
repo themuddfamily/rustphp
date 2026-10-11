@@ -23,7 +23,9 @@ impl PipTaskKind {
             PipTaskKind::Install { spec } => format!("Installing {spec}"),
             PipTaskKind::Uninstall { name } => format!("Uninstalling {name}"),
             PipTaskKind::Upgrade { name } => format!("Upgrading {name}"),
-            PipTaskKind::InstallRequirements { path } => format!("Installing requirements from {}", path.display()),
+            PipTaskKind::InstallRequirements { path } => {
+                format!("Installing requirements from {}", path.display())
+            }
         }
     }
 }
@@ -47,7 +49,10 @@ impl PipTask {
         let (mut cmd, command_line) = match &manager {
             crate::PackageManager::Uv { exe } => {
                 let uv_args = crate::uv_pip_args(interpreter, args);
-                let line = std::iter::once(exe.display().to_string()).chain(uv_args.iter().cloned()).collect::<Vec<_>>().join(" ");
+                let line = std::iter::once(exe.display().to_string())
+                    .chain(uv_args.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 let mut c = Command::new(exe);
                 c.args(&uv_args);
                 (c, line)
@@ -57,7 +62,12 @@ impl PipTask {
                 c.arg("-u").arg("-m").arg("pip");
                 c.args(args);
                 c.arg("--no-input");
-                let line = std::iter::once(interpreter.display().to_string()).chain(["-m".to_string(), "pip".to_string()]).chain(args.iter().cloned()).chain(["--no-input".to_string()]).collect::<Vec<_>>().join(" ");
+                let line = std::iter::once(interpreter.display().to_string())
+                    .chain(["-m".to_string(), "pip".to_string()])
+                    .chain(args.iter().cloned())
+                    .chain(["--no-input".to_string()])
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 (c, line)
             }
         };
@@ -68,15 +78,31 @@ impl PipTask {
         cmd.env("TERM", "dumb");
         // A manual proxy (Settings › HTTP Proxy) reaches pip / uv as http(s)_proxy.
         cmd.envs(rustpy_net::proxy_env_vars());
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        let mut child = cmd.spawn().with_context(|| format!("cannot start {command_line}"))?;
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("cannot start {command_line}"))?;
         let (tx, rx) = channel::<String>();
-        let streams: Vec<Box<dyn std::io::Read + Send>> = [child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>)].into_iter().flatten().collect();
+        let streams: Vec<Box<dyn std::io::Read + Send>> = [
+            child
+                .stdout
+                .take()
+                .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+            child
+                .stderr
+                .take()
+                .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         for stream in streams {
             let tx = tx.clone();
             std::thread::spawn(move || {
@@ -89,7 +115,12 @@ impl PipTask {
                         Ok(_) => {
                             let text = String::from_utf8_lossy(&buf);
                             // Progress output uses carriage returns; keep the last segment.
-                            let line = text.trim_end_matches(['\n', '\r']).rsplit('\r').next().unwrap_or("").to_string();
+                            let line = text
+                                .trim_end_matches(['\n', '\r'])
+                                .rsplit('\r')
+                                .next()
+                                .unwrap_or("")
+                                .to_string();
                             if tx.send(line).is_err() {
                                 break;
                             }
@@ -99,7 +130,16 @@ impl PipTask {
             });
         }
         drop(tx);
-        Ok(PipTask { kind, command_line, started: Instant::now(), child: Some(child), rx, readers_done: false, exit: None, killed: false })
+        Ok(PipTask {
+            kind,
+            command_line,
+            started: Instant::now(),
+            child: Some(child),
+            rx,
+            readers_done: false,
+            exit: None,
+            killed: false,
+        })
     }
 
     /// New output lines since the last poll (non-blocking).
@@ -187,7 +227,9 @@ fn non_empty(s: &str, what: &str) -> Result<String> {
 /// pip's PEP 668 refusal ("externally-managed-environment"): the interpreter
 /// is a distro-managed one; retry with `--break-system-packages` or use a venv.
 pub fn is_externally_managed_error(output_lines: &[String]) -> bool {
-    output_lines.iter().any(|l| l.contains("externally-managed-environment"))
+    output_lines
+        .iter()
+        .any(|l| l.contains("externally-managed-environment"))
 }
 
 /// The pip flag that overrides the PEP 668 refusal.
@@ -224,7 +266,12 @@ pub fn upgrade(interpreter: &Path, name: &str) -> Result<PipTask> {
 /// `pip install --upgrade <name> [extra args]`.
 pub fn upgrade_with(interpreter: &Path, name: &str, extra_args: &[String]) -> Result<PipTask> {
     let name = non_empty(name, "package name")?;
-    let mut args = vec!["install".to_string(), "--upgrade".into(), "--progress-bar".into(), "off".into()];
+    let mut args = vec![
+        "install".to_string(),
+        "--upgrade".into(),
+        "--progress-bar".into(),
+        "off".into(),
+    ];
     args.extend(extra_args.iter().cloned());
     args.push(name.clone());
     PipTask::spawn(PipTaskKind::Upgrade { name }, interpreter, &args)
@@ -236,7 +283,11 @@ pub fn install_requirements(interpreter: &Path, path: &Path) -> Result<PipTask> 
 }
 
 /// `pip install -r <path> [extra args]`.
-pub fn install_requirements_with(interpreter: &Path, path: &Path, extra_args: &[String]) -> Result<PipTask> {
+pub fn install_requirements_with(
+    interpreter: &Path,
+    path: &Path,
+    extra_args: &[String],
+) -> Result<PipTask> {
     if !path.is_file() {
         bail!("{} does not exist", path.display());
     }
@@ -244,5 +295,11 @@ pub fn install_requirements_with(interpreter: &Path, path: &Path, extra_args: &[
     args.extend(extra_args.iter().cloned());
     args.push("-r".into());
     args.push(path.display().to_string());
-    PipTask::spawn(PipTaskKind::InstallRequirements { path: path.to_path_buf() }, interpreter, &args)
+    PipTask::spawn(
+        PipTaskKind::InstallRequirements {
+            path: path.to_path_buf(),
+        },
+        interpreter,
+        &args,
+    )
 }

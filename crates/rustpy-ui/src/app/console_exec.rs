@@ -17,11 +17,19 @@ impl IdeApp {
         if self.safe_mode {
             return false;
         }
-        let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        let cwd = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
         let interpreter = self.project.as_ref().and_then(|p| p.interpreter.as_ref());
-        let python = interpreter.map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
+        let python = interpreter
+            .map(|i| i.path.clone())
+            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
         let mut env = crate::terminal_panel::venv_env(interpreter);
-        let pythonpath = self.pythonpath_for(&RunConfig::default()).unwrap_or_else(|| cwd.to_string_lossy().into_owned());
+        let pythonpath = self
+            .pythonpath_for(&RunConfig::default())
+            .unwrap_or_else(|| cwd.to_string_lossy().into_owned());
         env.push(("PYTHONPATH".into(), pythonpath));
         self.py_console.start(&python, &cwd, &env, &cwd);
         self.py_console.is_running()
@@ -37,7 +45,11 @@ impl IdeApp {
         let running = self.ensure_py_console();
         self.bottom = Some(BottomTool::PythonConsole);
         if !running {
-            let why = self.py_console.start_error().unwrap_or("the interpreter did not start").to_string();
+            let why = self
+                .py_console
+                .start_error()
+                .unwrap_or("the interpreter did not start")
+                .to_string();
             self.set_status(format!("Python Console: {why}"));
         }
         running
@@ -68,12 +80,23 @@ impl IdeApp {
     /// *Run File in Python Console*: saves, then runs the active Python file
     /// with `runfile` in its directory; its variables stay in the console.
     pub(super) fn run_file_in_console(&mut self) {
-        let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()).filter(|p| !p.starts_with("<typeshed>") && p.extension().and_then(|e| e.to_str()).is_some_and(|e| e == "py" || e == "pyw"));
+        let path = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|t| t.state.path.clone())
+            .filter(|p| {
+                !p.starts_with("<typeshed>")
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e == "py" || e == "pyw")
+            });
         let Some(path) = path else {
             self.set_status("Run File in Python Console works on Python files");
             return;
         };
-        if !self.save_all() { return; }
+        if !self.save_all() {
+            return;
+        }
         if !self.console_for_editor_code() {
             return;
         }
@@ -83,8 +106,13 @@ impl IdeApp {
 
     /// *Run Cell* / *Run Cell and Select Below* for the `#%%` cell at the caret.
     pub(super) fn run_cell_at_caret(&mut self, advance: bool) {
-        let Some(i) = self.active.filter(|&i| i < self.tabs.len()) else { return };
-        let line = self.tabs[i].state.doc.line_of(self.tabs[i].state.primary().head());
+        let Some(i) = self.active.filter(|&i| i < self.tabs.len()) else {
+            return;
+        };
+        let line = self.tabs[i]
+            .state
+            .doc
+            .line_of(self.tabs[i].state.primary().head());
         self.run_cell(i, line, advance);
     }
 
@@ -126,19 +154,35 @@ impl IdeApp {
     /// `RunConfigStore::resolve_temporary`); the launcher stores `cfg` before
     /// its macros are expanded, so it is not saved here.
     pub(super) fn run_config_in_console(&mut self, cfg: &RunConfig) -> bool {
-        let RunConfigKind::Python { script } = &cfg.kind else { return false };
+        let RunConfigKind::Python { script } = &cfg.kind else {
+            return false;
+        };
         if !cfg.run_with_console {
             return false;
         }
-        if !self.save_all() { return false; }
+        if !self.save_all() {
+            return false;
+        }
         if !self.console_for_editor_code() {
             return true;
         }
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
         let wdir = cfg.working_dir.clone().unwrap_or(root);
-        let script = if script.is_absolute() { script.clone() } else { wdir.join(script) };
+        let script = if script.is_absolute() {
+            script.clone()
+        } else {
+            wdir.join(script)
+        };
         let args = RunConfig::split_args(&cfg.parameters);
-        let env: Vec<(String, String)> = cfg.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let env: Vec<(String, String)> = cfg
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         self.py_console.run_file(&script, &args, Some(&wdir), &env);
         true
     }

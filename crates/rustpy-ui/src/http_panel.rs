@@ -51,11 +51,17 @@ impl HttpPanel {
 
     /// Runs the request whose block contains `line` (0-based).
     pub fn run_at_line(&mut self, text: &str, line: usize, project_root: &Path) -> Option<String> {
-        let req = self.requests.iter().find(|r| {
-            let start = r.line.saturating_sub(1);
-            let end = text[..usize::from(r.range.end()).min(text.len())].matches('\n').count();
-            line >= start && line <= end
-        }).cloned()?;
+        let req = self
+            .requests
+            .iter()
+            .find(|r| {
+                let start = r.line.saturating_sub(1);
+                let end = text[..usize::from(r.range.end()).min(text.len())]
+                    .matches('\n')
+                    .count();
+                line >= start && line <= end
+            })
+            .cloned()?;
         self.run(req, text, project_root);
         None
     }
@@ -70,14 +76,19 @@ impl HttpPanel {
             }
         }
         let resolved = rustpy_http::resolve_request(&req, &vars);
-        let base = self.env_dir.clone().unwrap_or_else(|| project_root.to_path_buf());
+        let base = self
+            .env_dir
+            .clone()
+            .unwrap_or_else(|| project_root.to_path_buf());
         let rx = rustpy_http::execute_async(resolved.clone(), base, Duration::from_secs(30));
         self.pending = Some((resolved, rx));
         self.response = None;
     }
 
     pub fn poll(&mut self, project_root: &Path) -> bool {
-        let Some((req, rx)) = &self.pending else { return false };
+        let Some((req, rx)) = &self.pending else {
+            return false;
+        };
         match rx.try_recv() {
             Ok(resp) => {
                 let req = req.clone();
@@ -92,7 +103,13 @@ impl HttpPanel {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mono: egui::FontId, project_root: &Path) -> Vec<HttpEvent> {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        mono: egui::FontId,
+        project_root: &Path,
+    ) -> Vec<HttpEvent> {
         let mut events = Vec::new();
         if self.history.is_empty() {
             self.history = rustpy_http::load_history(project_root, 50);
@@ -100,82 +117,165 @@ impl HttpPanel {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("HTTP Client").strong());
             ui.label("Environment:");
-            let current = if self.env_name.is_empty() { "<none>".to_string() } else { self.env_name.clone() };
-            egui::ComboBox::from_id_salt("http_env").selected_text(current).show_ui(ui, |ui| {
-                if ui.selectable_label(self.env_name.is_empty(), "<none>").clicked() {
-                    self.env_name.clear();
-                }
-                let names = self.env_names.clone();
-                for n in names {
-                    if ui.selectable_label(self.env_name == n, &n).clicked() {
-                        self.env_name = n;
+            let current = if self.env_name.is_empty() {
+                "<none>".to_string()
+            } else {
+                self.env_name.clone()
+            };
+            egui::ComboBox::from_id_salt("http_env")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(self.env_name.is_empty(), "<none>")
+                        .clicked()
+                    {
+                        self.env_name.clear();
                     }
-                }
-            });
+                    let names = self.env_names.clone();
+                    for n in names {
+                        if ui.selectable_label(self.env_name == n, &n).clicked() {
+                            self.env_name = n;
+                        }
+                    }
+                });
             if self.is_running() {
                 ui.label(egui::RichText::new("Sending…").color(theme.warning));
                 ui.ctx().request_repaint_after(Duration::from_millis(80));
             }
             ui.toggle_value(&mut self.show_headers, "Headers");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new("Click ▶ in the gutter of a .http file to send a request").color(theme.text_dim).small());
+                ui.label(
+                    egui::RichText::new("Click ▶ in the gutter of a .http file to send a request")
+                        .color(theme.text_dim)
+                        .small(),
+                );
             });
         });
         ui.separator();
-        egui::Panel::left("http_requests").resizable(true).default_size(320.0).show(ui, |ui| {
-            ui.label(egui::RichText::new("Requests").strong());
-            if self.requests.is_empty() {
-                ui.label(egui::RichText::new("Open a .http file: requests separated by ### appear here.").color(theme.text_dim));
-            }
-            let reqs = self.requests.clone();
-            let path = self.requests_path.clone();
-            for r in &reqs {
-                let label = format!("{} {}", r.method, r.url);
-                let resp = ui.add(egui::Label::new(egui::RichText::new(r.name.clone().unwrap_or(label.clone())).color(theme.text)).sense(Sense::click()));
-                if resp.clicked() {
-                    if let Some(p) = &path {
-                        events.push(HttpEvent::Navigate(p.clone(), r.line));
+        egui::Panel::left("http_requests")
+            .resizable(true)
+            .default_size(320.0)
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new("Requests").strong());
+                if self.requests.is_empty() {
+                    ui.label(
+                        egui::RichText::new(
+                            "Open a .http file: requests separated by ### appear here.",
+                        )
+                        .color(theme.text_dim),
+                    );
+                }
+                let reqs = self.requests.clone();
+                let path = self.requests_path.clone();
+                for r in &reqs {
+                    let label = format!("{} {}", r.method, r.url);
+                    let resp = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(r.name.clone().unwrap_or(label.clone()))
+                                .color(theme.text),
+                        )
+                        .sense(Sense::click()),
+                    );
+                    if resp.clicked() {
+                        if let Some(p) = &path {
+                            events.push(HttpEvent::Navigate(p.clone(), r.line));
+                        }
                     }
+                    resp.on_hover_text(label);
                 }
-                resp.on_hover_text(label);
-            }
-            ui.separator();
-            ui.label(egui::RichText::new("History").strong());
-            egui::ScrollArea::vertical().id_salt("http_history").auto_shrink([false, false]).show(ui, |ui| {
-                for h in &self.history {
-                    let color = if h.error.is_some() { theme.error } else if (200..300).contains(&h.status) { theme.success } else { theme.warning };
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(h.status.to_string()).color(color).monospace());
-                        ui.label(egui::RichText::new(format!("{} {}", h.method, h.url)).color(theme.text_dim).small());
-                        ui.label(egui::RichText::new(format!("{} ms", h.elapsed_ms)).color(theme.text_dim).small());
+                ui.separator();
+                ui.label(egui::RichText::new("History").strong());
+                egui::ScrollArea::vertical()
+                    .id_salt("http_history")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for h in &self.history {
+                            let color = if h.error.is_some() {
+                                theme.error
+                            } else if (200..300).contains(&h.status) {
+                                theme.success
+                            } else {
+                                theme.warning
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(h.status.to_string())
+                                        .color(color)
+                                        .monospace(),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!("{} {}", h.method, h.url))
+                                        .color(theme.text_dim)
+                                        .small(),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!("{} ms", h.elapsed_ms))
+                                        .color(theme.text_dim)
+                                        .small(),
+                                );
+                            });
+                        }
                     });
-                }
             });
-        });
-        egui::ScrollArea::both().id_salt("http_response").auto_shrink([false, false]).show(ui, |ui| {
-            match &self.response {
+        egui::ScrollArea::both()
+            .id_salt("http_response")
+            .auto_shrink([false, false])
+            .show(ui, |ui| match &self.response {
                 Some(resp) => {
                     if let Some(req) = &self.last_request {
-                        ui.label(egui::RichText::new(format!("{} {}", req.method, req.url)).color(theme.text_dim));
+                        ui.label(
+                            egui::RichText::new(format!("{} {}", req.method, req.url))
+                                .color(theme.text_dim),
+                        );
                     }
-                    let color = if resp.error.is_some() { theme.error } else if resp.is_success() { theme.success } else { theme.warning };
-                    ui.label(egui::RichText::new(format!("{}  ·  {} ms  ·  {} bytes  ·  {}", resp.status_line(), resp.elapsed.as_millis(), resp.size, resp.content_type)).color(color).strong());
+                    let color = if resp.error.is_some() {
+                        theme.error
+                    } else if resp.is_success() {
+                        theme.success
+                    } else {
+                        theme.warning
+                    };
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}  ·  {} ms  ·  {} bytes  ·  {}",
+                            resp.status_line(),
+                            resp.elapsed.as_millis(),
+                            resp.size,
+                            resp.content_type
+                        ))
+                        .color(color)
+                        .strong(),
+                    );
                     if let Some(e) = &resp.error {
                         ui.colored_label(theme.error, e);
                     }
                     if self.show_headers {
                         for (k, v) in &resp.headers {
-                            ui.label(egui::RichText::new(format!("{k}: {v}")).font(mono.clone()).color(theme.text_dim));
+                            ui.label(
+                                egui::RichText::new(format!("{k}: {v}"))
+                                    .font(mono.clone())
+                                    .color(theme.text_dim),
+                            );
                         }
                         ui.separator();
                     }
-                    ui.label(egui::RichText::new(&resp.body).font(mono.clone()).color(theme.text));
+                    ui.label(
+                        egui::RichText::new(&resp.body)
+                            .font(mono.clone())
+                            .color(theme.text),
+                    );
                 }
                 None => {
-                    ui.label(egui::RichText::new(if self.is_running() { "Waiting for the response…" } else { "No response yet" }).color(theme.text_dim));
+                    ui.label(
+                        egui::RichText::new(if self.is_running() {
+                            "Waiting for the response…"
+                        } else {
+                            "No response yet"
+                        })
+                        .color(theme.text_dim),
+                    );
                 }
-            }
-        });
+            });
         if let Some(e) = self.response.as_ref().and_then(|r| r.error.clone()) {
             let _ = e;
         }

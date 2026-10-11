@@ -25,7 +25,15 @@ pub const MAX_MATCHES: usize = 10_000;
 
 /// Compiles `query`; regex errors come back as a one-line message.
 pub fn compile(query: &str, opts: &FindOptions) -> Result<regex::Regex, String> {
-    let short = |e: regex::Error| e.to_string().lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("invalid regular expression").trim_start_matches("error: ").to_string();
+    let short = |e: regex::Error| {
+        e.to_string()
+            .lines()
+            .map(str::trim)
+            .rfind(|l| !l.is_empty())
+            .unwrap_or("invalid regular expression")
+            .trim_start_matches("error: ")
+            .to_string()
+    };
     let pattern = if opts.regex {
         // Validate the user's pattern alone so the message does not show our wrapping.
         regex::Regex::new(query).map_err(short)?;
@@ -37,18 +45,35 @@ pub fn compile(query: &str, opts: &FindOptions) -> Result<regex::Regex, String> 
     // starts or ends with a word character (`foo(` must still find `foo()`).
     let pattern = if opts.whole_words {
         let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-        let (left, right) = if opts.regex { (true, true) } else { (word(query.chars().next()), word(query.chars().next_back())) };
-        format!("{}(?:{pattern}){}", if left { r"\b" } else { "" }, if right { r"\b" } else { "" })
+        let (left, right) = if opts.regex {
+            (true, true)
+        } else {
+            (word(query.chars().next()), word(query.chars().next_back()))
+        };
+        format!(
+            "{}(?:{pattern}){}",
+            if left { r"\b" } else { "" },
+            if right { r"\b" } else { "" }
+        )
     } else {
         pattern
     };
     // `^` and `$` match at line boundaries, like in PyCharm's find bar.
-    regex::RegexBuilder::new(&pattern).case_insensitive(!opts.case_sensitive).multi_line(true).build().map_err(short)
+    regex::RegexBuilder::new(&pattern)
+        .case_insensitive(!opts.case_sensitive)
+        .multi_line(true)
+        .build()
+        .map_err(short)
 }
 
 /// The searched byte range: the scope (on character boundaries), or the whole text.
 fn scope_bounds(text: &str, scope: Option<TextRange>) -> (usize, usize) {
-    let floor = |i: usize| (0..=i.min(text.len())).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0);
+    let floor = |i: usize| {
+        (0..=i.min(text.len()))
+            .rev()
+            .find(|i| text.is_char_boundary(*i))
+            .unwrap_or(0)
+    };
     match scope {
         Some(r) => {
             let end = floor(usize::from(r.end()));
@@ -59,7 +84,11 @@ fn scope_bounds(text: &str, scope: Option<TextRange>) -> (usize, usize) {
 }
 
 fn next_char_boundary(text: &str, i: usize) -> usize {
-    text[i..].chars().next().map(|c| i + c.len_utf8()).unwrap_or(text.len() + 1)
+    text[i..]
+        .chars()
+        .next()
+        .map(|c| i + c.len_utf8())
+        .unwrap_or(text.len() + 1)
 }
 
 /// The matches of a regex inside `[start, end)`, in order and without a limit.
@@ -88,7 +117,11 @@ impl Iterator for Matches<'_, '_> {
             if m.is_empty() && m.start() == self.hay.len() && self.hay.ends_with('\n') {
                 return None;
             }
-            self.pos = if m.is_empty() { next_char_boundary(self.hay, m.end()) } else { m.end() };
+            self.pos = if m.is_empty() {
+                next_char_boundary(self.hay, m.end())
+            } else {
+                m.end()
+            };
             self.last_end = Some(m.end());
             return Some(m.range());
         }
@@ -96,8 +129,18 @@ impl Iterator for Matches<'_, '_> {
     }
 }
 
-fn match_ranges<'r, 't>(re: &'r regex::Regex, text: &'t str, start: usize, end: usize) -> Matches<'r, 't> {
-    Matches { re, hay: &text[..end], pos: start.min(end), last_end: None }
+fn match_ranges<'r, 't>(
+    re: &'r regex::Regex,
+    text: &'t str,
+    start: usize,
+    end: usize,
+) -> Matches<'r, 't> {
+    Matches {
+        re,
+        hay: &text[..end],
+        pos: start.min(end),
+        last_end: None,
+    }
 }
 
 fn to_range(r: std::ops::Range<usize>) -> TextRange {
@@ -111,7 +154,10 @@ pub fn find_matches(text: &str, query: &str, opts: &FindOptions) -> Result<Vec<T
     }
     let re = compile(query, opts)?;
     let (start, end) = scope_bounds(text, opts.scope);
-    Ok(match_ranges(&re, text, start, end).take(MAX_MATCHES).map(to_range).collect())
+    Ok(match_ranges(&re, text, start, end)
+        .take(MAX_MATCHES)
+        .map(to_range)
+        .collect())
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -130,7 +176,11 @@ pub fn expand_template(caps: &regex::Captures, template: &str) -> String {
     let mut once = CaseMode::None;
     let emit = |s: &str, mode: CaseMode, once: &mut CaseMode, out: &mut String| {
         for c in s.chars() {
-            let m = if *once != CaseMode::None { std::mem::replace(once, CaseMode::None) } else { mode };
+            let m = if *once != CaseMode::None {
+                std::mem::replace(once, CaseMode::None)
+            } else {
+                mode
+            };
             match m {
                 CaseMode::Upper => out.extend(c.to_uppercase()),
                 CaseMode::Lower => out.extend(c.to_lowercase()),
@@ -170,7 +220,12 @@ pub fn expand_template(caps: &regex::Captures, template: &str) -> String {
                         Ok(n) => caps.get(n),
                         Err(_) => caps.name(&name),
                     };
-                    emit(group.map(|m| m.as_str()).unwrap_or(""), mode, &mut once, &mut out);
+                    emit(
+                        group.map(|m| m.as_str()).unwrap_or(""),
+                        mode,
+                        &mut once,
+                        &mut out,
+                    );
                     i += 3 + close;
                     continue;
                 }
@@ -187,7 +242,12 @@ pub fn expand_template(caps: &regex::Captures, template: &str) -> String {
                     n = longer;
                     j += 1;
                 }
-                emit(caps.get(n).map(|m| m.as_str()).unwrap_or(""), mode, &mut once, &mut out);
+                emit(
+                    caps.get(n).map(|m| m.as_str()).unwrap_or(""),
+                    mode,
+                    &mut once,
+                    &mut out,
+                );
                 i = j;
                 continue;
             }
@@ -205,7 +265,9 @@ pub fn expand_template(caps: &regex::Captures, template: &str) -> String {
 pub fn preserve_case(found: &str, replacement: &str) -> String {
     let mut f = found.chars();
     let mut r = replacement.chars();
-    let (Some(f0), Some(r0)) = (f.next(), r.next()) else { return replacement.to_string() };
+    let (Some(f0), Some(r0)) = (f.next(), r.next()) else {
+        return replacement.to_string();
+    };
     let mut out = String::new();
     if f0.is_uppercase() {
         out.extend(r0.to_uppercase());
@@ -215,11 +277,18 @@ pub fn preserve_case(found: &str, replacement: &str) -> String {
         out.push(r0);
     }
     let r_tail: String = r.collect();
-    let letters = |s: &mut dyn Iterator<Item = char>| s.filter(|c| c.is_alphabetic()).collect::<Vec<char>>();
+    let letters =
+        |s: &mut dyn Iterator<Item = char>| s.filter(|c| c.is_alphabetic()).collect::<Vec<char>>();
     let f_tail = letters(&mut f);
     let r_letters = letters(&mut r_tail.chars());
-    let (f_upper, f_lower) = (!f_tail.is_empty() && f_tail.iter().all(|c| c.is_uppercase()), !f_tail.is_empty() && f_tail.iter().all(|c| c.is_lowercase()));
-    let (r_upper, r_lower) = (r_letters.iter().all(|c| c.is_uppercase()), r_letters.iter().all(|c| c.is_lowercase()));
+    let (f_upper, f_lower) = (
+        !f_tail.is_empty() && f_tail.iter().all(|c| c.is_uppercase()),
+        !f_tail.is_empty() && f_tail.iter().all(|c| c.is_lowercase()),
+    );
+    let (r_upper, r_lower) = (
+        r_letters.iter().all(|c| c.is_uppercase()),
+        r_letters.iter().all(|c| c.is_lowercase()),
+    );
     if f_upper && r_lower {
         out.push_str(&r_tail.to_uppercase());
     } else if f_lower && r_upper {
@@ -231,11 +300,24 @@ pub fn preserve_case(found: &str, replacement: &str) -> String {
 }
 
 /// The text that replaces the match `range` of `re` in `text`.
-fn replacement_for(re: &regex::Regex, text: &str, range: TextRange, end: usize, template: &str, opts: &FindOptions) -> String {
+fn replacement_for(
+    re: &regex::Regex,
+    text: &str,
+    range: TextRange,
+    end: usize,
+    template: &str,
+    opts: &FindOptions,
+) -> String {
     let found = &text[usize::from(range.start())..usize::from(range.end())];
     if opts.regex {
         match re.captures_at(&text[..end], usize::from(range.start())) {
-            Some(caps) if caps.get(0).is_some_and(|m| m.start() == usize::from(range.start())) => expand_template(&caps, template),
+            Some(caps)
+                if caps
+                    .get(0)
+                    .is_some_and(|m| m.start() == usize::from(range.start())) =>
+            {
+                expand_template(&caps, template)
+            }
             _ => template.to_string(),
         }
     } else if opts.preserve_case {
@@ -254,7 +336,13 @@ impl EditorState {
     /// Selects the next (or previous) match after (before) the primary caret,
     /// wrapping around. `incremental` keeps a match that starts at the current
     /// selection (search-as-you-type extends it in place). Returns the match.
-    pub fn find_with(&mut self, query: &str, opts: &FindOptions, backwards: bool, incremental: bool) -> Result<Option<TextRange>, String> {
+    pub fn find_with(
+        &mut self,
+        query: &str,
+        opts: &FindOptions,
+        backwards: bool,
+        incremental: bool,
+    ) -> Result<Option<TextRange>, String> {
         if query.is_empty() {
             return Ok(None);
         }
@@ -278,12 +366,18 @@ impl EditorState {
             }
             before.or(last)
         } else if incremental {
-            all().find(|m| m.start() >= k.start()).or_else(|| all().next())
+            all()
+                .find(|m| m.start() >= k.start())
+                .or_else(|| all().next())
         } else if k.is_empty() {
             // From a plain caret: a match starting at the caret counts, unless it is empty (no progress).
-            all().find(|m| m.start() > k.start() || (m.start() == k.start() && !m.is_empty())).or_else(|| all().next())
+            all()
+                .find(|m| m.start() > k.start() || (m.start() == k.start() && !m.is_empty()))
+                .or_else(|| all().next())
         } else {
-            all().find(|m| m.start() >= k.end() && *m != k).or_else(|| all().next())
+            all()
+                .find(|m| m.start() >= k.end() && *m != k)
+                .or_else(|| all().next())
         };
         if let Some(m) = found {
             self.reveal_offset(m.start());
@@ -295,24 +389,38 @@ impl EditorState {
 
     /// Replaces the selection when it is a match, then selects the next match.
     /// Returns whether something was replaced.
-    pub fn replace_current_with(&mut self, query: &str, template: &str, opts: &FindOptions) -> Result<bool, String> {
+    pub fn replace_current_with(
+        &mut self,
+        query: &str,
+        template: &str,
+        opts: &FindOptions,
+    ) -> Result<bool, String> {
         let re = compile(query, opts)?;
         let text = self.doc.text();
         let (start, end) = scope_bounds(&text, opts.scope);
         let k = self.primary().range();
-        let hit = match_ranges(&re, &text, start, end).map(to_range).take_while(|m| m.start() <= k.start()).find(|m| *m == k);
+        let hit = match_ranges(&re, &text, start, end)
+            .map(to_range)
+            .take_while(|m| m.start() <= k.start())
+            .find(|m| *m == k);
         let mut replaced = false;
         if let Some(m) = hit {
             let new_text = replacement_for(&re, &text, m, end, template, opts);
             let caret = m.start() + TextSize::new(new_text.len() as u32);
             let group = self.group_for(LastOp::Other);
-            replaced = self.apply(vec![Edit::replace(m, new_text)], vec![Caret::at(caret)], group, Some("Replace"));
+            replaced = self.apply(
+                vec![Edit::replace(m, new_text)],
+                vec![Caret::at(caret)],
+                group,
+                Some("Replace"),
+            );
         }
         // The scope grew or shrank with the replacement.
         let mut next_opts = opts.clone();
         if let (Some(scope), Some(m), true) = (opts.scope, hit, replaced) {
             let delta = usize::from(self.doc.len()) as i64 - text.len() as i64;
-            let end = (usize::from(scope.end()) as i64 + delta).max(usize::from(m.start()) as i64) as u32;
+            let end =
+                (usize::from(scope.end()) as i64 + delta).max(usize::from(m.start()) as i64) as u32;
             next_opts.scope = Some(TextRange::new(scope.start(), TextSize::new(end)));
         }
         self.find_with(query, &next_opts, false, false)?;
@@ -321,7 +429,13 @@ impl EditorState {
 
     /// Replaces every match except the `excluded` ones as one undo step;
     /// returns how many were replaced.
-    pub fn replace_all_with(&mut self, query: &str, template: &str, opts: &FindOptions, excluded: &[TextRange]) -> Result<usize, String> {
+    pub fn replace_all_with(
+        &mut self,
+        query: &str,
+        template: &str,
+        opts: &FindOptions,
+        excluded: &[TextRange],
+    ) -> Result<usize, String> {
         let re = compile(query, opts)?;
         let text = self.doc.text();
         let (start, end) = scope_bounds(&text, opts.scope);
@@ -335,7 +449,11 @@ impl EditorState {
             return Ok(0);
         }
         let n = edits.len();
-        let carets = self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.head(), true))).collect();
+        let carets = self
+            .carets
+            .iter()
+            .map(|k| Caret::at(map_offset(&edits, k.head(), true)))
+            .collect();
         let group = self.group_for(LastOp::Other);
         self.apply(edits, carets, group, Some("Replace All"));
         Ok(n)
@@ -343,15 +461,28 @@ impl EditorState {
 
     /// Alt+Enter in the find bar: one selection per match (at most [`MAX_MATCHES`]).
     pub fn select_all_matches(&mut self, query: &str, opts: &FindOptions) -> Result<usize, String> {
-        let matches: Vec<TextRange> = self.find_matches(query, opts)?.into_iter().filter(|m| !m.is_empty()).collect();
+        let matches: Vec<TextRange> = self
+            .find_matches(query, opts)?
+            .into_iter()
+            .filter(|m| !m.is_empty())
+            .collect();
         if matches.is_empty() {
             return Ok(0);
         }
         // Keep the match at the caret primary.
         let k = self.primary().range();
-        let first = matches.iter().position(|m| *m == k || m.start() >= k.start()).unwrap_or(0);
+        let first = matches
+            .iter()
+            .position(|m| *m == k || m.start() >= k.start())
+            .unwrap_or(0);
         let mut carets: Vec<Caret> = vec![Caret::new(matches[first].start(), matches[first].end())];
-        carets.extend(matches.iter().enumerate().filter(|(i, _)| *i != first).map(|(_, m)| Caret::new(m.start(), m.end())));
+        carets.extend(
+            matches
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != first)
+                .map(|(_, m)| Caret::new(m.start(), m.end())),
+        );
         let n = carets.len();
         self.set_carets(carets);
         self.last_op = LastOp::Other;
@@ -373,17 +504,35 @@ mod tests {
     }
 
     fn texts(text: &str, ranges: &[TextRange]) -> Vec<String> {
-        ranges.iter().map(|r| text[usize::from(r.start())..usize::from(r.end())].to_string()).collect()
+        ranges
+            .iter()
+            .map(|r| text[usize::from(r.start())..usize::from(r.end())].to_string())
+            .collect()
     }
 
     #[test]
     fn plain_case_and_whole_words() {
         let text = "Foo foo food FOO";
-        assert_eq!(texts(text, &find_matches(text, "foo", &opts()).unwrap()), ["Foo", "foo", "foo", "FOO"]);
-        let cs = FindOptions { case_sensitive: true, ..opts() };
-        assert_eq!(texts(text, &find_matches(text, "foo", &cs).unwrap()), ["foo", "foo"]);
-        let words = FindOptions { whole_words: true, ..opts() };
-        assert_eq!(texts(text, &find_matches(text, "foo", &words).unwrap()), ["Foo", "foo", "FOO"]);
+        assert_eq!(
+            texts(text, &find_matches(text, "foo", &opts()).unwrap()),
+            ["Foo", "foo", "foo", "FOO"]
+        );
+        let cs = FindOptions {
+            case_sensitive: true,
+            ..opts()
+        };
+        assert_eq!(
+            texts(text, &find_matches(text, "foo", &cs).unwrap()),
+            ["foo", "foo"]
+        );
+        let words = FindOptions {
+            whole_words: true,
+            ..opts()
+        };
+        assert_eq!(
+            texts(text, &find_matches(text, "foo", &words).unwrap()),
+            ["Foo", "foo", "FOO"]
+        );
         // Regex metacharacters are literal in plain mode.
         assert_eq!(find_matches("a.b axb", "a.b", &opts()).unwrap().len(), 1);
     }
@@ -391,8 +540,17 @@ mod tests {
     #[test]
     fn regex_lines_and_errors() {
         let text = "x = 1\n  y = 22\n";
-        let re = FindOptions { regex: true, ..opts() };
-        assert_eq!(texts(text, &find_matches(text, r"^\s*(\w+) = (\d+)$", &re).unwrap()), ["x = 1", "  y = 22"]);
+        let re = FindOptions {
+            regex: true,
+            ..opts()
+        };
+        assert_eq!(
+            texts(
+                text,
+                &find_matches(text, r"^\s*(\w+) = (\d+)$", &re).unwrap()
+            ),
+            ["x = 1", "  y = 22"]
+        );
         let err = find_matches(text, "(", &re).unwrap_err();
         assert!(!err.contains('\n') && err.contains("unclosed"), "{err}");
         // `^` matches every line start (empty matches are allowed for replace),
@@ -403,11 +561,21 @@ mod tests {
     #[test]
     fn scope_limits_matches_but_keeps_context() {
         let text = "aba aba aba";
-        let scoped = FindOptions { scope: Some(TextRange::new(ts(2), ts(11))), ..opts() };
+        let scoped = FindOptions {
+            scope: Some(TextRange::new(ts(2), ts(11))),
+            ..opts()
+        };
         let found = find_matches(text, "aba", &scoped).unwrap();
-        assert_eq!(found, vec![TextRange::new(ts(4), ts(7)), TextRange::new(ts(8), ts(11))]);
+        assert_eq!(
+            found,
+            vec![TextRange::new(ts(4), ts(7)), TextRange::new(ts(8), ts(11))]
+        );
         // `\b` sees the character before the scope: "ba" in "aba" is not a word start.
-        let words = FindOptions { whole_words: true, scope: Some(TextRange::new(ts(1), ts(11))), ..opts() };
+        let words = FindOptions {
+            whole_words: true,
+            scope: Some(TextRange::new(ts(1), ts(11))),
+            ..opts()
+        };
         assert_eq!(find_matches(text, "ba", &words).unwrap(), vec![]);
     }
 
@@ -420,7 +588,10 @@ mod tests {
         assert_eq!(expand_template(&caps, r"$1\u$2"), "snakeCase");
         assert_eq!(expand_template(&caps, r"\U$1\E_$2"), "SNAKE_case");
         assert_eq!(expand_template(&caps, r"\L\uHELLO\E!"), "Hello!");
-        assert_eq!(expand_template(&caps, r"$$1 \$ \\ a\tb\nc"), "$1 $ \\ a\tb\nc");
+        assert_eq!(
+            expand_template(&caps, r"$$1 \$ \\ a\tb\nc"),
+            "$1 $ \\ a\tb\nc"
+        );
         // `$12` with two groups is group 1 followed by "2".
         assert_eq!(expand_template(&caps, "$12"), "snake2");
         assert_eq!(expand_template(&caps, "$0!"), "snake_case!");
@@ -433,7 +604,11 @@ mod tests {
         assert_eq!(preserve_case("FOO", "bar"), "BAR");
         assert_eq!(preserve_case("foo", "BarBaz"), "barBaz");
         assert_eq!(preserve_case("Foo", "BAR"), "Bar");
-        assert_eq!(preserve_case("FOO", "barBaz"), "BarBaz", "mixed-case replacement keeps its humps");
+        assert_eq!(
+            preserve_case("FOO", "barBaz"),
+            "BarBaz",
+            "mixed-case replacement keeps its humps"
+        );
         assert_eq!(preserve_case("FooBar", "bazQux"), "BazQux");
         assert_eq!(preserve_case("x", "yz"), "yz");
         assert_eq!(preserve_case("", "yz"), "yz");
@@ -442,10 +617,15 @@ mod tests {
     #[test]
     fn editor_replace_with_regex_groups_and_exclusions() {
         let mut e = EditorState::from_text("get_x()\nget_y()\nget_z()\n", Language::Python);
-        let re = FindOptions { regex: true, ..opts() };
+        let re = FindOptions {
+            regex: true,
+            ..opts()
+        };
         let all = e.find_matches(r"get_(\w)", &re).unwrap();
         assert_eq!(all.len(), 3);
-        let n = e.replace_all_with(r"get_(\w)", r"\u$1_getter", &re, &all[1..2]).unwrap();
+        let n = e
+            .replace_all_with(r"get_(\w)", r"\u$1_getter", &re, &all[1..2])
+            .unwrap();
         assert_eq!(n, 2);
         assert_eq!(e.doc.text(), "X_getter()\nget_y()\nZ_getter()\n");
         assert!(e.undo());
@@ -455,36 +635,66 @@ mod tests {
     #[test]
     fn editor_preserve_case_replace_and_navigation() {
         let mut e = EditorState::from_text("Value value VALUE", Language::PlainText);
-        let pc = FindOptions { preserve_case: true, ..opts() };
+        let pc = FindOptions {
+            preserve_case: true,
+            ..opts()
+        };
         assert_eq!(e.replace_all_with("value", "item", &pc, &[]).unwrap(), 3);
         assert_eq!(e.doc.text(), "Item item ITEM");
         // Replace one at a time: the selection must be a match first.
         let mut e = EditorState::from_text("a1 a2 a3", Language::PlainText);
-        let re = FindOptions { regex: true, ..opts() };
-        assert_eq!(e.find_with(r"a(\d)", &re, false, false).unwrap(), Some(TextRange::new(ts(0), ts(2))));
+        let re = FindOptions {
+            regex: true,
+            ..opts()
+        };
+        assert_eq!(
+            e.find_with(r"a(\d)", &re, false, false).unwrap(),
+            Some(TextRange::new(ts(0), ts(2)))
+        );
         assert!(e.replace_current_with(r"a(\d)", "b$1", &re).unwrap());
         assert_eq!(e.doc.text(), "b1 a2 a3");
-        assert_eq!(e.primary().range(), TextRange::new(ts(3), ts(5)), "moves to the next match");
-        assert_eq!(e.find_with(r"a(\d)", &re, true, false).unwrap(), Some(TextRange::new(ts(6), ts(8))), "backwards wraps around");
+        assert_eq!(
+            e.primary().range(),
+            TextRange::new(ts(3), ts(5)),
+            "moves to the next match"
+        );
+        assert_eq!(
+            e.find_with(r"a(\d)", &re, true, false).unwrap(),
+            Some(TextRange::new(ts(6), ts(8))),
+            "backwards wraps around"
+        );
     }
 
     #[test]
     fn each_replace_takes_the_next_occurrence() {
         // Two clicks on Replace change occurrences 1 and 2: Replace moves on by
         // itself, so the bar must not step once more after it (that skipped one).
-        let mut e = EditorState::from_text("def f(prefix):\n    self.prefix = prefix\n", Language::Python);
-        assert!(e.find_with("prefix", &opts(), false, true).unwrap().is_some());
+        let mut e = EditorState::from_text(
+            "def f(prefix):\n    self.prefix = prefix\n",
+            Language::Python,
+        );
+        assert!(e
+            .find_with("prefix", &opts(), false, true)
+            .unwrap()
+            .is_some());
         assert!(e.replace_current_with("prefix", "pfx", &opts()).unwrap());
         assert!(e.replace_current_with("prefix", "pfx", &opts()).unwrap());
         assert_eq!(e.doc.text(), "def f(pfx):\n    self.pfx = prefix\n");
-        assert_eq!(e.doc.slice(e.primary().range()), "prefix", "the remaining occurrence is next");
+        assert_eq!(
+            e.doc.slice(e.primary().range()),
+            "prefix",
+            "the remaining occurrence is next"
+        );
         assert_eq!(e.primary().range().start(), ts(27));
     }
 
     #[test]
     fn in_selection_replace_all_and_select_all_matches() {
         let mut e = EditorState::from_text("x x\nx x\nx x\n", Language::PlainText);
-        let scoped = FindOptions { scope: Some(TextRange::new(ts(4), ts(7))), ..opts() };
+        let scoped = FindOptions {
+            scope: Some(TextRange::new(ts(4), ts(7))),
+            ..opts()
+        };
         assert_eq!(e.replace_all_with("x", "yy", &scoped, &[]).unwrap(), 2);
         assert_eq!(e.doc.text(), "x x\nyy yy\nx x\n");
         let mut e = EditorState::from_text("ab ab ab", Language::PlainText);
@@ -500,34 +710,90 @@ mod tests {
         let mut e = EditorState::from_text(&"x ".repeat(n), Language::PlainText);
         assert_eq!(e.find_matches("x", &opts()).unwrap().len(), MAX_MATCHES);
         let at = |i: usize| TextRange::new(ts(2 * i as u32), ts(2 * i as u32 + 1));
-        e.set_carets(vec![Caret::new(at(MAX_MATCHES + 1).start(), at(MAX_MATCHES + 1).end())]);
-        assert_eq!(e.find_with("x", &opts(), false, false).unwrap(), Some(at(MAX_MATCHES + 2)), "no wrap to the top");
-        assert_eq!(e.find_with("x", &opts(), true, false).unwrap(), Some(at(MAX_MATCHES + 1)));
+        e.set_carets(vec![Caret::new(
+            at(MAX_MATCHES + 1).start(),
+            at(MAX_MATCHES + 1).end(),
+        )]);
+        assert_eq!(
+            e.find_with("x", &opts(), false, false).unwrap(),
+            Some(at(MAX_MATCHES + 2)),
+            "no wrap to the top"
+        );
+        assert_eq!(
+            e.find_with("x", &opts(), true, false).unwrap(),
+            Some(at(MAX_MATCHES + 1))
+        );
         e.set_carets(vec![Caret::new(at(n - 1).start(), at(n - 1).end())]);
-        assert_eq!(e.find_with("x", &opts(), false, false).unwrap(), Some(at(0)), "wraps after the last match");
-        assert_eq!(e.find_with("x", &opts(), true, false).unwrap(), Some(at(n - 1)), "backwards from the first wraps to the last");
-        e.set_carets(vec![Caret::new(at(MAX_MATCHES + 3).start(), at(MAX_MATCHES + 3).end())]);
+        assert_eq!(
+            e.find_with("x", &opts(), false, false).unwrap(),
+            Some(at(0)),
+            "wraps after the last match"
+        );
+        assert_eq!(
+            e.find_with("x", &opts(), true, false).unwrap(),
+            Some(at(n - 1)),
+            "backwards from the first wraps to the last"
+        );
+        e.set_carets(vec![Caret::new(
+            at(MAX_MATCHES + 3).start(),
+            at(MAX_MATCHES + 3).end(),
+        )]);
         assert!(e.replace_current_with("x", "y", &opts()).unwrap());
-        assert_eq!(&e.doc.text()[2 * (MAX_MATCHES + 3)..2 * (MAX_MATCHES + 3) + 1], "y");
+        assert_eq!(
+            &e.doc.text()[2 * (MAX_MATCHES + 3)..2 * (MAX_MATCHES + 3) + 1],
+            "y"
+        );
     }
 
     #[test]
     fn scope_inside_a_multibyte_character_is_safe() {
         let text = "aé b";
         // 2 is inside "é" (bytes 1..3): the scope ends at the character start.
-        let scoped = FindOptions { scope: Some(TextRange::new(ts(0), ts(2))), ..opts() };
-        assert_eq!(find_matches(text, "a", &scoped).unwrap(), vec![TextRange::new(ts(0), ts(1))]);
-        let inner = FindOptions { scope: Some(TextRange::new(ts(2), ts(5))), ..opts() };
-        assert_eq!(find_matches(text, "b", &inner).unwrap(), vec![TextRange::new(ts(4), ts(5))]);
+        let scoped = FindOptions {
+            scope: Some(TextRange::new(ts(0), ts(2))),
+            ..opts()
+        };
+        assert_eq!(
+            find_matches(text, "a", &scoped).unwrap(),
+            vec![TextRange::new(ts(0), ts(1))]
+        );
+        let inner = FindOptions {
+            scope: Some(TextRange::new(ts(2), ts(5))),
+            ..opts()
+        };
+        assert_eq!(
+            find_matches(text, "b", &inner).unwrap(),
+            vec![TextRange::new(ts(4), ts(5))]
+        );
     }
 
     #[test]
     fn incremental_search_extends_in_place() {
         let mut e = EditorState::from_text("foo fool food", Language::PlainText);
-        assert_eq!(e.find_with("fo", &opts(), false, true).unwrap().map(|r| r.start()), Some(ts(0)));
-        assert_eq!(e.find_with("foo", &opts(), false, true).unwrap().map(|r| r.start()), Some(ts(0)));
-        assert_eq!(e.find_with("fool", &opts(), false, true).unwrap().map(|r| r.start()), Some(ts(4)));
-        assert_eq!(e.find_with("foo", &opts(), false, false).unwrap().map(|r| r.start()), Some(ts(9)));
+        assert_eq!(
+            e.find_with("fo", &opts(), false, true)
+                .unwrap()
+                .map(|r| r.start()),
+            Some(ts(0))
+        );
+        assert_eq!(
+            e.find_with("foo", &opts(), false, true)
+                .unwrap()
+                .map(|r| r.start()),
+            Some(ts(0))
+        );
+        assert_eq!(
+            e.find_with("fool", &opts(), false, true)
+                .unwrap()
+                .map(|r| r.start()),
+            Some(ts(4))
+        );
+        assert_eq!(
+            e.find_with("foo", &opts(), false, false)
+                .unwrap()
+                .map(|r| r.start()),
+            Some(ts(9))
+        );
     }
 }
 
@@ -537,9 +803,20 @@ mod review_tests {
 
     #[test]
     fn caret_does_not_match_after_the_final_newline_and_whole_words_allow_punctuation() {
-        let opts = FindOptions { regex: true, ..Default::default() };
+        let opts = FindOptions {
+            regex: true,
+            ..Default::default()
+        };
         assert_eq!(find_matches("ab\ncd\n", "^", &opts).unwrap().len(), 2);
-        let opts = FindOptions { whole_words: true, ..Default::default() };
-        assert_eq!(find_matches("foo(x) foo() xfoo(", "foo(", &opts).unwrap().len(), 2);
+        let opts = FindOptions {
+            whole_words: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            find_matches("foo(x) foo() xfoo(", "foo(", &opts)
+                .unwrap()
+                .len(),
+            2
+        );
     }
 }

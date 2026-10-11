@@ -22,18 +22,25 @@ use crate::runner::{Outcome, Summary, TestEvent, TestResult};
 /// Reporter the IDE passes to trial (`--reporter=timing`).
 pub const TRIAL_REPORTER: &str = "timing";
 
-const DOUBLE_SEPARATOR: &str = "===============================================================================";
-const SEPARATOR: &str = "-------------------------------------------------------------------------------";
+const DOUBLE_SEPARATOR: &str =
+    "===============================================================================";
+const SEPARATOR: &str =
+    "-------------------------------------------------------------------------------";
 
 /// The module name trial gives a Python file (Twisted's
 /// `filenameToModuleName`): the file stem prefixed by every enclosing package
 /// (directory with `__init__.py`). Also returns the directory that must be
 /// on `sys.path` to import the module under that name.
 pub fn trial_module_name(file: &Path) -> (String, PathBuf) {
-    let mut name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut name = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
     while dir.join("__init__.py").is_file() {
-        let Some(pkg) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else { break };
+        let Some(pkg) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            break;
+        };
         name = format!("{pkg}.{name}");
         match dir.parent() {
             Some(p) => dir = p.to_path_buf(),
@@ -49,7 +56,10 @@ pub fn file_uses_trial(text: &str) -> bool {
 }
 
 fn rel_string(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// Maps trial's dotted test names to node ids and source locations.
@@ -70,7 +80,10 @@ impl TrialIds {
     /// (`pkg.mod` → `pkg/mod.py`), files added with [`TrialIds::add_file`]
     /// are found under the name trial gives them.
     pub fn new(root: &Path) -> TrialIds {
-        TrialIds { root: root.to_path_buf(), ..TrialIds::default() }
+        TrialIds {
+            root: root.to_path_buf(),
+            ..TrialIds::default()
+        }
     }
 
     /// A mapping that knows every Python test module of the project (as
@@ -87,11 +100,17 @@ impl TrialIds {
     /// trial module name and its root-relative dotted name, with the
     /// locations of the tests it defines.
     pub fn add_file(&mut self, file: &Path) {
-        let abs = if file.is_absolute() { file.to_path_buf() } else { self.root.join(file) };
+        let abs = if file.is_absolute() {
+            file.to_path_buf()
+        } else {
+            self.root.join(file)
+        };
         if self.files.contains(&abs) {
             return;
         }
-        let items = std::fs::read_to_string(&abs).map(|text| discover_file_in(&self.root, &abs, &text)).unwrap_or_default();
+        let items = std::fs::read_to_string(&abs)
+            .map(|text| discover_file_in(&self.root, &abs, &text))
+            .unwrap_or_default();
         self.add_discovered(&abs, &items);
     }
 
@@ -101,15 +120,26 @@ impl TrialIds {
             return;
         }
         let (name, _) = trial_module_name(abs);
-        self.modules.entry(name).or_insert_with(|| abs.to_path_buf());
+        self.modules
+            .entry(name)
+            .or_insert_with(|| abs.to_path_buf());
         let rel = rel_string(&self.root, abs);
-        if let Some(dotted) = rel.strip_suffix(".py").filter(|_| !Path::new(&rel).is_absolute()) {
-            let dotted = dotted.strip_suffix("/__init__").unwrap_or(dotted).replace('/', ".");
-            self.modules.entry(dotted).or_insert_with(|| abs.to_path_buf());
+        if let Some(dotted) = rel
+            .strip_suffix(".py")
+            .filter(|_| !Path::new(&rel).is_absolute())
+        {
+            let dotted = dotted
+                .strip_suffix("/__init__")
+                .unwrap_or(dotted)
+                .replace('/', ".");
+            self.modules
+                .entry(dotted)
+                .or_insert_with(|| abs.to_path_buf());
         }
         self.locations.insert(rel, (abs.to_path_buf(), 1));
         for it in items.iter().flat_map(|i| i.walk()) {
-            self.locations.insert(it.id.clone(), (abs.to_path_buf(), it.line));
+            self.locations
+                .insert(it.id.clone(), (abs.to_path_buf(), it.line));
         }
     }
 
@@ -117,7 +147,12 @@ impl TrialIds {
         if let Some(f) = self.modules.get(module) {
             return Some(f.clone());
         }
-        if self.missing.contains(module) || module.is_empty() || module.split('.').any(|s| s.is_empty() || s.contains(['/', '\\'])) {
+        if self.missing.contains(module)
+            || module.is_empty()
+            || module
+                .split('.')
+                .any(|s| s.is_empty() || s.contains(['/', '\\']))
+        {
             return None;
         }
         let base = self.root.join(module.replace('.', "/"));
@@ -144,7 +179,11 @@ impl TrialIds {
         let t = trial_id.trim();
         if t.ends_with(".py") || t.contains(['/', '\\']) {
             let p = Path::new(t);
-            let abs = if p.is_absolute() { p.to_path_buf() } else { self.root.join(p) };
+            let abs = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                self.root.join(p)
+            };
             return rel_string(&self.root, &abs);
         }
         match self.split_dotted(t) {
@@ -191,7 +230,15 @@ enum Status {
     UnexpectedSuccess,
 }
 
-const STATUS_TOKENS: &[(&str, Status)] = &[("[OK]", Status::Ok), ("[FAILURE]", Status::Failure), ("[FAIL]", Status::Failure), ("[ERROR]", Status::Error), ("[SKIPPED]", Status::Skipped), ("[TODO]", Status::Todo), ("[SUCCESS!?!]", Status::UnexpectedSuccess)];
+const STATUS_TOKENS: &[(&str, Status)] = &[
+    ("[OK]", Status::Ok),
+    ("[FAILURE]", Status::Failure),
+    ("[FAIL]", Status::Failure),
+    ("[ERROR]", Status::Error),
+    ("[SKIPPED]", Status::Skipped),
+    ("[TODO]", Status::Todo),
+    ("[SUCCESS!?!]", Status::UnexpectedSuccess),
+];
 
 impl Status {
     /// `(outcome, xfail)`: trial's todo is pytest's xfail, an unexpected
@@ -261,7 +308,11 @@ fn progress_start(line: &str) -> Option<(usize, &str, &str)> {
 
 /// `(0.001 secs)` → seconds.
 fn timing(line: &str) -> Option<f64> {
-    line.trim().strip_prefix('(')?.strip_suffix(" secs)")?.parse().ok()
+    line.trim()
+        .strip_prefix('(')?
+        .strip_suffix(" secs)")?
+        .parse()
+        .ok()
 }
 
 /// Removes ANSI color sequences (trial colors the tree reporter on terminals).
@@ -307,7 +358,10 @@ fn exception_line(traceback: &str) -> String {
 /// `Reason: 'known bug'` → `known bug`.
 fn todo_reason(line: &str) -> Option<String> {
     let r = line.strip_prefix("Reason: ")?.trim();
-    let unquoted = r.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')).or_else(|| r.strip_prefix('"').and_then(|x| x.strip_suffix('"')));
+    let unquoted = r
+        .strip_prefix('\'')
+        .and_then(|x| x.strip_suffix('\''))
+        .or_else(|| r.strip_prefix('"').and_then(|x| x.strip_suffix('"')));
     Some(unquoted.unwrap_or(r).to_string())
 }
 
@@ -359,7 +413,22 @@ impl TrialParser {
     /// A parser resolving ids with `ids`. A `live` parser reports problems
     /// as soon as their status is printed (and again with details).
     pub fn new(ids: TrialIds, live: bool) -> TrialParser {
-        TrialParser { ids, live, section: Section::Tests, tree: Vec::new(), current: None, awaiting_time: None, tests: Vec::new(), by_id: HashMap::new(), collected: HashSet::new(), block: Vec::new(), ran: None, verdict: None, verdict_counts: None, progress_seen: false }
+        TrialParser {
+            ids,
+            live,
+            section: Section::Tests,
+            tree: Vec::new(),
+            current: None,
+            awaiting_time: None,
+            tests: Vec::new(),
+            by_id: HashMap::new(),
+            collected: HashSet::new(),
+            block: Vec::new(),
+            ran: None,
+            verdict: None,
+            verdict_counts: None,
+            progress_seen: false,
+        }
     }
 
     /// Marks ids as already announced (no `Collected` event for them).
@@ -385,9 +454,24 @@ impl TrialParser {
         if self.collected.insert(id.clone()) {
             let (path, line) = self.ids.location(&id);
             let name = id.rsplit("::").next().unwrap_or(&id).to_string();
-            events.push(TestEvent::Collected { id: id.clone(), name, path, line });
+            events.push(TestEvent::Collected {
+                id: id.clone(),
+                name,
+                path,
+                line,
+            });
         }
-        self.tests.push(TrialTest { id: id.clone(), outcome: None, xfail: false, duration: 0.0, output: Vec::new(), message: String::new(), traceback: String::new(), detailed: false, final_emitted: false });
+        self.tests.push(TrialTest {
+            id: id.clone(),
+            outcome: None,
+            xfail: false,
+            duration: 0.0,
+            output: Vec::new(),
+            message: String::new(),
+            traceback: String::new(),
+            detailed: false,
+            final_emitted: false,
+        });
         self.by_id.insert(id, self.tests.len() - 1);
         self.tests.len() - 1
     }
@@ -463,7 +547,11 @@ impl TrialParser {
         // Tree reporter prelude: `module` / `  Class` lines.
         let name = line.trim();
         let indent = line.len() - line.trim_start().len();
-        if !name.is_empty() && !name.contains(char::is_whitespace) && indent % 2 == 0 && indent / 2 <= self.tree.len() {
+        if !name.is_empty()
+            && !name.contains(char::is_whitespace)
+            && indent % 2 == 0
+            && indent / 2 <= self.tree.len()
+        {
             self.tree.truncate(indent / 2);
             self.tree.push(name.to_string());
         }
@@ -479,7 +567,9 @@ impl TrialParser {
     fn set_outcome(&mut self, i: usize, status: Status) {
         let (o, xfail) = status.outcome();
         let t = &mut self.tests[i];
-        if t.outcome.is_none_or(|prev| rank(o) > rank(prev) || (rank(o) == rank(prev) && xfail)) {
+        if t.outcome
+            .is_none_or(|prev| rank(o) > rank(prev) || (rank(o) == rank(prev) && xfail))
+        {
             t.outcome = Some(o);
             t.xfail = xfail;
         }
@@ -490,7 +580,11 @@ impl TrialParser {
         for s in statuses {
             self.set_outcome(i, *s);
         }
-        let worst = statuses.iter().copied().max_by_key(|s| rank(s.outcome().0)).unwrap_or(Status::Ok);
+        let worst = statuses
+            .iter()
+            .copied()
+            .max_by_key(|s| rank(s.outcome().0))
+            .unwrap_or(Status::Ok);
         if self.tests[i].message.is_empty() && worst != Status::Ok {
             self.tests[i].message = worst.label().to_string();
         }
@@ -512,7 +606,18 @@ impl TrialParser {
 
     fn result(&self, i: usize) -> TestResult {
         let t = &self.tests[i];
-        TestResult { id: t.id.clone(), outcome: t.outcome.unwrap_or(Outcome::Error), duration: t.duration, message: t.message.clone(), traceback: t.traceback.clone(), stdout: t.output.join("\n"), stderr: String::new(), xfail: t.xfail, expected: None, actual: None }
+        TestResult {
+            id: t.id.clone(),
+            outcome: t.outcome.unwrap_or(Outcome::Error),
+            duration: t.duration,
+            message: t.message.clone(),
+            traceback: t.traceback.clone(),
+            stdout: t.output.join("\n"),
+            stderr: String::new(),
+            xfail: t.xfail,
+            expected: None,
+            actual: None,
+        }
     }
 
     fn summary_line(&mut self, line: &str, events: &mut Vec<TestEvent>) {
@@ -532,14 +637,24 @@ impl TrialParser {
     fn end_block(&mut self, events: &mut Vec<TestEvent>) {
         let lines = std::mem::take(&mut self.block);
         let Some(flavor) = lines.first() else { return };
-        let Some(status) = STATUS_TOKENS.iter().find(|(t, _)| flavor.trim() == *t).map(|(_, s)| *s) else { return };
+        let Some(status) = STATUS_TOKENS
+            .iter()
+            .find(|(t, _)| flavor.trim() == *t)
+            .map(|(_, s)| *s)
+        else {
+            return;
+        };
         let body = &lines[1..];
         let (reason_lines, id_lines) = match body.iter().rposition(|l| l.trim().is_empty()) {
             Some(i) => (&body[..i], &body[i + 1..]),
             None => body.split_at(body.len().saturating_sub(1)),
         };
         let reason = reason_lines.join("\n").trim_end().to_string();
-        let ids: Vec<String> = id_lines.iter().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        let ids: Vec<String> = id_lines
+            .iter()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
         for trial_id in ids {
             let i = self.test_index(&trial_id, events);
             self.apply_detail(i, status, &reason);
@@ -558,13 +673,24 @@ impl TrialParser {
                     Some(t) => (t, lines.collect::<Vec<_>>().join("\n")),
                     None => (String::new(), reason.to_string()),
                 };
-                let todo_note = if todo.is_empty() { String::new() } else { format!(" (todo: {todo})") };
+                let todo_note = if todo.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (todo: {todo})")
+                };
                 if status == Status::Todo {
                     let exc = exception_line(&rest);
-                    let msg = if exc.is_empty() { format!("expected failure{todo_note}") } else { format!("expected failure: {exc}{todo_note}") };
+                    let msg = if exc.is_empty() {
+                        format!("expected failure{todo_note}")
+                    } else {
+                        format!("expected failure: {exc}{todo_note}")
+                    };
                     (msg, rest.trim_end().to_string())
                 } else {
-                    (format!("unexpected success{todo_note}"), rest.trim_end().to_string())
+                    (
+                        format!("unexpected success{todo_note}"),
+                        rest.trim_end().to_string(),
+                    )
                 }
             }
             Status::Failure | Status::Error => (exception_line(reason), reason.to_string()),
@@ -592,7 +718,9 @@ impl TrialParser {
             self.progress_done(i, events);
         }
         for i in 0..self.tests.len() {
-            if !self.tests[i].final_emitted && (self.tests[i].detailed || self.tests[i].outcome.is_some()) {
+            if !self.tests[i].final_emitted
+                && (self.tests[i].detailed || self.tests[i].outcome.is_some())
+            {
                 self.tests[i].final_emitted = true;
                 events.push(TestEvent::Result(self.result(i)));
             }
@@ -604,19 +732,40 @@ impl TrialParser {
         if let Some(rest) = l.strip_prefix("Ran ") {
             let mut words = rest.split_whitespace();
             let n = words.next().and_then(|w| w.parse::<usize>().ok());
-            let secs = rest.rsplit_once(" in ").and_then(|(_, s)| s.strip_suffix('s')).and_then(|s| s.parse::<f64>().ok());
+            let secs = rest
+                .rsplit_once(" in ")
+                .and_then(|(_, s)| s.strip_suffix('s'))
+                .and_then(|s| s.parse::<f64>().ok());
             if let Some(n) = n {
                 self.ran = Some((n, secs.unwrap_or(0.0)));
             }
-        } else if let Some(rest) = l.strip_prefix("PASSED").or_else(|| l.strip_prefix("FAILED")) {
+        } else if let Some(rest) = l
+            .strip_prefix("PASSED")
+            .or_else(|| l.strip_prefix("FAILED"))
+        {
             if !(rest.is_empty() || rest.starts_with(" (")) {
                 return;
             }
             self.verdict = Some(l.starts_with("PASSED"));
             // `FAILED (skips=2, expectedFailures=1, failures=2, errors=2, unexpectedSuccesses=1, successes=2)`
             let counts = rest.trim().trim_start_matches('(').trim_end_matches(')');
-            let get = |key: &str| counts.split(", ").find_map(|kv| kv.strip_prefix(key)?.strip_prefix('=')?.parse::<usize>().ok()).unwrap_or(0);
-            self.verdict_counts = Some((get("successes") + get("unexpectedSuccesses"), get("failures"), get("skips") + get("expectedFailures"), get("errors")));
+            let get = |key: &str| {
+                counts
+                    .split(", ")
+                    .find_map(|kv| {
+                        kv.strip_prefix(key)?
+                            .strip_prefix('=')?
+                            .parse::<usize>()
+                            .ok()
+                    })
+                    .unwrap_or(0)
+            };
+            self.verdict_counts = Some((
+                get("successes") + get("unexpectedSuccesses"),
+                get("failures"),
+                get("skips") + get("expectedFailures"),
+                get("errors"),
+            ));
         }
     }
 
@@ -649,7 +798,10 @@ impl TrialParser {
                 }
             }
         }
-        summary.duration = self.ran.map(|(_, s)| s).unwrap_or_else(|| self.tests.iter().map(|t| t.duration).sum());
+        summary.duration = self
+            .ran
+            .map(|(_, s)| s)
+            .unwrap_or_else(|| self.tests.iter().map(|t| t.duration).sum());
         summary.exit_code = exit_code.or_else(|| self.verdict.map(|ok| if ok { 0 } else { 1 }));
         events.push(TestEvent::Done(summary));
         events
@@ -672,7 +824,10 @@ pub fn parse_trial_output(output: &str, project_root: &Path) -> Vec<TestEvent> {
 /// [extra] [targets]` (the reporter is left alone when `extra_args` choose one).
 pub fn trial_args(trial_targets: &[String], extra_args: &[String]) -> Vec<String> {
     let mut args: Vec<String> = vec!["-m".into(), "twisted.trial".into()];
-    if !extra_args.iter().any(|a| a == "--reporter" || a.starts_with("--reporter=")) {
+    if !extra_args
+        .iter()
+        .any(|a| a == "--reporter" || a.starts_with("--reporter="))
+    {
         args.push(format!("--reporter={TRIAL_REPORTER}"));
     }
     args.extend(extra_args.iter().cloned());
@@ -692,20 +847,53 @@ pub(crate) struct TrialPlan {
 }
 
 fn leaves(items: &[TestItem]) -> Vec<TestItem> {
-    items.iter().flat_map(|i| i.walk()).filter(|i| i.kind == TestKind::Function).cloned().collect()
+    items
+        .iter()
+        .flat_map(|i| i.walk())
+        .filter(|i| i.kind == TestKind::Function)
+        .cloned()
+        .collect()
 }
 
 /// `test_*.py` files under `dir` (trial's package recursion).
 fn trial_files_under(dir: &Path) -> Vec<PathBuf> {
-    let walker = ignore::WalkBuilder::new(dir).hidden(true).git_ignore(true).git_exclude(true).follow_links(false).max_depth(Some(24)).filter_entry(|e| !e.path().file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n))).build();
-    let mut files: Vec<PathBuf> = walker.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("test_") && n.ends_with(".py"))).collect();
+    let walker = ignore::WalkBuilder::new(dir)
+        .hidden(true)
+        .git_ignore(true)
+        .git_exclude(true)
+        .follow_links(false)
+        .max_depth(Some(24))
+        .filter_entry(|e| {
+            !e.path()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| SKIP_DIRS.contains(&n))
+        })
+        .build();
+    let mut files: Vec<PathBuf> = walker
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .map(|e| e.into_path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("test_") && n.ends_with(".py"))
+        })
+        .collect();
     files.sort();
     files
 }
 
 /// Test modules of the project trial can run (they define `TestCase`s).
 fn project_trial_files(root: &Path) -> Vec<PathBuf> {
-    discover_project(root).into_iter().filter(|m| m.children.iter().any(|c| c.kind == TestKind::Class) && std::fs::read_to_string(&m.path).is_ok_and(|t| t.contains("TestCase"))).map(|m| m.path).collect()
+    discover_project(root)
+        .into_iter()
+        .filter(|m| {
+            m.children.iter().any(|c| c.kind == TestKind::Class)
+                && std::fs::read_to_string(&m.path).is_ok_and(|t| t.contains("TestCase"))
+        })
+        .map(|m| m.path)
+        .collect()
 }
 
 enum Target {
@@ -737,7 +925,11 @@ pub(crate) fn plan(root: &Path, targets: &[String], extra_args: &[String]) -> Tr
     let mut ids = TrialIds::new(root);
     let mut resolved: Vec<Target> = Vec::new();
     if targets.is_empty() {
-        resolved.extend(project_trial_files(root).into_iter().map(|f| Target::File(f, None)));
+        resolved.extend(
+            project_trial_files(root)
+                .into_iter()
+                .map(|f| Target::File(f, None)),
+        );
     }
     for t in targets {
         let (file_part, rest) = match t.split_once("::") {
@@ -745,12 +937,23 @@ pub(crate) fn plan(root: &Path, targets: &[String], extra_args: &[String]) -> Tr
             None => (t.as_str(), None),
         };
         let p = Path::new(file_part);
-        let abs = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        };
         if abs.is_dir() {
-            resolved.extend(trial_files_under(&abs).into_iter().map(|f| Target::File(f, None)));
+            resolved.extend(
+                trial_files_under(&abs)
+                    .into_iter()
+                    .map(|f| Target::File(f, None)),
+            );
         } else if abs.is_file() {
             resolved.push(Target::File(abs, rest.filter(|r| !r.is_empty())));
-        } else if let Some((file, member)) = (rest.is_none() && !t.contains(['/', '\\'])).then(|| ids.split_dotted(t)).flatten() {
+        } else if let Some((file, member)) = (rest.is_none() && !t.contains(['/', '\\']))
+            .then(|| ids.split_dotted(t))
+            .flatten()
+        {
             // `pkg.tests.test_x.Case.test` of a module under the root.
             resolved.push(Target::File(file, member));
         } else {
@@ -782,7 +985,9 @@ pub(crate) fn plan(root: &Path, targets: &[String], extra_args: &[String]) -> Tr
         let selected: Vec<TestItem> = match &member {
             Some(m) => {
                 let wanted = format!("{rel}::{m}");
-                all.into_iter().filter(|it| it.id == wanted || it.id.starts_with(&format!("{wanted}::"))).collect()
+                all.into_iter()
+                    .filter(|it| it.id == wanted || it.id.starts_with(&format!("{wanted}::")))
+                    .collect()
             }
             None => all,
         };
@@ -790,7 +995,10 @@ pub(crate) fn plan(root: &Path, targets: &[String], extra_args: &[String]) -> Tr
             Some(k) => {
                 let k = k.to_lowercase();
                 for it in selected {
-                    let dotted = format!("{module}.{}", it.id.split("::").skip(1).collect::<Vec<_>>().join("."));
+                    let dotted = format!(
+                        "{module}.{}",
+                        it.id.split("::").skip(1).collect::<Vec<_>>().join(".")
+                    );
                     if dotted.to_lowercase().contains(&k) || it.id.to_lowercase().contains(&k) {
                         args_targets.push(dotted);
                         tests.push(it);
@@ -810,7 +1018,12 @@ pub(crate) fn plan(root: &Path, targets: &[String], extra_args: &[String]) -> Tr
     args_targets.retain(|a| seen.insert(a.clone()));
     let mut seen = HashSet::new();
     tests.retain(|t| seen.insert(t.id.clone()));
-    TrialPlan { args: trial_args(&args_targets, &extra), pythonpath, ids, tests }
+    TrialPlan {
+        args: trial_args(&args_targets, &extra),
+        pythonpath,
+        ids,
+        tests,
+    }
 }
 
 /// State of a running trial process.
@@ -823,10 +1036,25 @@ pub(crate) struct TrialRun {
 impl TrialRun {
     /// Returns the run state and `Collected` events for the statically known tests.
     pub fn new(plan: TrialPlan) -> (TrialRun, Vec<TestEvent>) {
-        let events: Vec<TestEvent> = plan.tests.iter().map(|t| TestEvent::Collected { id: t.id.clone(), name: t.name.clone(), path: Some(t.path.clone()), line: Some(t.line) }).collect();
+        let events: Vec<TestEvent> = plan
+            .tests
+            .iter()
+            .map(|t| TestEvent::Collected {
+                id: t.id.clone(),
+                name: t.name.clone(),
+                path: Some(t.path.clone()),
+                line: Some(t.line),
+            })
+            .collect();
         let mut parser = TrialParser::new(plan.ids, true);
         parser.mark_collected(plan.tests.into_iter().map(|t| t.id));
-        (TrialRun { parser, stderr_tail: VecDeque::new() }, events)
+        (
+            TrialRun {
+                parser,
+                stderr_tail: VecDeque::new(),
+            },
+            events,
+        )
     }
 
     pub fn stdout_line(&mut self, line: &str) -> Vec<TestEvent> {
@@ -844,14 +1072,27 @@ impl TrialRun {
     /// or `Failed` when trial did not run (not installed, bad arguments).
     pub fn finish(&mut self, exit_code: i32, interpreter: &Path) -> Vec<TestEvent> {
         if !self.parser.saw_verdict() && self.parser.test_count() == 0 {
-            let stderr: Vec<&str> = self.stderr_tail.iter().map(String::as_str).filter(|l| !l.trim().is_empty()).collect();
-            let missing = stderr.iter().any(|l| l.contains("No module named twisted") || l.contains("No module named 'twisted"));
+            let stderr: Vec<&str> = self
+                .stderr_tail
+                .iter()
+                .map(String::as_str)
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            let missing = stderr.iter().any(|l| {
+                l.contains("No module named twisted") || l.contains("No module named 'twisted")
+            });
             let msg = if missing {
-                format!("Twisted is not installed for {0}. Install it with: {0} -m pip install twisted", interpreter.display())
+                format!(
+                    "Twisted is not installed for {0}. Install it with: {0} -m pip install twisted",
+                    interpreter.display()
+                )
             } else if stderr.is_empty() {
                 format!("trial exited with code {exit_code} without running tests")
             } else {
-                format!("trial exited with code {exit_code}: {}", stderr[stderr.len().saturating_sub(5)..].join("\n"))
+                format!(
+                    "trial exited with code {exit_code}: {}",
+                    stderr[stderr.len().saturating_sub(5)..].join("\n")
+                )
             };
             return vec![TestEvent::Failed(msg)];
         }
@@ -866,10 +1107,22 @@ mod tests {
     #[test]
     fn status_tokens() {
         assert_eq!(split_statuses("[OK]"), Some(("", vec![Status::Ok])));
-        assert_eq!(split_statuses("hello[OK]  "), Some(("hello", vec![Status::Ok])));
-        assert_eq!(split_statuses("        [FAILURE][ERROR]"), Some(("", vec![Status::Failure, Status::Error])));
-        assert_eq!(split_statuses("   [FAIL]"), Some(("", vec![Status::Failure])));
-        assert_eq!(split_statuses("[SUCCESS!?!]"), Some(("", vec![Status::UnexpectedSuccess])));
+        assert_eq!(
+            split_statuses("hello[OK]  "),
+            Some(("hello", vec![Status::Ok]))
+        );
+        assert_eq!(
+            split_statuses("        [FAILURE][ERROR]"),
+            Some(("", vec![Status::Failure, Status::Error]))
+        );
+        assert_eq!(
+            split_statuses("   [FAIL]"),
+            Some(("", vec![Status::Failure]))
+        );
+        assert_eq!(
+            split_statuses("[SUCCESS!?!]"),
+            Some(("", vec![Status::UnexpectedSuccess]))
+        );
         assert_eq!(split_statuses("plain output"), None);
         assert_eq!(timing("(0.051 secs)"), Some(0.051));
         assert_eq!(timing("(fast)"), None);
@@ -877,11 +1130,20 @@ mod tests {
 
     #[test]
     fn progress_lines() {
-        assert_eq!(progress_start("test_a.T.test_x ... [OK]"), Some((0, "test_a.T.test_x", "[OK]")));
-        assert_eq!(progress_start("    test_x ...      [SKIPPED]"), Some((4, "test_x", "     [SKIPPED]")));
+        assert_eq!(
+            progress_start("test_a.T.test_x ... [OK]"),
+            Some((0, "test_a.T.test_x", "[OK]"))
+        );
+        assert_eq!(
+            progress_start("    test_x ...      [SKIPPED]"),
+            Some((4, "test_x", "     [SKIPPED]"))
+        );
         assert_eq!(progress_start("a.b.c ..."), Some((0, "a.b.c", "")));
         assert_eq!(progress_start("Loading things ... done"), None);
-        assert_eq!(progress_start("my tests/test_x.py ... [ERROR]"), Some((0, "my tests/test_x.py", "[ERROR]")));
+        assert_eq!(
+            progress_start("my tests/test_x.py ... [ERROR]"),
+            Some((0, "my tests/test_x.py", "[ERROR]"))
+        );
         assert_eq!(strip_ansi("\u{1b}[32m[OK]\u{1b}[0m"), "[OK]");
     }
 
@@ -905,19 +1167,38 @@ mod tests {
         std::fs::write(root.join("pkg/__init__.py"), "").unwrap();
         std::fs::write(root.join("pkg/sub/__init__.py"), "").unwrap();
         std::fs::write(root.join("pkg/sub/test_a.py"), "from twisted.trial import unittest\nclass A(unittest.TestCase):\n    def test_x(self):\n        pass\n").unwrap();
-        std::fs::write(root.join("tests/test_b.py"), "import unittest\nclass B(unittest.TestCase):\n    def test_y(self):\n        pass\n").unwrap();
-        assert_eq!(trial_module_name(&root.join("pkg/sub/test_a.py")), ("pkg.sub.test_a".to_string(), root.to_path_buf()));
-        assert_eq!(trial_module_name(&root.join("tests/test_b.py")), ("test_b".to_string(), root.join("tests")));
+        std::fs::write(
+            root.join("tests/test_b.py"),
+            "import unittest\nclass B(unittest.TestCase):\n    def test_y(self):\n        pass\n",
+        )
+        .unwrap();
+        assert_eq!(
+            trial_module_name(&root.join("pkg/sub/test_a.py")),
+            ("pkg.sub.test_a".to_string(), root.to_path_buf())
+        );
+        assert_eq!(
+            trial_module_name(&root.join("tests/test_b.py")),
+            ("test_b".to_string(), root.join("tests"))
+        );
         let mut ids = TrialIds::new(root);
         ids.add_file(&root.join("tests/test_b.py"));
         assert_eq!(ids.node_id("test_b.B.test_y"), "tests/test_b.py::B::test_y");
-        assert_eq!(ids.location("tests/test_b.py::B::test_y"), (Some(root.join("tests/test_b.py")), Some(3)));
+        assert_eq!(
+            ids.location("tests/test_b.py::B::test_y"),
+            (Some(root.join("tests/test_b.py")), Some(3))
+        );
         // Packages resolve from the root without registration.
-        assert_eq!(ids.node_id("pkg.sub.test_a.A.test_x"), "pkg/sub/test_a.py::A::test_x");
+        assert_eq!(
+            ids.node_id("pkg.sub.test_a.A.test_x"),
+            "pkg/sub/test_a.py::A::test_x"
+        );
         assert_eq!(ids.location("pkg/sub/test_a.py::A::test_x").1, Some(3));
         assert_eq!(ids.node_id("pkg.sub.test_a"), "pkg/sub/test_a.py");
         assert_eq!(ids.node_id("tests/test_b.py"), "tests/test_b.py");
-        assert_eq!(ids.node_id(&root.join("tests/test_b.py").to_string_lossy()), "tests/test_b.py");
+        assert_eq!(
+            ids.node_id(&root.join("tests/test_b.py").to_string_lossy()),
+            "tests/test_b.py"
+        );
         assert_eq!(ids.node_id("nosuch.Mod.test"), "nosuch.Mod.test");
         assert!(file_uses_trial("from twisted.trial import unittest"));
         assert!(!file_uses_trial("import unittest"));
@@ -929,33 +1210,118 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join("tests")).unwrap();
         std::fs::write(root.join("tests/test_b.py"), "from twisted.trial import unittest\nclass B(unittest.TestCase):\n    def test_y(self):\n        pass\n    def test_z(self):\n        pass\n").unwrap();
-        std::fs::write(root.join("tests/test_plain.py"), "def test_f():\n    pass\n").unwrap();
+        std::fs::write(
+            root.join("tests/test_plain.py"),
+            "def test_f():\n    pass\n",
+        )
+        .unwrap();
         std::fs::write(root.join("tests/helper.py"), "X = 1\n").unwrap();
 
         let whole = plan(&root, &[], &[]);
-        assert_eq!(whole.args, vec!["-m", "twisted.trial", "--reporter=timing", "tests/test_b.py"]);
+        assert_eq!(
+            whole.args,
+            vec![
+                "-m",
+                "twisted.trial",
+                "--reporter=timing",
+                "tests/test_b.py"
+            ]
+        );
         assert_eq!(whole.pythonpath, vec![root.join("tests")]);
-        assert_eq!(whole.tests.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["tests/test_b.py::B::test_y", "tests/test_b.py::B::test_z"]);
+        assert_eq!(
+            whole
+                .tests
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["tests/test_b.py::B::test_y", "tests/test_b.py::B::test_z"]
+        );
 
-        let node = plan(&root, &["tests/test_b.py::B::test_z".into(), root.join("tests/test_b.py").to_string_lossy().into_owned() + "::B"], &["-x".into()]);
-        assert_eq!(node.args, vec!["-m", "twisted.trial", "--reporter=timing", "-x", "test_b.B.test_z", "test_b.B"]);
+        let node = plan(
+            &root,
+            &[
+                "tests/test_b.py::B::test_z".into(),
+                root.join("tests/test_b.py").to_string_lossy().into_owned() + "::B",
+            ],
+            &["-x".into()],
+        );
+        assert_eq!(
+            node.args,
+            vec![
+                "-m",
+                "twisted.trial",
+                "--reporter=timing",
+                "-x",
+                "test_b.B.test_z",
+                "test_b.B"
+            ]
+        );
         assert_eq!(node.tests.len(), 2);
 
-        let dir_target = plan(&root, &["tests".into(), "pkg.mod.Case".into()], &["--reporter=bwverbose".into()]);
-        assert_eq!(dir_target.args, vec!["-m", "twisted.trial", "--reporter=bwverbose", "tests/test_b.py", "tests/test_plain.py", "pkg.mod.Case"]);
+        let dir_target = plan(
+            &root,
+            &["tests".into(), "pkg.mod.Case".into()],
+            &["--reporter=bwverbose".into()],
+        );
+        assert_eq!(
+            dir_target.args,
+            vec![
+                "-m",
+                "twisted.trial",
+                "--reporter=bwverbose",
+                "tests/test_b.py",
+                "tests/test_plain.py",
+                "pkg.mod.Case"
+            ]
+        );
 
         let keyword = plan(&root, &[], &["-k".into(), "Z".into()]);
-        assert_eq!(keyword.args, vec!["-m", "twisted.trial", "--reporter=timing", "test_b.B.test_z"]);
-        assert_eq!(keyword.tests.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), vec!["test_z"]);
+        assert_eq!(
+            keyword.args,
+            vec![
+                "-m",
+                "twisted.trial",
+                "--reporter=timing",
+                "test_b.B.test_z"
+            ]
+        );
+        assert_eq!(
+            keyword
+                .tests
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_z"]
+        );
         let none = plan(&root, &[], &["-knothing".into()]);
         assert_eq!(none.args, vec!["-m", "twisted.trial", "--reporter=timing"]);
 
         // Dotted names of modules under the root are resolved to their files
         // (trial itself cannot import `tests.test_b` without `__init__.py`).
-        let dotted = plan(&root, &["tests.test_b.B.test_y".into(), "pkg.mod.Case".into()], &["-k".into(), "test".into()]);
-        assert_eq!(dotted.args, vec!["-m", "twisted.trial", "--reporter=timing", "test_b.B.test_y", "pkg.mod.Case"]);
+        let dotted = plan(
+            &root,
+            &["tests.test_b.B.test_y".into(), "pkg.mod.Case".into()],
+            &["-k".into(), "test".into()],
+        );
+        assert_eq!(
+            dotted.args,
+            vec![
+                "-m",
+                "twisted.trial",
+                "--reporter=timing",
+                "test_b.B.test_y",
+                "pkg.mod.Case"
+            ]
+        );
         assert_eq!(dotted.pythonpath, vec![root.join("tests")]);
-        assert_eq!(dotted.tests.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["tests/test_b.py::B::test_y"]);
+        assert_eq!(
+            dotted
+                .tests
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["tests/test_b.py::B::test_y"]
+        );
     }
 
     #[test]
@@ -993,17 +1359,38 @@ FAILED (skips=2, failures=1, errors=1)
         let mut p = TrialParser::new(TrialIds::new(Path::new("/nonexistent-root")), false);
         let mut events: Vec<TestEvent> = out.lines().flat_map(|l| p.feed(l)).collect();
         events.extend(p.finish(None));
-        let results: Vec<&TestResult> = events.iter().filter_map(|e| if let TestEvent::Result(r) = e { Some(r) } else { None }).collect();
+        let results: Vec<&TestResult> = events
+            .iter()
+            .filter_map(|e| {
+                if let TestEvent::Result(r) = e {
+                    Some(r)
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert_eq!(results.len(), 3, "{events:#?}");
-        assert!(results.iter().take(2).all(|r| r.outcome == Outcome::Skipped && r.message == "same reason"));
+        assert!(results
+            .iter()
+            .take(2)
+            .all(|r| r.outcome == Outcome::Skipped && r.message == "same reason"));
         let three = results[2];
         assert_eq!(three.id, "a.T.test_three");
         assert_eq!(three.outcome, Outcome::Error);
         assert_eq!(three.message, "FailTest: nope");
-        assert!(three.traceback.contains("FailTest: nope") && three.traceback.contains("ReactorNotRestartable"), "{three:?}");
+        assert!(
+            three.traceback.contains("FailTest: nope")
+                && three.traceback.contains("ReactorNotRestartable"),
+            "{three:?}"
+        );
         assert_eq!(three.stdout, "some output\nmore output");
-        let Some(TestEvent::Done(s)) = events.last() else { panic!() };
-        assert_eq!((s.passed, s.failed, s.skipped, s.errors, s.exit_code), (0, 0, 2, 1, Some(1)));
+        let Some(TestEvent::Done(s)) = events.last() else {
+            panic!()
+        };
+        assert_eq!(
+            (s.passed, s.failed, s.skipped, s.errors, s.exit_code),
+            (0, 0, 2, 1, Some(1))
+        );
         assert!((s.duration - 0.010).abs() < 1e-9);
     }
 
@@ -1012,17 +1399,56 @@ FAILED (skips=2, failures=1, errors=1)
         let mut p = TrialParser::new(TrialIds::new(Path::new("/nonexistent-root")), true);
         let mut events = p.feed("a.T.test_x ... [FAILURE]");
         events.extend(p.feed("(0.002 secs)"));
-        let early: Vec<&TestResult> = events.iter().filter_map(|e| if let TestEvent::Result(r) = e { Some(r) } else { None }).collect();
+        let early: Vec<&TestResult> = events
+            .iter()
+            .filter_map(|e| {
+                if let TestEvent::Result(r) = e {
+                    Some(r)
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert_eq!(early.len(), 1);
-        assert_eq!((early[0].outcome, early[0].message.as_str(), early[0].duration), (Outcome::Failed, "failed", 0.002));
+        assert_eq!(
+            (
+                early[0].outcome,
+                early[0].message.as_str(),
+                early[0].duration
+            ),
+            (Outcome::Failed, "failed", 0.002)
+        );
         let mut later = Vec::new();
-        for l in ["", DOUBLE_SEPARATOR, "[FAIL]", "Traceback (most recent call last):", "builtins.AssertionError: x", "", "a.T.test_x", SEPARATOR, "Ran 1 tests in 0.002s", "", "FAILED (failures=1)"] {
+        for l in [
+            "",
+            DOUBLE_SEPARATOR,
+            "[FAIL]",
+            "Traceback (most recent call last):",
+            "builtins.AssertionError: x",
+            "",
+            "a.T.test_x",
+            SEPARATOR,
+            "Ran 1 tests in 0.002s",
+            "",
+            "FAILED (failures=1)",
+        ] {
             later.extend(p.feed(l));
         }
-        let detailed: Vec<&TestResult> = later.iter().filter_map(|e| if let TestEvent::Result(r) = e { Some(r) } else { None }).collect();
+        let detailed: Vec<&TestResult> = later
+            .iter()
+            .filter_map(|e| {
+                if let TestEvent::Result(r) = e {
+                    Some(r)
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert_eq!(detailed.len(), 1);
         assert_eq!(detailed[0].message, "AssertionError: x");
         assert!(p.saw_verdict());
-        assert!(matches!(p.finish(Some(1)).last(), Some(TestEvent::Done(s)) if s.failed == 1 && s.exit_code == Some(1)));
+        assert!(
+            matches!(p.finish(Some(1)).last(), Some(TestEvent::Done(s)) if s.failed == 1 && s.exit_code == Some(1))
+        );
     }
 }

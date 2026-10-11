@@ -121,7 +121,12 @@ fn parse_args() -> Args {
             "--files-from" => {
                 let list = it.next().expect("--files-from <file>");
                 let text = std::fs::read_to_string(&list).expect("read --files-from list");
-                args.files.extend(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from));
+                args.files.extend(
+                    text.lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(PathBuf::from),
+                );
             }
             "--line-length" | "-l" => {
                 args.line_length = it.next().expect("--line-length <n>").parse().unwrap()
@@ -161,7 +166,10 @@ fn hash_str(s: &str) -> u64 {
 /// Black's output, or `Err(message)` when Black refuses the file.
 fn run_black(args: &Args, src: &str) -> Result<String, String> {
     let options = args.black_options();
-    let key = format!("{:016x}", hash_str(&format!("{}\0{src}", options.join(" "))));
+    let key = format!(
+        "{:016x}",
+        hash_str(&format!("{}\0{src}", options.join(" ")))
+    );
     let ok_path = args.cache.join(format!("{key}.py"));
     let err_path = args.cache.join(format!("{key}.err"));
     if let Ok(s) = std::fs::read_to_string(&ok_path) {
@@ -335,8 +343,14 @@ fn categorize(old: &[String], new: &[String]) -> String {
         return "docstring/multiline string".into();
     }
     if has_comment(&o) || has_comment(&n) {
-        let oc: Vec<&str> = old.iter().filter_map(|l| l.find('#').map(|i| &l[i..])).collect();
-        let nc: Vec<&str> = new.iter().filter_map(|l| l.find('#').map(|i| &l[i..])).collect();
+        let oc: Vec<&str> = old
+            .iter()
+            .filter_map(|l| l.find('#').map(|i| &l[i..]))
+            .collect();
+        let nc: Vec<&str> = new
+            .iter()
+            .filter_map(|l| l.find('#').map(|i| &l[i..]))
+            .collect();
         if oc != nc {
             return "comment text".into();
         }
@@ -481,7 +495,11 @@ fn main() {
         ast_ok.insert(path.clone(), ok);
     }
     if order.len() > text.lines().count() {
-        ast_problems.push(format!("python3 checked only {} of {} files", text.lines().count(), order.len()));
+        ast_problems.push(format!(
+            "python3 checked only {} of {} files",
+            text.lines().count(),
+            order.len()
+        ));
     }
 
     let formatted: Vec<&Outcome> = outcomes.iter().filter(|o| !o.black_err).collect();
@@ -508,7 +526,10 @@ fn main() {
     println!("idempotent:  {idempotent}  ({:.1}%)", pct(idempotent));
     println!("ast-equal:   {ast_equal}  ({:.1}%)", pct(ast_equal));
     if python_cannot_parse > 0 {
-        println!("             ({python_cannot_parse} of them are sources {} cannot parse)", args.python);
+        println!(
+            "             ({python_cannot_parse} of them are sources {} cannot parse)",
+            args.python
+        );
     }
     println!("first-difference categories:");
     for (c, v) in &cats {

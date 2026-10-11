@@ -25,7 +25,11 @@ impl Inferer<'_> {
     pub(crate) fn name_type(&self, file: &Arc<FileInfo>, n: &ast::NameExpr) -> Type {
         let name = n.name_text();
         let scope = self.scope_of(file, n.syntax());
-        let flow = if file.is_stub { None } else { flow::flow_scope(file, scope).map(|s| flow::flow_of(file, s)) };
+        let flow = if file.is_stub {
+            None
+        } else {
+            flow::flow_scope(file, scope).map(|s| flow::flow_of(file, s))
+        };
         let start = n.name_token().map(|t| t.text_range().start());
         if let (Some(flow), Some(start)) = (&flow, start) {
             // A binding target: the value it binds.
@@ -34,7 +38,10 @@ impl Inferer<'_> {
             }
         }
         let reached = match (&flow, start) {
-            (Some(flow), Some(start)) => flow.refs.get(&start).and_then(|rs| self.reach_type(file, scope, &name, rs)),
+            (Some(flow), Some(start)) => flow
+                .refs
+                .get(&start)
+                .and_then(|rs| self.reach_type(file, scope, &name, rs)),
             _ => None,
         };
         let ty = reached.unwrap_or_else(|| match self.resolve_name(file, scope, &name) {
@@ -56,16 +63,38 @@ impl Inferer<'_> {
         let in_loop = expr
             .syntax()
             .ancestors()
-            .take_while(|a| !matches!(a.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::LAMBDA_EXPR))
-            .any(|a| matches!(a.kind(), SyntaxKind::FOR_STMT | SyntaxKind::WHILE_STMT | SyntaxKind::LIST_COMP | SyntaxKind::SET_COMP | SyntaxKind::DICT_COMP | SyntaxKind::GENERATOR_EXPR));
+            .take_while(|a| {
+                !matches!(
+                    a.kind(),
+                    SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::LAMBDA_EXPR
+                )
+            })
+            .any(|a| {
+                matches!(
+                    a.kind(),
+                    SyntaxKind::FOR_STMT
+                        | SyntaxKind::WHILE_STMT
+                        | SyntaxKind::LIST_COMP
+                        | SyntaxKind::SET_COMP
+                        | SyntaxKind::DICT_COMP
+                        | SyntaxKind::GENERATOR_EXPR
+                )
+            });
         if !in_loop {
             return;
         }
         for n in expr.syntax().descendants().filter_map(ast::NameExpr::cast) {
             let Some(tok) = n.name_token() else { continue };
-            let Some(scope) = flow::flow_scope(file, self.scope_of(file, n.syntax())) else { continue };
+            let Some(scope) = flow::flow_scope(file, self.scope_of(file, n.syntax())) else {
+                continue;
+            };
             let flow = flow::flow_of(file, scope);
-            for r in flow.refs.get(&tok.text_range().start()).into_iter().flatten() {
+            for r in flow
+                .refs
+                .get(&tok.text_range().start())
+                .into_iter()
+                .flatten()
+            {
                 if let Some(id) = r.binding {
                     self.type_of_binding(file, id);
                 }
@@ -74,7 +103,11 @@ impl Inferer<'_> {
     }
 
     /// The value read by an augmented assignment (`x += …`), flow-sensitively.
-    pub(crate) fn aug_assign_read_type(&self, file: &Arc<FileInfo>, b: &crate::scope::Binding) -> Option<Type> {
+    pub(crate) fn aug_assign_read_type(
+        &self,
+        file: &Arc<FileInfo>,
+        b: &crate::scope::Binding,
+    ) -> Option<Type> {
         if file.is_stub {
             return None;
         }
@@ -87,7 +120,13 @@ impl Inferer<'_> {
     /// Union of the narrowed types of the values that can reach a point.
     /// `None` when nothing reaches it (unbound): callers fall back to name
     /// resolution.
-    fn reach_type(&self, file: &Arc<FileInfo>, scope: ScopeId, name: &str, reaches: &[Reach]) -> Option<Type> {
+    fn reach_type(
+        &self,
+        file: &Arc<FileInfo>,
+        scope: ScopeId,
+        name: &str,
+        reaches: &[Reach],
+    ) -> Option<Type> {
         if reaches.is_empty() {
             return None;
         }
@@ -137,7 +176,13 @@ impl Inferer<'_> {
     /// Narrowing from the expression around a name: earlier `and`/`or`
     /// operands, the test of a conditional expression, comprehension
     /// conditions.
-    fn narrow_by_context(&self, file: &Arc<FileInfo>, node: &SyntaxNode, name: &str, declared: Type) -> Type {
+    fn narrow_by_context(
+        &self,
+        file: &Arc<FileInfo>,
+        node: &SyntaxNode,
+        name: &str,
+        declared: Type,
+    ) -> Type {
         let mut ty = declared.clone();
         let mut child = node.clone();
         for anc in node.ancestors().skip(1) {
@@ -165,9 +210,13 @@ impl Inferer<'_> {
                         }
                     }
                 }
-                SyntaxKind::LIST_COMP | SyntaxKind::SET_COMP | SyntaxKind::GENERATOR_EXPR | SyntaxKind::DICT_COMP => {
+                SyntaxKind::LIST_COMP
+                | SyntaxKind::SET_COMP
+                | SyntaxKind::GENERATOR_EXPR
+                | SyntaxKind::DICT_COMP => {
                     // The element runs after every condition; a clause after the earlier ones.
-                    let is_clause = matches!(child.kind(), SyntaxKind::COMP_FOR | SyntaxKind::COMP_IF);
+                    let is_clause =
+                        matches!(child.kind(), SyntaxKind::COMP_FOR | SyntaxKind::COMP_IF);
                     for c in anc.children().filter(|c| c.kind() == SyntaxKind::COMP_IF) {
                         if is_clause && c.text_range().start() >= child.text_range().start() {
                             break;
@@ -183,11 +232,23 @@ impl Inferer<'_> {
             }
             child = anc;
         }
-        if matches!(ty, Type::Never) { declared } else { ty }
+        if matches!(ty, Type::Never) {
+            declared
+        } else {
+            ty
+        }
     }
 
     /// Narrows the type `ty` of `name` knowing that `cond` is `positive`.
-    fn narrow_cond(&self, file: &Arc<FileInfo>, ty: &Type, cond: &ast::Expr, positive: bool, name: &str, depth: usize) -> Type {
+    fn narrow_cond(
+        &self,
+        file: &Arc<FileInfo>,
+        ty: &Type,
+        cond: &ast::Expr,
+        positive: bool,
+        name: &str,
+        depth: usize,
+    ) -> Type {
         if depth > 12 {
             return ty.clone();
         }
@@ -201,7 +262,9 @@ impl Inferer<'_> {
                 let is_and = !b.is_or();
                 if is_and == positive {
                     // Every operand of `and` held / every operand of `or` failed.
-                    ops.iter().fold(ty.clone(), |t, o| self.narrow_cond(file, &t, o, positive, name, depth + 1))
+                    ops.iter().fold(ty.clone(), |t, o| {
+                        self.narrow_cond(file, &t, o, positive, name, depth + 1)
+                    })
                 } else {
                     // Some operand decided the result: the earlier ones went the other way.
                     let mut parts = Vec::new();
@@ -226,12 +289,22 @@ impl Inferer<'_> {
         }
     }
 
-    fn narrow_call(&self, file: &Arc<FileInfo>, ty: &Type, c: &ast::CallExpr, positive: bool, name: &str) -> Type {
+    fn narrow_call(
+        &self,
+        file: &Arc<FileInfo>,
+        ty: &Type,
+        c: &ast::CallExpr,
+        positive: bool,
+        name: &str,
+    ) -> Type {
         let callee = match c.callee() {
             Some(ast::Expr::Name(n)) => n.name_text(),
             _ => return ty.clone(),
         };
-        let args: Vec<ast::Expr> = c.arg_list().map(|a| a.positional().collect()).unwrap_or_default();
+        let args: Vec<ast::Expr> = c
+            .arg_list()
+            .map(|a| a.positional().collect())
+            .unwrap_or_default();
         match callee.as_str() {
             "isinstance" | "issubclass" if args.len() == 2 && is_subject(&args[0], name) => {
                 let mut targets = Vec::new();
@@ -240,12 +313,21 @@ impl Inferer<'_> {
                 }
                 self.narrow_to_classes(ty, &targets, positive, callee == "issubclass")
             }
-            "callable" if args.len() == 1 && is_subject(&args[0], name) => self.narrow_callable(ty, positive),
+            "callable" if args.len() == 1 && is_subject(&args[0], name) => {
+                self.narrow_callable(ty, positive)
+            }
             _ => ty.clone(),
         }
     }
 
-    fn narrow_compare(&self, file: &Arc<FileInfo>, ty: &Type, c: &ast::CompareExpr, positive: bool, name: &str) -> Type {
+    fn narrow_compare(
+        &self,
+        file: &Arc<FileInfo>,
+        ty: &Type,
+        c: &ast::CompareExpr,
+        positive: bool,
+        name: &str,
+    ) -> Type {
         let ops: Vec<String> = c.ops().map(|o| o.text()).collect();
         let operands: Vec<ast::Expr> = c.operands().map(|o| o.unparen()).collect();
         if ops.len() != 1 || operands.len() != 2 {
@@ -265,7 +347,10 @@ impl Inferer<'_> {
                     for (call, other) in [(l, r), (r, l)] {
                         if let ast::Expr::Call(call) = call {
                             let is_type_call = matches!(call.callee(), Some(ast::Expr::Name(n)) if n.name_text() == "type");
-                            let args: Vec<ast::Expr> = call.arg_list().map(|a| a.positional().collect()).unwrap_or_default();
+                            let args: Vec<ast::Expr> = call
+                                .arg_list()
+                                .map(|a| a.positional().collect())
+                                .unwrap_or_default();
                             if is_type_call && args.len() == 1 && is_subject(&args[0], name) {
                                 if let Type::Class(c, a) = self.type_of_expr(file, other) {
                                     return Type::Instance(c, a);
@@ -275,7 +360,13 @@ impl Inferer<'_> {
                     }
                 }
                 // `x == "literal"`
-                let other = if subject_l { Some(r) } else if subject_r { Some(l) } else { None };
+                let other = if subject_l {
+                    Some(r)
+                } else if subject_r {
+                    Some(l)
+                } else {
+                    None
+                };
                 match other.map(|o| self.type_of_expr(file, o)) {
                     Some(Type::Literal(lit)) => self.narrow_literal(ty, &lit, equal),
                     _ => ty.clone(),
@@ -318,8 +409,15 @@ impl Inferer<'_> {
     fn narrow_none(&self, ty: &Type, is_none: bool) -> Type {
         let members = members(ty);
         if is_none {
-            let maybe_none = members.iter().any(|m| matches!(m, Type::None | Type::Unknown | Type::Any | Type::TypeVar(_)) || matches!(m, Type::Instance(c, _) if c.name == "object"));
-            if maybe_none { Type::None } else { Type::Never }
+            let maybe_none = members.iter().any(|m| {
+                matches!(m, Type::None | Type::Unknown | Type::Any | Type::TypeVar(_))
+                    || matches!(m, Type::Instance(c, _) if c.name == "object")
+            });
+            if maybe_none {
+                Type::None
+            } else {
+                Type::Never
+            }
         } else {
             union_live(members.into_iter().filter(|m| !m.is_none()).collect())
         }
@@ -328,9 +426,15 @@ impl Inferer<'_> {
     fn narrow_truthy(&self, ty: &Type, positive: bool) -> Type {
         let members = members(ty);
         let out: Vec<Type> = if positive {
-            members.into_iter().filter(|m| !m.is_none() && truthiness(m) != Some(false)).collect()
+            members
+                .into_iter()
+                .filter(|m| !m.is_none() && truthiness(m) != Some(false))
+                .collect()
         } else {
-            members.into_iter().filter(|m| truthiness(m) != Some(true)).collect()
+            members
+                .into_iter()
+                .filter(|m| truthiness(m) != Some(true))
+                .collect()
         };
         union_live(out)
     }
@@ -347,7 +451,10 @@ impl Inferer<'_> {
                 })
                 .collect()
         } else {
-            members.into_iter().filter(|m| !matches!(m, Type::Literal(l) if l == lit)).collect()
+            members
+                .into_iter()
+                .filter(|m| !matches!(m, Type::Literal(l) if l == lit))
+                .collect()
         };
         union_live(out)
     }
@@ -367,7 +474,11 @@ impl Inferer<'_> {
     /// Whether a value of type `m` is callable (`None`: cannot tell).
     fn is_callable_member(&self, m: &Type) -> Option<bool> {
         match m {
-            Type::Function(_) | Type::BoundMethod(..) | Type::Callable(_) | Type::Overloaded(_) | Type::Class(..) => Some(true),
+            Type::Function(_)
+            | Type::BoundMethod(..)
+            | Type::Callable(_)
+            | Type::Overloaded(_)
+            | Type::Class(..) => Some(true),
             Type::None | Type::Literal(_) | Type::Tuple(_) | Type::Module(_) => Some(false),
             Type::Instance(..) => Some(self.lookup_member(m, "__call__").is_some()),
             _ => None,
@@ -376,7 +487,13 @@ impl Inferer<'_> {
 
     /// Collects the classes tested by the second argument of `isinstance`
     /// (as instance types; `None` for `NoneType`). False if any is unknown.
-    fn class_targets(&self, file: &Arc<FileInfo>, e: &ast::Expr, out: &mut Vec<Type>, depth: usize) -> bool {
+    fn class_targets(
+        &self,
+        file: &Arc<FileInfo>,
+        e: &ast::Expr,
+        out: &mut Vec<Type>,
+        depth: usize,
+    ) -> bool {
         if depth > 8 {
             return false;
         }
@@ -412,12 +529,24 @@ impl Inferer<'_> {
         if c.name == "NoneType" {
             return Type::None;
         }
-        let args = if args.is_empty() { self.class_info(&c).map(|i| i.type_params.iter().map(|_| Type::Unknown).collect()).unwrap_or_default() } else { args };
+        let args = if args.is_empty() {
+            self.class_info(&c)
+                .map(|i| i.type_params.iter().map(|_| Type::Unknown).collect())
+                .unwrap_or_default()
+        } else {
+            args
+        };
         Type::Instance(c, args)
     }
 
     /// `isinstance(x, targets)` (or `issubclass` when `class_objects`).
-    fn narrow_to_classes(&self, ty: &Type, targets: &[Type], positive: bool, class_objects: bool) -> Type {
+    fn narrow_to_classes(
+        &self,
+        ty: &Type,
+        targets: &[Type],
+        positive: bool,
+        class_objects: bool,
+    ) -> Type {
         // Work on instance types; `issubclass` subjects are class objects.
         let to_instance = |m: &Type| -> Type {
             match m {
@@ -438,7 +567,10 @@ impl Inferer<'_> {
                 match self.member_class(m) {
                     MemberClass::Unknown => {
                         // `isinstance(x, type)` says no more than "some class".
-                        if !(targets.len() == 1 && matches!(&targets[0], Type::Instance(c, _) if c.name == "type")) || matches!(m, Type::Never) {
+                        if !(targets.len() == 1
+                            && matches!(&targets[0], Type::Instance(c, _) if c.name == "type"))
+                            || matches!(m, Type::Never)
+                        {
                             out.extend(targets.iter().cloned());
                         } else {
                             out.push(m.clone());
@@ -496,9 +628,18 @@ impl Inferer<'_> {
     fn member_class(&self, m: &Type) -> MemberClass {
         match m {
             Type::Instance(c, _) | Type::SelfType(c) => MemberClass::Known(c.clone()),
-            Type::Literal(l) => self.builtin_class(literal_class(l)).map(MemberClass::Known).unwrap_or(MemberClass::Unknown),
-            Type::Tuple(_) => self.builtin_class("tuple").map(MemberClass::Known).unwrap_or(MemberClass::Unknown),
-            Type::Class(..) => self.builtin_class("type").map(MemberClass::Known).unwrap_or(MemberClass::Unknown),
+            Type::Literal(l) => self
+                .builtin_class(literal_class(l))
+                .map(MemberClass::Known)
+                .unwrap_or(MemberClass::Unknown),
+            Type::Tuple(_) => self
+                .builtin_class("tuple")
+                .map(MemberClass::Known)
+                .unwrap_or(MemberClass::Unknown),
+            Type::Class(..) => self
+                .builtin_class("type")
+                .map(MemberClass::Known)
+                .unwrap_or(MemberClass::Unknown),
             Type::None => MemberClass::NoneType,
             // `Never`: earlier tests ruled out the inferred type (often only a
             // guess from a default value); a later `isinstance` still tells.
@@ -515,14 +656,17 @@ impl Inferer<'_> {
                     return true;
                 }
                 // `@runtime_checkable` protocols match structurally.
-                self.class_info(t).is_some_and(|i| i.is_protocol) && self.is_compatible(&Type::Instance(c.clone(), Vec::new()), target)
+                self.class_info(t).is_some_and(|i| i.is_protocol)
+                    && self.is_compatible(&Type::Instance(c.clone(), Vec::new()), target)
             }
             _ => false,
         }
     }
 
     fn is_subclass(&self, c: &ClassRef, of: &ClassRef) -> bool {
-        c == of || (of.name == "object" && self.builtin_class("object").as_ref() == Some(of)) || self.mro(c).iter().any(|k| k == of)
+        c == of
+            || (of.name == "object" && self.builtin_class("object").as_ref() == Some(of))
+            || self.mro(c).iter().any(|k| k == of)
     }
 }
 
@@ -536,8 +680,15 @@ enum MemberClass {
 
 /// Union of the possible types, `Never` when none is left.
 fn union_live(ts: Vec<Type>) -> Type {
-    let live: Vec<Type> = ts.into_iter().filter(|t| !matches!(t, Type::Never)).collect();
-    if live.is_empty() { Type::Never } else { Type::union(live) }
+    let live: Vec<Type> = ts
+        .into_iter()
+        .filter(|t| !matches!(t, Type::Never))
+        .collect();
+    if live.is_empty() {
+        Type::Never
+    } else {
+        Type::union(live)
+    }
 }
 
 fn members(ty: &Type) -> Vec<Type> {
@@ -557,9 +708,15 @@ fn truthiness(m: &Type) -> Option<bool> {
         Type::None => Some(false),
         Type::Literal(LiteralValue::Bool(b)) => Some(*b),
         Type::Literal(LiteralValue::Int(i)) => Some(*i != 0),
-        Type::Literal(LiteralValue::Str(s)) | Type::Literal(LiteralValue::Bytes(s)) => Some(!s.is_empty()),
+        Type::Literal(LiteralValue::Str(s)) | Type::Literal(LiteralValue::Bytes(s)) => {
+            Some(!s.is_empty())
+        }
         Type::Tuple(ts) => Some(!ts.is_empty()),
-        Type::Class(..) | Type::Module(_) | Type::Function(_) | Type::BoundMethod(..) | Type::Overloaded(_) => Some(true),
+        Type::Class(..)
+        | Type::Module(_)
+        | Type::Function(_)
+        | Type::BoundMethod(..)
+        | Type::Overloaded(_) => Some(true),
         _ => None,
     }
 }
@@ -589,7 +746,10 @@ fn expr_at(file: &FileInfo, range: TextRange) -> Option<ast::Expr> {
         rustpy_syntax::rowan::NodeOrToken::Node(n) => n,
         rustpy_syntax::rowan::NodeOrToken::Token(t) => t.parent()?,
     };
-    start.ancestors().find(|a| a.text_range() == range && ast::Expr::can_cast(a.kind())).and_then(ast::Expr::cast)
+    start
+        .ancestors()
+        .find(|a| a.text_range() == range && ast::Expr::can_cast(a.kind()))
+        .and_then(ast::Expr::cast)
 }
 
 /// Bindings that can reach the name expression `n` in its scope, if flow
@@ -622,10 +782,21 @@ mod tests {
     fn branchy_loop(k: usize, aug: bool) -> String {
         let mut src = String::from("def f(items, eol):\n    out = ''\n    for line in items:\n");
         for i in 0..k {
-            src.push_str(&format!("        {} line == '{i}':\n", if i == 0 { "if" } else { "elif" }));
-            src.push_str(&if aug { format!("            out += '{i}'\n") } else { format!("            out = out + '{i}'\n") });
+            src.push_str(&format!(
+                "        {} line == '{i}':\n",
+                if i == 0 { "if" } else { "elif" }
+            ));
+            src.push_str(&if aug {
+                format!("            out += '{i}'\n")
+            } else {
+                format!("            out = out + '{i}'\n")
+            });
         }
-        src.push_str(if aug { "        else:\n            out += eol\n" } else { "        else:\n            out = out + eol\n" });
+        src.push_str(if aug {
+            "        else:\n            out += eol\n"
+        } else {
+            "        else:\n            out = out + eol\n"
+        });
         src.push_str("    return out.upper()\n");
         src
     }
@@ -653,16 +824,32 @@ mod tests {
             let file = db.file(id).unwrap();
             let used = computations(|| {
                 let inf = Inferer::new(&db);
-                for n in file.parse.syntax_node().descendants().filter_map(ast::NameExpr::cast).filter(|n| n.name_text() == "out") {
-                    assert_eq!(inf.type_of_expr(&file, &ast::Expr::Name(n)).to_string(), "str", "{src}");
+                for n in file
+                    .parse
+                    .syntax_node()
+                    .descendants()
+                    .filter_map(ast::NameExpr::cast)
+                    .filter(|n| n.name_text() == "out")
+                {
+                    assert_eq!(
+                        inf.type_of_expr(&file, &ast::Expr::Name(n)).to_string(),
+                        "str",
+                        "{src}"
+                    );
                 }
             });
-            assert!(used < 400, "{used} binding types computed for one pass over the reads");
+            assert!(
+                used < 400,
+                "{used} binding types computed for one pass over the reads"
+            );
             let used = computations(|| {
                 crate::features::inlay_hints(&db, &file, true, true);
                 crate::features::diagnostics(&db, &file);
             });
-            assert!(used < 2_000, "{used} binding types computed by inlay hints and diagnostics");
+            assert!(
+                used < 2_000,
+                "{used} binding types computed by inlay hints and diagnostics"
+            );
         }
     }
 
@@ -672,15 +859,24 @@ mod tests {
         let db = Analysis::for_project(Path::new("/proj"));
         let id = db.set_file_text(Path::new("/proj/m.py"), src);
         let file = db.file(id).unwrap();
-        let ids: Vec<BindingId> = (0..file.scopes.bindings.len() as u32).map(BindingId).filter(|id| file.scopes.binding(*id).name == "total").collect();
+        let ids: Vec<BindingId> = (0..file.scopes.bindings.len() as u32)
+            .map(BindingId)
+            .filter(|id| file.scopes.binding(*id).name == "total")
+            .collect();
         assert_eq!(ids.len(), 3);
         let forward: Vec<String> = {
             let inf = Inferer::new(&db);
-            ids.iter().map(|id| inf.type_of_binding(&file, *id).to_string()).collect()
+            ids.iter()
+                .map(|id| inf.type_of_binding(&file, *id).to_string())
+                .collect()
         };
         let backward: Vec<String> = {
             let inf = Inferer::new(&db);
-            let mut v: Vec<String> = ids.iter().rev().map(|id| inf.type_of_binding(&file, *id).to_string()).collect();
+            let mut v: Vec<String> = ids
+                .iter()
+                .rev()
+                .map(|id| inf.type_of_binding(&file, *id).to_string())
+                .collect();
             v.reverse();
             v
         };
@@ -703,7 +899,9 @@ mod tests {
         let inf = Inferer::new(&db);
         let module = ast::Module::cast(file.parse.syntax_node()).unwrap();
         let last = module.statements().last().unwrap();
-        let ast::Stmt::Expr(e) = last else { panic!("last statement must be an expression") };
+        let ast::Stmt::Expr(e) = last else {
+            panic!("last statement must be an expression")
+        };
         inf.type_of_expr(&file, &e.expr().unwrap()).to_string()
     }
 
@@ -713,10 +911,17 @@ mod tests {
         let id = db.set_file_text(Path::new("/proj/m.py"), src);
         let file = db.file(id).unwrap();
         let inf = Inferer::new(&db);
-        let off = src.match_indices(needle).nth(nth).unwrap_or_else(|| panic!("{needle} #{nth} not found")).0;
+        let off = src
+            .match_indices(needle)
+            .nth(nth)
+            .unwrap_or_else(|| panic!("{needle} #{nth} not found"))
+            .0;
         // Surrounding whitespace in the needle only disambiguates.
         let lead = needle.len() - needle.trim_start().len();
-        let range = TextRange::at(rustpy_core::TextSize::new((off + lead) as u32), rustpy_core::TextSize::new(needle.trim().len() as u32));
+        let range = TextRange::at(
+            rustpy_core::TextSize::new((off + lead) as u32),
+            rustpy_core::TextSize::new(needle.trim().len() as u32),
+        );
         let e = expr_at(&file, range).unwrap_or_else(|| panic!("no expression at {needle}"));
         inf.type_of_expr(&file, &e).to_string()
     }
@@ -734,10 +939,22 @@ mod tests {
 
     #[test]
     fn branches_join_into_unions() {
-        assert_eq!(infer("import random\nx = None\nif random.random() > 0.5:\n    x = 1\nx\n"), "int | None");
-        assert_eq!(infer("import random\nif random.random():\n    v = 'a'\nelse:\n    v = 2\nv\n"), "str | int");
-        assert_eq!(infer("x = 0\nfor i in range(3):\n    x = 'a'\nx\n"), "int | str");
-        assert_eq!(infer("try:\n    v = int('1')\nexcept ValueError:\n    v = None\nv\n"), "int | None");
+        assert_eq!(
+            infer("import random\nx = None\nif random.random() > 0.5:\n    x = 1\nx\n"),
+            "int | None"
+        );
+        assert_eq!(
+            infer("import random\nif random.random():\n    v = 'a'\nelse:\n    v = 2\nv\n"),
+            "str | int"
+        );
+        assert_eq!(
+            infer("x = 0\nfor i in range(3):\n    x = 'a'\nx\n"),
+            "int | str"
+        );
+        assert_eq!(
+            infer("try:\n    v = int('1')\nexcept ValueError:\n    v = None\nv\n"),
+            "int | None"
+        );
     }
 
     #[test]
@@ -794,8 +1011,16 @@ mod tests {
         let src = "def f(line: str, x: str):\n    parts = line.split(',')\n    parts.append(x)\n    parts = ','.join(parts)\n    return parts.upper()\n";
         let id = db.set_file_text(Path::new("/proj/m.py"), src);
         let file = db.file(id).unwrap();
-        let msgs: Vec<String> = crate::features::diagnostics(&db, &file).into_iter().map(|d| d.message).collect();
-        assert!(!msgs.iter().any(|m| m.contains("append") || m.contains("upper")), "{msgs:?}");
+        let msgs: Vec<String> = crate::features::diagnostics(&db, &file)
+            .into_iter()
+            .map(|d| d.message)
+            .collect();
+        assert!(
+            !msgs
+                .iter()
+                .any(|m| m.contains("append") || m.contains("upper")),
+            "{msgs:?}"
+        );
         let src = "class Foo:\n    def go(self) -> int: ...\ndef f(x: Foo | None):\n    if x is not None:\n        x.go()\n";
         let id = db.set_file_text(Path::new("/proj/n.py"), src);
         let file = db.file(id).unwrap();
@@ -806,8 +1031,16 @@ mod tests {
         let src2 = format!("{src}        x.\n");
         let id = db.set_file_text(Path::new("/proj/n.py"), &src2);
         let file = db.file(id).unwrap();
-        let items = crate::features::complete(&db, &file, rustpy_core::TextSize::new(src2.len() as u32 - 1));
-        assert!(items.iter().any(|i| i.label == "go"), "{:?}", items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>());
+        let items = crate::features::complete(
+            &db,
+            &file,
+            rustpy_core::TextSize::new(src2.len() as u32 - 1),
+        );
+        assert!(
+            items.iter().any(|i| i.label == "go"),
+            "{:?}",
+            items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -817,14 +1050,20 @@ mod tests {
         let db = Analysis::for_project(Path::new("/proj"));
         let id = db.set_file_text(Path::new("/proj/m.py"), src);
         let file = db.file(id).unwrap();
-        let msgs: Vec<String> = crate::features::diagnostics(&db, &file).into_iter().map(|d| d.message).collect();
+        let msgs: Vec<String> = crate::features::diagnostics(&db, &file)
+            .into_iter()
+            .map(|d| d.message)
+            .collect();
         assert!(msgs.is_empty(), "{msgs:?}");
     }
 
     #[test]
     fn augmented_assignments_bind_the_operation_result() {
         assert_eq!(infer("total = 0\ntotal += 1.5\ntotal\n"), "float");
-        assert_eq!(infer("total = 0\nfor i in range(3):\n    total += 1.5\ntotal\n"), "int | float");
+        assert_eq!(
+            infer("total = 0\nfor i in range(3):\n    total += 1.5\ntotal\n"),
+            "int | float"
+        );
         assert_eq!(infer("items = [1]\nitems += [2]\nitems\n"), "list[int]");
         assert_eq!(infer("s = 'a'\ns *= 3\ns\n"), "str");
     }
@@ -835,7 +1074,12 @@ mod tests {
         // Inside `finally` the body may have stopped early; after it, it completed.
         assert_eq!(infer_at(src, "    x\n", 0), "str | int");
         assert_eq!(infer(src), "str");
-        assert_eq!(infer("x = 1\ntry:\n    x = 'a'\nexcept ValueError:\n    pass\nfinally:\n    pass\nx\n"), "str | int");
+        assert_eq!(
+            infer(
+                "x = 1\ntry:\n    x = 'a'\nexcept ValueError:\n    pass\nfinally:\n    pass\nx\n"
+            ),
+            "str | int"
+        );
     }
 
     #[test]

@@ -60,12 +60,30 @@ enum LocalKey {
     Local(Vec<LocalSeg>),
 }
 
-type Key = (bool, u64, Vec<u64>, PreKey, PostKey, DevKey, LocalKey, String);
+type Key = (
+    bool,
+    u64,
+    Vec<u64>,
+    PreKey,
+    PostKey,
+    DevKey,
+    LocalKey,
+    String,
+);
 
 impl Version {
     fn key(&self) -> Key {
         if !self.valid {
-            return (false, 0, Vec::new(), PreKey::NegInf, PostKey::NegInf, DevKey::Inf, LocalKey::NegInf, self.raw.to_ascii_lowercase());
+            return (
+                false,
+                0,
+                Vec::new(),
+                PreKey::NegInf,
+                PostKey::NegInf,
+                DevKey::Inf,
+                LocalKey::NegInf,
+                self.raw.to_ascii_lowercase(),
+            );
         }
         let mut release = self.release.clone();
         while release.len() > 1 && release.last() == Some(&0) {
@@ -80,14 +98,34 @@ impl Version {
         let dev = self.dev.map(DevKey::Dev).unwrap_or(DevKey::Inf);
         let local = match &self.local {
             None => LocalKey::NegInf,
-            Some(l) => LocalKey::Local(l.split(['.', '-', '_']).map(|s| s.parse::<u64>().map(LocalSeg::Num).unwrap_or_else(|_| LocalSeg::Alpha(s.to_ascii_lowercase()))).collect()),
+            Some(l) => LocalKey::Local(
+                l.split(['.', '-', '_'])
+                    .map(|s| {
+                        s.parse::<u64>()
+                            .map(LocalSeg::Num)
+                            .unwrap_or_else(|_| LocalSeg::Alpha(s.to_ascii_lowercase()))
+                    })
+                    .collect(),
+            ),
         };
-        (true, self.epoch, release, pre, post, dev, local, String::new())
+        (
+            true,
+            self.epoch,
+            release,
+            pre,
+            post,
+            dev,
+            local,
+            String::new(),
+        )
     }
 
     /// The version without its local label (`1.0+cpu` → `1.0`).
     pub fn public(&self) -> Version {
-        Version { local: None, ..self.clone() }
+        Version {
+            local: None,
+            ..self.clone()
+        }
     }
 
     /// True for alpha/beta/rc/dev versions.
@@ -148,7 +186,16 @@ impl fmt::Display for Version {
 /// Parses a version string leniently; never fails (see [`Version::valid`]).
 pub fn parse_version(text: &str) -> Version {
     let raw = text.trim().to_string();
-    let mut v = Version { epoch: 0, release: Vec::new(), pre: None, post: None, dev: None, local: None, valid: false, raw: raw.clone() };
+    let mut v = Version {
+        epoch: 0,
+        release: Vec::new(),
+        pre: None,
+        post: None,
+        dev: None,
+        local: None,
+        valid: false,
+        raw: raw.clone(),
+    };
     let lower = raw.to_ascii_lowercase();
     let mut s = lower.as_str();
     s = s.strip_prefix('v').unwrap_or(s);
@@ -180,8 +227,13 @@ pub fn parse_version(text: &str) -> Version {
             }
             break;
         }
-        v.release.push(main[start..i].parse::<u64>().unwrap_or(u64::MAX));
-        if i < bytes.len() && bytes[i] == b'.' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+        v.release
+            .push(main[start..i].parse::<u64>().unwrap_or(u64::MAX));
+        if i < bytes.len()
+            && bytes[i] == b'.'
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_digit()
+        {
             i += 1;
             continue;
         }
@@ -210,7 +262,11 @@ pub fn parse_version(text: &str) -> Version {
         while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
         }
-        let num: Option<u64> = if ds == i { None } else { main[ds..i].parse::<u64>().ok() };
+        let num: Option<u64> = if ds == i {
+            None
+        } else {
+            main[ds..i].parse::<u64>().ok()
+        };
         match letters {
             "a" | "alpha" => v.pre = Some((PreKind::Alpha, num.unwrap_or(0))),
             "b" | "beta" => v.pre = Some((PreKind::Beta, num.unwrap_or(0))),
@@ -224,7 +280,12 @@ pub fn parse_version(text: &str) -> Version {
             }
         }
     }
-    v.local = local.map(|l| l.trim_matches(|c| c == '.' || c == '-' || c == '_').to_string()).filter(|l| !l.is_empty());
+    v.local = local
+        .map(|l| {
+            l.trim_matches(|c| c == '.' || c == '-' || c == '_')
+                .to_string()
+        })
+        .filter(|l| !l.is_empty());
     v
 }
 
@@ -234,7 +295,10 @@ fn clause_matches(version: &Version, clause: &str) -> bool {
     if clause.is_empty() {
         return true;
     }
-    let (op, operand) = ["===", "==", "!=", "<=", ">=", "~=", "<", ">"].iter().find_map(|op| clause.strip_prefix(op).map(|rest| (*op, rest.trim()))).unwrap_or(("==", clause));
+    let (op, operand) = ["===", "==", "!=", "<=", ">=", "~=", "<", ">"]
+        .iter()
+        .find_map(|op| clause.strip_prefix(op).map(|rest| (*op, rest.trim())))
+        .unwrap_or(("==", clause));
     if op == "===" {
         return version.raw.trim() == operand;
     }
@@ -321,7 +385,23 @@ mod tests {
 
     #[test]
     fn orders_like_pep440() {
-        let ordered = ["0.9", "1.0.dev1", "1.0a1.dev1", "1.0a1", "1.0a2", "1.0b1", "1.0rc1", "1.0", "1.0+local", "1.0.post1.dev1", "1.0.post1", "1.0.1", "1.1", "2.0", "1!0.1"];
+        let ordered = [
+            "0.9",
+            "1.0.dev1",
+            "1.0a1.dev1",
+            "1.0a1",
+            "1.0a2",
+            "1.0b1",
+            "1.0rc1",
+            "1.0",
+            "1.0+local",
+            "1.0.post1.dev1",
+            "1.0.post1",
+            "1.0.1",
+            "1.1",
+            "2.0",
+            "1!0.1",
+        ];
         for w in ordered.windows(2) {
             assert!(v(w[0]) < v(w[1]), "{} < {}", w[0], w[1]);
         }
@@ -330,7 +410,10 @@ mod tests {
         assert!(v("1.10") > v("1.9"));
         assert!(v("2022.1") > v("3.0"));
         assert!(v("not-a-version") < v("0.0.1"));
-        let mut list: Vec<Version> = ["1.0", "0.1", "2.0rc1", "2.0", "1.5.post2"].iter().map(|s| v(s)).collect();
+        let mut list: Vec<Version> = ["1.0", "0.1", "2.0rc1", "2.0", "1.5.post2"]
+            .iter()
+            .map(|s| v(s))
+            .collect();
         list.sort();
         let got: Vec<String> = list.iter().map(|x| x.raw.clone()).collect();
         assert_eq!(got, vec!["0.1", "1.0", "1.5.post2", "2.0rc1", "2.0"]);

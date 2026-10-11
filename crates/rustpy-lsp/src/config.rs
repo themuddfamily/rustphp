@@ -47,7 +47,13 @@ pub struct Config {
 
 impl Config {
     pub fn new(base: &Settings, options: Option<&Value>) -> Config {
-        let mut cfg = Config { settings: base.clone(), interpreter: InterpreterChoice::Discover, auto_import_completions: true, live_templates: true, diagnostics_delay: Duration::from_millis(300) };
+        let mut cfg = Config {
+            settings: base.clone(),
+            interpreter: InterpreterChoice::Discover,
+            auto_import_completions: true,
+            live_templates: true,
+            diagnostics_delay: Duration::from_millis(300),
+        };
         if let Some(opts) = options.filter(|v| v.is_object()) {
             cfg.apply(base, opts);
         }
@@ -68,7 +74,9 @@ impl Config {
             }
         }
         match opts.get("interpreter") {
-            Some(Value::String(s)) if s.is_empty() || s.eq_ignore_ascii_case("none") => self.interpreter = InterpreterChoice::Disabled,
+            Some(Value::String(s)) if s.is_empty() || s.eq_ignore_ascii_case("none") => {
+                self.interpreter = InterpreterChoice::Disabled
+            }
             Some(Value::String(s)) => self.interpreter = InterpreterChoice::Path(PathBuf::from(s)),
             Some(Value::Bool(false)) => self.interpreter = InterpreterChoice::Disabled,
             _ => {}
@@ -87,10 +95,17 @@ impl Config {
     /// The options of a `workspace/didChangeConfiguration` notification: the
     /// `rustpy` section when there is one, else the whole object.
     pub fn section(settings: &Value) -> Option<&Value> {
-        settings.get("rustpy").or(Some(settings)).filter(|v| v.is_object())
+        settings
+            .get("rustpy")
+            .or(Some(settings))
+            .filter(|v| v.is_object())
     }
 
-    pub fn inspection_options(&self, project_symbols: Vec<(String, String)>, python_version: (u32, u32)) -> rustpy_analysis::inspections::InspectionOptions {
+    pub fn inspection_options(
+        &self,
+        project_symbols: Vec<(String, String)>,
+        python_version: (u32, u32),
+    ) -> rustpy_analysis::inspections::InspectionOptions {
         let i = &self.settings.inspections;
         rustpy_analysis::inspections::InspectionOptions {
             max_line_length: self.settings.editor.right_margin,
@@ -111,7 +126,12 @@ impl Config {
 
     pub fn completion_settings(&self) -> rustpy_semantic::completion2::CompletionSettings {
         let c = &self.settings.completion;
-        rustpy_semantic::completion2::CompletionSettings { show_as_you_type: c.show_as_you_type, case_sensitive: c.case_sensitive, match_middle: c.match_middle, hide_used: c.hide_used }
+        rustpy_semantic::completion2::CompletionSettings {
+            show_as_you_type: c.show_as_you_type,
+            case_sensitive: c.case_sensitive,
+            match_middle: c.match_middle,
+            hide_used: c.hide_used,
+        }
     }
 
     /// Settings › Tools › Python Integrated Tools › Docstring format for a file.
@@ -137,7 +157,10 @@ pub fn load_ide_settings() -> Settings {
     let path = Settings::settings_path();
     match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice::<Settings>(&bytes).unwrap_or_else(|e| {
-            log::warn!("lsp: cannot read {}: {e}; using default settings", path.display());
+            log::warn!(
+                "lsp: cannot read {}: {e}; using default settings",
+                path.display()
+            );
             Settings::default()
         }),
         Err(_) => Settings::default(),
@@ -171,16 +194,27 @@ mod tests {
         let mut base = Settings::default();
         base.inspections.spelling = true;
         base.editor.right_margin = 120;
-        let cfg = Config::new(&base, Some(&json!({"settings": {"inspections": {"spelling": false}}, "interpreter": "none", "diagnosticsDelay": 50})));
+        let cfg = Config::new(
+            &base,
+            Some(
+                &json!({"settings": {"inspections": {"spelling": false}}, "interpreter": "none", "diagnosticsDelay": 50}),
+            ),
+        );
         assert!(!cfg.settings.inspections.spelling);
         assert!(cfg.settings.inspections.pep8 == base.inspections.pep8);
         assert_eq!(cfg.settings.editor.right_margin, 120);
         assert_eq!(cfg.interpreter, InterpreterChoice::Disabled);
         assert_eq!(cfg.diagnostics_delay, Duration::from_millis(50));
         let cfg = Config::new(&base, Some(&json!({"interpreter": "/usr/bin/python3"})));
-        assert_eq!(cfg.interpreter, InterpreterChoice::Path("/usr/bin/python3".into()));
+        assert_eq!(
+            cfg.interpreter,
+            InterpreterChoice::Path("/usr/bin/python3".into())
+        );
         // A wrong type keeps the IDE settings.
-        let cfg = Config::new(&base, Some(&json!({"settings": {"editor": {"right_margin": "wide"}}})));
+        let cfg = Config::new(
+            &base,
+            Some(&json!({"settings": {"editor": {"right_margin": "wide"}}})),
+        );
         assert_eq!(cfg.settings.editor.right_margin, 120);
     }
 }

@@ -37,9 +37,27 @@ pub(super) struct PushState {
 
 impl PushState {
     fn new(repo: &GitRepo) -> Result<PushState, String> {
-        let t = repo.push_target().ok_or("Nothing to push: check out a branch that has commits")?;
+        let t = repo
+            .push_target()
+            .ok_or("Nothing to push: check out a branch that has commits")?;
         let remotes = repo.remotes_with_urls().unwrap_or_default();
-        let mut st = PushState { local_branch: t.local_branch, upstream: t.upstream, remotes, remote: t.remote.unwrap_or_default(), remote_branch: t.remote_branch, commits: Vec::new(), more: false, exists: false, computed: None, force: false, tags: PushTags::None, define_name: "origin".into(), define_url: String::new(), note: t.confirm, error: None };
+        let mut st = PushState {
+            local_branch: t.local_branch,
+            upstream: t.upstream,
+            remotes,
+            remote: t.remote.unwrap_or_default(),
+            remote_branch: t.remote_branch,
+            commits: Vec::new(),
+            more: false,
+            exists: false,
+            computed: None,
+            force: false,
+            tags: PushTags::None,
+            define_name: "origin".into(),
+            define_url: String::new(),
+            note: t.confirm,
+            error: None,
+        };
         st.refresh(repo);
         Ok(st)
     }
@@ -72,11 +90,20 @@ impl PushState {
     }
 
     fn target_is_upstream(&self) -> bool {
-        self.upstream.as_ref().is_some_and(|(r, b)| *r == self.remote && b == self.remote_branch.trim())
+        self.upstream
+            .as_ref()
+            .is_some_and(|(r, b)| *r == self.remote && b == self.remote_branch.trim())
     }
 
     fn request(&self) -> PushRequest {
-        PushRequest { local_branch: self.local_branch.clone(), remote: self.remote.clone(), remote_branch: self.remote_branch.trim().to_string(), set_upstream: self.upstream.is_none(), force_with_lease: self.force && !is_protected_branch(self.remote_branch.trim()), tags: self.tags }
+        PushRequest {
+            local_branch: self.local_branch.clone(),
+            remote: self.remote.clone(),
+            remote_branch: self.remote_branch.trim().to_string(),
+            set_upstream: self.upstream.is_none(),
+            force_with_lease: self.force && !is_protected_branch(self.remote_branch.trim()),
+            tags: self.tags,
+        }
     }
 
     /// Why Push is disabled, if it is.
@@ -100,7 +127,9 @@ fn direct_push(repo: &GitRepo, confirm_before_push: bool) -> Option<PushRequest>
     if confirm_before_push {
         return None;
     }
-    repo.push_target().filter(|t| t.is_direct()).and_then(|t| PushRequest::from_target(&t))
+    repo.push_target()
+        .filter(|t| t.is_direct())
+        .and_then(|t| PushRequest::from_target(&t))
 }
 
 impl IdeApp {
@@ -133,7 +162,16 @@ impl IdeApp {
         };
         match direct_push(g, self.settings.vcs.confirm_before_push) {
             Some(req) => {
-                let commits = g.outgoing_commits(&req.local_branch, &req.remote, &req.remote_branch, COMMIT_LIMIT).ok().filter(|(_, more)| !more).map(|(c, _)| c.len());
+                let commits = g
+                    .outgoing_commits(
+                        &req.local_branch,
+                        &req.remote,
+                        &req.remote_branch,
+                        COMMIT_LIMIT,
+                    )
+                    .ok()
+                    .filter(|(_, more)| !more)
+                    .map(|(c, _)| c.len());
                 self.start_push(req, commits);
             }
             None => self.open_push_dialog(),
@@ -144,10 +182,20 @@ impl IdeApp {
     /// the Git console).
     pub(super) fn start_push(&mut self, request: PushRequest, commits: Option<usize>) {
         rustpy_vcs::set_git_program(&self.settings.vcs.git_executable);
-        let Some(root) = self.git_repo().map(|g| g.root().to_path_buf()) else { return };
+        let Some(root) = self.git_repo().map(|g| g.root().to_path_buf()) else {
+            return;
+        };
         let args = request.args();
-        let status = format!("Pushing {} to {}…", request.local_branch, request.target_label());
-        match self.git_panel.git_jobs.start(GitOp::Push { request, commits }, &root, args) {
+        let status = format!(
+            "Pushing {} to {}…",
+            request.local_branch,
+            request.target_label()
+        );
+        match self
+            .git_panel
+            .git_jobs
+            .start(GitOp::Push { request, commits }, &root, args)
+        {
             Ok(()) => self.set_status(status),
             Err(e) => self.set_status(format!("Cannot push: {e}")),
         }
@@ -155,9 +203,17 @@ impl IdeApp {
 
     pub(super) fn push_dialog(&mut self, ctx: &egui::Context, mut st: Box<PushState>) {
         let theme = self.theme.clone();
-        let Some(repo) = self.project.as_ref().and_then(|p| p.git.as_ref()) else { return };
+        let Some(repo) = self.project.as_ref().and_then(|p| p.git.as_ref()) else {
+            return;
+        };
         st.refresh(repo);
-        let title = format!("Push Commits to {}", repo.root().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let title = format!(
+            "Push Commits to {}",
+            repo.root()
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        );
         let (mut open, mut push, mut cancel, mut define) = (true, false, false, false);
         egui::Window::new(title).id(egui::Id::new("git_push_dialog")).collapsible(false).resizable(true).default_width(680.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             if let Some(note) = &st.note {
@@ -276,7 +332,10 @@ impl IdeApp {
             }
         });
         if define {
-            let (name, url) = (st.define_name.trim().to_string(), st.define_url.trim().to_string());
+            let (name, url) = (
+                st.define_name.trim().to_string(),
+                st.define_url.trim().to_string(),
+            );
             match repo.add_remote_checked(&name, &url) {
                 Ok(()) => {
                     st.remotes = repo.remotes_with_urls().unwrap_or_default();
@@ -306,13 +365,29 @@ mod tests {
     use super::*;
 
     fn git(dir: &Path, args: &[&str]) {
-        let out = std::process::Command::new("git").args(args).current_dir(dir).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@e").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@e").output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@e")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@e")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[test]
     fn the_dialog_targets_the_upstream_or_a_new_branch() {
-        if std::process::Command::new("git").arg("--version").output().is_err() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
             return;
         }
         let dir = crate::git_jobs::TestDir::new("push-dialog");
@@ -329,9 +404,13 @@ mod tests {
         let st = PushState::new(&repo).unwrap();
         assert!(st.remotes.is_empty());
         assert_eq!(st.blocker(), Some("Define a remote first"));
-        repo.add_remote_checked("origin", bare.to_str().unwrap()).unwrap();
+        repo.add_remote_checked("origin", bare.to_str().unwrap())
+            .unwrap();
         let mut st = PushState::new(&repo).unwrap();
-        assert_eq!((st.remote.as_str(), st.remote_branch.as_str(), st.exists), ("origin", "main", false));
+        assert_eq!(
+            (st.remote.as_str(), st.remote_branch.as_str(), st.exists),
+            ("origin", "main", false)
+        );
         assert_eq!(st.commits.len(), 1);
         assert_eq!(st.blocker(), None);
         let req = st.request();
@@ -357,7 +436,11 @@ mod tests {
     /// tool window pushed `refs/heads/feature:refs/heads/main` at once.
     #[test]
     fn quick_push_of_a_branch_tracking_another_name_opens_the_dialog() {
-        if std::process::Command::new("git").arg("--version").output().is_err() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
             return;
         }
         let dir = crate::git_jobs::TestDir::new("push-quick");
@@ -375,23 +458,53 @@ mod tests {
         // On main, tracking origin/main: pushed at once (unless confirmation is asked for).
         let repo = GitRepo::discover(&work).unwrap();
         let req = direct_push(&repo, false).expect("a direct push");
-        assert_eq!(req.args().last().map(String::as_str), Some("refs/heads/main:refs/heads/main"));
+        assert_eq!(
+            req.args().last().map(String::as_str),
+            Some("refs/heads/main:refs/heads/main")
+        );
         assert!(direct_push(&repo, true).is_none());
         // A feature branch created from origin/main: the dialog, proposing origin/feature.
-        git(&work, &["checkout", "-q", "-b", "feature", "--track", "origin/main"]);
+        git(
+            &work,
+            &["checkout", "-q", "-b", "feature", "--track", "origin/main"],
+        );
         std::fs::write(work.join("f"), "feature").unwrap();
         git(&work, &["add", "."]);
         git(&work, &["commit", "-q", "-m", "feature work"]);
         let repo = GitRepo::discover(&work).unwrap();
-        assert!(direct_push(&repo, false).is_none(), "never straight to origin/main");
+        assert!(
+            direct_push(&repo, false).is_none(),
+            "never straight to origin/main"
+        );
         let st = PushState::new(&repo).unwrap();
-        assert_eq!((st.remote.as_str(), st.remote_branch.as_str(), st.exists), ("origin", "feature", false));
-        assert!(st.note.as_deref().is_some_and(|n| n.contains("feature tracks origin/main")), "{:?}", st.note);
-        assert_eq!(st.upstream, Some(("origin".to_string(), "main".to_string())));
+        assert_eq!(
+            (st.remote.as_str(), st.remote_branch.as_str(), st.exists),
+            ("origin", "feature", false)
+        );
+        assert!(
+            st.note
+                .as_deref()
+                .is_some_and(|n| n.contains("feature tracks origin/main")),
+            "{:?}",
+            st.note
+        );
+        assert_eq!(
+            st.upstream,
+            Some(("origin".to_string(), "main".to_string()))
+        );
         assert!(!st.target_is_upstream());
-        assert_eq!(st.commits.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), vec!["feature work"]);
+        assert_eq!(
+            st.commits
+                .iter()
+                .map(|c| c.summary.as_str())
+                .collect::<Vec<_>>(),
+            vec!["feature work"]
+        );
         let req = st.request();
-        assert_eq!(req.args().last().map(String::as_str), Some("refs/heads/feature:refs/heads/feature"));
+        assert_eq!(
+            req.args().last().map(String::as_str),
+            Some("refs/heads/feature:refs/heads/feature")
+        );
         assert!(!req.set_upstream, "the upstream stays origin/main");
     }
 }

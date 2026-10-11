@@ -27,7 +27,10 @@ pub fn startup_project(targets: &[OpenTarget]) -> Option<PathBuf> {
         return Some(dir.path.clone());
     }
     let file = targets.iter().find(|t| t.path.is_file())?;
-    let path = file.path.canonicalize().unwrap_or_else(|_| file.path.clone());
+    let path = file
+        .path
+        .canonicalize()
+        .unwrap_or_else(|_| file.path.clone());
     if path.components().any(|c| c.as_os_str() == ".git") {
         return None;
     }
@@ -55,7 +58,15 @@ impl IdeShell {
         let Some(server) = &self.server else { return };
         let mut raise = false;
         while let Some(request) = server.try_recv() {
-            log::info!("single instance: open {:?} (wait: {})", request.targets.iter().map(|t| t.path.display().to_string()).collect::<Vec<_>>(), request.wait);
+            log::info!(
+                "single instance: open {:?} (wait: {})",
+                request
+                    .targets
+                    .iter()
+                    .map(|t| t.path.display().to_string())
+                    .collect::<Vec<_>>(),
+                request.wait
+            );
             let opened = self.app.open_cli_targets(&request.targets, false);
             if let Some(handle) = request.accept(opened.clone()) {
                 self.waits.push((opened, handle));
@@ -69,11 +80,22 @@ impl IdeShell {
         }
         let mut i = 0;
         while i < self.waits.len() {
-            if self.waits[i].0.iter().any(|p| self.app.cli_target_is_open(p)) {
+            if self.waits[i]
+                .0
+                .iter()
+                .any(|p| self.app.cli_target_is_open(p))
+            {
                 i += 1;
             } else {
                 let (paths, handle) = self.waits.remove(i);
-                log::info!("single instance: {} closed, releasing a --wait launcher", paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
+                log::info!(
+                    "single instance: {} closed, releasing a --wait launcher",
+                    paths
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
                 handle.finish();
             }
         }
@@ -133,7 +155,11 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
     // Proxy, trusted certificates and the password safe, before anything connects.
     crate::netsec::configure(&mut settings, &config_dir);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("RustPy").with_inner_size([1400.0, 900.0]).with_min_inner_size([640.0, 400.0]).with_app_id("rustpy"),
+        viewport: egui::ViewportBuilder::default()
+            .with_title("RustPy")
+            .with_inner_size([1400.0, 900.0])
+            .with_min_inner_size([640.0, 400.0])
+            .with_app_id("rustpy"),
         // Window/panel layout lives next to the settings (per RUSTPY_CONFIG_DIR),
         // so headless runs with their own config start from a known layout.
         persistence_path: Some(config_dir.join("ui_state")),
@@ -148,7 +174,10 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
         Box::new(move |cc| {
             // Bundled fonts at once, then the installed ones (editor and UI families,
             // fallbacks); the i18n plugin adds CJK fonts for the UI language on top.
-            crate::fonts::start(&cc.egui_ctx, &crate::fonts::FontChoice::from_settings(&settings));
+            crate::fonts::start(
+                &cc.egui_ctx,
+                &crate::fonts::FontChoice::from_settings(&settings),
+            );
             crate::i18n::init(&cc.egui_ctx, &settings.appearance.language);
             // Ctrl+Minus / Ctrl+Equals are folding shortcuts; the IDE zooms
             // through its own Increase/Decrease Font Size actions instead.
@@ -184,8 +213,13 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
             app.goto_on_start = args.goto;
             app.actions_on_start = args.actions.clone();
             if let Some(path) = &args.input_script {
-                match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|src| crate::input_script::parse(&src)) {
-                    Ok(steps) => app.input_player = Some(crate::input_script::InputPlayer::new(steps)),
+                match std::fs::read_to_string(path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|src| crate::input_script::parse(&src))
+                {
+                    Ok(steps) => {
+                        app.input_player = Some(crate::input_script::InputPlayer::new(steps))
+                    }
                     Err(e) => log::error!("input script {}: {e}", path.display()),
                 }
             }
@@ -193,7 +227,11 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
                 let ctx = cc.egui_ctx.clone();
                 server.set_waker(move || ctx.request_repaint());
             }
-            Ok(Box::new(IdeShell { app, server, waits: Vec::new() }))
+            Ok(Box::new(IdeShell {
+                app,
+                server,
+                waits: Vec::new(),
+            }))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -217,16 +255,42 @@ mod tests {
         std::fs::create_dir_all(root.join("proj/src/pkg")).unwrap();
         std::fs::create_dir_all(root.join("loose")).unwrap();
         std::fs::create_dir_all(root.join("repo/.git")).unwrap();
-        for f in ["proj/src/pkg/m.py", "loose/a.py", "repo/.git/COMMIT_EDITMSG"] {
+        for f in [
+            "proj/src/pkg/m.py",
+            "loose/a.py",
+            "repo/.git/COMMIT_EDITMSG",
+        ] {
             std::fs::write(root.join(f), "").unwrap();
         }
         assert_eq!(startup_project(&[]), None);
-        assert_eq!(startup_project(&[OpenTarget::new(root.join("loose/a.py")), OpenTarget::new(root.join("proj"))]), Some(root.join("proj")), "a folder wins");
-        assert_eq!(startup_project(&[OpenTarget::new(root.join("proj/src/pkg/m.py"))]), Some(root.join("proj")), "the file's IDE project");
+        assert_eq!(
+            startup_project(&[
+                OpenTarget::new(root.join("loose/a.py")),
+                OpenTarget::new(root.join("proj"))
+            ]),
+            Some(root.join("proj")),
+            "a folder wins"
+        );
+        assert_eq!(
+            startup_project(&[OpenTarget::new(root.join("proj/src/pkg/m.py"))]),
+            Some(root.join("proj")),
+            "the file's IDE project"
+        );
         if !is_ide_project(&root) && root.ancestors().all(|a| !is_ide_project(a)) {
-            assert_eq!(startup_project(&[OpenTarget::new(root.join("loose/a.py"))]), Some(root.join("loose/a.py")), "its folder becomes the project");
+            assert_eq!(
+                startup_project(&[OpenTarget::new(root.join("loose/a.py"))]),
+                Some(root.join("loose/a.py")),
+                "its folder becomes the project"
+            );
         }
-        assert_eq!(startup_project(&[OpenTarget::new(root.join("repo/.git/COMMIT_EDITMSG"))]), None, "no project for Git's files");
-        assert_eq!(startup_project(&[OpenTarget::new(root.join("missing.py"))]), None);
+        assert_eq!(
+            startup_project(&[OpenTarget::new(root.join("repo/.git/COMMIT_EDITMSG"))]),
+            None,
+            "no project for Git's files"
+        );
+        assert_eq!(
+            startup_project(&[OpenTarget::new(root.join("missing.py"))]),
+            None
+        );
     }
 }

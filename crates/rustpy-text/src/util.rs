@@ -14,7 +14,9 @@ pub fn char_width(c: char, tab_size: usize, column: usize) -> usize {
 
 /// Returns the leading whitespace of a line.
 pub fn leading_whitespace(line: &str) -> &str {
-    let end = line.find(|c: char| c != ' ' && c != '\t').unwrap_or(line.len());
+    let end = line
+        .find(|c: char| c != ' ' && c != '\t')
+        .unwrap_or(line.len());
     &line[..end]
 }
 
@@ -119,7 +121,11 @@ pub fn detect_indent(text: &str, python: bool) -> Option<IndentStyle> {
         return None;
     }
     let total: usize = steps.iter().sum();
-    let (best, count) = steps.iter().enumerate().skip(1).max_by_key(|(n, c)| (**c, std::cmp::Reverse(*n)))?;
+    let (best, count) = steps
+        .iter()
+        .enumerate()
+        .skip(1)
+        .max_by_key(|(n, c)| (**c, std::cmp::Reverse(*n)))?;
     // A strict majority of the indent steps must agree.
     (*count > 0 && 2 * count > total).then_some(IndentStyle::Spaces(best))
 }
@@ -200,7 +206,9 @@ pub fn char_class(c: char) -> CharClass {
 /// Whether `prev` → `next` is a camel-hump boundary (`fooBar`, `HTTPServer`).
 pub fn is_camel_hump(prev: char, next: char, after_next: Option<char>) -> bool {
     (prev.is_lowercase() && next.is_uppercase())
-        || (prev.is_uppercase() && next.is_uppercase() && after_next.is_some_and(|c| c.is_lowercase()))
+        || (prev.is_uppercase()
+            && next.is_uppercase()
+            && after_next.is_some_and(|c| c.is_lowercase()))
         || (prev.is_alphabetic() && next.is_numeric())
         || (prev.is_numeric() && next.is_alphabetic())
 }
@@ -239,7 +247,10 @@ mod tests {
         let src = "def f():\n\tif x:\n\t\treturn 1\n\treturn 2\n";
         assert_eq!(detect_indent(src, true), Some(IndentStyle::Tabs));
         // Tabs followed by alignment spaces still count as tabs.
-        assert_eq!(detect_indent("a:\n\tb = (1,\n\t     2)\n\tc\n", false), Some(IndentStyle::Tabs));
+        assert_eq!(
+            detect_indent("a:\n\tb = (1,\n\t     2)\n\tc\n", false),
+            Some(IndentStyle::Tabs)
+        );
     }
 
     #[test]

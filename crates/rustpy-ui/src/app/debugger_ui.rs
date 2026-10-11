@@ -10,13 +10,28 @@ use rustpy_debug::{DebugOptions, LaunchSetup};
 use rustpy_settings::ExceptionClassState;
 
 impl IdeApp {
-    pub(super) fn debug_frame_location_changed(&self, path: &Path, line: usize, column: usize) -> bool {
-        self.exec_point.as_ref().is_none_or(|(current_path, current_line)| current_path != path || *current_line != line)
+    pub(super) fn debug_frame_location_changed(
+        &self,
+        path: &Path,
+        line: usize,
+        column: usize,
+    ) -> bool {
+        self.exec_point
+            .as_ref()
+            .is_none_or(|(current_path, current_line)| {
+                current_path != path || *current_line != line
+            })
             || self.exec_point_column != Some(column)
     }
 
     /// Frame columns use the adapter's wire units; editor columns count scalars.
-    pub(super) fn navigate_debug_frame(&mut self, path: &Path, line: usize, column: usize, encoding: rustpy_debug::ColumnEncoding) {
+    pub(super) fn navigate_debug_frame(
+        &mut self,
+        path: &Path,
+        line: usize,
+        column: usize,
+        encoding: rustpy_debug::ColumnEncoding,
+    ) {
         self.exec_point = Some((path.to_path_buf(), line));
         self.exec_point_column = Some(column);
         if !path.is_file() {
@@ -24,13 +39,18 @@ impl IdeApp {
         }
         self.open_file(path);
         let normalized = rustpy_core::vfs::normalize_path(path);
-        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)).filter(|tab| tab.state.path.as_deref() == Some(normalized.as_path())) {
+        if let Some(tab) = self
+            .active
+            .and_then(|i| self.tabs.get_mut(i))
+            .filter(|tab| tab.state.path.as_deref() == Some(normalized.as_path()))
+        {
             tab.view.cancel_session_restore();
-            let scalar_column = (column > 0 && line > 0 && line <= tab.state.doc.line_count()).then(|| {
-                let text = tab.state.doc.line_text(line - 1);
-                let byte = encoding.byte_offset(&text, column);
-                text[..byte].chars().count() + 1
-            });
+            let scalar_column = (column > 0 && line > 0 && line <= tab.state.doc.line_count())
+                .then(|| {
+                    let text = tab.state.doc.line_text(line - 1);
+                    let byte = encoding.byte_offset(&text, column);
+                    text[..byte].chars().count() + 1
+                });
             tab.state.go_to_line(line, scalar_column);
         }
     }
@@ -45,7 +65,16 @@ impl IdeApp {
     /// What a new debug session starts with: breakpoints and Settings › Python Debugger.
     pub(super) fn debug_launch_setup(&self) -> LaunchSetup {
         let s = &self.settings.debugger;
-        LaunchSetup { breakpoints: self.breakpoints.debug_map(), exceptions: self.breakpoints.debug_exceptions(), muted: self.breakpoints.muted, options: DebugOptions { just_my_code: s.just_my_code, show_return_value: s.show_return_values, gevent: s.gevent_compatible } }
+        LaunchSetup {
+            breakpoints: self.breakpoints.debug_map(),
+            exceptions: self.breakpoints.debug_exceptions(),
+            muted: self.breakpoints.muted,
+            options: DebugOptions {
+                just_my_code: s.just_my_code,
+                show_return_value: s.show_return_values,
+                gevent: s.gevent_compatible,
+            },
+        }
     }
 
     /// Per frame: breakpoint text typed in a popup or dialog that closed,
@@ -65,7 +94,16 @@ impl IdeApp {
         };
         self.commit_breakpoint_edits(line.as_ref().map(|(p, l)| (p.as_path(), *l)), exception);
         let Some(d) = self.debug.as_mut() else { return };
-        self.debug_panel.edited_files.observe(d.id, self.tabs.iter().filter_map(|t| Some((t.state.path.clone()?, t.state.doc.version(), t.state.doc.is_modified()))));
+        self.debug_panel.edited_files.observe(
+            d.id,
+            self.tabs.iter().filter_map(|t| {
+                Some((
+                    t.state.path.clone()?,
+                    t.state.doc.version(),
+                    t.state.doc.is_modified(),
+                ))
+            }),
+        );
         let removed = d.take_removed_breakpoints();
         let moved = d.take_moved_breakpoints();
         let errors = d.take_errors();
@@ -97,7 +135,9 @@ impl IdeApp {
     /// still being edited.
     fn commit_breakpoint_edits(&mut self, line: Option<(&Path, usize)>, exception: Option<usize>) {
         let pending = &mut self.debug_panel.breakpoint_edits;
-        let typed_line = pending.line.take_if(|(p, l, _)| line != Some((p.as_path(), *l)));
+        let typed_line = pending
+            .line
+            .take_if(|(p, l, _)| line != Some((p.as_path(), *l)));
         let typed_exception = pending.exception.take_if(|(i, _)| exception != Some(*i));
         let mut changed = false;
         if let Some((path, l, bp)) = typed_line {
@@ -108,7 +148,13 @@ impl IdeApp {
             }
         }
         if let Some((i, name)) = typed_exception {
-            if let Some(c) = self.breakpoints.exceptions.classes.get_mut(i).filter(|c| c.name != name) {
+            if let Some(c) = self
+                .breakpoints
+                .exceptions
+                .classes
+                .get_mut(i)
+                .filter(|c| c.name != name)
+            {
                 c.name = name;
                 if let Some(d) = self.debug.as_mut().filter(|d| d.is_active()) {
                     self.breakpoints.sync_global(d);
@@ -133,7 +179,9 @@ impl IdeApp {
         let stopped = self.debug.as_ref().is_some_and(|d| d.is_stopped());
         match action {
             Action::RunToCursor | Action::JumpToCursor => {
-                let Some((path, line)) = self.caret_location() else { return };
+                let Some((path, line)) = self.caret_location() else {
+                    return;
+                };
                 match self.debug.as_mut() {
                     Some(d) if stopped => {
                         if action == Action::RunToCursor {
@@ -142,7 +190,8 @@ impl IdeApp {
                             d.jump_to_line(&path, line);
                         }
                     }
-                    _ => self.set_status(format!("{} needs a suspended debug session", action.text())),
+                    _ => self
+                        .set_status(format!("{} needs a suspended debug session", action.text())),
                 }
             }
             Action::SmartStepInto => match self.debug.as_mut() {
@@ -168,12 +217,20 @@ impl IdeApp {
                     d.select_frame(0);
                 }
                 let encoding = d.column_encoding();
-                let Some((path, line, column)) = d.frames.first().and_then(|f| Some((f.path.clone()?, f.line, f.column))) else { return };
+                let Some((path, line, column)) = d
+                    .frames
+                    .first()
+                    .and_then(|f| Some((f.path.clone()?, f.line, f.column)))
+                else {
+                    return;
+                };
                 self.navigate_debug_frame(&path, line, column, encoding);
                 self.focus_editor = true;
             }
             Action::QuickEvaluateExpression => {
-                let Some(i) = self.active.filter(|i| *i < self.tabs.len()) else { return };
+                let Some(i) = self.active.filter(|i| *i < self.tabs.len()) else {
+                    return;
+                };
                 let tab = &self.tabs[i];
                 let caret = tab.state.primary();
                 let expr = if caret.has_selection() {
@@ -182,17 +239,28 @@ impl IdeApp {
                     let pos = tab.state.doc.offset_to_position(caret.head());
                     let text = tab.state.doc.line_text(pos.line as usize);
                     let col = pos.column as usize;
-                    quick_evaluate_expression(&text, col).or_else(|| quick_evaluate_expression(&text, col.saturating_sub(1))).unwrap_or_default()
+                    quick_evaluate_expression(&text, col)
+                        .or_else(|| quick_evaluate_expression(&text, col.saturating_sub(1)))
+                        .unwrap_or_default()
                 };
-                let anchor = tab.view.caret_screen_rect.map(|r| r.left_bottom() + Vec2::new(0.0, 4.0)).unwrap_or(Pos2::new(240.0, 240.0));
+                let anchor = tab
+                    .view
+                    .caret_screen_rect
+                    .map(|r| r.left_bottom() + Vec2::new(0.0, 4.0))
+                    .unwrap_or(Pos2::new(240.0, 240.0));
                 match self.debug.as_mut() {
-                    Some(d) if stopped && !expr.is_empty() => self.debug_panel.quick_evaluate(d, &expr, anchor),
-                    Some(_) if stopped => self.set_status("Select an expression or put the caret on a name to evaluate"),
+                    Some(d) if stopped && !expr.is_empty() => {
+                        self.debug_panel.quick_evaluate(d, &expr, anchor)
+                    }
+                    Some(_) if stopped => self
+                        .set_status("Select an expression or put the caret on a name to evaluate"),
                     _ => self.set_status("Quick Evaluate needs a suspended debug session"),
                 }
             }
             Action::ToggleTemporaryLineBreakpoint => {
-                let Some((path, line)) = self.caret_location() else { return };
+                let Some((path, line)) = self.caret_location() else {
+                    return;
+                };
                 self.breakpoints.toggle_temporary(&path, line);
                 self.sync_breakpoints(&path);
                 self.save_workspace();
@@ -203,13 +271,25 @@ impl IdeApp {
                     self.breakpoints.sync_global(d);
                 }
                 self.save_workspace();
-                self.set_status(if self.breakpoints.muted { "Breakpoints muted" } else { "Breakpoints unmuted" });
+                self.set_status(if self.breakpoints.muted {
+                    "Breakpoints muted"
+                } else {
+                    "Breakpoints unmuted"
+                });
             }
             Action::RestartDebug => {
                 // Ctrl+F5 reruns what the Run window shows, else restarts the debug session.
                 let run_first = self.bottom == Some(BottomTool::Run) || self.debug.is_none();
-                let run_name = if run_first { self.run_panel.active_session_mut().map(|s| s.name.clone()) } else { None };
-                let run_cfg = run_name.and_then(|n| self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == n).cloned()));
+                let run_name = if run_first {
+                    self.run_panel.active_session_mut().map(|s| s.name.clone())
+                } else {
+                    None
+                };
+                let run_cfg = run_name.and_then(|n| {
+                    self.project
+                        .as_ref()
+                        .and_then(|p| p.run_configs.configs.iter().find(|c| c.name == n).cloned())
+                });
                 if let Some(cfg) = run_cfg {
                     self.run_config(cfg);
                 } else if let Some(cfg) = self.debug.as_ref().map(|d| d.config.clone()) {
@@ -222,14 +302,29 @@ impl IdeApp {
                 // On a breakpoint line: its popup first; pressed again: the dialog.
                 if let Dialog::EditBreakpoint(p) = &self.dialog {
                     let selected = Some(Selection::Line(p.path.clone(), p.line));
-                    self.dialog = Dialog::Breakpoints(Box::new(BreakpointsDialog { selected, ..Default::default() }));
+                    self.dialog = Dialog::Breakpoints(Box::new(BreakpointsDialog {
+                        selected,
+                        ..Default::default()
+                    }));
                     return;
                 }
-                let at_caret = self.caret_location().filter(|(p, l)| self.breakpoints.get(p, *l).is_some());
+                let at_caret = self
+                    .caret_location()
+                    .filter(|(p, l)| self.breakpoints.get(p, *l).is_some());
                 match at_caret {
                     Some((path, line)) => {
-                        let anchor = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.view.caret_screen_rect).map(|r| r.left_bottom() + Vec2::new(0.0, 6.0)).unwrap_or(Pos2::new(200.0, 200.0));
-                        self.dialog = Dialog::EditBreakpoint(Box::new(BreakpointPopup { path, line, anchor, focus_condition: true }));
+                        let anchor = self
+                            .active
+                            .and_then(|i| self.tabs.get(i))
+                            .and_then(|t| t.view.caret_screen_rect)
+                            .map(|r| r.left_bottom() + Vec2::new(0.0, 6.0))
+                            .unwrap_or(Pos2::new(200.0, 200.0));
+                        self.dialog = Dialog::EditBreakpoint(Box::new(BreakpointPopup {
+                            path,
+                            line,
+                            anchor,
+                            focus_condition: true,
+                        }));
                     }
                     None => self.dialog = Dialog::Breakpoints(Box::default()),
                 }
@@ -239,13 +334,27 @@ impl IdeApp {
     }
 
     /// Right-click on a breakpoint glyph (`line0` is 0-based).
-    pub(super) fn open_breakpoint_popup(&mut self, tab: usize, line0: usize, pointer: Option<Pos2>) {
-        let Some(path) = self.tabs.get(tab).and_then(|t| t.state.path.clone()) else { return };
+    pub(super) fn open_breakpoint_popup(
+        &mut self,
+        tab: usize,
+        line0: usize,
+        pointer: Option<Pos2>,
+    ) {
+        let Some(path) = self.tabs.get(tab).and_then(|t| t.state.path.clone()) else {
+            return;
+        };
         if self.breakpoints.get(&path, line0 + 1).is_none() {
             return;
         }
-        let anchor = pointer.map(|p| p + Vec2::new(8.0, 8.0)).unwrap_or(Pos2::new(200.0, 200.0));
-        self.dialog = Dialog::EditBreakpoint(Box::new(BreakpointPopup { path, line: line0 + 1, anchor, focus_condition: true }));
+        let anchor = pointer
+            .map(|p| p + Vec2::new(8.0, 8.0))
+            .unwrap_or(Pos2::new(200.0, 200.0));
+        self.dialog = Dialog::EditBreakpoint(Box::new(BreakpointPopup {
+            path,
+            line: line0 + 1,
+            anchor,
+            focus_condition: true,
+        }));
     }
 
     /// The breakpoint popup: switches apply at once, typed text once complete
@@ -253,40 +362,66 @@ impl IdeApp {
     pub(super) fn edit_breakpoint_dialog(&mut self, ctx: &egui::Context, popup: BreakpointPopup) {
         // Text typed for another breakpoint is complete.
         self.commit_breakpoint_edits(Some((popup.path.as_path(), popup.line)), None);
-        let Some(stored) = self.breakpoints.get(&popup.path, popup.line).cloned() else { return };
-        let mut bp = self.debug_panel.breakpoint_edits.shown(&popup.path, popup.line, &stored);
+        let Some(stored) = self.breakpoints.get(&popup.path, popup.line).cloned() else {
+            return;
+        };
+        let mut bp = self
+            .debug_panel
+            .breakpoint_edits
+            .shown(&popup.path, popup.line, &stored);
         let theme = self.theme.clone();
-        let file = popup.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let (mut open, mut remove, mut more, mut done, mut left_field) = (true, false, false, false, false);
-        egui::Window::new(format!("{file}:{}", popup.line)).id(egui::Id::new("edit_breakpoint")).collapsible(false).resizable(false).fixed_pos(popup.anchor).open(&mut open).show(ctx, |ui| {
-            // A text field gives up its focus on Enter while it runs: look before.
-            let editing = ui.memory(|m| m.focused().is_some());
-            left_field = properties_ui(ui, &mut bp, &theme, popup.focus_condition);
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Remove").clicked() {
-                    remove = true;
-                }
-                if ui.button("More…").on_hover_text("All breakpoints and exception breakpoints (Ctrl+Shift+F8)").clicked() {
-                    more = true;
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Done").clicked() {
-                        done = true;
+        let file = popup
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (mut open, mut remove, mut more, mut done, mut left_field) =
+            (true, false, false, false, false);
+        egui::Window::new(format!("{file}:{}", popup.line))
+            .id(egui::Id::new("edit_breakpoint"))
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(popup.anchor)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                // A text field gives up its focus on Enter while it runs: look before.
+                let editing = ui.memory(|m| m.focused().is_some());
+                left_field = properties_ui(ui, &mut bp, &theme, popup.focus_condition);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Remove").clicked() {
+                        remove = true;
                     }
+                    if ui
+                        .button("More…")
+                        .on_hover_text("All breakpoints and exception breakpoints (Ctrl+Shift+F8)")
+                        .clicked()
+                    {
+                        more = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Done").clicked() {
+                            done = true;
+                        }
+                    });
                 });
+                if editing && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    done = true;
+                }
             });
-            if editing && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                done = true;
-            }
-        });
         let mut changed = false;
         if remove {
             self.debug_panel.breakpoint_edits.line = None;
             self.breakpoints.remove(&popup.path, popup.line);
         } else {
             let complete = left_field || done || more || !open;
-            let apply = self.debug_panel.breakpoint_edits.apply(&popup.path, popup.line, &stored, bp, complete);
+            let apply = self.debug_panel.breakpoint_edits.apply(
+                &popup.path,
+                popup.line,
+                &stored,
+                bp,
+                complete,
+            );
             if apply != stored {
                 self.breakpoints.set(&popup.path, popup.line, apply);
                 changed = true;
@@ -298,26 +433,42 @@ impl IdeApp {
         }
         if more {
             let selected = (!remove).then(|| Selection::Line(popup.path.clone(), popup.line));
-            self.dialog = Dialog::Breakpoints(Box::new(BreakpointsDialog { selected, ..Default::default() }));
+            self.dialog = Dialog::Breakpoints(Box::new(BreakpointsDialog {
+                selected,
+                ..Default::default()
+            }));
         } else if open && !remove && !done {
-            self.dialog = Dialog::EditBreakpoint(Box::new(BreakpointPopup { focus_condition: false, ..popup }));
+            self.dialog = Dialog::EditBreakpoint(Box::new(BreakpointPopup {
+                focus_condition: false,
+                ..popup
+            }));
         } else {
             self.focus_editor = true;
         }
     }
 
     /// View Breakpoints: line breakpoints, exception breakpoints and mute.
-    pub(super) fn breakpoints_dialog(&mut self, ctx: &egui::Context, mut state: Box<BreakpointsDialog>) {
+    pub(super) fn breakpoints_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        mut state: Box<BreakpointsDialog>,
+    ) {
         // Text typed for what is no longer selected is complete.
         match &state.selected {
-            Some(Selection::Line(p, l)) => self.commit_breakpoint_edits(Some((p.as_path(), *l)), None),
+            Some(Selection::Line(p, l)) => {
+                self.commit_breakpoint_edits(Some((p.as_path(), *l)), None)
+            }
             Some(Selection::Exception(i)) => self.commit_breakpoint_edits(None, Some(*i)),
             _ => self.commit_breakpoint_edits(None, None),
         }
         // Typed text applies once its field is left (see `PendingEdits`).
         let mut pending = std::mem::take(&mut self.debug_panel.breakpoint_edits);
         let theme = self.theme.clone();
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
         let before = self.breakpoints.clone();
         let mut store = self.breakpoints.clone();
         let mut open = true;
@@ -463,7 +614,10 @@ impl IdeApp {
         }
         if let Some((p, l)) = jump {
             self.open_file(&p);
-            if let Some(tab) = self.opened_editor_index(&p).and_then(|i| self.tabs.get_mut(i)) {
+            if let Some(tab) = self
+                .opened_editor_index(&p)
+                .and_then(|i| self.tabs.get_mut(i))
+            {
                 tab.view.cancel_session_restore();
                 tab.state.go_to_line(l, None);
             }
@@ -478,20 +632,40 @@ impl IdeApp {
         if !self.settings.debugger.inline_values {
             return Vec::new();
         }
-        let (Some(d), Some(tab)) = (self.debug.as_ref(), self.tabs.get(i)) else { return Vec::new() };
-        let Some(path) = tab.state.path.as_deref() else { return Vec::new() };
+        let (Some(d), Some(tab)) = (self.debug.as_ref(), self.tabs.get(i)) else {
+            return Vec::new();
+        };
+        let Some(path) = tab.state.path.as_deref() else {
+            return Vec::new();
+        };
         let doc = &tab.state.doc;
-        self.debug_panel.inline.values_for(d, path, |l| doc.line_text(l), doc.line_count())
+        self.debug_panel
+            .inline
+            .values_for(d, path, |l| doc.line_text(l), doc.line_count())
     }
 
     /// The value popup under the mouse while suspended; true when it replaces
     /// the documentation hover.
-    pub(super) fn debug_editor_hover(&mut self, ui: &egui::Ui, i: usize, hovered: Option<TextSize>, now: f64) -> bool {
-        let Some(d) = self.debug.as_mut() else { return false };
+    pub(super) fn debug_editor_hover(
+        &mut self,
+        ui: &egui::Ui,
+        i: usize,
+        hovered: Option<TextSize>,
+        now: f64,
+    ) -> bool {
+        let Some(d) = self.debug.as_mut() else {
+            return false;
+        };
         if !d.is_stopped() && self.debug_panel.value_popup.is_none() {
             return false;
         }
-        let Some(tab) = self.tabs.get(i).filter(|t| t.state.language == Language::Python) else { return false };
+        let Some(tab) = self
+            .tabs
+            .get(i)
+            .filter(|t| t.state.language == Language::Python)
+        else {
+            return false;
+        };
         let line = hovered.map(|off| {
             let p = tab.state.doc.offset_to_position(off);
             (tab.state.doc.line_text(p.line as usize), p.column as usize)
@@ -507,11 +681,15 @@ impl IdeApp {
         ui.checkbox(&mut s.just_my_code, "Do not step into library scripts").on_hover_text("debugpy \"justMyCode\": Step Into skips the standard library and site-packages, and exceptions raised there do not suspend. Breakpoints set in library files before debugging starts still suspend.");
         ui.add_space(8.0);
         ui.heading("Data views");
-        ui.checkbox(&mut s.show_return_values, "Show return values").on_hover_text("After stepping out of a function, its return value is listed with the variables");
+        ui.checkbox(&mut s.show_return_values, "Show return values")
+            .on_hover_text(
+                "After stepping out of a function, its return value is listed with the variables",
+            );
         ui.checkbox(&mut s.inline_values, "Show values inline").on_hover_text("Variable values at the end of executed lines in the editor while the program is suspended");
         ui.add_space(8.0);
         ui.heading("Compatibility");
-        ui.checkbox(&mut s.gevent_compatible, "Gevent compatible").on_hover_text("Sets GEVENT_SUPPORT=True for programs that use gevent monkey-patching");
+        ui.checkbox(&mut s.gevent_compatible, "Gevent compatible")
+            .on_hover_text("Sets GEVENT_SUPPORT=True for programs that use gevent monkey-patching");
         ui.add_space(8.0);
         ui.label(egui::RichText::new("Stepping, return values and gevent apply to the next debug session; inline values update at once.").color(dim));
     }
@@ -525,14 +703,21 @@ impl IdeApp {
         match &result.result {
             Ok(v) => {
                 let key = format!("d/{}", result.expression);
-                for ev in self.debug_panel.result_tree(ui, &theme, d, v, &key, result.epoch) {
+                for ev in self
+                    .debug_panel
+                    .result_tree(ui, &theme, d, v, &key, result.epoch)
+                {
                     if let DebugEvent::Evaluate(e) = ev {
                         next = Some(e);
                     }
                 }
             }
             Err(e) => {
-                ui.label(egui::RichText::new(e.trim_end()).color(theme.error).monospace());
+                ui.label(
+                    egui::RichText::new(e.trim_end())
+                        .color(theme.error)
+                        .monospace(),
+                );
             }
         }
         next
@@ -558,7 +743,10 @@ mod frame_navigation_tests {
     #[test]
     fn adapter_columns_navigate_to_the_same_unicode_operator() {
         let (_dir, mut app, path) = fixture();
-        for (encoding, column) in [(ColumnEncoding::DebugpyScalar, 15), (ColumnEncoding::Utf16, 16)] {
+        for (encoding, column) in [
+            (ColumnEncoding::DebugpyScalar, 15),
+            (ColumnEncoding::Utf16, 16),
+        ] {
             app.navigate_debug_frame(&path, 1, column, encoding);
             let state = &app.tabs[app.active.unwrap()].state;
             let offset = usize::from(state.primary().head());
@@ -578,7 +766,10 @@ mod frame_navigation_tests {
         assert!(state.doc.text()[usize::from(state.primary().head())..].starts_with('0'));
         assert!(!app.debug_frame_location_changed(&path, 1, 17));
         app.navigate_debug_frame(&path, 1, 0, ColumnEncoding::DebugpyScalar);
-        assert_eq!(app.tabs[app.active.unwrap()].state.primary().head(), TextSize::new(0));
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.primary().head(),
+            TextSize::new(0)
+        );
     }
 
     #[test]
@@ -593,9 +784,16 @@ mod frame_navigation_tests {
         assert_eq!(app.active, active);
         assert_eq!(app.tabs.len(), 1);
         assert_eq!(app.tabs[active.unwrap()].state.primary().head(), before);
-        assert_eq!(app.tabs[active.unwrap()].state.path.as_deref(), Some(path.as_path()));
-        app.navigate_debug_frame(&dir.path().join("missing.py"), 1, 1, ColumnEncoding::DebugpyScalar);
+        assert_eq!(
+            app.tabs[active.unwrap()].state.path.as_deref(),
+            Some(path.as_path())
+        );
+        app.navigate_debug_frame(
+            &dir.path().join("missing.py"),
+            1,
+            1,
+            ColumnEncoding::DebugpyScalar,
+        );
         assert_eq!(app.tabs[active.unwrap()].state.primary().head(), before);
     }
-
 }

@@ -20,10 +20,15 @@ pub struct UnusedImport {
 pub fn dunder_all(file: &FileInfo) -> Vec<String> {
     let mut out = Vec::new();
     let root = file.parse.syntax_node();
-    let Some(module) = ast::Module::cast(root) else { return out };
+    let Some(module) = ast::Module::cast(root) else {
+        return out;
+    };
     for stmt in module.statements() {
         if let ast::Stmt::Assign(a) = stmt {
-            if a.targets().iter().any(|t| matches!(t, ast::Expr::Name(n) if n.name_text() == "__all__")) {
+            if a.targets()
+                .iter()
+                .any(|t| matches!(t, ast::Expr::Name(n) if n.name_text() == "__all__"))
+            {
                 if let Some(v) = a.value() {
                     for s in v.syntax().descendants().filter_map(ast::StringExpr::cast) {
                         out.push(s.value());
@@ -54,11 +59,32 @@ pub fn unused_import_candidates(file: &FileInfo) -> Vec<UnusedImport> {
         .map(|b| b.name.as_str())
         .collect();
     // Forward references in string annotations (`x: "Decimal"`).
-    for tok in file.parse.syntax_node().descendants_with_tokens().filter_map(|e| e.into_token()) {
-        if tok.kind() == rustpy_syntax::SyntaxKind::STRING && tok.parent_ancestors().any(|a| matches!(a.kind(), rustpy_syntax::SyntaxKind::ANNOTATION | rustpy_syntax::SyntaxKind::RETURN_ANNOTATION)) {
+    for tok in file
+        .parse
+        .syntax_node()
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+    {
+        if tok.kind() == rustpy_syntax::SyntaxKind::STRING
+            && tok.parent_ancestors().any(|a| {
+                matches!(
+                    a.kind(),
+                    rustpy_syntax::SyntaxKind::ANNOTATION
+                        | rustpy_syntax::SyntaxKind::RETURN_ANNOTATION
+                )
+            })
+        {
             let t = tok.text();
-            for word in t.split(|c: char| !rustpy_core::is_ident_continue(c)).filter(|w| !w.is_empty()) {
-                if let Some(b) = file.scopes.bindings.iter().find(|b| b.name.as_str() == word && b.scope == module_scope) {
+            for word in t
+                .split(|c: char| !rustpy_core::is_ident_continue(c))
+                .filter(|w| !w.is_empty())
+            {
+                if let Some(b) = file
+                    .scopes
+                    .bindings
+                    .iter()
+                    .find(|b| b.name.as_str() == word && b.scope == module_scope)
+                {
                     used_names.insert(b.name.as_str());
                 }
             }
@@ -66,7 +92,9 @@ pub fn unused_import_candidates(file: &FileInfo) -> Vec<UnusedImport> {
     }
     let mut out = Vec::new();
     for (i, b) in file.scopes.bindings.iter().enumerate() {
-        let BindingKind::Import(info) = &b.kind else { continue };
+        let BindingKind::Import(info) = &b.kind else {
+            continue;
+        };
         if b.scope != module_scope || info.module == "__future__" {
             continue;
         }
@@ -78,14 +106,25 @@ pub fn unused_import_candidates(file: &FileInfo) -> Vec<UnusedImport> {
             continue;
         }
         let id = crate::scope::BindingId(i as u32);
-        if used_names.contains(b.name.as_str()) || file.scopes.references.iter().any(|r| r.resolved == Some(id)) {
+        if used_names.contains(b.name.as_str())
+            || file
+                .scopes
+                .references
+                .iter()
+                .any(|r| r.resolved == Some(id))
+        {
             continue;
         }
-        out.push(UnusedImport { range: b.range, node_range: b.node_range, name: b.name.to_string(), module: info.module.to_string(), is_from: info.name.is_some() });
+        out.push(UnusedImport {
+            range: b.range,
+            node_range: b.node_range,
+            name: b.name.to_string(),
+            module: info.module.to_string(),
+            is_from: info.name.is_some(),
+        });
     }
     out
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -100,13 +139,22 @@ mod tests {
         let id = db.set_file_text(Path::new("/proj/m.py"), src);
         let file = db.file(id).unwrap();
         let candidates = unused_import_candidates(&file);
-        assert_eq!(candidates.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), vec!["os", "Decimal"]);
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|b| b.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["os", "Decimal"]
+        );
         assert_eq!(candidates[0].module, "os");
         assert!(!candidates[0].is_from);
         assert_eq!(candidates[1].module, "decimal");
         assert!(candidates[1].is_from);
         for candidate in candidates {
-            assert_eq!(&src[usize::from(candidate.range.start())..usize::from(candidate.range.end())], candidate.name);
+            assert_eq!(
+                &src[usize::from(candidate.range.start())..usize::from(candidate.range.end())],
+                candidate.name
+            );
         }
     }
 
@@ -117,7 +165,13 @@ mod tests {
         let id = db.set_file_text(Path::new("/proj/m.py"), src);
         let file = db.file(id).unwrap();
         assert_eq!(dunder_all(&file), vec!["json"]);
-        assert_eq!(unused_import_candidates(&file).iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), vec!["unused"]);
+        assert_eq!(
+            unused_import_candidates(&file)
+                .iter()
+                .map(|b| b.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["unused"]
+        );
     }
 
     #[test]
@@ -126,6 +180,12 @@ mod tests {
         let db = Analysis::for_project(Path::new("/proj"));
         let id = db.set_file_text(Path::new("/proj/m.py"), src);
         let file = db.file(id).unwrap();
-        assert_eq!(unused_import_candidates(&file).iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), vec!["unused"]);
+        assert_eq!(
+            unused_import_candidates(&file)
+                .iter()
+                .map(|b| b.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["unused"]
+        );
     }
 }

@@ -27,7 +27,17 @@ pub struct GraphCommit {
 impl GraphCommit {
     /// The row's commit as a [`crate::CommitInfo`] (Log list, details pane).
     pub fn to_info(&self) -> crate::CommitInfo {
-        crate::CommitInfo { id: self.id.clone(), short_id: self.short_id.clone(), summary: self.summary.clone(), message: self.message.clone(), author: self.author.clone(), email: self.email.clone(), time: self.time, parents: self.parents.clone(), refs: self.refs.clone() }
+        crate::CommitInfo {
+            id: self.id.clone(),
+            short_id: self.short_id.clone(),
+            summary: self.summary.clone(),
+            message: self.message.clone(),
+            author: self.author.clone(),
+            email: self.email.clone(),
+            time: self.time,
+            parents: self.parents.clone(),
+            refs: self.refs.clone(),
+        }
     }
 }
 
@@ -82,10 +92,14 @@ pub(crate) fn assign_lanes(commits: &mut [GraphCommit]) {
             let k = if pi == 0 && slots[lane].is_none() {
                 lane
             } else {
-                slots.iter().enumerate().position(|(j, s)| s.is_none() && j != lane).unwrap_or_else(|| {
-                    slots.push(None);
-                    slots.len() - 1
-                })
+                slots
+                    .iter()
+                    .enumerate()
+                    .position(|(j, s)| s.is_none() && j != lane)
+                    .unwrap_or_else(|| {
+                        slots.push(None);
+                        slots.len() - 1
+                    })
             };
             slots[k] = Some(p.clone());
             parent_slots.push(k);
@@ -97,7 +111,10 @@ pub(crate) fn assign_lanes(commits: &mut [GraphCommit]) {
         let next_id = commits.get(r + 1).map(|c| c.id.clone());
         let to_lane = |x: &str, slot: usize| -> usize {
             if next_id.as_deref() == Some(x) {
-                slots.iter().position(|s| s.as_deref() == Some(x)).unwrap_or(slot)
+                slots
+                    .iter()
+                    .position(|s| s.as_deref() == Some(x))
+                    .unwrap_or(slot)
             } else {
                 slot
             }
@@ -113,7 +130,10 @@ pub(crate) fn assign_lanes(commits: &mut [GraphCommit]) {
                     continue;
                 }
                 // Lane continues below; the first parent may have moved it to our lane.
-                let cur = slots.iter().position(|t| t.as_deref() == Some(x.as_str())).unwrap_or(j);
+                let cur = slots
+                    .iter()
+                    .position(|t| t.as_deref() == Some(x.as_str()))
+                    .unwrap_or(j);
                 edges.push((j, to_lane(x, cur)));
             }
         }
@@ -134,7 +154,20 @@ mod tests {
     use super::*;
 
     fn c(id: &str, parents: &[&str]) -> GraphCommit {
-        GraphCommit { id: id.into(), short_id: id.into(), summary: id.into(), message: id.into(), author: String::new(), email: String::new(), time: 0, parents: parents.iter().map(|p| p.to_string()).collect(), refs: Vec::new(), lane: 0, lanes_in: Vec::new(), lane_count: 0 }
+        GraphCommit {
+            id: id.into(),
+            short_id: id.into(),
+            summary: id.into(),
+            message: id.into(),
+            author: String::new(),
+            email: String::new(),
+            time: 0,
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            refs: Vec::new(),
+            lane: 0,
+            lanes_in: Vec::new(),
+            lane_count: 0,
+        }
     }
 
     #[test]
@@ -150,7 +183,12 @@ mod tests {
     #[test]
     fn branch_and_merge_lanes() {
         // m merges c3 (feature) into c2 (main); both descend from c1.
-        let mut v = vec![c("m", &["c2", "c3"]), c("c3", &["c1"]), c("c2", &["c1"]), c("c1", &[])];
+        let mut v = vec![
+            c("m", &["c2", "c3"]),
+            c("c3", &["c1"]),
+            c("c2", &["c1"]),
+            c("c1", &[]),
+        ];
         assign_lanes(&mut v);
         assert_eq!(v[0].lane, 0);
         assert_eq!(v[0].lanes_in, vec![(0, 0), (0, 1)]);

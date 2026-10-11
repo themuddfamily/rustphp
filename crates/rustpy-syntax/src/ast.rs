@@ -75,7 +75,10 @@ pub fn children<N: AstNode>(parent: &SyntaxNode) -> impl Iterator<Item = N> {
 }
 
 pub fn token(parent: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxToken> {
-    parent.children_with_tokens().filter_map(NodeOrToken::into_token).find(|t| t.kind() == kind)
+    parent
+        .children_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .find(|t| t.kind() == kind)
 }
 
 fn nth_child<N: AstNode>(parent: &SyntaxNode, n: usize) -> Option<N> {
@@ -220,7 +223,10 @@ impl AugAssignStmt {
         nth_child(&self.0, 0)
     }
     pub fn op(&self) -> Option<SyntaxToken> {
-        self.0.children_with_tokens().filter_map(NodeOrToken::into_token).find(|t| t.kind().is_augmented_assign_op())
+        self.0
+            .children_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .find(|t| t.kind().is_augmented_assign_op())
     }
     pub fn value(&self) -> Option<Expr> {
         nth_child(&self.0, 1)
@@ -290,13 +296,19 @@ impl DelStmt {
 
 impl GlobalStmt {
     pub fn names(&self) -> impl Iterator<Item = SyntaxToken> {
-        self.0.children_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| t.kind() == IDENT)
+        self.0
+            .children_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .filter(|t| t.kind() == IDENT)
     }
 }
 
 impl NonlocalStmt {
     pub fn names(&self) -> impl Iterator<Item = SyntaxToken> {
-        self.0.children_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| t.kind() == IDENT)
+        self.0
+            .children_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .filter(|t| t.kind() == IDENT)
     }
 }
 
@@ -309,7 +321,16 @@ impl ImportStmt {
 impl ImportFromStmt {
     /// Number of leading dots (relative import level).
     pub fn level(&self) -> usize {
-        child::<RelativeLevel>(&self.0).map(|l| l.syntax().text().to_string().chars().filter(|c| *c == '.').count()).unwrap_or(0)
+        child::<RelativeLevel>(&self.0)
+            .map(|l| {
+                l.syntax()
+                    .text()
+                    .to_string()
+                    .chars()
+                    .filter(|c| *c == '.')
+                    .count()
+            })
+            .unwrap_or(0)
     }
     pub fn module(&self) -> Option<DottedName> {
         child(&self.0)
@@ -323,7 +344,10 @@ impl ImportFromStmt {
     /// Module path as written, e.g. `..pkg.mod`.
     pub fn module_path(&self) -> String {
         let dots = ".".repeat(self.level());
-        format!("{dots}{}", self.module().map(|m| m.path()).unwrap_or_default())
+        format!(
+            "{dots}{}",
+            self.module().map(|m| m.path()).unwrap_or_default()
+        )
     }
 }
 
@@ -332,7 +356,9 @@ impl ImportAlias {
     pub fn name(&self) -> String {
         match child::<DottedName>(&self.0) {
             Some(d) => d.path(),
-            None => token(&self.0, IDENT).map(|t| t.text().to_string()).unwrap_or_default(),
+            None => token(&self.0, IDENT)
+                .map(|t| t.text().to_string())
+                .unwrap_or_default(),
         }
     }
     pub fn name_token(&self) -> Option<SyntaxToken> {
@@ -366,13 +392,21 @@ impl ImportAlias {
 
 impl DottedName {
     pub fn path(&self) -> String {
-        self.0.text().to_string().chars().filter(|c| !c.is_whitespace()).collect()
+        self.0
+            .text()
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
     }
     pub fn first_token(&self) -> Option<SyntaxToken> {
         token(&self.0, IDENT)
     }
     pub fn segments(&self) -> impl Iterator<Item = SyntaxToken> {
-        self.0.children_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| t.kind() == IDENT)
+        self.0
+            .children_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .filter(|t| t.kind() == IDENT)
     }
 }
 
@@ -498,13 +532,17 @@ impl FuncDef {
         token(&self.0, IDENT)
     }
     pub fn name_text(&self) -> String {
-        self.name().map(|t| t.text().to_string()).unwrap_or_default()
+        self.name()
+            .map(|t| t.text().to_string())
+            .unwrap_or_default()
     }
     pub fn is_async(&self) -> bool {
         token(&self.0, ASYNC_KW).is_some()
     }
     pub fn decorators(&self) -> impl Iterator<Item = Decorator> {
-        child::<Decorators>(&self.0).into_iter().flat_map(|d| children::<Decorator>(d.syntax()).collect::<Vec<_>>())
+        child::<Decorators>(&self.0)
+            .into_iter()
+            .flat_map(|d| children::<Decorator>(d.syntax()).collect::<Vec<_>>())
     }
     pub fn params(&self) -> Option<ParamList> {
         child(&self.0)
@@ -523,10 +561,14 @@ impl FuncDef {
     }
     /// True for `def` nested directly in a class body.
     pub fn is_method(&self) -> bool {
-        self.0.parent().and_then(|b| b.parent()).is_some_and(|p| p.kind() == CLASS_DEF)
+        self.0
+            .parent()
+            .and_then(|b| b.parent())
+            .is_some_and(|p| p.kind() == CLASS_DEF)
     }
     pub fn has_decorator(&self, name: &str) -> bool {
-        self.decorators().any(|d| d.name_text().as_deref() == Some(name))
+        self.decorators()
+            .any(|d| d.name_text().as_deref() == Some(name))
     }
     pub fn def_token(&self) -> Option<SyntaxToken> {
         token(&self.0, DEF_KW)
@@ -545,7 +587,14 @@ impl Decorator {
         }
         match e {
             Expr::Name(n) => Some(n.name_text()),
-            Expr::Attribute(a) => Some(a.syntax().text().to_string().chars().filter(|c| !c.is_whitespace()).collect()),
+            Expr::Attribute(a) => Some(
+                a.syntax()
+                    .text()
+                    .to_string()
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect(),
+            ),
             _ => None,
         }
     }
@@ -556,10 +605,14 @@ impl ClassDef {
         token(&self.0, IDENT)
     }
     pub fn name_text(&self) -> String {
-        self.name().map(|t| t.text().to_string()).unwrap_or_default()
+        self.name()
+            .map(|t| t.text().to_string())
+            .unwrap_or_default()
     }
     pub fn decorators(&self) -> impl Iterator<Item = Decorator> {
-        child::<Decorators>(&self.0).into_iter().flat_map(|d| children::<Decorator>(d.syntax()).collect::<Vec<_>>())
+        child::<Decorators>(&self.0)
+            .into_iter()
+            .flat_map(|d| children::<Decorator>(d.syntax()).collect::<Vec<_>>())
     }
     pub fn type_params(&self) -> Option<TypeParamList> {
         child(&self.0)
@@ -568,7 +621,9 @@ impl ClassDef {
         child(&self.0)
     }
     pub fn bases(&self) -> Vec<Expr> {
-        self.arguments().map(|a| a.positional().collect()).unwrap_or_default()
+        self.arguments()
+            .map(|a| a.positional().collect())
+            .unwrap_or_default()
     }
     pub fn body(&self) -> Option<Block> {
         child(&self.0)
@@ -577,7 +632,17 @@ impl ClassDef {
         self.body().and_then(|b| b.docstring())
     }
     pub fn methods(&self) -> impl Iterator<Item = FuncDef> {
-        self.body().into_iter().flat_map(|b| b.statements().filter_map(|s| if let Stmt::FuncDef(f) = s { Some(f) } else { None }).collect::<Vec<_>>())
+        self.body().into_iter().flat_map(|b| {
+            b.statements()
+                .filter_map(|s| {
+                    if let Stmt::FuncDef(f) = s {
+                        Some(f)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
     }
     pub fn class_token(&self) -> Option<SyntaxToken> {
         token(&self.0, CLASS_KW)
@@ -632,7 +697,9 @@ impl Param {
         token(&self.0, IDENT)
     }
     pub fn name_text(&self) -> String {
-        self.name().map(|t| t.text().to_string()).unwrap_or_default()
+        self.name()
+            .map(|t| t.text().to_string())
+            .unwrap_or_default()
     }
     pub fn annotation(&self) -> Option<Expr> {
         child::<Annotation>(&self.0).and_then(|a| a.expr())
@@ -787,10 +854,13 @@ impl StringLike {
     pub fn value(&self) -> String {
         match self {
             StringLike::Single(s) => s.value(),
-            StringLike::Concat(c) => c.parts().map(|p| match p {
-                Expr::String(s) => s.value(),
-                other => other.syntax().text().to_string(),
-            }).collect(),
+            StringLike::Concat(c) => c
+                .parts()
+                .map(|p| match p {
+                    Expr::String(s) => s.value(),
+                    other => other.syntax().text().to_string(),
+                })
+                .collect(),
         }
     }
 }
@@ -814,7 +884,9 @@ impl NameExpr {
         token(&self.0, IDENT)
     }
     pub fn name_text(&self) -> String {
-        self.name_token().map(|t| t.text().to_string()).unwrap_or_default()
+        self.name_token()
+            .map(|t| t.text().to_string())
+            .unwrap_or_default()
     }
 }
 
@@ -836,7 +908,10 @@ impl StringExpr {
     }
     pub fn prefix(&self) -> String {
         let t = self.raw_text();
-        t.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_lowercase()
+        t.chars()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect::<String>()
+            .to_ascii_lowercase()
     }
     pub fn is_bytes(&self) -> bool {
         self.prefix().contains('b')
@@ -853,9 +928,22 @@ impl StringExpr {
         let text = self.raw_text();
         let prefix_len = text.chars().take_while(|c| c.is_ascii_alphabetic()).count();
         let body = &text[prefix_len..];
-        let quote_len = if body.starts_with("\"\"\"") || body.starts_with("'''") { 3 } else { 1 };
-        let start = self.text_range().start() + rustpy_core::TextSize::new((prefix_len + quote_len) as u32);
-        let end_quote = if body.len() >= 2 * quote_len && (body.ends_with("\"\"\"") || body.ends_with("'''") || (quote_len == 1 && (body.ends_with('"') || body.ends_with('\'')))) { quote_len } else { 0 };
+        let quote_len = if body.starts_with("\"\"\"") || body.starts_with("'''") {
+            3
+        } else {
+            1
+        };
+        let start =
+            self.text_range().start() + rustpy_core::TextSize::new((prefix_len + quote_len) as u32);
+        let end_quote = if body.len() >= 2 * quote_len
+            && (body.ends_with("\"\"\"")
+                || body.ends_with("'''")
+                || (quote_len == 1 && (body.ends_with('"') || body.ends_with('\''))))
+        {
+            quote_len
+        } else {
+            0
+        };
         let end = self.text_range().end() - rustpy_core::TextSize::new(end_quote as u32);
         TextRange::new(start, end.max(start))
     }
@@ -863,12 +951,23 @@ impl StringExpr {
 
 /// Decodes a Python string literal (prefix + quotes + escapes) into its value.
 pub fn decode_string_literal(raw: &str) -> String {
-    let prefix: String = raw.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    let prefix: String = raw
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
     let is_raw = prefix.to_ascii_lowercase().contains('r');
     let body = &raw[prefix.len()..];
-    let quote_len = if body.starts_with("\"\"\"") || body.starts_with("'''") { 3 } else { 1 };
+    let quote_len = if body.starts_with("\"\"\"") || body.starts_with("'''") {
+        3
+    } else {
+        1
+    };
     let mut inner = &body[quote_len.min(body.len())..];
-    if inner.len() >= quote_len && (inner.ends_with("\"\"\"") || inner.ends_with("'''") || (quote_len == 1 && (inner.ends_with('"') || inner.ends_with('\'')))) {
+    if inner.len() >= quote_len
+        && (inner.ends_with("\"\"\"")
+            || inner.ends_with("'''")
+            || (quote_len == 1 && (inner.ends_with('"') || inner.ends_with('\''))))
+    {
         inner = &inner[..inner.len() - quote_len];
     }
     if is_raw || !inner.contains('\\') {
@@ -951,7 +1050,9 @@ impl FStringExpr {
         children(&self.0)
     }
     pub fn is_template(&self) -> bool {
-        self.0.first_token().is_some_and(|t| t.kind() == TSTRING_START)
+        self.0
+            .first_token()
+            .is_some_and(|t| t.kind() == TSTRING_START)
     }
 }
 
@@ -1079,7 +1180,9 @@ impl AttributeExpr {
         token(&self.0, IDENT)
     }
     pub fn attr_text(&self) -> String {
-        self.attr().map(|t| t.text().to_string()).unwrap_or_default()
+        self.attr()
+            .map(|t| t.text().to_string())
+            .unwrap_or_default()
     }
 }
 
@@ -1148,7 +1251,9 @@ impl KeywordArg {
         token(&self.0, IDENT)
     }
     pub fn name_text(&self) -> String {
-        self.name().map(|t| t.text().to_string()).unwrap_or_default()
+        self.name()
+            .map(|t| t.text().to_string())
+            .unwrap_or_default()
     }
     pub fn value(&self) -> Option<Expr> {
         child(&self.0)
@@ -1172,7 +1277,10 @@ impl BinaryExpr {
         nth_child(&self.0, 1)
     }
     pub fn op(&self) -> Option<SyntaxToken> {
-        self.0.children_with_tokens().filter_map(NodeOrToken::into_token).find(|t| !t.kind().is_trivia())
+        self.0
+            .children_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .find(|t| !t.kind().is_trivia())
     }
 }
 
@@ -1196,7 +1304,12 @@ impl CompareExpr {
 
 impl CompareOp {
     pub fn text(&self) -> String {
-        self.0.text().to_string().split_whitespace().collect::<Vec<_>>().join(" ")
+        self.0
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -1308,14 +1421,26 @@ mod tests {
         assert_eq!(a.name(), "os.path");
         assert_eq!(a.alias().unwrap().text(), "osp");
         assert_eq!(a.bound_name().as_deref(), Some("osp"));
-        let Stmt::ImportFrom(f) = &stmts[1] else { panic!() };
+        let Stmt::ImportFrom(f) = &stmts[1] else {
+            panic!()
+        };
         assert_eq!(f.level(), 2);
         assert_eq!(f.module_path(), "..a.b");
-        assert_eq!(f.aliases().map(|a| a.bound_name().unwrap()).collect::<Vec<_>>(), vec!["d", "e"]);
-        let Stmt::ClassDef(c) = &stmts[2] else { panic!() };
+        assert_eq!(
+            f.aliases()
+                .map(|a| a.bound_name().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["d", "e"]
+        );
+        let Stmt::ClassDef(c) = &stmts[2] else {
+            panic!()
+        };
         assert_eq!(c.name_text(), "C");
         assert_eq!(c.docstring().unwrap().value(), "Doc.");
-        assert_eq!(c.decorators().next().unwrap().name_text().as_deref(), Some("deco"));
+        assert_eq!(
+            c.decorators().next().unwrap().name_text().as_deref(),
+            Some("deco")
+        );
         assert_eq!(c.bases().len(), 1);
         let m = c.methods().next().unwrap();
         assert_eq!(m.name_text(), "m");
@@ -1340,18 +1465,31 @@ mod tests {
     fn expression_accessors() {
         let p = parse("x = a.b(1, k=2)[0] if c else -d\n");
         let module = Module::cast(p.syntax_node()).unwrap();
-        let Stmt::Assign(a) = module.statements().next().unwrap() else { panic!() };
+        let Stmt::Assign(a) = module.statements().next().unwrap() else {
+            panic!()
+        };
         assert_eq!(a.targets().len(), 1);
-        let Expr::Conditional(cond) = a.value().unwrap() else { panic!() };
-        let Expr::Subscript(sub) = cond.true_expr().unwrap() else { panic!() };
-        let Expr::Call(call) = sub.object().unwrap() else { panic!() };
-        let Expr::Attribute(attr) = call.callee().unwrap() else { panic!() };
+        let Expr::Conditional(cond) = a.value().unwrap() else {
+            panic!()
+        };
+        let Expr::Subscript(sub) = cond.true_expr().unwrap() else {
+            panic!()
+        };
+        let Expr::Call(call) = sub.object().unwrap() else {
+            panic!()
+        };
+        let Expr::Attribute(attr) = call.callee().unwrap() else {
+            panic!()
+        };
         assert_eq!(attr.attr_text(), "b");
         let kws: Vec<_> = call.arg_list().unwrap().keywords().collect();
         assert_eq!(kws[0].name_text(), "k");
-        let Expr::Unary(u) = cond.false_expr().unwrap() else { panic!() };
+        let Expr::Unary(u) = cond.false_expr().unwrap() else {
+            panic!()
+        };
         assert_eq!(u.op().unwrap().text(), "-");
-        let name = node_at_offset::<NameExpr>(&p.syntax_node(), rustpy_core::TextSize::new(4)).unwrap();
+        let name =
+            node_at_offset::<NameExpr>(&p.syntax_node(), rustpy_core::TextSize::new(4)).unwrap();
         assert_eq!(name.name_text(), "a");
     }
 }

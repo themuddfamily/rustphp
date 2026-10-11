@@ -14,8 +14,14 @@ pub mod release;
 pub mod schedule;
 pub mod version;
 
-pub use fetch::{fetch_from_test_feed, fetch_releases, releases_api_url, releases_page_url, FetchError, DEFAULT_REPOSITORY};
-pub use release::{asset_for, newest, parse_releases, update_for, Arch, Asset, Channel, InstallKind, Os, Platform, Release};
+pub use fetch::{
+    fetch_from_test_feed, fetch_releases, releases_api_url, releases_page_url, FetchError,
+    DEFAULT_REPOSITORY,
+};
+pub use release::{
+    asset_for, newest, parse_releases, update_for, Arch, Asset, Channel, InstallKind, Os, Platform,
+    Release,
+};
 pub use schedule::{check_due, Scheduler};
 pub use version::Version;
 
@@ -24,7 +30,13 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// [`CURRENT_VERSION`], parsed.
 pub fn current_version() -> Version {
-    Version::parse(CURRENT_VERSION).unwrap_or(Version { major: 0, minor: 0, patch: 0, pre: Vec::new(), build: String::new() })
+    Version::parse(CURRENT_VERSION).unwrap_or(Version {
+        major: 0,
+        minor: 0,
+        patch: 0,
+        pre: Vec::new(),
+        build: String::new(),
+    })
 }
 
 #[cfg(test)]

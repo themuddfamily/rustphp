@@ -96,7 +96,8 @@ pub struct RawGrammar {
 impl RawGrammar {
     /// Parses a `.tmLanguage.json` document.
     pub fn from_json(src: &str) -> Result<RawGrammar, GrammarError> {
-        let value: Value = serde_json::from_str(src).map_err(|e| GrammarError::Json(e.to_string()))?;
+        let value: Value =
+            serde_json::from_str(src).map_err(|e| GrammarError::Json(e.to_string()))?;
         RawGrammar::from_value(&value)
     }
 
@@ -108,7 +109,11 @@ impl RawGrammar {
     /// Parses either format, sniffing the first non-blank character (`<`
     /// means plist, anything else JSON).
     pub fn parse(src: &str) -> Result<RawGrammar, GrammarError> {
-        if src.trim_start_matches('\u{feff}').trim_start().starts_with('<') {
+        if src
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with('<')
+        {
             RawGrammar::from_plist(src)
         } else {
             RawGrammar::from_json(src)
@@ -127,7 +132,11 @@ impl RawGrammar {
         let patterns = builder.patterns(obj.get("patterns"), 0);
         let repository = builder.repository(obj.get("repository"), 0);
         let file_types = match obj.get("fileTypes") {
-            Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
             _ => Vec::new(),
         };
         Ok(RawGrammar {
@@ -167,7 +176,13 @@ impl RawGrammar {
         let mut out: Vec<String> = self
             .rules
             .iter()
-            .flat_map(|r| r.patterns.iter().flatten().cloned().chain(r.include.clone().map(RawPattern::Include)))
+            .flat_map(|r| {
+                r.patterns
+                    .iter()
+                    .flatten()
+                    .cloned()
+                    .chain(r.include.clone().map(RawPattern::Include))
+            })
             .chain(self.patterns.iter().cloned())
             .filter_map(|p| match p {
                 RawPattern::Include(s) => external_scope(&s).map(str::to_string),
@@ -210,7 +225,9 @@ struct Builder {
 
 impl Builder {
     fn patterns(&mut self, value: Option<&Value>, depth: usize) -> Vec<RawPattern> {
-        let Some(Value::Array(items)) = value else { return Vec::new() };
+        let Some(Value::Array(items)) = value else {
+            return Vec::new();
+        };
         items
             .iter()
             .filter_map(|item| {
@@ -224,13 +241,21 @@ impl Builder {
     }
 
     fn repository(&mut self, value: Option<&Value>, depth: usize) -> Repository {
-        let Some(Value::Object(entries)) = value else { return Repository::new() };
-        entries.iter().filter_map(|(key, item)| Some((key.clone(), self.rule(item.as_object()?, depth + 1)?))).collect()
+        let Some(Value::Object(entries)) = value else {
+            return Repository::new();
+        };
+        entries
+            .iter()
+            .filter_map(|(key, item)| Some((key.clone(), self.rule(item.as_object()?, depth + 1)?)))
+            .collect()
     }
 
     fn captures(&mut self, value: Option<&Value>, depth: usize) -> Option<RawCaptures> {
         let entries: Vec<(usize, &Value)> = match value? {
-            Value::Object(map) => map.iter().filter_map(|(k, v)| Some((k.trim().parse().ok()?, v))).collect(),
+            Value::Object(map) => map
+                .iter()
+                .filter_map(|(k, v)| Some((k.trim().parse().ok()?, v)))
+                .collect(),
             Value::Array(items) => items.iter().enumerate().collect(),
             _ => return None,
         };
@@ -264,7 +289,9 @@ impl Builder {
             while_captures: self.captures(obj.get("whileCaptures"), depth),
             patterns: obj.get("patterns").map(|p| self.patterns(Some(p), depth)),
             include: string(obj, "include").map(str::to_string),
-            repository: obj.get("repository").map(|r| self.repository(Some(r), depth)),
+            repository: obj
+                .get("repository")
+                .map(|r| self.repository(Some(r), depth)),
             apply_end_pattern_last: truthy(obj.get("applyEndPatternLast")),
             disabled: truthy(obj.get("disabled")),
         };
@@ -305,7 +332,9 @@ mod tests {
         assert_eq!(g.first_line_match(), Some("^#!.*demo"));
         assert_eq!(g.patterns.len(), 3);
         assert_eq!(g.patterns[0], RawPattern::Include("#strings".into()));
-        let RawPattern::Rule(string_rule) = g.patterns[2] else { panic!() };
+        let RawPattern::Rule(string_rule) = g.patterns[2] else {
+            panic!()
+        };
         let rule = &g.rules[string_rule];
         assert!(rule.apply_end_pattern_last);
         let caps = rule.captures.as_ref().unwrap();
@@ -326,18 +355,37 @@ mod tests {
         </dict></plist>"#;
         let g = RawGrammar::parse(src).unwrap();
         assert_eq!(g.scope_name(), "source.p");
-        let RawPattern::Rule(id) = g.patterns[0] else { panic!() };
+        let RawPattern::Rule(id) = g.patterns[0] else {
+            panic!()
+        };
         assert_eq!(g.rules[id].match_.as_deref(), Some("a&b"));
-        assert_eq!(RawGrammar::parse(r#"{"scopeName":"x"}"#).unwrap().scope_name(), "x");
+        assert_eq!(
+            RawGrammar::parse(r#"{"scopeName":"x"}"#)
+                .unwrap()
+                .scope_name(),
+            "x"
+        );
     }
 
     #[test]
     fn errors() {
         assert_eq!(RawGrammar::from_json("[]"), Err(GrammarError::NotAnObject));
-        assert_eq!(RawGrammar::from_json(r#"{"name":"x"}"#), Err(GrammarError::MissingScopeName));
-        assert_eq!(RawGrammar::from_json(r#"{"scopeName":"  "}"#), Err(GrammarError::MissingScopeName));
-        assert!(matches!(RawGrammar::from_json("{"), Err(GrammarError::Json(_))));
-        assert!(matches!(RawGrammar::from_plist("<plist>"), Err(GrammarError::Plist(_))));
+        assert_eq!(
+            RawGrammar::from_json(r#"{"name":"x"}"#),
+            Err(GrammarError::MissingScopeName)
+        );
+        assert_eq!(
+            RawGrammar::from_json(r#"{"scopeName":"  "}"#),
+            Err(GrammarError::MissingScopeName)
+        );
+        assert!(matches!(
+            RawGrammar::from_json("{"),
+            Err(GrammarError::Json(_))
+        ));
+        assert!(matches!(
+            RawGrammar::from_plist("<plist>"),
+            Err(GrammarError::Plist(_))
+        ));
     }
 
     #[test]
@@ -346,7 +394,8 @@ mod tests {
         for _ in 0..(MAX_DEPTH + 50) {
             v = serde_json::json!({ "patterns": [v] });
         }
-        let g = RawGrammar::from_value(&serde_json::json!({ "scopeName": "s", "patterns": [v] })).unwrap();
+        let g = RawGrammar::from_value(&serde_json::json!({ "scopeName": "s", "patterns": [v] }))
+            .unwrap();
         assert!(g.rules.len() <= MAX_DEPTH + 1);
     }
 }

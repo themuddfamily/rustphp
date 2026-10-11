@@ -82,7 +82,14 @@ fn extract_format(format: &str) -> FormatSpec {
         }
         precision = Some(p);
     }
-    FormatSpec { fill, align, width, precision, grouping, ty: chars[i..].iter().collect() }
+    FormatSpec {
+        fill,
+        align,
+        width,
+        precision,
+        grouping,
+        ty: chars[i..].iter().collect(),
+    }
 }
 
 /// Inner regex for a parse type; the flag tells whether it is numeric
@@ -95,14 +102,29 @@ fn type_regex(ty: &str, spec: &FormatSpec) -> (String, bool) {
         "o" => (s(r"(?:0[oO])?[0-7]+"), true),
         "x" | "X" => (s(r"(?:0[xX])?[0-9a-fA-F]+"), true),
         "%" => (s(r"\d+(?:\.\d+)?%"), true),
-        "f" | "F" if spec.precision.as_deref() == Some("0") => (s(r"(?:\d+|nan|NAN|inf|INF)"), true),
+        "f" | "F" if spec.precision.as_deref() == Some("0") => {
+            (s(r"(?:\d+|nan|NAN|inf|INF)"), true)
+        }
         "f" | "F" => (s(r"(?:\d*\.\d+|nan|NAN|inf|INF)"), true),
-        "e" | "E" => (s(r"(?:\d*\.\d+[eE][-+]?\d+|nan|NAN|[-+]?inf|[-+]?INF)"), true),
-        "g" | "G" => (s(r"(?:\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|nan|NAN|[-+]?inf|[-+]?INF)"), true),
+        "e" | "E" => (
+            s(r"(?:\d*\.\d+[eE][-+]?\d+|nan|NAN|[-+]?inf|[-+]?INF)"),
+            true,
+        ),
+        "g" | "G" => (
+            s(r"(?:\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|nan|NAN|[-+]?inf|[-+]?INF)"),
+            true,
+        ),
         "d" => {
-            let w = if spec.width.is_empty() { "+".to_string() } else { format!("{{1,{}}}", spec.width) };
+            let w = if spec.width.is_empty() {
+                "+".to_string()
+            } else {
+                format!("{{1,{}}}", spec.width)
+            };
             let g = spec.grouping.map(|c| c.to_string()).unwrap_or_default();
-            (format!("(?:[0-9{g}]{w}|0[xX][0-9a-fA-F{g}]{w}|0[bB][01{g}]{w}|0[oO][0-7{g}]{w})"), true)
+            (
+                format!("(?:[0-9{g}]{w}|0[xX][0-9a-fA-F{g}]{w}|0[bB][01{g}]{w}|0[oO][0-7{g}]{w})"),
+                true,
+            )
         }
         "l" => (s("[A-Za-z]+"), false),
         "w" | "W" | "s" | "S" | "D" => (format!(r"\{ty}+"), false),
@@ -208,7 +230,16 @@ fn valid_field(field: &str) -> bool {
 }
 
 fn group_name(field: &str, used: &[(String, String)]) -> String {
-    let mut g: String = field.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    let mut g: String = field
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     if g.chars().next().is_none_or(|c| c.is_ascii_digit()) {
         g.insert(0, '_');
     }
@@ -223,7 +254,10 @@ fn group_name(field: &str, used: &[(String, String)]) -> String {
 
 /// Converts a `parse` (or `cfparse`) pattern into a regex body (unanchored)
 /// and the group-name mapping.
-pub(crate) fn parse_pattern_to_regex(pattern: &str, cfparse: bool) -> (String, Vec<(String, String)>) {
+pub(crate) fn parse_pattern_to_regex(
+    pattern: &str,
+    cfparse: bool,
+) -> (String, Vec<(String, String)>) {
     let mut out = String::new();
     let mut names: Vec<(String, String)> = Vec::new();
     let mut literal = String::new();
@@ -327,11 +361,17 @@ pub(crate) fn python_regex_to_rust(p: &str) -> String {
                 }
             }
             '(' if chars[i..].starts_with(&['(', '?', 'P', '=']) => {
-                let close = chars[i..].iter().position(|&c| c == ')').map(|p| i + p).unwrap_or(chars.len() - 1);
+                let close = chars[i..]
+                    .iter()
+                    .position(|&c| c == ')')
+                    .map(|p| i + p)
+                    .unwrap_or(chars.len() - 1);
                 out.push_str("(?:.+?)");
                 i = close + 1;
             }
-            '(' if chars.get(i + 1) == Some(&'?') && chars.get(i + 2).is_some_and(|c| "aiLmsux".contains(*c)) => {
+            '(' if chars.get(i + 1) == Some(&'?')
+                && chars.get(i + 2).is_some_and(|c| "aiLmsux".contains(*c)) =>
+            {
                 // Inline flags: (?aiu) or scoped (?i:...).
                 let mut j = i + 2;
                 let mut flags = String::new();
@@ -344,7 +384,14 @@ pub(crate) fn python_regex_to_rust(p: &str) -> String {
                 match chars.get(j) {
                     Some(')') if flags.is_empty() || flags == "-" => {}
                     Some(')') => out.push_str(&format!("(?{flags})")),
-                    Some(':') => out.push_str(&format!("(?{}:", if flags.is_empty() || flags == "-" { "" } else { flags.as_str() })),
+                    Some(':') => out.push_str(&format!(
+                        "(?{}:",
+                        if flags.is_empty() || flags == "-" {
+                            ""
+                        } else {
+                            flags.as_str()
+                        }
+                    )),
                     _ => {
                         // Not a flag group after all; copy verbatim.
                         out.extend(&chars[i..j]);
@@ -357,7 +404,10 @@ pub(crate) fn python_regex_to_rust(p: &str) -> String {
             '{' => {
                 // A repetition is `{m}`, `{m,}`, `{m,n}` or (Python only) `{,n}`;
                 // anything else is a literal brace in Python.
-                let close = chars[i + 1..].iter().position(|&c| c == '}').map(|p| i + 1 + p);
+                let close = chars[i + 1..]
+                    .iter()
+                    .position(|&c| c == '}')
+                    .map(|p| i + 1 + p);
                 let quant = close.and_then(|c| {
                     let body: String = chars[i + 1..c].iter().collect();
                     let (lo, hi) = match body.split_once(',') {
@@ -365,9 +415,13 @@ pub(crate) fn python_regex_to_rust(p: &str) -> String {
                         None => (body.clone(), None),
                     };
                     let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
-                    let ok = digits(&lo) && hi.as_deref().is_none_or(digits) && (!lo.is_empty() || hi.as_deref().is_some_and(|h| !h.is_empty()));
+                    let ok = digits(&lo)
+                        && hi.as_deref().is_none_or(digits)
+                        && (!lo.is_empty() || hi.as_deref().is_some_and(|h| !h.is_empty()));
                     ok.then(|| match hi {
-                        Some(h) => format!("{{{},{h}}}", if lo.is_empty() { "0" } else { lo.as_str() }),
+                        Some(h) => {
+                            format!("{{{},{h}}}", if lo.is_empty() { "0" } else { lo.as_str() })
+                        }
                         None => format!("{{{lo}}}"),
                     })
                     .map(|q| (q, c))
@@ -396,24 +450,45 @@ pub(crate) fn python_regex_to_rust(p: &str) -> String {
     out
 }
 
-pub(crate) fn compile(pattern: &str, matcher: Matcher, framework: BddFramework) -> Option<Compiled> {
+pub(crate) fn compile(
+    pattern: &str,
+    matcher: Matcher,
+    framework: BddFramework,
+) -> Option<Compiled> {
     let (source, names) = match matcher {
         Matcher::String => (format!(r"\A{}\z", regex::escape(pattern)), Vec::new()),
-        Matcher::Re => (format!(r"\A(?:{})\z", python_regex_to_rust(pattern)), Vec::new()),
+        Matcher::Re => (
+            format!(r"\A(?:{})\z", python_regex_to_rust(pattern)),
+            Vec::new(),
+        ),
         Matcher::Parse | Matcher::CFParse => {
             let (body, names) = parse_pattern_to_regex(pattern, matcher == Matcher::CFParse);
-            let flags = if framework == BddFramework::PytestBdd { "si" } else { "s" };
+            let flags = if framework == BddFramework::PytestBdd {
+                "si"
+            } else {
+                "s"
+            };
             (format!(r"(?{flags})\A(?:{body})\z"), names)
         }
     };
     let regex = Regex::new(&source).ok()?;
-    let names = if matcher == Matcher::Re { regex.capture_names().flatten().map(|n| (n.to_string(), n.to_string())).collect() } else { names };
+    let names = if matcher == Matcher::Re {
+        regex
+            .capture_names()
+            .flatten()
+            .map(|n| (n.to_string(), n.to_string()))
+            .collect()
+    } else {
+        names
+    };
     Some(Compiled { regex, names })
 }
 
 impl StepDef {
     fn compiled(&self) -> Option<&Compiled> {
-        self.compiled.get_or_init(|| compile(&self.pattern, self.matcher, self.framework)).as_ref()
+        self.compiled
+            .get_or_init(|| compile(&self.pattern, self.matcher, self.framework))
+            .as_ref()
     }
 
     /// The regular expression this definition matches with (anchored), or
@@ -435,8 +510,18 @@ impl StepDef {
         let mut out = Vec::new();
         for (i, name) in c.regex.capture_names().enumerate().skip(1) {
             let Some(m) = caps.get(i) else { continue };
-            let field = name.map(|g| c.names.iter().find(|(gn, _)| gn == g).map(|(_, f)| f.clone()).unwrap_or_else(|| g.to_string()));
-            out.push(StepArgument { name: field, value: m.as_str().to_string(), range: m.range() });
+            let field = name.map(|g| {
+                c.names
+                    .iter()
+                    .find(|(gn, _)| gn == g)
+                    .map(|(_, f)| f.clone())
+                    .unwrap_or_else(|| g.to_string())
+            });
+            out.push(StepArgument {
+                name: field,
+                value: m.as_str().to_string(),
+                range: m.range(),
+            });
         }
         out.sort_by_key(|a| a.range.start);
         Some(out)
@@ -451,8 +536,14 @@ pub fn match_step<'a>(step_text: &str, defs: &'a [StepDef]) -> Vec<&'a StepDef> 
 
 /// Like [`match_step`], restricted to definitions that apply to a step of
 /// type `kind` (`@given` for Given steps, `@step` for every step).
-pub fn match_step_kind<'a>(step_text: &str, kind: StepKind, defs: &'a [StepDef]) -> Vec<&'a StepDef> {
-    defs.iter().filter(|d| d.kind.applies_to(kind) && d.is_match(step_text)).collect()
+pub fn match_step_kind<'a>(
+    step_text: &str,
+    kind: StepKind,
+    defs: &'a [StepDef],
+) -> Vec<&'a StepDef> {
+    defs.iter()
+        .filter(|d| d.kind.applies_to(kind) && d.is_match(step_text))
+        .collect()
 }
 
 /// Definitions for a parsed step (type-aware). A trailing `:` before a table
@@ -463,7 +554,9 @@ pub fn find_step_definitions<'a>(step: &Step, defs: &'a [StepDef]) -> Vec<&'a St
         return found;
     }
     match step.text.strip_suffix(':') {
-        Some(t) if step.doc_string.is_some() || !step.table.is_empty() => match_step_kind(t.trim_end(), step.kind, defs),
+        Some(t) if step.doc_string.is_some() || !step.table.is_empty() => {
+            match_step_kind(t.trim_end(), step.kind, defs)
+        }
         _ => found,
     }
 }
@@ -471,9 +564,15 @@ pub fn find_step_definitions<'a>(step: &Step, defs: &'a [StepDef]) -> Vec<&'a St
 /// Definitions for a step of `scenario` (for navigation): outline steps are
 /// matched with their placeholders substituted by every Examples row; the
 /// union of the matches is returned in index order.
-pub fn definitions_for_step<'a>(scenario: &Scenario, step: &Step, defs: &'a [StepDef]) -> Vec<&'a StepDef> {
+pub fn definitions_for_step<'a>(
+    scenario: &Scenario,
+    step: &Step,
+    defs: &'a [StepDef],
+) -> Vec<&'a StepDef> {
     let mut found = find_step_definitions(step, defs);
-    let Some(index) = scenario.steps.iter().position(|s| s.line == step.line) else { return found };
+    let Some(index) = scenario.steps.iter().position(|s| s.line == step.line) else {
+        return found;
+    };
     for ex in outline_steps_expanded(scenario) {
         if let Some(s) = ex.steps.get(index) {
             for d in find_step_definitions(s, defs) {
@@ -504,8 +603,18 @@ mod tests {
         assert!(d.is_match("I have 0x1F apples"));
         assert!(!d.is_match("I have five apples"));
         assert!(!d.is_match("I have 5 apples today"));
-        assert!(!d.is_match("i have 5 apples"), "behave matches case-sensitively");
-        assert_eq!(d.arguments("I have 5 apples"), Some(vec![StepArgument { name: Some("count".into()), value: "5".into(), range: 7..8 }]));
+        assert!(
+            !d.is_match("i have 5 apples"),
+            "behave matches case-sensitively"
+        );
+        assert_eq!(
+            d.arguments("I have 5 apples"),
+            Some(vec![StepArgument {
+                name: Some("count".into()),
+                value: "5".into(),
+                range: 7..8
+            }])
+        );
 
         let any = def(StepKind::Given, "the user {name} logs in", Matcher::Parse);
         assert!(any.is_match("the user John Smith logs in"));
@@ -516,8 +625,14 @@ mod tests {
         let float = def(StepKind::Then, "it costs {:f} dollars", Matcher::Parse);
         assert!(float.is_match("it costs 1.50 dollars"));
         assert!(float.is_match("it costs .5 dollars"));
-        assert!(!float.is_match("it costs 1 dollars"), "parse's f requires a decimal point");
-        assert_eq!(float.arguments("it costs 1.50 dollars").unwrap()[0].name, None);
+        assert!(
+            !float.is_match("it costs 1 dollars"),
+            "parse's f requires a decimal point"
+        );
+        assert_eq!(
+            float.arguments("it costs 1.50 dollars").unwrap()[0].name,
+            None
+        );
         let g = def(StepKind::Then, "about {x:g}", Matcher::Parse);
         assert!(g.is_match("about 1e5") && g.is_match("about 3") && !g.is_match("about x"));
         let braces = def(StepKind::Then, "literal {{x}} and (y) {v}.", Matcher::Parse);
@@ -532,7 +647,15 @@ mod tests {
         let not_a_field = def(StepKind::Given, "set { x } now", Matcher::Parse);
         assert!(not_a_field.is_match("set { x } now"));
         let dotted = def(StepKind::Given, "cfg {a.b} and {c[k]}", Matcher::Parse);
-        assert_eq!(dotted.arguments("cfg 1 and 2").unwrap().iter().map(|a| a.name.clone().unwrap()).collect::<Vec<_>>(), vec!["a.b", "c[k]"]);
+        assert_eq!(
+            dotted
+                .arguments("cfg 1 and 2")
+                .unwrap()
+                .iter()
+                .map(|a| a.name.clone().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["a.b", "c[k]"]
+        );
     }
 
     #[test]
@@ -554,7 +677,14 @@ mod tests {
         assert!(d.is_match("I eat 3 cucumbers"));
         assert!(d.is_match("I eat 1 cucumber"));
         assert!(!d.is_match("I eat 3 cucumbers now"));
-        assert_eq!(d.arguments("I eat 3 cucumbers").unwrap(), vec![StepArgument { name: Some("n".into()), value: "3".into(), range: 6..7 }]);
+        assert_eq!(
+            d.arguments("I eat 3 cucumbers").unwrap(),
+            vec![StepArgument {
+                name: Some("n".into()),
+                value: "3".into(),
+                range: 6..7
+            }]
+        );
         let anchored = def(StepKind::When, r"^I press (\w+)$", Matcher::Re);
         assert!(anchored.is_match("I press enter"));
         let pyz = def(StepKind::When, r"done\Z", Matcher::Re);
@@ -574,20 +704,35 @@ mod tests {
 
     #[test]
     fn string_and_pytest_bdd_case() {
-        let exact = def(StepKind::Given, "I have a cucumber (big)", Matcher::String).with_framework(BddFramework::PytestBdd);
+        let exact = def(StepKind::Given, "I have a cucumber (big)", Matcher::String)
+            .with_framework(BddFramework::PytestBdd);
         assert!(exact.is_match("I have a cucumber (big)"));
         assert!(!exact.is_match("I have a cucumber"));
-        let p = def(StepKind::Given, "I have {n:d} cucumbers", Matcher::Parse).with_framework(BddFramework::PytestBdd);
-        assert!(p.is_match("i HAVE 3 cucumbers"), "pytest-bdd's parse parser ignores case");
+        let p = def(StepKind::Given, "I have {n:d} cucumbers", Matcher::Parse)
+            .with_framework(BddFramework::PytestBdd);
+        assert!(
+            p.is_match("i HAVE 3 cucumbers"),
+            "pytest-bdd's parse parser ignores case"
+        );
     }
 
     #[test]
     fn matching_by_kind() {
-        let defs = vec![def(StepKind::Given, "a {x}", Matcher::Parse), def(StepKind::Step, "a b", Matcher::Parse), def(StepKind::Then, "a b", Matcher::Parse)];
+        let defs = vec![
+            def(StepKind::Given, "a {x}", Matcher::Parse),
+            def(StepKind::Step, "a b", Matcher::Parse),
+            def(StepKind::Then, "a b", Matcher::Parse),
+        ];
         assert_eq!(match_step("a b", &defs).len(), 3);
-        let given: Vec<StepKind> = match_step_kind("a b", StepKind::Given, &defs).iter().map(|d| d.kind).collect();
+        let given: Vec<StepKind> = match_step_kind("a b", StepKind::Given, &defs)
+            .iter()
+            .map(|d| d.kind)
+            .collect();
         assert_eq!(given, vec![StepKind::Given, StepKind::Step]);
-        let when: Vec<StepKind> = match_step_kind("a b", StepKind::When, &defs).iter().map(|d| d.kind).collect();
+        let when: Vec<StepKind> = match_step_kind("a b", StepKind::When, &defs)
+            .iter()
+            .map(|d| d.kind)
+            .collect();
         assert_eq!(when, vec![StepKind::Step]);
         assert!(match_step("zzz", &defs).is_empty());
     }
@@ -595,18 +740,37 @@ mod tests {
     #[test]
     fn trailing_colon_and_outline_navigation() {
         let f = crate::parse("Feature: F\n  Scenario: s\n    Given the numbers:\n      | n |\n  Scenario Outline: o\n    When I add <a>\n    Examples:\n      | a |\n      | 1 |\n      | x |\n");
-        let defs = vec![def(StepKind::Given, "the numbers", Matcher::Parse), def(StepKind::When, "I add {a:d}", Matcher::Parse), def(StepKind::When, "I add {a:l}", Matcher::Parse)];
-        assert_eq!(find_step_definitions(&f.scenarios[0].steps[0], &defs).len(), 1);
+        let defs = vec![
+            def(StepKind::Given, "the numbers", Matcher::Parse),
+            def(StepKind::When, "I add {a:d}", Matcher::Parse),
+            def(StepKind::When, "I add {a:l}", Matcher::Parse),
+        ];
+        assert_eq!(
+            find_step_definitions(&f.scenarios[0].steps[0], &defs).len(),
+            1
+        );
         let o = &f.scenarios[1];
         assert!(find_step_definitions(&o.steps[0], &defs).is_empty());
-        let nav: Vec<&str> = definitions_for_step(o, &o.steps[0], &defs).iter().map(|d| d.pattern.as_str()).collect();
+        let nav: Vec<&str> = definitions_for_step(o, &o.steps[0], &defs)
+            .iter()
+            .map(|d| d.pattern.as_str())
+            .collect();
         assert_eq!(nav, vec!["I add {a:d}", "I add {a:l}"]);
     }
 
     #[test]
     fn regex_sources() {
-        assert_eq!(parse_pattern_to_regex("I have {n:d}", false).0, r"I have (?P<n>[-+ ]?(?:[0-9]+|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+))");
-        assert_eq!(parse_pattern_to_regex("{} and {}", false).0, "(.+?) and (.+?)");
-        assert_eq!(python_regex_to_rust(r"(?P<a>x)\Z(?P=a)"), r"(?P<a>x)\z(?:.+?)");
+        assert_eq!(
+            parse_pattern_to_regex("I have {n:d}", false).0,
+            r"I have (?P<n>[-+ ]?(?:[0-9]+|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+))"
+        );
+        assert_eq!(
+            parse_pattern_to_regex("{} and {}", false).0,
+            "(.+?) and (.+?)"
+        );
+        assert_eq!(
+            python_regex_to_rust(r"(?P<a>x)\Z(?P=a)"),
+            r"(?P<a>x)\z(?:.+?)"
+        );
     }
 }

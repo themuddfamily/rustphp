@@ -50,18 +50,39 @@ pub fn is_test_module(root: &Path, path: &Path) -> bool {
 }
 
 fn python_files(root: &Path) -> Vec<PathBuf> {
-    let walker = ignore::WalkBuilder::new(root).hidden(true).git_ignore(true).git_exclude(true).follow_links(false).max_depth(Some(24)).filter_entry(|e| !e.path().file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n))).build();
-    let mut files: Vec<PathBuf> = walker.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).filter(|p| p.extension().is_some_and(|x| x == "py")).collect();
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(true)
+        .git_ignore(true)
+        .git_exclude(true)
+        .follow_links(false)
+        .max_depth(Some(24))
+        .filter_entry(|e| {
+            !e.path()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| SKIP_DIRS.contains(&n))
+        })
+        .build();
+    let mut files: Vec<PathBuf> = walker
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .map(|e| e.into_path())
+        .filter(|p| p.extension().is_some_and(|x| x == "py"))
+        .collect();
     files.sort();
     files
 }
 
 fn dir_parts(root: &Path, file: &Path) -> Vec<String> {
     let dir = file.parent().unwrap_or(file);
-    dir.strip_prefix(root).unwrap_or(dir).components().filter_map(|c| match c {
-        Component::Normal(s) => s.to_str().map(str::to_owned),
-        _ => None,
-    }).collect()
+    dir.strip_prefix(root)
+        .unwrap_or(dir)
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => s.to_str().map(str::to_owned),
+            _ => None,
+        })
+        .collect()
 }
 
 fn is_test_dir(name: &str) -> bool {
@@ -83,7 +104,11 @@ fn distance(root: &Path, subject: &Path, test: &Path) -> usize {
         Some(t) => {
             let mut mirrored = b.clone();
             mirrored.remove(t);
-            let src_less: Vec<String> = a.iter().skip(usize::from(a.first().is_some_and(|f| f == "src"))).cloned().collect();
+            let src_less: Vec<String> = a
+                .iter()
+                .skip(usize::from(a.first().is_some_and(|f| f == "src")))
+                .cloned()
+                .collect();
             if mirrored == a || mirrored == src_less {
                 1
             } else {
@@ -123,7 +148,14 @@ fn collect_defs(stmts: Vec<Stmt>, prefix: &[String], text: &str, out: &mut Vec<D
                     path.push(tok.text().to_string());
                     out.push((path.clone(), l, c));
                     if path.len() < 3 {
-                        collect_defs(cls.body().map(|b| b.statements().collect()).unwrap_or_default(), &path, text, out);
+                        collect_defs(
+                            cls.body()
+                                .map(|b| b.statements().collect())
+                                .unwrap_or_default(),
+                            &path,
+                            text,
+                            out,
+                        );
                     }
                 }
             }
@@ -155,25 +187,48 @@ fn found(d: &Def) -> (String, usize, usize) {
 fn test_symbol(defs: &[Def], symbols: &[&str]) -> Option<(String, usize, usize)> {
     let func = symbols.last().filter(|s| !is_class_name(s)).copied();
     let class = symbols.iter().rev().find(|s| is_class_name(s)).copied();
-    let test_classes: Vec<String> = class.map(|c| vec![format!("Test{c}"), format!("{c}Test"), format!("{c}Tests"), format!("Test{c}s")]).unwrap_or_default();
-    let is_test_of = |name: &str, f: &str| name == format!("test_{f}") || name.starts_with(&format!("test_{f}_"));
+    let test_classes: Vec<String> = class
+        .map(|c| {
+            vec![
+                format!("Test{c}"),
+                format!("{c}Test"),
+                format!("{c}Tests"),
+                format!("Test{c}s"),
+            ]
+        })
+        .unwrap_or_default();
+    let is_test_of = |name: &str, f: &str| {
+        name == format!("test_{f}") || name.starts_with(&format!("test_{f}_"))
+    };
     if let Some(f) = func {
         // `Foo.bar` → `TestFoo.test_bar…`, then any `test_bar…`.
-        let in_class = defs.iter().find(|d| d.0.len() == 2 && test_classes.contains(&d.0[0]) && is_test_of(&d.0[1], f));
-        let exact = defs.iter().find(|d| d.0.last().is_some_and(|n| *n == format!("test_{f}")));
-        let prefixed = defs.iter().find(|d| d.0.last().is_some_and(|n| is_test_of(n, f)));
+        let in_class = defs
+            .iter()
+            .find(|d| d.0.len() == 2 && test_classes.contains(&d.0[0]) && is_test_of(&d.0[1], f));
+        let exact = defs
+            .iter()
+            .find(|d| d.0.last().is_some_and(|n| *n == format!("test_{f}")));
+        let prefixed = defs
+            .iter()
+            .find(|d| d.0.last().is_some_and(|n| is_test_of(n, f)));
         if let Some(d) = in_class.or(exact).or(prefixed) {
             return Some(found(d));
         }
     }
-    defs.iter().find(|d| d.0.len() == 1 && test_classes.contains(&d.0[0])).map(found)
+    defs.iter()
+        .find(|d| d.0.len() == 1 && test_classes.contains(&d.0[0]))
+        .map(found)
 }
 
 /// The tested symbol for a test symbol path (`["TestFoo", "test_bar_baz"]`)
 /// among the subject module's definitions.
 fn subject_symbol(defs: &[Def], symbols: &[&str]) -> Option<(String, usize, usize)> {
     let class = symbols.iter().find_map(|s| {
-        let c = s.strip_prefix("Test").filter(|r| is_class_name(r)).or_else(|| s.strip_suffix("Tests")).or_else(|| s.strip_suffix("Test"))?;
+        let c = s
+            .strip_prefix("Test")
+            .filter(|r| is_class_name(r))
+            .or_else(|| s.strip_suffix("Tests"))
+            .or_else(|| s.strip_suffix("Test"))?;
         (!c.is_empty() && is_class_name(c)).then_some(c)
     });
     // `test_bar_baz` → `bar_baz`, then `bar`.
@@ -186,52 +241,101 @@ fn subject_symbol(defs: &[Def], symbols: &[&str]) -> Option<(String, usize, usiz
     }
     for f in &funcs {
         if let Some(c) = class {
-            if let Some(d) = defs.iter().find(|d| d.0.len() == 2 && d.0[0] == c && d.0[1] == *f) {
+            if let Some(d) = defs
+                .iter()
+                .find(|d| d.0.len() == 2 && d.0[0] == c && d.0[1] == *f)
+            {
                 return Some(found(d));
             }
         }
-        if let Some(d) = defs.iter().find(|d| d.0.len() == 1 && d.0[0] == *f).or_else(|| defs.iter().find(|d| d.0.last() == Some(f))) {
+        if let Some(d) = defs
+            .iter()
+            .find(|d| d.0.len() == 1 && d.0[0] == *f)
+            .or_else(|| defs.iter().find(|d| d.0.last() == Some(f)))
+        {
             return Some(found(d));
         }
     }
     let c = class?;
-    defs.iter().find(|d| d.0.len() == 1 && d.0[0] == c).map(found)
+    defs.iter()
+        .find(|d| d.0.len() == 1 && d.0[0] == c)
+        .map(found)
 }
 
 fn target(path: PathBuf, sym: Option<(String, usize, usize)>) -> RelatedTarget {
     match sym {
-        Some((name, l, c)) => RelatedTarget { path, position: Some((l, c)), symbol: Some(name) },
-        None => RelatedTarget { path, position: None, symbol: None },
+        Some((name, l, c)) => RelatedTarget {
+            path,
+            position: Some((l, c)),
+            symbol: Some(name),
+        },
+        None => RelatedTarget {
+            path,
+            position: None,
+            symbol: None,
+        },
     }
 }
 
 /// Existing test modules for the source file `src`, closest first, each with
 /// the test of `symbols` (the class/function path at the caret) when found.
 pub fn test_candidates(root: &Path, src: &Path, symbols: &[&str]) -> Vec<RelatedTarget> {
-    let Some(module) = module_name(src) else { return Vec::new() };
-    let names = [format!("test_{module}.py"), format!("{module}_test.py"), format!("tests_{module}.py"), format!("{module}_tests.py")];
-    let mut found: Vec<(usize, PathBuf)> = python_files(root).into_iter().filter(|p| p != src && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| names.iter().any(|x| x == n))).map(|p| (distance(root, src, &p), p)).collect();
+    let Some(module) = module_name(src) else {
+        return Vec::new();
+    };
+    let names = [
+        format!("test_{module}.py"),
+        format!("{module}_test.py"),
+        format!("tests_{module}.py"),
+        format!("{module}_tests.py"),
+    ];
+    let mut found: Vec<(usize, PathBuf)> = python_files(root)
+        .into_iter()
+        .filter(|p| {
+            p != src
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| names.iter().any(|x| x == n))
+        })
+        .map(|p| (distance(root, src, &p), p))
+        .collect();
     found.sort();
-    found.into_iter().map(|(_, p)| {
-        let sym = std::fs::read_to_string(&p).ok().and_then(|t| test_symbol(&definitions(&t), symbols));
-        target(p, sym)
-    }).collect()
+    found
+        .into_iter()
+        .map(|(_, p)| {
+            let sym = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|t| test_symbol(&definitions(&t), symbols));
+            target(p, sym)
+        })
+        .collect()
 }
 
 /// Existing modules tested by the test module `test`, closest first, each
 /// with the subject of `symbols` (the test class/function at the caret) when found.
 pub fn subject_candidates(root: &Path, test: &Path, symbols: &[&str]) -> Vec<RelatedTarget> {
-    let Some(module) = subject_module_name(test) else { return Vec::new() };
+    let Some(module) = subject_module_name(test) else {
+        return Vec::new();
+    };
     let mut found: Vec<(usize, PathBuf)> = python_files(root)
         .into_iter()
-        .filter(|p| p != test && module_name(p).as_deref() == Some(module.as_str()) && !is_test_module(root, p))
+        .filter(|p| {
+            p != test
+                && module_name(p).as_deref() == Some(module.as_str())
+                && !is_test_module(root, p)
+        })
         .map(|p| (distance(root, &p, test), p))
         .collect();
     found.sort();
-    found.into_iter().map(|(_, p)| {
-        let sym = std::fs::read_to_string(&p).ok().and_then(|t| subject_symbol(&definitions(&t), symbols));
-        target(p, sym)
-    }).collect()
+    found
+        .into_iter()
+        .map(|(_, p)| {
+            let sym = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|t| subject_symbol(&definitions(&t), symbols));
+            target(p, sym)
+        })
+        .collect()
 }
 
 /// Where *Create New Test…* puts the test for `src`: `tests/test_<module>.py`
@@ -251,10 +355,13 @@ pub fn new_test_path(root: &Path, src: &Path) -> PathBuf {
 /// directory is a source root, not a package).
 pub fn import_path(root: &Path, src: &Path) -> String {
     let rel = src.strip_prefix(root).unwrap_or(src).with_extension("");
-    let mut parts: Vec<String> = rel.components().filter_map(|c| match c {
-        Component::Normal(s) => s.to_str().map(str::to_owned),
-        _ => None,
-    }).collect();
+    let mut parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => s.to_str().map(str::to_owned),
+            _ => None,
+        })
+        .collect();
     if parts.len() > 1 && parts[0] == "src" {
         parts.remove(0);
     }
@@ -269,7 +376,11 @@ pub fn import_path(root: &Path, src: &Path) -> String {
 /// functions/classes or a `unittest.TestCase`. Returns the text and the
 /// 0-based line holding the placeholder assertion.
 pub fn new_test_source(module: &str, symbols: &[&str], pytest: bool) -> (String, usize) {
-    let short = module.rsplit('.').next().filter(|s| !s.is_empty()).unwrap_or("module");
+    let short = module
+        .rsplit('.')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("module");
     let class = symbols.first().filter(|s| is_class_name(s)).copied();
     let func = symbols.last().filter(|s| !is_class_name(s)).copied();
     let import = match symbols.first() {
@@ -288,7 +399,10 @@ pub fn new_test_source(module: &str, symbols: &[&str], pytest: bool) -> (String,
             None => out.push_str(&format!("def {test_name}() -> None:\n    assert False  # add assertion here\n")),
         }
     } else {
-        let case = format!("Test{}", class.map(str::to_owned).unwrap_or_else(|| camel(short)));
+        let case = format!(
+            "Test{}",
+            class.map(str::to_owned).unwrap_or_else(|| camel(short))
+        );
         out.push_str("import unittest\n\n");
         match &import {
             Some(i) => out.push_str(&format!("{i}\n\n\n")),
@@ -296,15 +410,24 @@ pub fn new_test_source(module: &str, symbols: &[&str], pytest: bool) -> (String,
         }
         out.push_str(&format!("class {case}(unittest.TestCase):\n    def {test_name}(self) -> None:\n        self.assertEqual(True, False)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"));
     }
-    let line = out.lines().position(|l| l.contains("# add assertion here")).unwrap_or(0);
+    let line = out
+        .lines()
+        .position(|l| l.contains("# add assertion here"))
+        .unwrap_or(0);
     (out, line)
 }
 
 fn camel(snake: &str) -> String {
-    snake.split('_').filter(|p| !p.is_empty()).map(|p| {
-        let mut c = p.chars();
-        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-    }).collect()
+    snake
+        .split('_')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let mut c = p.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -323,10 +446,20 @@ mod tests {
 
     #[test]
     fn names_map_both_ways() {
-        assert_eq!(module_name(Path::new("/p/pkg/foo.py")).as_deref(), Some("foo"));
-        assert_eq!(module_name(Path::new("/p/pkg/__init__.py")).as_deref(), Some("pkg"));
+        assert_eq!(
+            module_name(Path::new("/p/pkg/foo.py")).as_deref(),
+            Some("foo")
+        );
+        assert_eq!(
+            module_name(Path::new("/p/pkg/__init__.py")).as_deref(),
+            Some("pkg")
+        );
         for t in ["test_foo.py", "foo_test.py", "tests_foo.py", "foo_tests.py"] {
-            assert_eq!(subject_module_name(Path::new(t)).as_deref(), Some("foo"), "{t}");
+            assert_eq!(
+                subject_module_name(Path::new(t)).as_deref(),
+                Some("foo"),
+                "{t}"
+            );
         }
         assert_eq!(subject_module_name(Path::new("helpers.py")), None);
         assert_eq!(subject_module_name(Path::new("test_.py")), None);
@@ -344,12 +477,40 @@ mod tests {
         let root = dir.path();
         let src = root.join("pkg/calc.py");
         let found = test_candidates(root, &src, &["Calculator", "add"]);
-        let rel: Vec<String> = found.iter().map(|t| t.path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")).collect();
-        assert_eq!(rel, vec!["tests/pkg/test_calc.py", "tests/test_calc.py", "other/calc_test.py"], "the mirrored tests tree first");
-        assert_eq!(found[0].symbol.as_deref(), Some("TestCalculator.test_add_numbers"));
+        let rel: Vec<String> = found
+            .iter()
+            .map(|t| {
+                t.path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert_eq!(
+            rel,
+            vec![
+                "tests/pkg/test_calc.py",
+                "tests/test_calc.py",
+                "other/calc_test.py"
+            ],
+            "the mirrored tests tree first"
+        );
+        assert_eq!(
+            found[0].symbol.as_deref(),
+            Some("TestCalculator.test_add_numbers")
+        );
         assert_eq!(found[0].position, Some((3, 8)));
-        assert_eq!(test_candidates(root, &src, &["parse"])[0].symbol.as_deref(), Some("test_parse"));
-        assert_eq!(test_candidates(root, &src, &["Calculator"])[0].symbol.as_deref(), Some("TestCalculator"));
+        assert_eq!(
+            test_candidates(root, &src, &["parse"])[0].symbol.as_deref(),
+            Some("test_parse")
+        );
+        assert_eq!(
+            test_candidates(root, &src, &["Calculator"])[0]
+                .symbol
+                .as_deref(),
+            Some("TestCalculator")
+        );
         assert_eq!(test_candidates(root, &src, &[])[0].symbol, None);
     }
 
@@ -363,12 +524,26 @@ mod tests {
         let root = dir.path();
         let test = root.join("tests/test_cart.py");
         let found = subject_candidates(root, &test, &["TestCart", "test_total_is_zero"]);
-        assert_eq!(found.len(), 1, "modules in tests/ are not subjects: {found:?}");
+        assert_eq!(
+            found.len(),
+            1,
+            "modules in tests/ are not subjects: {found:?}"
+        );
         assert!(found[0].path.ends_with("src/shop/cart.py"));
         assert_eq!(found[0].symbol.as_deref(), Some("Cart.total"));
         assert_eq!(found[0].position, Some((1, 8)));
-        assert_eq!(subject_candidates(root, &test, &["test_make_cart_works"])[0].symbol.as_deref(), Some("make_cart"));
-        assert_eq!(subject_candidates(root, &test, &["TestCart"])[0].symbol.as_deref(), Some("Cart"));
+        assert_eq!(
+            subject_candidates(root, &test, &["test_make_cart_works"])[0]
+                .symbol
+                .as_deref(),
+            Some("make_cart")
+        );
+        assert_eq!(
+            subject_candidates(root, &test, &["TestCart"])[0]
+                .symbol
+                .as_deref(),
+            Some("Cart")
+        );
         assert!(is_test_module(root, &test));
         assert!(!is_test_module(root, &root.join("src/shop/cart.py")));
     }
@@ -378,7 +553,11 @@ mod tests {
         let dir = project(&[("app/core.py", "def run():\n    pass\n")]);
         let root = dir.path();
         let src = root.join("app/core.py");
-        assert_eq!(new_test_path(root, &src), root.join("app/test_core.py"), "next to the module without a tests dir");
+        assert_eq!(
+            new_test_path(root, &src),
+            root.join("app/test_core.py"),
+            "next to the module without a tests dir"
+        );
         std::fs::create_dir_all(root.join("tests")).unwrap();
         assert_eq!(new_test_path(root, &src), root.join("tests/test_core.py"));
         assert_eq!(import_path(root, &src), "app.core");
@@ -387,7 +566,11 @@ mod tests {
         assert_eq!(text, "from app.core import run\n\n\ndef test_run() -> None:\n    assert False  # add assertion here\n");
         assert_eq!(line, 4);
         let (text, _) = new_test_source("app.core", &["Engine", "start"], true);
-        assert!(text.contains("from app.core import Engine\n") && text.contains("class TestEngine:\n    def test_start(self)"), "{text}");
+        assert!(
+            text.contains("from app.core import Engine\n")
+                && text.contains("class TestEngine:\n    def test_start(self)"),
+            "{text}"
+        );
         let (text, line) = new_test_source("app.core", &[], false);
         assert!(text.starts_with("import unittest\n\nimport app.core\n\n\nclass TestCore(unittest.TestCase):\n    def test_core(self)"), "{text}");
         assert!(text.lines().nth(line).unwrap().contains("assertEqual"));

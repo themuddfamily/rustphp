@@ -21,9 +21,18 @@ impl History {
     pub fn load(dir: &Path) -> History {
         let path = dir.join(FILE_NAME);
         let entries = std::fs::read_to_string(&path)
-            .map(|t| t.lines().filter(|l| !l.is_empty()).map(|l| l.replace(NEWLINE_MARK, "\n")).collect())
+            .map(|t| {
+                t.lines()
+                    .filter(|l| !l.is_empty())
+                    .map(|l| l.replace(NEWLINE_MARK, "\n"))
+                    .collect()
+            })
             .unwrap_or_default();
-        History { entries, cursor: None, path: Some(path) }
+        History {
+            entries,
+            cursor: None,
+            path: Some(path),
+        }
     }
 
     /// In-memory history that is never written to disk.
@@ -103,7 +112,11 @@ impl History {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let text: String = self.entries.iter().map(|e| e.replace('\n', NEWLINE_MARK) + "\n").collect();
+        let text: String = self
+            .entries
+            .iter()
+            .map(|e| e.replace('\n', NEWLINE_MARK) + "\n")
+            .collect();
         if let Err(e) = std::fs::write(path, text) {
             log::warn!("cannot save console history to {}: {e}", path.display());
         }
@@ -140,6 +153,9 @@ mod tests {
         h.push("def f():\n    return 1");
         h.push("f()");
         let again = History::load(dir.path());
-        assert_eq!(again.entries(), &["def f():\n    return 1".to_string(), "f()".to_string()]);
+        assert_eq!(
+            again.entries(),
+            &["def f():\n    return 1".to_string(), "f()".to_string()]
+        );
     }
 }

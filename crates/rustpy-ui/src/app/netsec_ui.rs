@@ -52,7 +52,11 @@ struct UnlockPrompt {
 
 impl UnlockPrompt {
     fn new() -> Self {
-        UnlockPrompt { password: String::new(), error: None, busy: false }
+        UnlockPrompt {
+            password: String::new(),
+            error: None,
+            busy: false,
+        }
     }
 }
 
@@ -75,7 +79,22 @@ pub(super) fn redact_proxy_url(value: &str) -> String {
 
 /// The proxy variables of this process's environment (passwords hidden).
 fn environment_proxies() -> Vec<String> {
-    ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"].iter().filter_map(|name| rustpy_net::proxy::process_env(name).map(|v| format!("{name}={}", redact_proxy_url(v.trim())))).collect()
+    [
+        "https_proxy",
+        "HTTPS_PROXY",
+        "http_proxy",
+        "HTTP_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+        "no_proxy",
+        "NO_PROXY",
+    ]
+    .iter()
+    .filter_map(|name| {
+        rustpy_net::proxy::process_env(name)
+            .map(|v| format!("{name}={}", redact_proxy_url(v.trim())))
+    })
+    .collect()
 }
 
 /// How an accepted certificate is trusted, for the Server Certificates list.
@@ -92,7 +111,9 @@ pub(super) fn trusted_for(cert: &rustpy_net::AcceptedCertificate) -> String {
 
 fn expand_home(path: &str) -> PathBuf {
     match path.strip_prefix("~/") {
-        Some(rest) => dirs::home_dir().map(|h| h.join(rest)).unwrap_or_else(|| PathBuf::from(path)),
+        Some(rest) => dirs::home_dir()
+            .map(|h| h.join(rest))
+            .unwrap_or_else(|| PathBuf::from(path)),
         None => PathBuf::from(path),
     }
 }
@@ -110,53 +131,83 @@ fn message_label(ui: &mut egui::Ui, theme: &UiTheme, message: &Option<Result<Str
 }
 
 /// Subject, issuer, validity, names, key and fingerprints of a certificate.
-fn certificate_details(ui: &mut egui::Ui, info: &CertificateInfo, theme: &UiTheme, id: impl egui::AsIdSalt) {
+fn certificate_details(
+    ui: &mut egui::Ui,
+    info: &CertificateInfo,
+    theme: &UiTheme,
+    id: impl egui::AsIdSalt,
+) {
     if let Some(e) = &info.parse_error {
-        ui.colored_label(theme.warning, format!("The certificate could not be read in full ({e})."));
+        ui.colored_label(
+            theme.warning,
+            format!("The certificate could not be read in full ({e})."),
+        );
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    egui::Grid::new(id).num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
-        let row = |ui: &mut egui::Ui, name: &str, value: RichText| {
-            ui.label(RichText::new(name).color(theme.text_dim));
-            ui.add(egui::Label::new(value).wrap());
-            ui.end_row();
-        };
-        if !info.subject.is_empty() {
-            row(ui, "Issued to", RichText::new(info.subject.to_string()));
-        }
-        if !info.issuer.is_empty() {
-            row(ui, "Issued by", RichText::new(if info.self_signed { format!("{} (self-signed)", info.issuer) } else { info.issuer.to_string() }));
-        }
-        if info.not_before.is_some() || info.not_after.is_some() {
-            let validity = info.validity_text();
-            let validity = if info.is_expired(now) {
-                RichText::new(format!("{validity} (expired)")).color(theme.error)
-            } else if info.is_not_yet_valid(now) {
-                RichText::new(format!("{validity} (not valid yet)")).color(theme.error)
-            } else {
-                RichText::new(validity)
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing([12.0, 3.0])
+        .show(ui, |ui| {
+            let row = |ui: &mut egui::Ui, name: &str, value: RichText| {
+                ui.label(RichText::new(name).color(theme.text_dim));
+                ui.add(egui::Label::new(value).wrap());
+                ui.end_row();
             };
-            row(ui, "Valid", validity);
-        }
-        let names = info.alt_names_text();
-        if !names.is_empty() {
-            row(ui, "Alternative names", RichText::new(names));
-        }
-        if info.is_ca {
-            row(ui, "Type", RichText::new("Certificate authority"));
-        }
-        if !info.serial.is_empty() {
-            row(ui, "Serial number", RichText::new(&info.serial).monospace());
-        }
-        if !info.public_key.is_empty() {
-            row(ui, "Public key", RichText::new(&info.public_key));
-        }
-        if !info.signature_algorithm.is_empty() {
-            row(ui, "Signature", RichText::new(&info.signature_algorithm));
-        }
-        row(ui, "SHA-256", RichText::new(info.sha256_hex()).monospace().small());
-        row(ui, "SHA-1", RichText::new(info.sha1_hex()).monospace().small());
-    });
+            if !info.subject.is_empty() {
+                row(ui, "Issued to", RichText::new(info.subject.to_string()));
+            }
+            if !info.issuer.is_empty() {
+                row(
+                    ui,
+                    "Issued by",
+                    RichText::new(if info.self_signed {
+                        format!("{} (self-signed)", info.issuer)
+                    } else {
+                        info.issuer.to_string()
+                    }),
+                );
+            }
+            if info.not_before.is_some() || info.not_after.is_some() {
+                let validity = info.validity_text();
+                let validity = if info.is_expired(now) {
+                    RichText::new(format!("{validity} (expired)")).color(theme.error)
+                } else if info.is_not_yet_valid(now) {
+                    RichText::new(format!("{validity} (not valid yet)")).color(theme.error)
+                } else {
+                    RichText::new(validity)
+                };
+                row(ui, "Valid", validity);
+            }
+            let names = info.alt_names_text();
+            if !names.is_empty() {
+                row(ui, "Alternative names", RichText::new(names));
+            }
+            if info.is_ca {
+                row(ui, "Type", RichText::new("Certificate authority"));
+            }
+            if !info.serial.is_empty() {
+                row(ui, "Serial number", RichText::new(&info.serial).monospace());
+            }
+            if !info.public_key.is_empty() {
+                row(ui, "Public key", RichText::new(&info.public_key));
+            }
+            if !info.signature_algorithm.is_empty() {
+                row(ui, "Signature", RichText::new(&info.signature_algorithm));
+            }
+            row(
+                ui,
+                "SHA-256",
+                RichText::new(info.sha256_hex()).monospace().small(),
+            );
+            row(
+                ui,
+                "SHA-1",
+                RichText::new(info.sha1_hex()).monospace().small(),
+            );
+        });
 }
 
 impl IdeApp {
@@ -167,10 +218,17 @@ impl IdeApp {
         if !self.settings_ui.netsec.started {
             self.settings_ui.netsec.started = true;
             let repaint = ctx.clone();
-            self.settings_ui.netsec.worker = Some(SafeWorker::start(move || repaint.request_repaint()));
+            self.settings_ui.netsec.worker =
+                Some(SafeWorker::start(move || repaint.request_repaint()));
             self.safe_job(netsec::startup_load(&self.settings));
         }
-        let outcomes = self.settings_ui.netsec.worker.as_mut().map(SafeWorker::poll).unwrap_or_default();
+        let outcomes = self
+            .settings_ui
+            .netsec
+            .worker
+            .as_mut()
+            .map(SafeWorker::poll)
+            .unwrap_or_default();
         for outcome in outcomes {
             self.on_safe_outcome(outcome);
         }
@@ -200,12 +258,28 @@ impl IdeApp {
             // The prompts are modal and run before everything else in the frame:
             // keys and text are theirs alone, so a master password can never
             // reach a shortcut, an editor or the AI chat behind them.
-            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Ime(_))));
+            ctx.input_mut(|i| {
+                i.events.retain(|e| {
+                    !matches!(
+                        e,
+                        egui::Event::Key { .. }
+                            | egui::Event::Text(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::Copy
+                            | egui::Event::Cut
+                            | egui::Event::Ime(_)
+                    )
+                })
+            });
         }
     }
 
     fn safe_job(&mut self, job: SafeJob) {
-        self.settings_ui.netsec.worker.get_or_insert_with(|| SafeWorker::start(|| {})).send(job);
+        self.settings_ui
+            .netsec
+            .worker
+            .get_or_insert_with(|| SafeWorker::start(|| {}))
+            .send(job);
     }
 
     /// Settings were applied (OK / Apply): moves the passwords when their
@@ -215,7 +289,10 @@ impl IdeApp {
         let dir = Settings::config_dir();
         if old.passwords != self.settings.passwords {
             // Before the secrets below, so that they land in the new storage.
-            self.safe_job(SafeJob::Switch { to: netsec::safe_config(&self.settings, &dir), previous: old.passwords.clone() });
+            self.safe_job(SafeJob::Switch {
+                to: netsec::safe_config(&self.settings, &dir),
+                previous: old.passwords.clone(),
+            });
             self.settings_ui.netsec.status = None;
         }
         let ops = netsec::secret_ops(old, &self.settings);
@@ -223,7 +300,9 @@ impl IdeApp {
             self.safe_job(SafeJob::Apply(ops));
             self.settings_ui.netsec.status = None;
         }
-        if (&old.http_proxy, &old.certificates) != (&self.settings.http_proxy, &self.settings.certificates) {
+        if (&old.http_proxy, &old.certificates)
+            != (&self.settings.http_proxy, &self.settings.certificates)
+        {
             rustpy_net::configure(netsec::net_config(&self.settings, &dir));
         }
     }
@@ -268,7 +347,10 @@ impl IdeApp {
     }
 
     fn reconfigure_network(&self) {
-        rustpy_net::configure(netsec::net_config(self.settings_to_persist(), &Settings::config_dir()));
+        rustpy_net::configure(netsec::net_config(
+            self.settings_to_persist(),
+            &Settings::config_dir(),
+        ));
     }
 
     fn ask_master_password(&mut self) {
@@ -279,7 +361,11 @@ impl IdeApp {
 
     fn on_safe_outcome(&mut self, outcome: SafeOutcome) {
         match outcome {
-            SafeOutcome::Loaded { legacy_moved, ai_key, proxy_password } => {
+            SafeOutcome::Loaded {
+                legacy_moved,
+                ai_key,
+                proxy_password,
+            } => {
                 if legacy_moved {
                     // The key now lives in the safe: drop the plain-text copy from settings.json.
                     self.settings.ai.legacy_api_key.clear();
@@ -294,7 +380,9 @@ impl IdeApp {
                 match ai_key {
                     Some(Ok(Some(key))) => self.fill_session_secret(|s| &mut s.ai.api_key, &key),
                     Some(Err(SafeError::Locked)) => locked = true,
-                    Some(Err(e)) => self.set_status(format!("Cannot read the AI Assistant API key from the password safe: {e}")),
+                    Some(Err(e)) => self.set_status(format!(
+                        "Cannot read the AI Assistant API key from the password safe: {e}"
+                    )),
                     _ => {}
                 }
                 match proxy_password {
@@ -303,7 +391,9 @@ impl IdeApp {
                         self.reconfigure_network();
                     }
                     Some(Err(SafeError::Locked)) => locked = true,
-                    Some(Err(e)) => self.set_status(format!("Cannot read the proxy password from the password safe: {e}")),
+                    Some(Err(e)) => self.set_status(format!(
+                        "Cannot read the proxy password from the password safe: {e}"
+                    )),
                     _ => {}
                 }
                 if locked && !self.settings_ui.netsec.unlock_dismissed {
@@ -316,7 +406,10 @@ impl IdeApp {
                     match result {
                         Ok(()) => {}
                         Err(SafeError::Locked) => {
-                            failed.push(format!("{}: the password database is locked", netsec::secret_label(op.key())));
+                            failed.push(format!(
+                                "{}: the password database is locked",
+                                netsec::secret_label(op.key())
+                            ));
                             netsec::store_after_unlock(op);
                             self.ask_master_password();
                         }
@@ -324,7 +417,10 @@ impl IdeApp {
                     }
                 }
                 if !failed.is_empty() {
-                    self.set_status(format!("Cannot update the password safe — {}", failed.join("; ")));
+                    self.set_status(format!(
+                        "Cannot update the password safe — {}",
+                        failed.join("; ")
+                    ));
                 }
             }
             SafeOutcome::Switched { result, previous } => {
@@ -348,7 +444,9 @@ impl IdeApp {
                             snapshot.settings.passwords = previous;
                         }
                         let _ = self.settings_to_persist().save();
-                        let message = format!("The passwords were not moved, so the storage stays as it was: {e}");
+                        let message = format!(
+                            "The passwords were not moved, so the storage stays as it was: {e}"
+                        );
                         if !matches!(self.dialog, Dialog::Settings) {
                             self.set_status(message.clone());
                         }
@@ -361,7 +459,8 @@ impl IdeApp {
                 match result {
                     Ok(()) => {
                         self.settings_ui.netsec.unlock = None;
-                        self.settings_ui.netsec.password_message = Some(Ok("Password database unlocked".into()));
+                        self.settings_ui.netsec.password_message =
+                            Some(Ok("Password database unlocked".into()));
                         // Work waiting for the master password continues.
                         netsec::unlock_answered();
                         self.safe_job(netsec::startup_load(&self.settings));
@@ -373,7 +472,11 @@ impl IdeApp {
                         self.settings_ui.netsec.deployment_checked = None;
                     }
                     Err(e) => {
-                        let text = if e == SafeError::WrongPassword { "Wrong master password".to_string() } else { e.to_string() };
+                        let text = if e == SafeError::WrongPassword {
+                            "Wrong master password".to_string()
+                        } else {
+                            e.to_string()
+                        };
                         match &mut self.settings_ui.netsec.unlock {
                             Some(prompt) => {
                                 prompt.busy = false;
@@ -387,8 +490,13 @@ impl IdeApp {
             SafeOutcome::MasterPasswordSet { set, result } => {
                 self.settings_ui.netsec.status = None;
                 self.settings_ui.netsec.password_message = Some(match result {
-                    Ok(()) if set => Ok("Master password set: it is asked for once per session".into()),
-                    Ok(()) => Ok("Master password removed: the database is encrypted with the key file".into()),
+                    Ok(()) if set => {
+                        Ok("Master password set: it is asked for once per session".into())
+                    }
+                    Ok(()) => Ok(
+                        "Master password removed: the database is encrypted with the key file"
+                            .into(),
+                    ),
                     Err(e) => Err(format!("Cannot change the master password: {e}")),
                 });
             }
@@ -431,7 +539,9 @@ impl IdeApp {
     /// for a decision. Escape rejects it. Returns whether it is shown.
     fn certificate_prompt(&mut self, ctx: &egui::Context) -> bool {
         let prompts = rustpy_net::pending_prompts();
-        let Some(prompt) = prompts.first() else { return false };
+        let Some(prompt) = prompts.first() else {
+            return false;
+        };
         let theme = self.theme.clone();
         let mut answer: Option<bool> = None;
         let modal = egui::Modal::new(egui::Id::new("untrusted_server_certificate")).show(ctx, |ui| {
@@ -464,7 +574,10 @@ impl IdeApp {
             });
         });
         // A click outside does nothing (no accidental rejection); Escape rejects.
-        if answer.is_none() && modal.is_top_modal && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if answer.is_none()
+            && modal.is_top_modal
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
             answer = Some(false);
         }
         if let Some(accept) = answer {
@@ -484,7 +597,9 @@ impl IdeApp {
     /// Returns whether it is shown.
     fn unlock_prompt(&mut self, ctx: &egui::Context) -> bool {
         let theme = self.theme.clone();
-        let Some(st) = &mut self.settings_ui.netsec.unlock else { return false };
+        let Some(st) = &mut self.settings_ui.netsec.unlock else {
+            return false;
+        };
         let (mut submit, mut dismiss) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("password_safe_unlock")).show(ctx, |ui| {
             ui.set_width(440.0);
@@ -539,10 +654,19 @@ impl IdeApp {
         {
             let p = &mut self.settings.http_proxy;
             ui.radio_value(&mut p.mode, ProxyMode::NoProxy, "No proxy");
-            ui.radio_value(&mut p.mode, ProxyMode::AutoDetect, "Auto-detect proxy settings");
+            ui.radio_value(
+                &mut p.mode,
+                ProxyMode::AutoDetect,
+                "Auto-detect proxy settings",
+            );
             ui.indent("proxy_auto", |ui| {
                 let found = environment_proxies();
-                let text = if found.is_empty() { "From the environment (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, NO_PROXY): none set.".to_string() } else { format!("From the environment: {}", found.join("  ")) };
+                let text = if found.is_empty() {
+                    "From the environment (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, NO_PROXY): none set."
+                        .to_string()
+                } else {
+                    format!("From the environment: {}", found.join("  "))
+                };
                 ui.label(RichText::new(text).color(theme.text_dim).small());
             });
             ui.radio_value(&mut p.mode, ProxyMode::Manual, "Manual proxy configuration");
@@ -592,13 +716,33 @@ impl IdeApp {
         }
         let p = &self.settings.http_proxy;
         if p.mode == ProxyMode::Manual && p.password_missing() {
-            let busy = self.settings_ui.netsec.worker.as_ref().is_some_and(SafeWorker::is_busy);
-            let text = if netsec::needs_proxy_password(&self.settings) && busy { "Reading the proxy password from the password safe…" } else { "No proxy password: requests go to the proxy without credentials until one is entered (or the password database is unlocked)." };
+            let busy = self
+                .settings_ui
+                .netsec
+                .worker
+                .as_ref()
+                .is_some_and(SafeWorker::is_busy);
+            let text = if netsec::needs_proxy_password(&self.settings) && busy {
+                "Reading the proxy password from the password safe…"
+            } else {
+                "No proxy password: requests go to the proxy without credentials until one is entered (or the password database is unlocked)."
+            };
             ui.colored_label(theme.warning, text);
         }
         ui.add_space(4.0);
-        let route = rustpy_net::proxy::choose(&self.settings.http_proxy, DEFAULT_CHECK_URL, &rustpy_net::proxy::process_env).describe();
-        ui.label(RichText::new(format!("{DEFAULT_CHECK_URL} would be reached through: {route}")).color(theme.text_dim).small());
+        let route = rustpy_net::proxy::choose(
+            &self.settings.http_proxy,
+            DEFAULT_CHECK_URL,
+            &rustpy_net::proxy::process_env,
+        )
+        .describe();
+        ui.label(
+            RichText::new(format!(
+                "{DEFAULT_CHECK_URL} would be reached through: {route}"
+            ))
+            .color(theme.text_dim)
+            .small(),
+        );
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Check connection:");
@@ -624,9 +768,15 @@ impl IdeApp {
         ui.add_space(4.0);
         ui.label(RichText::new("Used for PyPI and vulnerability lookups, the AI Assistant, the HTTP Client and issue trackers. A manual proxy is also passed to pip and uv as http(s)_proxy. Git and FTP deployment (curl) only follow the proxy variables of the environment RustPy was started in.").color(theme.text_dim).small());
         // Authentication switched on later: fetch the remembered password once.
-        if netsec::needs_proxy_password(&self.settings) && !self.settings_ui.netsec.proxy_password_requested {
+        if netsec::needs_proxy_password(&self.settings)
+            && !self.settings_ui.netsec.proxy_password_requested
+        {
             self.settings_ui.netsec.proxy_password_requested = true;
-            self.safe_job(SafeJob::Load { legacy_ai_key: None, ai_key: false, proxy_password: true });
+            self.safe_job(SafeJob::Load {
+                legacy_ai_key: None,
+                ai_key: false,
+                proxy_password: true,
+            });
         }
     }
 
@@ -645,7 +795,10 @@ impl IdeApp {
         }
         ui.heading("Server Certificates");
         let c = &mut self.settings.certificates;
-        ui.checkbox(&mut c.accept_automatically, "Accept non-trusted certificates automatically");
+        ui.checkbox(
+            &mut c.accept_automatically,
+            "Accept non-trusted certificates automatically",
+        );
         if c.accept_automatically {
             ui.colored_label(theme.warning, "Every certificate is then accepted without asking, so connections are no longer protected against impersonation (man-in-the-middle attacks).");
         }
@@ -657,47 +810,91 @@ impl IdeApp {
         if certs.is_empty() {
             ui.label(RichText::new("None yet.").color(theme.text_dim));
         } else {
-            egui::ScrollArea::vertical().id_salt("accepted_certs").max_height(180.0).show(ui, |ui| {
-                egui::Grid::new("accepted_certs_grid").num_columns(5).striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
-                    for h in ["Issued to", "Issued by", "Valid until", "Trusted for", ""] {
-                        ui.label(RichText::new(h).strong());
-                    }
-                    ui.end_row();
-                    for cert in &certs {
-                        let selected = self.settings_ui.netsec.selected_cert == Some(cert.info.sha256);
-                        if ui.selectable_label(selected, cert.info.display_name()).clicked() {
-                            self.settings_ui.netsec.selected_cert = Some(cert.info.sha256);
-                        }
-                        ui.label(cert.info.issuer_name());
-                        ui.label(cert.info.not_after.map(|t| rustpy_net::x509::format_time(t)[..10].to_string()).unwrap_or_default());
-                        ui.label(trusted_for(cert));
-                        ui.label(RichText::new(&cert.note).color(theme.text_dim).small());
-                        ui.end_row();
-                    }
+            egui::ScrollArea::vertical()
+                .id_salt("accepted_certs")
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("accepted_certs_grid")
+                        .num_columns(5)
+                        .striped(true)
+                        .spacing([14.0, 3.0])
+                        .show(ui, |ui| {
+                            for h in ["Issued to", "Issued by", "Valid until", "Trusted for", ""] {
+                                ui.label(RichText::new(h).strong());
+                            }
+                            ui.end_row();
+                            for cert in &certs {
+                                let selected =
+                                    self.settings_ui.netsec.selected_cert == Some(cert.info.sha256);
+                                if ui
+                                    .selectable_label(selected, cert.info.display_name())
+                                    .clicked()
+                                {
+                                    self.settings_ui.netsec.selected_cert = Some(cert.info.sha256);
+                                }
+                                ui.label(cert.info.issuer_name());
+                                ui.label(
+                                    cert.info
+                                        .not_after
+                                        .map(|t| rustpy_net::x509::format_time(t)[..10].to_string())
+                                        .unwrap_or_default(),
+                                );
+                                ui.label(trusted_for(cert));
+                                ui.label(RichText::new(&cert.note).color(theme.text_dim).small());
+                                ui.end_row();
+                            }
+                        });
                 });
-            });
         }
-        let selected = self.settings_ui.netsec.selected_cert.and_then(|fp| certs.iter().find(|c| c.info.sha256 == fp));
+        let selected = self
+            .settings_ui
+            .netsec
+            .selected_cert
+            .and_then(|fp| certs.iter().find(|c| c.info.sha256 == fp));
         if let Some(cert) = selected {
             ui.add_space(4.0);
-            egui::Frame::new().fill(theme.hover_bg).inner_margin(egui::Margin::same(6)).corner_radius(4).show(ui, |ui| certificate_details(ui, &cert.info, &theme, "accepted_cert_details"));
+            egui::Frame::new()
+                .fill(theme.hover_bg)
+                .inner_margin(egui::Margin::same(6))
+                .corner_radius(4)
+                .show(ui, |ui| {
+                    certificate_details(ui, &cert.info, &theme, "accepted_cert_details")
+                });
         }
         ui.horizontal(|ui| {
-            if ui.add_enabled(selected.is_some(), egui::Button::new("Remove")).clicked() {
+            if ui
+                .add_enabled(selected.is_some(), egui::Button::new("Remove"))
+                .clicked()
+            {
                 if let Some(cert) = selected {
-                    self.settings_ui.netsec.cert_message = Some(match store.remove(&cert.info.sha256) {
-                        Ok(()) => Ok(format!("Removed {}", cert.info.display_name())),
-                        Err(e) => Err(format!("Cannot remove the certificate: {e}")),
-                    });
+                    self.settings_ui.netsec.cert_message =
+                        Some(match store.remove(&cert.info.sha256) {
+                            Ok(()) => Ok(format!("Removed {}", cert.info.display_name())),
+                            Err(e) => Err(format!("Cannot remove the certificate: {e}")),
+                        });
                     self.settings_ui.netsec.selected_cert = None;
                     self.settings_ui.netsec.certs = None;
                 }
             }
             ui.separator();
-            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.netsec.import_path).hint_text("/path/to/certificate.pem (PEM or DER)").desired_width(300.0));
-            if ui.add_enabled(!self.settings_ui.netsec.import_path.trim().is_empty(), egui::Button::new("Import")).clicked() {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings_ui.netsec.import_path)
+                    .hint_text("/path/to/certificate.pem (PEM or DER)")
+                    .desired_width(300.0),
+            );
+            if ui
+                .add_enabled(
+                    !self.settings_ui.netsec.import_path.trim().is_empty(),
+                    egui::Button::new("Import"),
+                )
+                .clicked()
+            {
                 let path = expand_home(self.settings_ui.netsec.import_path.trim());
-                self.settings_ui.netsec.cert_message = Some(store.import_file(&path).map(|n| format!("Imported {n} certificate(s) from {}", path.display())));
+                self.settings_ui.netsec.cert_message = Some(
+                    store
+                        .import_file(&path)
+                        .map(|n| format!("Imported {n} certificate(s) from {}", path.display())),
+                );
                 self.settings_ui.netsec.certs = None;
                 if matches!(self.settings_ui.netsec.cert_message, Some(Ok(_))) {
                     self.settings_ui.netsec.import_path.clear();
@@ -714,28 +911,63 @@ impl IdeApp {
         ui.heading("Passwords");
         {
             let pw = &mut self.settings.passwords;
-            ui.radio_value(&mut pw.storage, PasswordStorage::Native, format!("In native keyring: {}", rustpy_secrets::platform_keyring_name()));
+            ui.radio_value(
+                &mut pw.storage,
+                PasswordStorage::Native,
+                format!(
+                    "In native keyring: {}",
+                    rustpy_secrets::platform_keyring_name()
+                ),
+            );
             ui.indent("passwords_native", |ui| {
                 ui.label(RichText::new("When the keyring is not available, passwords go to the encrypted file and move into the keyring once it works again.").color(theme.text_dim).small());
             });
-            ui.radio_value(&mut pw.storage, PasswordStorage::EncryptedFile, "In an encrypted file (AES-256-GCM)");
-            ui.radio_value(&mut pw.storage, PasswordStorage::Memory, "Do not save, forget passwords after restart");
+            ui.radio_value(
+                &mut pw.storage,
+                PasswordStorage::EncryptedFile,
+                "In an encrypted file (AES-256-GCM)",
+            );
+            ui.radio_value(
+                &mut pw.storage,
+                PasswordStorage::Memory,
+                "Do not save, forget passwords after restart",
+            );
             if pw.storage != PasswordStorage::Memory {
                 ui.horizontal(|ui| {
                     ui.label("Database:");
-                    ui.add(egui::TextEdit::singleline(&mut pw.database).hint_text(config_dir.join("passwords.db").display().to_string()).desired_width(380.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut pw.database)
+                            .hint_text(config_dir.join("passwords.db").display().to_string())
+                            .desired_width(380.0),
+                    );
                 });
             }
         }
         // The safe in use is the applied one; a changed choice moves the passwords on Apply.
-        let applied = self.settings_ui.snapshot.as_ref().map(|s| s.settings.passwords.clone()).unwrap_or_else(|| self.settings.passwords.clone());
+        let applied = self
+            .settings_ui
+            .snapshot
+            .as_ref()
+            .map(|s| s.settings.passwords.clone())
+            .unwrap_or_else(|| self.settings.passwords.clone());
         let changed = applied != self.settings.passwords;
         if changed {
-            ui.colored_label(theme.accent, "Apply to move the saved passwords to the new storage.");
+            ui.colored_label(
+                theme.accent,
+                "Apply to move the saved passwords to the new storage.",
+            );
         }
         ui.separator();
-        let busy = self.settings_ui.netsec.worker.as_ref().is_some_and(SafeWorker::is_busy);
-        if self.settings_ui.netsec.status.is_none() && !self.settings_ui.netsec.status_pending && !busy {
+        let busy = self
+            .settings_ui
+            .netsec
+            .worker
+            .as_ref()
+            .is_some_and(SafeWorker::is_busy);
+        if self.settings_ui.netsec.status.is_none()
+            && !self.settings_ui.netsec.status_pending
+            && !busy
+        {
             self.settings_ui.netsec.status_pending = true;
             self.safe_job(SafeJob::Status);
         }
@@ -752,7 +984,9 @@ impl IdeApp {
                 if let Some(problem) = &status.problem {
                     ui.colored_label(theme.warning, format!("The keyring is not available ({problem}), so the encrypted file is used."));
                 }
-                let uses_file = applied.storage == PasswordStorage::EncryptedFile || (applied.storage == PasswordStorage::Native && status.problem.is_some()) || status.master_password;
+                let uses_file = applied.storage == PasswordStorage::EncryptedFile
+                    || (applied.storage == PasswordStorage::Native && status.problem.is_some())
+                    || status.master_password;
                 if status.locked {
                     ui.horizontal(|ui| {
                         ui.colored_label(theme.warning, "The password database is locked.");
@@ -767,26 +1001,61 @@ impl IdeApp {
                     ui.label(RichText::new("Master password").strong());
                     ui.label(RichText::new(if status.master_password { "The database is protected by a master password, asked for once per session.".to_string() } else { format!("No master password: the database is encrypted with a random key in {}.", config_dir.join("passwords.key").display()) }).color(theme.text_dim).small());
                     ui.add_enabled_ui(!changed && !status.locked && !busy, |ui| {
-                        egui::Grid::new("master_password_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                            ui.label(if status.master_password { "New master password:" } else { "Master password:" });
-                            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.netsec.new_master).password(true).desired_width(240.0));
-                            ui.end_row();
-                            ui.label("Confirm:");
-                            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.netsec.confirm_master).password(true).desired_width(240.0));
-                            ui.end_row();
-                        });
-                        let (new, confirm) = (&self.settings_ui.netsec.new_master, &self.settings_ui.netsec.confirm_master);
+                        egui::Grid::new("master_password_grid")
+                            .num_columns(2)
+                            .spacing([10.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label(if status.master_password {
+                                    "New master password:"
+                                } else {
+                                    "Master password:"
+                                });
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut self.settings_ui.netsec.new_master,
+                                    )
+                                    .password(true)
+                                    .desired_width(240.0),
+                                );
+                                ui.end_row();
+                                ui.label("Confirm:");
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut self.settings_ui.netsec.confirm_master,
+                                    )
+                                    .password(true)
+                                    .desired_width(240.0),
+                                );
+                                ui.end_row();
+                            });
+                        let (new, confirm) = (
+                            &self.settings_ui.netsec.new_master,
+                            &self.settings_ui.netsec.confirm_master,
+                        );
                         let ready = !new.is_empty() && new == confirm;
                         if !confirm.is_empty() && new != confirm {
                             ui.colored_label(theme.error, "The passwords do not match");
                         }
                         ui.horizontal(|ui| {
-                            if ui.add_enabled(ready, egui::Button::new(if status.master_password { "Change Master Password" } else { "Set Master Password" })).clicked() {
-                                let password = std::mem::take(&mut self.settings_ui.netsec.new_master);
+                            if ui
+                                .add_enabled(
+                                    ready,
+                                    egui::Button::new(if status.master_password {
+                                        "Change Master Password"
+                                    } else {
+                                        "Set Master Password"
+                                    }),
+                                )
+                                .clicked()
+                            {
+                                let password =
+                                    std::mem::take(&mut self.settings_ui.netsec.new_master);
                                 self.settings_ui.netsec.confirm_master.clear();
                                 self.safe_job(SafeJob::SetMasterPassword(Some(password)));
                             }
-                            if status.master_password && ui.button("Remove Master Password").clicked() {
+                            if status.master_password
+                                && ui.button("Remove Master Password").clicked()
+                            {
                                 self.safe_job(SafeJob::SetMasterPassword(None));
                             }
                         });
@@ -802,20 +1071,29 @@ impl IdeApp {
                         for key in keys {
                             ui.horizontal(|ui| {
                                 ui.label(netsec::secret_label(key));
-                                if ui.add_enabled(!busy, egui::Button::new("Forget").small()).clicked() {
+                                if ui
+                                    .add_enabled(!busy, egui::Button::new("Forget").small())
+                                    .clicked()
+                                {
                                     self.safe_job(SafeJob::Delete(key.clone()));
                                 }
                             });
                         }
                     }
                     Err(e) => {
-                        ui.colored_label(theme.warning, format!("Cannot list the saved passwords: {e}"));
+                        ui.colored_label(
+                            theme.warning,
+                            format!("Cannot list the saved passwords: {e}"),
+                        );
                     }
                 }
             }
         }
         ui.horizontal(|ui| {
-            if ui.add_enabled(!busy, egui::Button::new("Refresh")).clicked() {
+            if ui
+                .add_enabled(!busy, egui::Button::new("Refresh"))
+                .clicked()
+            {
                 self.settings_ui.netsec.status = None;
                 self.settings_ui.netsec.password_message = None;
             }
@@ -834,21 +1112,54 @@ mod tests {
 
     #[test]
     fn proxy_urls_from_the_environment_hide_passwords() {
-        assert_eq!(redact_proxy_url("http://me:s3cret@proxy.corp:3128/"), "http://me:****@proxy.corp:3128/");
-        assert_eq!(redact_proxy_url("socks5h://u:p@h:1080"), "socks5h://u:****@h:1080");
-        assert_eq!(redact_proxy_url("http://proxy.corp:3128"), "http://proxy.corp:3128");
-        assert_eq!(redact_proxy_url("me@proxy:8080"), "me@proxy:8080", "a user without a password stays");
-        assert_eq!(redact_proxy_url("user:pw@proxy:8080"), "user:****@proxy:8080");
-        assert_eq!(redact_proxy_url("http://a:b@c@host/x"), "http://a:****@host/x", "the last @ ends the credentials");
+        assert_eq!(
+            redact_proxy_url("http://me:s3cret@proxy.corp:3128/"),
+            "http://me:****@proxy.corp:3128/"
+        );
+        assert_eq!(
+            redact_proxy_url("socks5h://u:p@h:1080"),
+            "socks5h://u:****@h:1080"
+        );
+        assert_eq!(
+            redact_proxy_url("http://proxy.corp:3128"),
+            "http://proxy.corp:3128"
+        );
+        assert_eq!(
+            redact_proxy_url("me@proxy:8080"),
+            "me@proxy:8080",
+            "a user without a password stays"
+        );
+        assert_eq!(
+            redact_proxy_url("user:pw@proxy:8080"),
+            "user:****@proxy:8080"
+        );
+        assert_eq!(
+            redact_proxy_url("http://a:b@c@host/x"),
+            "http://a:****@host/x",
+            "the last @ ends the credentials"
+        );
     }
 
     #[test]
     fn trust_column() {
         let der = vec![0x30, 0x00];
-        let cert = |hosts: &[&str], anchor| rustpy_net::AcceptedCertificate { path: None, der: der.clone(), info: CertificateInfo::from_der(&der), note: String::new(), hosts: hosts.iter().map(|h| h.to_string()).collect(), anchor };
-        assert_eq!(trusted_for(&cert(&["a.test", "b.test"], false)), "a.test, b.test");
+        let cert = |hosts: &[&str], anchor| rustpy_net::AcceptedCertificate {
+            path: None,
+            der: der.clone(),
+            info: CertificateInfo::from_der(&der),
+            note: String::new(),
+            hosts: hosts.iter().map(|h| h.to_string()).collect(),
+            anchor,
+        };
+        assert_eq!(
+            trusted_for(&cert(&["a.test", "b.test"], false)),
+            "a.test, b.test"
+        );
         assert_eq!(trusted_for(&cert(&[], true)), "certificate authority");
-        assert_eq!(trusted_for(&cert(&["a.test"], true)), "certificate authority; a.test");
+        assert_eq!(
+            trusted_for(&cert(&["a.test"], true)),
+            "certificate authority; a.test"
+        );
     }
 
     #[test]

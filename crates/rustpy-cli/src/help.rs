@@ -221,7 +221,16 @@ mod tests {
 
     #[test]
     fn help_lines_fit_a_terminal() {
-        for c in [None, Some("open"), Some("diff"), Some("merge"), Some("format"), Some("inspect"), Some("completions"), Some("install-launcher")] {
+        for c in [
+            None,
+            Some("open"),
+            Some("diff"),
+            Some("merge"),
+            Some("format"),
+            Some("inspect"),
+            Some("completions"),
+            Some("install-launcher"),
+        ] {
             for line in usage(c).lines() {
                 assert!(line.chars().count() <= 100, "{c:?}: {line}");
             }

@@ -9,7 +9,10 @@ use crate::notifications::{NotificationAction, NotificationEvent, NotificationKi
 /// Seconds on the clock balloons expire by (wall time, independent of frames).
 pub(super) fn notification_clock() -> f64 {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+    EPOCH
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
 }
 
 /// Results that start like this are successes even when the rest of the line
@@ -23,7 +26,22 @@ pub(super) fn is_failure_message(msg: &str) -> bool {
         return false;
     }
     let m = msg.to_ascii_lowercase();
-    ["failed", "error", "cannot ", "can't ", "could not", "not found", "denied", "fatal", "refused", "rejected", "timed out", "; class="].iter().any(|w| m.contains(w))
+    [
+        "failed",
+        "error",
+        "cannot ",
+        "can't ",
+        "could not",
+        "not found",
+        "denied",
+        "fatal",
+        "refused",
+        "rejected",
+        "timed out",
+        "; class=",
+    ]
+    .iter()
+    .any(|w| m.contains(w))
 }
 
 /// A result message as a one-line title and a body: "Push failed: x" →
@@ -37,7 +55,10 @@ pub(super) fn split_message(msg: &str) -> (String, String) {
         Some((t, b)) if !t.trim().is_empty() && t.chars().count() <= 60 => (t.trim(), b.trim()),
         _ => (first.trim_end_matches(':').trim(), ""),
     };
-    let body: Vec<&str> = [inline, rest.trim()].into_iter().filter(|s| !s.is_empty()).collect();
+    let body: Vec<&str> = [inline, rest.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
     (title.to_string(), body.join("\n"))
 }
 
@@ -46,8 +67,16 @@ pub(super) fn split_message(msg: &str) -> (String, String) {
 /// Notifications tool window have the full text).
 fn status_text(title: &str, body: &str) -> String {
     const MAX_CHARS: usize = 90;
-    let first = body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    let text = if first.is_empty() { title.to_string() } else { format!("{title}: {first}") };
+    let first = body
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let text = if first.is_empty() {
+        title.to_string()
+    } else {
+        format!("{title}: {first}")
+    };
     if text.chars().count() <= MAX_CHARS {
         return text;
     }
@@ -58,7 +87,11 @@ fn status_text(title: &str, body: &str) -> String {
 
 /// Notification group for the message of a background job.
 fn background_group(msg: &str) -> &'static str {
-    if msg.starts_with("Push") || msg.starts_with("Updated") || msg.starts_with("Update") || msg.starts_with("git") {
+    if msg.starts_with("Push")
+        || msg.starts_with("Updated")
+        || msg.starts_with("Update")
+        || msg.starts_with("git")
+    {
         "Git"
     } else if msg.starts_with("docker") {
         "Docker"
@@ -80,25 +113,56 @@ fn with_group_balloons(groups: &[String], group: &str, balloons: bool) -> Vec<St
 impl IdeApp {
     /// Posts a notification: a balloon (unless its group is turned off), an entry
     /// in the Notifications tool window, and the status-bar text.
-    pub(super) fn notify(&mut self, kind: NotificationKind, group: &str, title: impl Into<String>, body: impl Into<String>, actions: Vec<(String, NotificationAction)>) {
+    pub(super) fn notify(
+        &mut self,
+        kind: NotificationKind,
+        group: &str,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        actions: Vec<(String, NotificationAction)>,
+    ) {
         let (title, body) = (title.into(), body.into());
         self.set_status(status_text(&title, &body));
-        self.notifications.notify(notification_clock(), kind, group, &title, &body, actions);
+        self.notifications
+            .notify(notification_clock(), kind, group, &title, &body, actions);
     }
 
     /// An error notification without actions.
-    pub(super) fn notify_error(&mut self, group: &str, title: impl Into<String>, body: impl Into<String>) {
+    pub(super) fn notify_error(
+        &mut self,
+        group: &str,
+        title: impl Into<String>,
+        body: impl Into<String>,
+    ) {
         self.notify(NotificationKind::Error, group, title, body, Vec::new());
     }
 
     /// A run, tool or console was refused because the project is not trusted.
     pub(super) fn notify_safe_mode(&mut self, what: &str) {
-        self.notify(NotificationKind::Warning, "Safe Mode", format!("{what} is disabled in safe mode"), "This project is not trusted yet, so RustPy does not run its code.", vec![("Trust Project".into(), NotificationAction::RunAction(Action::TrustProject))]);
+        self.notify(
+            NotificationKind::Warning,
+            "Safe Mode",
+            format!("{what} is disabled in safe mode"),
+            "This project is not trusted yet, so RustPy does not run its code.",
+            vec![(
+                "Trust Project".into(),
+                NotificationAction::RunAction(Action::TrustProject),
+            )],
+        );
     }
 
     /// Something needs an interpreter and the project has none.
     pub(super) fn notify_no_interpreter(&mut self) {
-        self.notify(NotificationKind::Warning, "Python Interpreter", "No Python interpreter configured", "", vec![("Configure Python Interpreter…".into(), NotificationAction::OpenSettings("interpreter"))]);
+        self.notify(
+            NotificationKind::Warning,
+            "Python Interpreter",
+            "No Python interpreter configured",
+            "",
+            vec![(
+                "Configure Python Interpreter…".into(),
+                NotificationAction::OpenSettings("interpreter"),
+            )],
+        );
     }
 
     /// The result of a background job (git push, docker): failures become error
@@ -107,7 +171,14 @@ impl IdeApp {
         let group = background_group(&msg);
         if is_failure_message(&msg) {
             let (title, body) = split_message(&msg);
-            let actions = if group == "Git" { vec![("Show Git".to_string(), NotificationAction::ShowToolWindow("Git"))] } else { Vec::new() };
+            let actions = if group == "Git" {
+                vec![(
+                    "Show Git".to_string(),
+                    NotificationAction::ShowToolWindow("Git"),
+                )]
+            } else {
+                Vec::new()
+            };
             self.notify(NotificationKind::Error, group, title, body, actions);
         } else if msg.starts_with("Pushed") {
             self.notify(NotificationKind::Info, group, msg, "", Vec::new());
@@ -120,7 +191,13 @@ impl IdeApp {
     pub(super) fn report_git_status(&mut self, msg: String) {
         if is_failure_message(&msg) {
             let (title, body) = split_message(&msg);
-            self.notify(NotificationKind::Error, "Git", title, body, vec![("Show Git".into(), NotificationAction::ShowToolWindow("Git"))]);
+            self.notify(
+                NotificationKind::Error,
+                "Git",
+                title,
+                body,
+                vec![("Show Git".into(), NotificationAction::ShowToolWindow("Git"))],
+            );
         } else {
             self.set_status(msg);
         }
@@ -136,11 +213,24 @@ impl IdeApp {
     /// A pip task of the Python Packages tool window that failed. A New Project
     /// setup waiting for its `pip install -r` reports the failure itself.
     fn poll_package_failures(&mut self) {
-        if self.pending_venv.as_ref().is_some_and(|s| s.waits_for_pip()) {
+        if self
+            .pending_venv
+            .as_ref()
+            .is_some_and(|s| s.waits_for_pip())
+        {
             return;
         }
         if let Some((label, detail)) = self.packages_panel.take_failure() {
-            self.notify(NotificationKind::Error, "Python Packages", format!("{label} failed"), detail, vec![("Show Python Packages".into(), NotificationAction::ShowToolWindow("Python Packages"))]);
+            self.notify(
+                NotificationKind::Error,
+                "Python Packages",
+                format!("{label} failed"),
+                detail,
+                vec![(
+                    "Show Python Packages".into(),
+                    NotificationAction::ShowToolWindow("Python Packages"),
+                )],
+            );
         }
     }
 
@@ -181,7 +271,10 @@ impl IdeApp {
     pub(super) fn draw_notifications(&mut self, ctx: &egui::Context) {
         self.sync_notification_groups();
         let theme = self.theme.clone();
-        for ev in self.notifications.show_balloons(ctx, &theme, notification_clock()) {
+        for ev in self
+            .notifications
+            .show_balloons(ctx, &theme, notification_clock())
+        {
             self.handle_notification_event(ev, ctx);
         }
     }
@@ -201,10 +294,18 @@ impl IdeApp {
                 Some(l) => self.goto_file_line(&path, l),
                 None => self.open_file(&path),
             },
-            NotificationEvent::Action(NotificationAction::RunAction(a)) => self.handle_action(a, ctx),
-            NotificationEvent::Action(NotificationAction::OpenSettings(page)) => self.open_settings_page(page),
+            NotificationEvent::Action(NotificationAction::RunAction(a)) => {
+                self.handle_action(a, ctx)
+            }
+            NotificationEvent::Action(NotificationAction::OpenSettings(page)) => {
+                self.open_settings_page(page)
+            }
             NotificationEvent::Action(NotificationAction::InstallRequirements(path)) => {
-                let Some(interpreter) = self.project.as_ref().and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone())) else {
+                let Some(interpreter) = self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()))
+                else {
                     self.notify_no_interpreter();
                     return;
                 };
@@ -220,10 +321,18 @@ impl IdeApp {
                 }
             }
             NotificationEvent::DisableGroup(g) => {
-                self.change_setting_now(|s| s.notifications.disabled_groups = with_group_balloons(&s.notifications.disabled_groups, &g, false));
-                self.set_status(format!("\"{g}\" notifications now only go to the Notifications tool window"));
+                self.change_setting_now(|s| {
+                    s.notifications.disabled_groups =
+                        with_group_balloons(&s.notifications.disabled_groups, &g, false)
+                });
+                self.set_status(format!(
+                    "\"{g}\" notifications now only go to the Notifications tool window"
+                ));
             }
-            NotificationEvent::EnableGroup(g) => self.change_setting_now(|s| s.notifications.disabled_groups = with_group_balloons(&s.notifications.disabled_groups, &g, true)),
+            NotificationEvent::EnableGroup(g) => self.change_setting_now(|s| {
+                s.notifications.disabled_groups =
+                    with_group_balloons(&s.notifications.disabled_groups, &g, true)
+            }),
         }
     }
 
@@ -233,23 +342,28 @@ impl IdeApp {
         ui.heading("Notifications");
         ui.label(egui::RichText::new("Notifications show as balloons at the bottom right and are kept in View › Tool Windows › Notifications. Turn balloons off for a group to only log its notifications there (the same as \"Don't show again\" on a balloon).").color(theme.text_dim));
         ui.add_space(6.0);
-        let mut groups: std::collections::BTreeSet<String> = KNOWN_GROUPS.iter().map(|g| g.to_string()).collect();
+        let mut groups: std::collections::BTreeSet<String> =
+            KNOWN_GROUPS.iter().map(|g| g.to_string()).collect();
         groups.extend(self.notifications.groups());
         groups.extend(self.settings.notifications.disabled_groups.iter().cloned());
-        egui::Grid::new("notification_groups").num_columns(2).striped(true).spacing([24.0, 6.0]).show(ui, |ui| {
-            ui.label(egui::RichText::new("Group").strong());
-            ui.label(egui::RichText::new("Balloons").strong());
-            ui.end_row();
-            for g in groups {
-                let disabled = &mut self.settings.notifications.disabled_groups;
-                let mut balloons = !disabled.contains(&g);
-                ui.label(&g);
-                if ui.checkbox(&mut balloons, "Show balloons").changed() {
-                    *disabled = with_group_balloons(disabled, &g, balloons);
-                }
+        egui::Grid::new("notification_groups")
+            .num_columns(2)
+            .striped(true)
+            .spacing([24.0, 6.0])
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new("Group").strong());
+                ui.label(egui::RichText::new("Balloons").strong());
                 ui.end_row();
-            }
-        });
+                for g in groups {
+                    let disabled = &mut self.settings.notifications.disabled_groups;
+                    let mut balloons = !disabled.contains(&g);
+                    ui.label(&g);
+                    if ui.checkbox(&mut balloons, "Show balloons").changed() {
+                        *disabled = with_group_balloons(disabled, &g, balloons);
+                    }
+                    ui.end_row();
+                }
+            });
     }
 }
 
@@ -260,13 +374,21 @@ mod tests {
     #[test]
     fn failures_are_told_apart_from_results() {
         assert!(is_failure_message("Push failed: authentication required"));
-        assert!(is_failure_message("docker ps: Cannot connect to the Docker daemon"));
+        assert!(is_failure_message(
+            "docker ps: Cannot connect to the Docker daemon"
+        ));
         assert!(is_failure_message("fatal: not a git repository"));
-        assert!(is_failure_message("the index is locked; class=Index (10); code=Locked (-14)"), "libgit2 errors");
+        assert!(
+            is_failure_message("the index is locked; class=Index (10); code=Locked (-14)"),
+            "libgit2 errors"
+        );
         assert!(!is_failure_message("Pushed: main -> main"));
         assert!(!is_failure_message("docker ps: done"));
         assert!(!is_failure_message("Committed 2 file(s) as 1a2b3c4"));
-        assert!(!is_failure_message("Pull: error_handler.py | 2 +-"), "a successful pull listing a file named error…");
+        assert!(
+            !is_failure_message("Pull: error_handler.py | 2 +-"),
+            "a successful pull listing a file named error…"
+        );
         assert_eq!(background_group("Push failed: x"), "Git");
         assert_eq!(background_group("docker images: done"), "Docker");
         assert_eq!(background_group("Indexing finished"), "Background Tasks");
@@ -274,16 +396,40 @@ mod tests {
 
     #[test]
     fn messages_split_into_title_and_body() {
-        assert_eq!(split_message("Push failed: authentication required: remote: denied"), ("Push failed".to_string(), "authentication required: remote: denied".to_string()));
-        assert_eq!(split_message("git pull --ff-only failed:\nfatal: Not possible to fast-forward, aborting.\n"), ("git pull --ff-only failed".to_string(), "fatal: Not possible to fast-forward, aborting.".to_string()));
-        assert_eq!(split_message("Cannot create repository"), ("Cannot create repository".to_string(), String::new()));
+        assert_eq!(
+            split_message("Push failed: authentication required: remote: denied"),
+            (
+                "Push failed".to_string(),
+                "authentication required: remote: denied".to_string()
+            )
+        );
+        assert_eq!(
+            split_message(
+                "git pull --ff-only failed:\nfatal: Not possible to fast-forward, aborting.\n"
+            ),
+            (
+                "git pull --ff-only failed".to_string(),
+                "fatal: Not possible to fast-forward, aborting.".to_string()
+            )
+        );
+        assert_eq!(
+            split_message("Cannot create repository"),
+            ("Cannot create repository".to_string(), String::new())
+        );
         let long = format!("{}: tail", "x".repeat(80));
-        assert_eq!(split_message(&long).0, long, "a long first part is not a title");
+        assert_eq!(
+            split_message(&long).0,
+            long,
+            "a long first part is not a title"
+        );
     }
 
     #[test]
     fn status_bar_echo_stays_short() {
-        assert_eq!(status_text("Push failed", "\n  rejected  \nmore"), "Push failed: rejected");
+        assert_eq!(
+            status_text("Push failed", "\n  rejected  \nmore"),
+            "Push failed: rejected"
+        );
         assert_eq!(status_text("Pushed", ""), "Pushed");
         let echo = status_text("Settings not loaded", &"/very/long/path".repeat(20));
         assert_eq!(echo.chars().count(), 90);
@@ -293,8 +439,18 @@ mod tests {
     #[test]
     fn group_balloons_toggle_in_the_settings_list() {
         let groups = vec!["Docker".to_string()];
-        assert_eq!(with_group_balloons(&groups, "Git", false), vec!["Docker".to_string(), "Git".to_string()]);
-        assert_eq!(with_group_balloons(&groups, "Docker", true), Vec::<String>::new());
-        assert_eq!(with_group_balloons(&groups, "Docker", false), groups, "turning a group off twice keeps one entry");
+        assert_eq!(
+            with_group_balloons(&groups, "Git", false),
+            vec!["Docker".to_string(), "Git".to_string()]
+        );
+        assert_eq!(
+            with_group_balloons(&groups, "Docker", true),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            with_group_balloons(&groups, "Docker", false),
+            groups,
+            "turning a group off twice keeps one entry"
+        );
     }
 }

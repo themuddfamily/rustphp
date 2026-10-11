@@ -9,17 +9,31 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RunConfigKind {
     /// Run a script file.
-    Python { script: PathBuf },
+    Python {
+        script: PathBuf,
+    },
     /// `python -m module`.
-    PythonModule { module: String },
+    PythonModule {
+        module: String,
+    },
     /// pytest / unittest target.
-    Pytest { target: String, keywords: String },
-    Unittest { target: String },
-    ShellScript { script: PathBuf },
+    Pytest {
+        target: String,
+        keywords: String,
+    },
+    Unittest {
+        target: String,
+    },
+    ShellScript {
+        script: PathBuf,
+    },
     /// A program started directly, without a shell, with arguments that are passed
     /// as they are (External Tools and File Watchers): spaces and shell characters
     /// in file names need no quoting, and it works the same on Windows.
-    Program { program: PathBuf, args: Vec<String> },
+    Program {
+        program: PathBuf,
+        args: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,26 +60,82 @@ pub struct RunConfig {
 
 impl Default for RunConfig {
     fn default() -> Self {
-        Self { name: "Unnamed".into(), kind: RunConfigKind::Python { script: PathBuf::new() }, parameters: String::new(), working_dir: None, env: BTreeMap::new(), interpreter_options: String::new(), interpreter: None, emulate_terminal: false, add_content_roots: true, add_source_roots: true, run_with_console: false, temporary: false, env_files: Vec::new(), redirect_input: None }
+        Self {
+            name: "Unnamed".into(),
+            kind: RunConfigKind::Python {
+                script: PathBuf::new(),
+            },
+            parameters: String::new(),
+            working_dir: None,
+            env: BTreeMap::new(),
+            interpreter_options: String::new(),
+            interpreter: None,
+            emulate_terminal: false,
+            add_content_roots: true,
+            add_source_roots: true,
+            run_with_console: false,
+            temporary: false,
+            env_files: Vec::new(),
+            redirect_input: None,
+        }
     }
 }
 
 impl RunConfig {
     pub fn for_script(script: &Path) -> Self {
-        let name = script.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "script".into());
-        Self { name, kind: RunConfigKind::Python { script: script.to_path_buf() }, working_dir: script.parent().map(Path::to_path_buf), temporary: true, ..Default::default() }
+        let name = script
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "script".into());
+        Self {
+            name,
+            kind: RunConfigKind::Python {
+                script: script.to_path_buf(),
+            },
+            working_dir: script.parent().map(Path::to_path_buf),
+            temporary: true,
+            ..Default::default()
+        }
     }
 
     pub fn for_pytest(target: &str, root: &Path) -> Self {
-        let name = if target.is_empty() { "pytest".to_string() } else { format!("pytest in {}", Path::new(target).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| target.to_string())) };
-        Self { name, kind: RunConfigKind::Pytest { target: target.to_string(), keywords: String::new() }, working_dir: Some(root.to_path_buf()), temporary: true, ..Default::default() }
+        let name = if target.is_empty() {
+            "pytest".to_string()
+        } else {
+            format!(
+                "pytest in {}",
+                Path::new(target)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| target.to_string())
+            )
+        };
+        Self {
+            name,
+            kind: RunConfigKind::Pytest {
+                target: target.to_string(),
+                keywords: String::new(),
+            },
+            working_dir: Some(root.to_path_buf()),
+            temporary: true,
+            ..Default::default()
+        }
     }
 
     /// The script of a Python-script configuration, resolved as a run resolves
     /// it: a relative path against the working directory (else `project_root`).
     pub fn script_path(&self, project_root: &Path) -> Option<PathBuf> {
-        let RunConfigKind::Python { script } = &self.kind else { return None };
-        Some(if script.is_absolute() { script.clone() } else { self.working_dir.as_deref().unwrap_or(project_root).join(script) })
+        let RunConfigKind::Python { script } = &self.kind else {
+            return None;
+        };
+        Some(if script.is_absolute() {
+            script.clone()
+        } else {
+            self.working_dir
+                .as_deref()
+                .unwrap_or(project_root)
+                .join(script)
+        })
     }
 
     /// Icon-ish short kind label.
@@ -90,11 +160,21 @@ impl RunConfig {
             if file.as_os_str().is_empty() {
                 continue;
             }
-            let path = if file.is_absolute() { file.clone() } else { project_root.join(file) };
+            let path = if file.is_absolute() {
+                file.clone()
+            } else {
+                project_root.join(file)
+            };
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
-                    let (parsed, problems) = parse_env_file(&text, |k| env.get(k).cloned().or_else(|| std::env::var(k).ok()));
-                    errors.extend(problems.into_iter().map(|p| format!("Env file {}: {p}", path.display())));
+                    let (parsed, problems) = parse_env_file(&text, |k| {
+                        env.get(k).cloned().or_else(|| std::env::var(k).ok())
+                    });
+                    errors.extend(
+                        problems
+                            .into_iter()
+                            .map(|p| format!("Env file {}: {p}", path.display())),
+                    );
                     env.extend(parsed);
                 }
                 Err(e) => errors.push(format!("Cannot read env file {}: {e}", path.display())),
@@ -106,15 +186,27 @@ impl RunConfig {
 
     /// `redirect_input` resolved against the project root.
     pub fn input_file(&self, project_root: &Path) -> Option<PathBuf> {
-        let f = self.redirect_input.as_ref().filter(|f| !f.as_os_str().is_empty())?;
-        Some(if f.is_absolute() { f.clone() } else { project_root.join(f) })
+        let f = self
+            .redirect_input
+            .as_ref()
+            .filter(|f| !f.as_os_str().is_empty())?;
+        Some(if f.is_absolute() {
+            f.clone()
+        } else {
+            project_root.join(f)
+        })
     }
 
     /// Why the configuration cannot start: its "Redirect input from" file
     /// does not exist (launchers check this before starting the process).
     pub fn input_problem(&self, project_root: &Path) -> Option<String> {
         let path = self.input_file(project_root)?;
-        (!path.is_file()).then(|| format!("Cannot redirect input from {}: the file does not exist", path.display()))
+        (!path.is_file()).then(|| {
+            format!(
+                "Cannot redirect input from {}: the file does not exist",
+                path.display()
+            )
+        })
     }
 
     /// The working directory of the process: relative paths are resolved
@@ -140,20 +232,40 @@ impl RunConfig {
     /// them: scripts against the working directory, test targets against the
     /// project root.
     pub fn same_target(&self, other: &RunConfig, project_root: &Path) -> bool {
-        let script = |cfg: &RunConfig, p: &Path| if p.is_absolute() { p.to_path_buf() } else { cfg.working_dir_in(project_root).join(p) };
+        let script = |cfg: &RunConfig, p: &Path| {
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                cfg.working_dir_in(project_root).join(p)
+            }
+        };
         let test = |t: &str| {
             let t = t.trim().replace('\\', "/");
             let (file, rest) = match t.split_once("::") {
                 Some((f, r)) => (f.to_string(), format!("::{r}")),
                 None => (t.clone(), String::new()),
             };
-            let full = lexical(&if Path::new(&file).is_absolute() { PathBuf::from(&file) } else { project_root.join(&file) });
+            let full = lexical(&if Path::new(&file).is_absolute() {
+                PathBuf::from(&file)
+            } else {
+                project_root.join(&file)
+            });
             format!("{}{rest}", full.to_string_lossy())
         };
         match (&self.kind, &other.kind) {
-            (RunConfigKind::Python { script: a }, RunConfigKind::Python { script: b }) | (RunConfigKind::ShellScript { script: a }, RunConfigKind::ShellScript { script: b }) => same_file(&script(self, a), &script(other, b)),
-            (RunConfigKind::PythonModule { module: a }, RunConfigKind::PythonModule { module: b }) => a.trim() == b.trim() && self.parameters.trim() == other.parameters.trim(),
-            (RunConfigKind::Pytest { target: a, .. }, RunConfigKind::Pytest { target: b, .. }) | (RunConfigKind::Unittest { target: a }, RunConfigKind::Unittest { target: b }) => test(a) == test(b) && self.test_filters() == other.test_filters(),
+            (RunConfigKind::Python { script: a }, RunConfigKind::Python { script: b })
+            | (
+                RunConfigKind::ShellScript { script: a },
+                RunConfigKind::ShellScript { script: b },
+            ) => same_file(&script(self, a), &script(other, b)),
+            (
+                RunConfigKind::PythonModule { module: a },
+                RunConfigKind::PythonModule { module: b },
+            ) => a.trim() == b.trim() && self.parameters.trim() == other.parameters.trim(),
+            (RunConfigKind::Pytest { target: a, .. }, RunConfigKind::Pytest { target: b, .. })
+            | (RunConfigKind::Unittest { target: a }, RunConfigKind::Unittest { target: b }) => {
+                test(a) == test(b) && self.test_filters() == other.test_filters()
+            }
             _ => false,
         }
     }
@@ -199,10 +311,19 @@ impl RunConfig {
             return base.to_string();
         }
         let stem = match base.rsplit_once(" (") {
-            Some((s, rest)) if rest.strip_suffix(')').is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit())) => s,
+            Some((s, rest))
+                if rest
+                    .strip_suffix(')')
+                    .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit())) =>
+            {
+                s
+            }
             _ => base,
         };
-        (1..).map(|i| format!("{stem} ({i})")).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
+        (1..)
+            .map(|i| format!("{stem} ({i})"))
+            .find(|n| !taken(n))
+            .unwrap_or_else(|| base.to_string())
     }
 
     /// Splits `parameters` honoring simple quoting.
@@ -272,7 +393,10 @@ fn lexical(path: &Path) -> PathBuf {
 /// opening quote is skipped and reported, and reading goes on with the next
 /// line (python-dotenv likewise skips a value it cannot parse instead of
 /// swallowing the rest of the file).
-pub fn parse_env_file(text: &str, lookup: impl Fn(&str) -> Option<String>) -> (Vec<(String, String)>, Vec<String>) {
+pub fn parse_env_file(
+    text: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> (Vec<(String, String)>, Vec<String>) {
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
     let mut out: Vec<(String, String)> = Vec::new();
@@ -303,7 +427,11 @@ pub fn parse_env_file(text: &str, lookup: impl Fn(&str) -> Option<String>) -> (V
         if i >= n || chars[i] == '\n' {
             continue; // not an assignment
         }
-        let mut key = chars[key_start..i].iter().collect::<String>().trim().to_string();
+        let mut key = chars[key_start..i]
+            .iter()
+            .collect::<String>()
+            .trim()
+            .to_string();
         if let Some(rest) = key.strip_prefix("export") {
             if rest.starts_with([' ', '\t']) {
                 key = rest.trim().to_string();
@@ -313,7 +441,13 @@ pub fn parse_env_file(text: &str, lookup: impl Fn(&str) -> Option<String>) -> (V
         while i < n && matches!(chars[i], ' ' | '\t') {
             i += 1;
         }
-        let resolve = |name: &str, out: &[(String, String)]| out.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.clone()).or_else(|| lookup(name));
+        let resolve = |name: &str, out: &[(String, String)]| {
+            out.iter()
+                .rev()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+                .or_else(|| lookup(name))
+        };
         let value = if i < n && (chars[i] == '\'' || chars[i] == '"') {
             let (quote, open) = (chars[i], i);
             i += 1;
@@ -344,10 +478,16 @@ pub fn parse_env_file(text: &str, lookup: impl Fn(&str) -> Option<String>) -> (V
                 while after < n && matches!(chars[after], ' ' | '\t' | '\r') {
                     after += 1;
                 }
-                !chars[open..i].contains(&'\n') || after >= n || chars[after] == '\n' || chars[after] == '#'
+                !chars[open..i].contains(&'\n')
+                    || after >= n
+                    || chars[after] == '\n'
+                    || chars[after] == '#'
             };
             if !closed {
-                problems.push(format!("line {}: the quoted value of {key} is not closed; the line is ignored", line_of(open)));
+                problems.push(format!(
+                    "line {}: the quoted value of {key} is not closed; the line is ignored",
+                    line_of(open)
+                ));
                 i = open;
                 skip_line(&mut i);
                 continue;
@@ -419,7 +559,10 @@ pub fn unittest_cli_target(target: &str, project_root: &Path) -> String {
     if !(normalized.ends_with(".py") || normalized.contains('/') || rest.is_some()) {
         return target.to_string();
     }
-    let rel = Path::new(&normalized).strip_prefix(project_root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| normalized.clone());
+    let rel = Path::new(&normalized)
+        .strip_prefix(project_root)
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| normalized.clone());
     let rel = rel.trim_start_matches("./");
     let mut module = rel.strip_suffix(".py").unwrap_or(rel).to_string();
     if let Some(pkg) = module.strip_suffix("/__init__") {
@@ -444,7 +587,11 @@ pub fn unittest_cli_args(target: &str, project_root: &Path) -> Vec<String> {
     if target.is_empty() {
         return vec!["discover".into()];
     }
-    let dir = lexical(&if Path::new(target).is_absolute() { PathBuf::from(target) } else { project_root.join(target) });
+    let dir = lexical(&if Path::new(target).is_absolute() {
+        PathBuf::from(target)
+    } else {
+        project_root.join(target)
+    });
     if !dir.is_dir() {
         return vec![unittest_cli_target(target, project_root)];
     }
@@ -455,7 +602,11 @@ pub fn unittest_cli_args(target: &str, project_root: &Path) -> Vec<String> {
             None => break,
         }
     }
-    let mut args = vec!["discover".to_string(), "-s".to_string(), dir.to_string_lossy().into_owned()];
+    let mut args = vec![
+        "discover".to_string(),
+        "-s".to_string(),
+        dir.to_string_lossy().into_owned(),
+    ];
     if top != dir {
         args.extend(["-t".to_string(), top.to_string_lossy().into_owned()]);
     }
@@ -476,7 +627,10 @@ impl RunConfigStore {
     }
 
     pub fn load(project: &Path) -> Self {
-        std::fs::read_to_string(Self::path_for(project)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        std::fs::read_to_string(Self::path_for(project))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
     }
 
     pub fn save(&self, project: &Path) -> anyhow::Result<()> {
@@ -484,7 +638,15 @@ impl RunConfigStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let persistent = RunConfigStore { configs: self.configs.iter().filter(|c| !c.temporary).cloned().collect(), selected: self.selected.clone() };
+        let persistent = RunConfigStore {
+            configs: self
+                .configs
+                .iter()
+                .filter(|c| !c.temporary)
+                .cloned()
+                .collect(),
+            selected: self.selected.clone(),
+        };
         std::fs::write(&path, serde_json::to_string_pretty(&persistent)?)?;
         Ok(())
     }
@@ -512,8 +674,17 @@ impl RunConfigStore {
     /// `own` then runs as a temporary configuration, so a deleted
     /// configuration is not stored for good again.
     pub fn config_for_rerun(&self, name: &str, own: Option<&RunConfig>) -> Option<RunConfig> {
-        let stored = self.configs.iter().find(|c| c.name == name).filter(|c| own.is_none_or(|o| o.kind == c.kind || (!o.temporary && !c.temporary)));
-        stored.cloned().or_else(|| own.map(|o| RunConfig { temporary: true, ..o.clone() }))
+        let stored = self
+            .configs
+            .iter()
+            .find(|c| c.name == name)
+            .filter(|c| own.is_none_or(|o| o.kind == c.kind || (!o.temporary && !c.temporary)));
+        stored.cloned().or_else(|| {
+            own.map(|o| RunConfig {
+                temporary: true,
+                ..o.clone()
+            })
+        })
     }
 
     /// Adds or replaces a configuration by name and selects it.
@@ -526,7 +697,11 @@ impl RunConfigStore {
         // Keep at most 5 temporary configurations.
         let temps = self.configs.iter().filter(|c| c.temporary).count();
         if temps > 5 {
-            if let Some(i) = self.configs.iter().position(|c| c.temporary && c.name != cfg.name) {
+            if let Some(i) = self
+                .configs
+                .iter()
+                .position(|c| c.temporary && c.name != cfg.name)
+            {
                 self.configs.remove(i);
             }
         }
@@ -536,7 +711,9 @@ impl RunConfigStore {
     /// The selected configuration; `None` stands for "Current File" (there is
     /// no fallback to the first configuration).
     pub fn selected_config(&self) -> Option<&RunConfig> {
-        self.selected.as_ref().and_then(|n| self.configs.iter().find(|c| &c.name == n))
+        self.selected
+            .as_ref()
+            .and_then(|n| self.configs.iter().find(|c| &c.name == n))
     }
 
     /// What to launch (and [`RunConfigStore::upsert`]) for `cfg`. A
@@ -549,17 +726,37 @@ impl RunConfigStore {
     /// PyCharm reuses context configurations; otherwise `cfg` gets a unique
     /// name (`name (1)`) when a permanent configuration, or one with another
     /// target, has its name.
-    pub fn resolve_temporary(&self, mut cfg: RunConfig, reuse: bool, project_root: &Path) -> RunConfig {
+    pub fn resolve_temporary(
+        &self,
+        mut cfg: RunConfig,
+        reuse: bool,
+        project_root: &Path,
+    ) -> RunConfig {
         if !cfg.temporary {
             return cfg;
         }
         if reuse {
             let selected = self.selected.as_deref();
-            if let Some(existing) = self.configs.iter().filter(|c| c.same_target(&cfg, project_root)).min_by_key(|c| (Some(c.name.as_str()) != selected, c.name != cfg.name, c.temporary)) {
+            if let Some(existing) = self
+                .configs
+                .iter()
+                .filter(|c| c.same_target(&cfg, project_root))
+                .min_by_key(|c| {
+                    (
+                        Some(c.name.as_str()) != selected,
+                        c.name != cfg.name,
+                        c.temporary,
+                    )
+                })
+            {
                 return existing.clone();
             }
         }
-        if self.configs.iter().any(|c| c.name == cfg.name && (!c.temporary || !c.same_target(&cfg, project_root))) {
+        if self
+            .configs
+            .iter()
+            .any(|c| c.name == cfg.name && (!c.temporary || !c.same_target(&cfg, project_root)))
+        {
             cfg.name = self.unique_name(&cfg.name);
         }
         cfg
@@ -575,7 +772,12 @@ impl RunConfigStore {
     /// Configuration for running the tests `target` from the editor
     /// (Ctrl+Shift+F10, gutter ▶): an existing configuration for that target,
     /// else a new temporary one named `name` (see [`Self::resolve_temporary`]).
-    pub fn context_config_for_pytest(&self, target: &str, name: Option<&str>, project_root: &Path) -> RunConfig {
+    pub fn context_config_for_pytest(
+        &self,
+        target: &str,
+        name: Option<&str>,
+        project_root: &Path,
+    ) -> RunConfig {
         let mut cfg = RunConfig::for_pytest(target, project_root);
         if let Some(name) = name {
             cfg.name = name.to_string();
@@ -593,7 +795,8 @@ impl RunConfigStore {
 /// True when `a` and `b` name the same file: equal once `.` and `..` are
 /// removed, or after resolving symbolic links when both exist.
 fn same_file(a: &Path, b: &Path) -> bool {
-    lexical(a) == lexical(b) || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+    lexical(a) == lexical(b)
+        || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
 #[cfg(test)]
@@ -602,7 +805,10 @@ mod tests {
 
     #[test]
     fn splits_args_and_persists() {
-        assert_eq!(RunConfig::split_args(r#"a "b c" 'd' e"#), vec!["a", "b c", "d", "e"]);
+        assert_eq!(
+            RunConfig::split_args(r#"a "b c" 'd' e"#),
+            vec!["a", "b c", "d", "e"]
+        );
         let dir = tempfile::tempdir().unwrap();
         let mut store = RunConfigStore::default();
         let mut cfg = RunConfig::for_script(&dir.path().join("main.py"));
@@ -618,8 +824,14 @@ mod tests {
     #[test]
     fn no_selection_means_current_file() {
         let mut store = RunConfigStore::default();
-        store.configs.push(RunConfig { name: "a".into(), ..Default::default() });
-        assert!(store.selected_config().is_none(), "no fallback to the first configuration");
+        store.configs.push(RunConfig {
+            name: "a".into(),
+            ..Default::default()
+        });
+        assert!(
+            store.selected_config().is_none(),
+            "no fallback to the first configuration"
+        );
         store.selected = Some("gone".into());
         assert!(store.selected_config().is_none());
         store.selected = Some("a".into());
@@ -638,54 +850,109 @@ mod tests {
     }
 
     fn parse(text: &str) -> Vec<(String, String)> {
-        let (pairs, problems) = parse_env_file(text, |k| (k == "HOME_DIR").then(|| "/home/me".to_string()));
+        let (pairs, problems) =
+            parse_env_file(text, |k| (k == "HOME_DIR").then(|| "/home/me".to_string()));
         assert!(problems.is_empty(), "{problems:?}");
         pairs
     }
 
     fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
-        v.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        v.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
     fn env_file_basic_syntax() {
         let text = "# comment\n\nA=1\nexport B = two words  \nC=value # inline comment\nD=has#hash\n  E=  \nnot an assignment\n";
-        assert_eq!(parse(text), pairs(&[("A", "1"), ("B", "two words"), ("C", "value"), ("D", "has#hash"), ("E", "")]));
+        assert_eq!(
+            parse(text),
+            pairs(&[
+                ("A", "1"),
+                ("B", "two words"),
+                ("C", "value"),
+                ("D", "has#hash"),
+                ("E", "")
+            ])
+        );
     }
 
     #[test]
     fn env_file_quotes_and_escapes() {
         let text = "S='single ${HOME_DIR} \\n kept'\nD=\"tab\\there\\nnew \\\"q\\\" \\$HOME_DIR\" # c\nM=\"line1\nline2\"\nAFTER=x\n";
-        assert_eq!(parse(text), pairs(&[("S", "single ${HOME_DIR} \\n kept"), ("D", "tab\there\nnew \"q\" $HOME_DIR"), ("M", "line1\nline2"), ("AFTER", "x")]));
+        assert_eq!(
+            parse(text),
+            pairs(&[
+                ("S", "single ${HOME_DIR} \\n kept"),
+                ("D", "tab\there\nnew \"q\" $HOME_DIR"),
+                ("M", "line1\nline2"),
+                ("AFTER", "x")
+            ])
+        );
     }
 
     #[test]
     fn env_file_expansion() {
         let text = "BASE=/srv\nDATA=${BASE}/data\nCFG=\"${HOME_DIR}/cfg\"\nMISSING=${NOPE}\nDEF=${NOPE:-fallback}\nEMPTY=\nDEF2=${EMPTY:-used}\nOPEN=${unterminated\n";
-        assert_eq!(parse(text), pairs(&[("BASE", "/srv"), ("DATA", "/srv/data"), ("CFG", "/home/me/cfg"), ("MISSING", ""), ("DEF", "fallback"), ("EMPTY", ""), ("DEF2", "used"), ("OPEN", "${unterminated")]));
+        assert_eq!(
+            parse(text),
+            pairs(&[
+                ("BASE", "/srv"),
+                ("DATA", "/srv/data"),
+                ("CFG", "/home/me/cfg"),
+                ("MISSING", ""),
+                ("DEF", "fallback"),
+                ("EMPTY", ""),
+                ("DEF2", "used"),
+                ("OPEN", "${unterminated")
+            ])
+        );
     }
 
     #[test]
     fn env_file_unterminated_quotes_skip_only_their_line() {
         let parse_checked = |text: &str| parse_env_file(text, |_| None);
         // B and C used to become part of A's value, without any error.
-        assert_eq!(parse_checked("A='oops\nB=2\nC=3\n"), (pairs(&[("B", "2"), ("C", "3")]), vec!["line 1: the quoted value of A is not closed; the line is ignored".to_string()]));
+        assert_eq!(
+            parse_checked("A='oops\nB=2\nC=3\n"),
+            (
+                pairs(&[("B", "2"), ("C", "3")]),
+                vec![
+                    "line 1: the quoted value of A is not closed; the line is ignored".to_string()
+                ]
+            )
+        );
         let (vars, problems) = parse_checked("X=1\nD=\"open \\\" quote\nE=5");
         assert_eq!(vars, pairs(&[("X", "1"), ("E", "5")]));
-        assert_eq!(problems, vec!["line 2: the quoted value of D is not closed; the line is ignored".to_string()]);
+        assert_eq!(
+            problems,
+            vec!["line 2: the quoted value of D is not closed; the line is ignored".to_string()]
+        );
         // A quote on a later line does not close the value when more text follows it.
         let (vars, problems) = parse_checked("A='oops\nB='x'\nC=3\n");
         assert_eq!(vars, pairs(&[("B", "x"), ("C", "3")]));
         assert_eq!(problems.len(), 1, "{problems:?}");
         // Closed multi-line values still work (a comment may follow; CRLF line ends).
-        assert_eq!(parse_checked("M='a\nb' # note\r\nN=\"c\nd\"\r\nO=1"), (pairs(&[("M", "a\nb"), ("N", "c\nd"), ("O", "1")]), vec![]));
+        assert_eq!(
+            parse_checked("M='a\nb' # note\r\nN=\"c\nd\"\r\nO=1"),
+            (pairs(&[("M", "a\nb"), ("N", "c\nd"), ("O", "1")]), vec![])
+        );
         // A run reports the problem with the file's name and keeps the other variables.
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(".env"), "A='oops\nB=2\n").unwrap();
-        let cfg = RunConfig { env_files: vec![PathBuf::from(".env")], ..Default::default() };
+        let cfg = RunConfig {
+            env_files: vec![PathBuf::from(".env")],
+            ..Default::default()
+        };
         let (env, errors) = cfg.load_env(dir.path());
-        assert_eq!((env.get("A"), env.get("B").map(String::as_str)), (None, Some("2")));
-        assert!(errors.len() == 1 && errors[0].contains(".env") && errors[0].contains("line 1"), "{errors:?}");
+        assert_eq!(
+            (env.get("A"), env.get("B").map(String::as_str)),
+            (None, Some("2"))
+        );
+        assert!(
+            errors.len() == 1 && errors[0].contains(".env") && errors[0].contains("line 1"),
+            "{errors:?}"
+        );
     }
 
     #[test]
@@ -693,7 +960,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(".env"), "A=from_file\nB=${A}-b\n").unwrap();
         std::fs::write(dir.path().join("second.env"), "B=second\nC=3\n").unwrap();
-        let mut cfg = RunConfig { env_files: vec![PathBuf::from(".env"), dir.path().join("second.env"), PathBuf::from("missing.env")], ..Default::default() };
+        let mut cfg = RunConfig {
+            env_files: vec![
+                PathBuf::from(".env"),
+                dir.path().join("second.env"),
+                PathBuf::from("missing.env"),
+            ],
+            ..Default::default()
+        };
         cfg.env.insert("C".into(), "explicit".into());
         let (env, errors) = cfg.load_env(dir.path());
         assert_eq!(env.get("A").map(String::as_str), Some("from_file"));
@@ -707,20 +981,41 @@ mod tests {
     fn unique_names() {
         assert_eq!(RunConfig::unique_name("main", &[]), "main");
         assert_eq!(RunConfig::unique_name("main", &["main"]), "main (1)");
-        assert_eq!(RunConfig::unique_name("main", &["main", "main (1)"]), "main (2)");
+        assert_eq!(
+            RunConfig::unique_name("main", &["main", "main (1)"]),
+            "main (2)"
+        );
         // Copying "main (1)" gives "main (2)", not "main (1) (1)".
-        assert_eq!(RunConfig::unique_name("main (1)", &["main", "main (1)"]), "main (2)");
+        assert_eq!(
+            RunConfig::unique_name("main (1)", &["main", "main (1)"]),
+            "main (2)"
+        );
         assert_eq!(RunConfig::unique_name("a (b)", &["a (b)"]), "a (b) (1)");
     }
 
     #[test]
     fn unittest_targets_for_the_command_line() {
         let root = Path::new("/proj");
-        assert_eq!(unittest_cli_target("tests/test_x.py::Case::test_a", root), "tests.test_x.Case.test_a");
-        assert_eq!(unittest_cli_target("/proj/tests/test_x.py", root), "tests.test_x");
-        assert_eq!(unittest_cli_target("./test_x.py::Outer::Inner", root), "test_x.Outer.Inner");
-        assert_eq!(unittest_cli_target("pkg/__init__.py::Case", root), "pkg.Case");
-        assert_eq!(unittest_cli_target("tests.test_x.Case", root), "tests.test_x.Case");
+        assert_eq!(
+            unittest_cli_target("tests/test_x.py::Case::test_a", root),
+            "tests.test_x.Case.test_a"
+        );
+        assert_eq!(
+            unittest_cli_target("/proj/tests/test_x.py", root),
+            "tests.test_x"
+        );
+        assert_eq!(
+            unittest_cli_target("./test_x.py::Outer::Inner", root),
+            "test_x.Outer.Inner"
+        );
+        assert_eq!(
+            unittest_cli_target("pkg/__init__.py::Case", root),
+            "pkg.Case"
+        );
+        assert_eq!(
+            unittest_cli_target("tests.test_x.Case", root),
+            "tests.test_x.Case"
+        );
         assert_eq!(unittest_cli_target("tests", root), "tests");
     }
 
@@ -734,45 +1029,108 @@ mod tests {
         std::fs::write(root.join("pkg/tests/__init__.py"), "").unwrap();
         let s = |p: &Path| p.to_string_lossy().into_owned();
         assert_eq!(unittest_cli_args("", root), ["discover"]);
-        assert_eq!(unittest_cli_args("tests", root), ["discover", "-s", &s(&root.join("tests"))]);
-        assert_eq!(unittest_cli_args(&s(&root.join("tests/./unit")), root), ["discover", "-s", &s(&root.join("tests/unit"))]);
+        assert_eq!(
+            unittest_cli_args("tests", root),
+            ["discover", "-s", &s(&root.join("tests"))]
+        );
+        assert_eq!(
+            unittest_cli_args(&s(&root.join("tests/./unit")), root),
+            ["discover", "-s", &s(&root.join("tests/unit"))]
+        );
         // A package is discovered from the first directory above it that is not one.
-        assert_eq!(unittest_cli_args("pkg/tests", root), ["discover", "-s", &s(&root.join("pkg/tests")), "-t", &s(root)]);
+        assert_eq!(
+            unittest_cli_args("pkg/tests", root),
+            [
+                "discover",
+                "-s",
+                &s(&root.join("pkg/tests")),
+                "-t",
+                &s(root)
+            ]
+        );
         // Files, node ids and dotted names are test names.
-        assert_eq!(unittest_cli_args("tests/test_x.py::Case", root), ["tests.test_x.Case"]);
-        assert_eq!(unittest_cli_args("pkg.tests.test_y", root), ["pkg.tests.test_y"]);
+        assert_eq!(
+            unittest_cli_args("tests/test_x.py::Case", root),
+            ["tests.test_x.Case"]
+        );
+        assert_eq!(
+            unittest_cli_args("pkg.tests.test_y", root),
+            ["pkg.tests.test_y"]
+        );
     }
 
     #[test]
     fn same_target_resolves_paths_like_the_process() {
         let root = Path::new("/proj");
-        let script = |s: &str, wd: Option<&str>| RunConfig { kind: RunConfigKind::Python { script: s.into() }, working_dir: wd.map(PathBuf::from), ..Default::default() };
+        let script = |s: &str, wd: Option<&str>| RunConfig {
+            kind: RunConfigKind::Python { script: s.into() },
+            working_dir: wd.map(PathBuf::from),
+            ..Default::default()
+        };
         // A relative script runs from the working directory (default: the root).
-        assert!(script("main.py", None).same_target(&RunConfig::for_script(Path::new("/proj/main.py")), root));
-        assert!(script("../app/main.py", Some("/proj/tools")).same_target(&script("/proj/app/./main.py", None), root));
-        assert!(!script("main.py", Some("/proj/app")).same_target(&script("/proj/main.py", None), root));
-        assert!(script("../../x.py", Some("/proj/a/b")).same_target(&script("/proj/x.py", None), root));
+        assert!(script("main.py", None)
+            .same_target(&RunConfig::for_script(Path::new("/proj/main.py")), root));
+        assert!(script("../app/main.py", Some("/proj/tools"))
+            .same_target(&script("/proj/app/./main.py", None), root));
+        assert!(
+            !script("main.py", Some("/proj/app")).same_target(&script("/proj/main.py", None), root)
+        );
+        assert!(
+            script("../../x.py", Some("/proj/a/b")).same_target(&script("/proj/x.py", None), root)
+        );
         // Test targets are relative to the root.
-        let pytest = |t: &str, k: &str| RunConfig { kind: RunConfigKind::Pytest { target: t.into(), keywords: k.into() }, ..Default::default() };
-        assert!(pytest("tests/test_a.py::TestK::test_x", "").same_target(&pytest("./tests/test_a.py::TestK::test_x", ""), root));
+        let pytest = |t: &str, k: &str| RunConfig {
+            kind: RunConfigKind::Pytest {
+                target: t.into(),
+                keywords: k.into(),
+            },
+            ..Default::default()
+        };
+        assert!(pytest("tests/test_a.py::TestK::test_x", "")
+            .same_target(&pytest("./tests/test_a.py::TestK::test_x", ""), root));
         assert!(pytest("/proj/tests", "").same_target(&pytest("tests", ""), root));
-        assert!(!pytest("tests/test_a.py::test_x", "").same_target(&pytest("tests/test_a.py::test_y", ""), root));
+        assert!(!pytest("tests/test_a.py::test_x", "")
+            .same_target(&pytest("tests/test_a.py::test_y", ""), root));
         // A `-k` / `-m` selection makes it another run (it can deselect the target's tests).
         assert!(!pytest("tests", "slow").same_target(&pytest("tests", ""), root));
         assert!(pytest("tests", "slow").same_target(&pytest("tests", " slow "), root));
-        let with_params = |k: &str, p: &str| RunConfig { parameters: p.into(), ..pytest("tests", k) };
+        let with_params = |k: &str, p: &str| RunConfig {
+            parameters: p.into(),
+            ..pytest("tests", k)
+        };
         assert!(!with_params("", "-x -k slow").same_target(&pytest("tests", ""), root));
         assert!(with_params("", "-kslow -x").same_target(&pytest("tests", "slow"), root));
         assert!(!with_params("", "-m 'not slow'").same_target(&pytest("tests", ""), root));
-        assert!(with_params("", "-x --maxfail 2").same_target(&pytest("tests", ""), root), "other options select the same tests");
-        let unittest = |p: &str| RunConfig { kind: RunConfigKind::Unittest { target: "tests".into() }, parameters: p.into(), ..Default::default() };
+        assert!(
+            with_params("", "-x --maxfail 2").same_target(&pytest("tests", ""), root),
+            "other options select the same tests"
+        );
+        let unittest = |p: &str| RunConfig {
+            kind: RunConfigKind::Unittest {
+                target: "tests".into(),
+            },
+            parameters: p.into(),
+            ..Default::default()
+        };
         assert!(!unittest("-k slow").same_target(&unittest(""), root));
         assert!(unittest("-v").same_target(&unittest(""), root));
         // Modules compare their parameters (doctest runs name the file there).
-        let module = |m: &str, p: &str| RunConfig { kind: RunConfigKind::PythonModule { module: m.into() }, parameters: p.into(), ..Default::default() };
+        let module = |m: &str, p: &str| RunConfig {
+            kind: RunConfigKind::PythonModule { module: m.into() },
+            parameters: p.into(),
+            ..Default::default()
+        };
         assert!(module("doctest", "-v a.py").same_target(&module("doctest", "-v a.py"), root));
         assert!(!module("doctest", "-v a.py").same_target(&module("doctest", "-v b.py"), root));
-        assert!(!pytest("tests", "").same_target(&RunConfig { kind: RunConfigKind::Unittest { target: "tests".into() }, ..Default::default() }, root));
+        assert!(!pytest("tests", "").same_target(
+            &RunConfig {
+                kind: RunConfigKind::Unittest {
+                    target: "tests".into()
+                },
+                ..Default::default()
+            },
+            root
+        ));
     }
 
     #[test]
@@ -780,23 +1138,57 @@ mod tests {
         let root = Path::new("/proj");
         let mut store = RunConfigStore::default();
         // A permanent configuration of main.py with parameters and environment.
-        let mut main = RunConfig { name: "main".into(), kind: RunConfigKind::Python { script: "main.py".into() }, parameters: "--port 80".into(), ..Default::default() };
+        let mut main = RunConfig {
+            name: "main".into(),
+            kind: RunConfigKind::Python {
+                script: "main.py".into(),
+            },
+            parameters: "--port 80".into(),
+            ..Default::default()
+        };
         main.env.insert("MODE".into(), "dev".into());
         store.configs.push(main.clone());
         // A permanent pytest configuration whose name a context launch would also use.
-        let custom = RunConfig { name: "pytest in tests".into(), kind: RunConfigKind::Pytest { target: "tests/unit".into(), keywords: String::new() }, ..Default::default() };
+        let custom = RunConfig {
+            name: "pytest in tests".into(),
+            kind: RunConfigKind::Pytest {
+                target: "tests/unit".into(),
+                keywords: String::new(),
+            },
+            ..Default::default()
+        };
         store.configs.push(custom.clone());
         // ▶ on main.py reuses the existing configuration of that script.
-        assert_eq!(store.resolve_temporary(RunConfig::for_script(Path::new("/proj/main.py")), true, root), main);
+        assert_eq!(
+            store.resolve_temporary(
+                RunConfig::for_script(Path::new("/proj/main.py")),
+                true,
+                root
+            ),
+            main
+        );
         // The Project view's "pytest in tests" (target `tests`) must not replace the
         // permanent "pytest in tests" (target `tests/unit`): it gets its own name.
         let ctx = store.resolve_temporary(RunConfig::for_pytest("tests", root), true, root);
-        assert_eq!((ctx.name.as_str(), ctx.temporary), ("pytest in tests (1)", true));
+        assert_eq!(
+            (ctx.name.as_str(), ctx.temporary),
+            ("pytest in tests (1)", true)
+        );
         store.upsert(ctx);
-        assert!(store.configs.contains(&custom), "the permanent configuration survives");
+        assert!(
+            store.configs.contains(&custom),
+            "the permanent configuration survives"
+        );
         // Without reuse (Run Anything, Debug from the test tree) a same-named
         // permanent configuration is never replaced, even with the same target.
-        let same = RunConfig { name: "main".into(), kind: RunConfigKind::Python { script: "/proj/main.py".into() }, temporary: true, ..Default::default() };
+        let same = RunConfig {
+            name: "main".into(),
+            kind: RunConfigKind::Python {
+                script: "/proj/main.py".into(),
+            },
+            temporary: true,
+            ..Default::default()
+        };
         assert_eq!(store.resolve_temporary(same, false, root).name, "main (1)");
         // A temporary configuration of the same target is refreshed in place.
         let tmp = RunConfig::for_pytest("tests/test_a.py::test_x", root);
@@ -806,7 +1198,16 @@ mod tests {
         assert_eq!(store.resolve_temporary(again.clone(), false, root), again);
         // ...but another script of the same file name gets a unique name.
         store.upsert(RunConfig::for_script(Path::new("/proj/a/run.py")));
-        assert_eq!(store.resolve_temporary(RunConfig::for_script(Path::new("/proj/b/run.py")), true, root).name, "run (1)");
+        assert_eq!(
+            store
+                .resolve_temporary(
+                    RunConfig::for_script(Path::new("/proj/b/run.py")),
+                    true,
+                    root
+                )
+                .name,
+            "run (1)"
+        );
         // Permanent configurations (the dialog's Run) are launched as edited.
         let mut edited = main.clone();
         edited.parameters = "--port 81".into();
@@ -820,15 +1221,28 @@ mod tests {
         let mut cfg = RunConfig::default();
         assert_eq!(cfg.input_problem(dir.path()), None);
         cfg.redirect_input = Some(PathBuf::new());
-        assert_eq!(cfg.input_problem(dir.path()), None, "an empty path is not used");
+        assert_eq!(
+            cfg.input_problem(dir.path()),
+            None,
+            "an empty path is not used"
+        );
         cfg.redirect_input = Some(PathBuf::from("in.txt"));
         assert_eq!(cfg.input_problem(dir.path()), None);
         cfg.redirect_input = Some(PathBuf::from("missing.txt"));
-        assert!(cfg.input_problem(dir.path()).is_some_and(|p| p.contains("missing.txt")));
+        assert!(cfg
+            .input_problem(dir.path())
+            .is_some_and(|p| p.contains("missing.txt")));
     }
 
     fn script_cfg(name: &str, script: &str, temporary: bool) -> RunConfig {
-        RunConfig { name: name.into(), kind: RunConfigKind::Python { script: script.into() }, temporary, ..Default::default() }
+        RunConfig {
+            name: name.into(),
+            kind: RunConfigKind::Python {
+                script: script.into(),
+            },
+            temporary,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -842,28 +1256,61 @@ mod tests {
         store.upsert(job.clone());
         store.upsert(script_cfg("other", "/proj/other.py", false));
         // Ctrl+Shift+F10 in job.py runs that configuration, not a fresh one.
-        assert_eq!(store.context_config_for_script(Path::new("/proj/job.py"), root), job);
-        assert_eq!(store.context_config_for_script(Path::new("/proj/./sub/../job.py"), root), job);
+        assert_eq!(
+            store.context_config_for_script(Path::new("/proj/job.py"), root),
+            job
+        );
+        assert_eq!(
+            store.context_config_for_script(Path::new("/proj/./sub/../job.py"), root),
+            job
+        );
         // A relative script resolves against the working directory, else the project root.
         store.configs.clear();
         let mut rel = script_cfg("rel", "tools/run.py", false);
         rel.run_with_console = true;
         store.upsert(rel.clone());
-        assert!(store.context_config_for_script(Path::new("/proj/tools/run.py"), root).run_with_console);
+        assert!(
+            store
+                .context_config_for_script(Path::new("/proj/tools/run.py"), root)
+                .run_with_console
+        );
         rel.working_dir = Some("/proj/tools".into());
         store.upsert(rel.clone());
-        assert!(!store.context_config_for_script(Path::new("/proj/tools/run.py"), root).run_with_console);
-        assert!(store.context_config_for_script(Path::new("/proj/tools/tools/run.py"), root).run_with_console);
+        assert!(
+            !store
+                .context_config_for_script(Path::new("/proj/tools/run.py"), root)
+                .run_with_console
+        );
+        assert!(
+            store
+                .context_config_for_script(Path::new("/proj/tools/tools/run.py"), root)
+                .run_with_console
+        );
         // The selected configuration wins over other matches; permanent ones over temporary ones.
         store.configs.clear();
         store.upsert(script_cfg("temp", "/proj/main.py", true));
         store.upsert(script_cfg("kept", "/proj/main.py", false));
         store.selected = None;
-        assert_eq!(store.context_config_for_script(Path::new("/proj/main.py"), root).name, "kept");
+        assert_eq!(
+            store
+                .context_config_for_script(Path::new("/proj/main.py"), root)
+                .name,
+            "kept"
+        );
         store.selected = Some("temp".into());
-        assert_eq!(store.context_config_for_script(Path::new("/proj/main.py"), root).name, "temp");
+        assert_eq!(
+            store
+                .context_config_for_script(Path::new("/proj/main.py"), root)
+                .name,
+            "temp"
+        );
         store.selected = Some("other".into());
-        assert_eq!(store.context_config_for_script(Path::new("/proj/main.py"), root).name, "kept");
+        assert_eq!(
+            store
+                .context_config_for_script(Path::new("/proj/main.py"), root)
+                .name,
+            "kept"
+        );
     }
 
     #[test]
@@ -876,13 +1323,23 @@ mod tests {
         store.upsert(other.clone());
         let cfg = store.context_config_for_script(Path::new("/proj/main.py"), root);
         assert_eq!((cfg.name.as_str(), cfg.temporary), ("main (1)", true));
-        assert_eq!(cfg.script_path(root).as_deref(), Some(Path::new("/proj/main.py")));
+        assert_eq!(
+            cfg.script_path(root).as_deref(),
+            Some(Path::new("/proj/main.py"))
+        );
         store.upsert(cfg);
-        assert_eq!(store.configs.iter().find(|c| c.name == "main"), Some(&other), "the other configuration is kept");
+        assert_eq!(
+            store.configs.iter().find(|c| c.name == "main"),
+            Some(&other),
+            "the other configuration is kept"
+        );
         assert_eq!(store.unique_name("main"), "main (2)");
         assert_eq!(store.unique_name("fresh"), "fresh");
         // Without a clash the configuration is named after the script.
-        assert_eq!(RunConfigStore::default().context_config_for_script(Path::new("/proj/main.py"), root), RunConfig::for_script(Path::new("/proj/main.py")));
+        assert_eq!(
+            RunConfigStore::default().context_config_for_script(Path::new("/proj/main.py"), root),
+            RunConfig::for_script(Path::new("/proj/main.py"))
+        );
         // Persisting keeps the permanent configuration (temporary ones are not saved).
         let dir = tempfile::tempdir().unwrap();
         store.save(dir.path()).unwrap();
@@ -901,8 +1358,12 @@ mod tests {
         {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("real.py"), "").unwrap();
-            std::os::unix::fs::symlink(dir.path().join("real.py"), dir.path().join("link.py")).unwrap();
-            assert!(same_file(&dir.path().join("link.py"), &dir.path().join("real.py")));
+            std::os::unix::fs::symlink(dir.path().join("real.py"), dir.path().join("link.py"))
+                .unwrap();
+            assert!(same_file(
+                &dir.path().join("link.py"),
+                &dir.path().join("real.py")
+            ));
         }
     }
 }
@@ -922,7 +1383,10 @@ mod context_tests {
         store.upsert(stored);
         // The same target: the stored configuration (with its parameters) is used.
         let c = store.context_config_for_pytest("test_x.py", None, root);
-        assert_eq!((c.name.as_str(), c.parameters.as_str(), c.temporary), (stored_name.as_str(), "-x", false));
+        assert_eq!(
+            (c.name.as_str(), c.parameters.as_str(), c.temporary),
+            (stored_name.as_str(), "-x", false)
+        );
         // Another target with a clashing name gets a unique name.
         let c = store.context_config_for_pytest("test_y.py", Some(&stored_name), root);
         assert_ne!(c.name, stored_name);
@@ -935,25 +1399,48 @@ mod context_tests {
     fn added_configurations_never_replace_existing_ones() {
         let root = Path::new("/p");
         let mut store = RunConfigStore::default();
-        let python = || RunConfig { working_dir: Some(root.to_path_buf()), ..Default::default() };
+        let python = || RunConfig {
+            working_dir: Some(root.to_path_buf()),
+            ..Default::default()
+        };
         assert_eq!(store.add_new(python()), "Unnamed");
         assert_eq!(store.add_new(python()), "Unnamed (1)");
         store.configs[1].parameters = "--keep-me".into();
         store.configs.remove(0);
         assert_eq!(store.add_new(python()), "Unnamed");
         assert_eq!(store.add_new(python()), "Unnamed (2)");
-        assert_eq!(store.configs.iter().find(|c| c.name == "Unnamed (1)").map(|c| c.parameters.as_str()), Some("--keep-me"));
+        assert_eq!(
+            store
+                .configs
+                .iter()
+                .find(|c| c.name == "Unnamed (1)")
+                .map(|c| c.parameters.as_str()),
+            Some("--keep-me")
+        );
         let mut pytest = RunConfig::for_pytest("", root);
         pytest.temporary = false;
         assert_eq!(store.add_new(pytest.clone()), "pytest");
-        if let Some(RunConfigKind::Pytest { keywords, .. }) = store.configs.last_mut().map(|c| &mut c.kind) {
+        if let Some(RunConfigKind::Pytest { keywords, .. }) =
+            store.configs.last_mut().map(|c| &mut c.kind)
+        {
             *keywords = "slow".into();
         }
         assert_eq!(store.add_new(pytest), "pytest (1)");
         assert_eq!(store.selected.as_deref(), Some("pytest (1)"));
-        assert!(matches!(&store.configs.iter().find(|c| c.name == "pytest").map(|c| &c.kind), Some(RunConfigKind::Pytest { keywords, .. }) if keywords == "slow"));
+        assert!(
+            matches!(&store.configs.iter().find(|c| c.name == "pytest").map(|c| &c.kind), Some(RunConfigKind::Pytest { keywords, .. }) if keywords == "slow")
+        );
         let names: Vec<&str> = store.configs.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["Unnamed (1)", "Unnamed", "Unnamed (2)", "pytest", "pytest (1)"]);
+        assert_eq!(
+            names,
+            [
+                "Unnamed (1)",
+                "Unnamed",
+                "Unnamed (2)",
+                "pytest",
+                "pytest (1)"
+            ]
+        );
         // All of them are stored.
         let dir = tempfile::tempdir().unwrap();
         store.save(dir.path()).unwrap();
@@ -961,7 +1448,14 @@ mod context_tests {
     }
 
     fn script(name: &str, script: &str) -> RunConfig {
-        RunConfig { name: name.into(), kind: RunConfigKind::Python { script: PathBuf::from(script) }, temporary: true, ..Default::default() }
+        RunConfig {
+            name: name.into(),
+            kind: RunConfigKind::Python {
+                script: PathBuf::from(script),
+            },
+            temporary: true,
+            ..Default::default()
+        }
     }
 
     /// QA: after six context runs the first Run tab's temporary configuration
@@ -974,27 +1468,62 @@ mod context_tests {
         for i in 0..5 {
             store.upsert(script(&format!("s{i}"), &format!("/p/s{i}.py")));
         }
-        assert!(store.configs.iter().all(|c| c.name != "args"), "evicted by newer runs");
+        assert!(
+            store.configs.iter().all(|c| c.name != "args"),
+            "evicted by newer runs"
+        );
         // Evicted: the tab's own configuration runs (as a temporary one).
-        assert_eq!(store.config_for_rerun("args", Some(&own)), Some(own.clone()));
-        let deleted = RunConfig { temporary: false, ..own.clone() };
-        assert_eq!(store.config_for_rerun("args", Some(&deleted)), Some(own.clone()));
+        assert_eq!(
+            store.config_for_rerun("args", Some(&own)),
+            Some(own.clone())
+        );
+        let deleted = RunConfig {
+            temporary: false,
+            ..own.clone()
+        };
+        assert_eq!(
+            store.config_for_rerun("args", Some(&deleted)),
+            Some(own.clone())
+        );
         // Still stored, maybe edited: the stored one.
-        let edited = RunConfig { parameters: "--new".into(), ..own.clone() };
+        let edited = RunConfig {
+            parameters: "--new".into(),
+            ..own.clone()
+        };
         store.upsert(edited.clone());
-        assert_eq!(store.config_for_rerun("args", Some(&own)), Some(edited.clone()));
+        assert_eq!(
+            store.config_for_rerun("args", Some(&own)),
+            Some(edited.clone())
+        );
         assert_eq!(store.config_for_rerun("args", None), Some(edited));
         // The name now belongs to a configuration for another script.
         store.configs.clear();
         store.upsert(script("args", "/p/sub/args.py"));
-        assert_eq!(store.config_for_rerun("args", Some(&own)), Some(own.clone()));
-        assert_eq!(RunConfigStore::default().config_for_rerun("args", None), None);
+        assert_eq!(
+            store.config_for_rerun("args", Some(&own)),
+            Some(own.clone())
+        );
+        assert_eq!(
+            RunConfigStore::default().config_for_rerun("args", None),
+            None
+        );
         // A permanent configuration is the same one after any edit, its script included.
-        let permanent = RunConfig { temporary: false, ..own.clone() };
-        let moved = RunConfig { kind: RunConfigKind::Python { script: PathBuf::from("/p/v2/args.py") }, ..permanent.clone() };
+        let permanent = RunConfig {
+            temporary: false,
+            ..own.clone()
+        };
+        let moved = RunConfig {
+            kind: RunConfigKind::Python {
+                script: PathBuf::from("/p/v2/args.py"),
+            },
+            ..permanent.clone()
+        };
         store.configs.clear();
         store.upsert(moved.clone());
-        assert_eq!(store.config_for_rerun("args", Some(&permanent)), Some(moved));
+        assert_eq!(
+            store.config_for_rerun("args", Some(&permanent)),
+            Some(moved)
+        );
         // A temporary configuration with that name is not the deleted permanent one.
         store.configs.clear();
         store.upsert(script("args", "/p/sub/args.py"));
@@ -1008,24 +1537,61 @@ mod context_tests {
     fn context_runs_do_not_reuse_keyword_configurations() {
         let root = Path::new("/p");
         let mut store = RunConfigStore::default();
-        let slow = RunConfig { name: "slow only".into(), kind: RunConfigKind::Pytest { target: "tests/test_a.py::test_x".into(), keywords: "slow".into() }, ..Default::default() };
+        let slow = RunConfig {
+            name: "slow only".into(),
+            kind: RunConfigKind::Pytest {
+                target: "tests/test_a.py::test_x".into(),
+                keywords: "slow".into(),
+            },
+            ..Default::default()
+        };
         store.upsert(slow.clone());
-        let c = store.context_config_for_pytest("tests/test_a.py::test_x", Some("pytest for test_a.test_x"), root);
-        assert_eq!((c.name.as_str(), &c.kind, c.temporary), ("pytest for test_a.test_x", &RunConfigKind::Pytest { target: "tests/test_a.py::test_x".into(), keywords: String::new() }, true));
+        let c = store.context_config_for_pytest(
+            "tests/test_a.py::test_x",
+            Some("pytest for test_a.test_x"),
+            root,
+        );
+        assert_eq!(
+            (c.name.as_str(), &c.kind, c.temporary),
+            (
+                "pytest for test_a.test_x",
+                &RunConfigKind::Pytest {
+                    target: "tests/test_a.py::test_x".into(),
+                    keywords: String::new()
+                },
+                true
+            )
+        );
         // The same with `-k` in the Parameters, for a directory and its default name.
         let mut dir = RunConfig::for_pytest("tests", root);
         dir.temporary = false;
         dir.parameters = "-k 'not slow'".into();
         store.upsert(dir.clone());
         let c = store.resolve_temporary(RunConfig::for_pytest("tests", root), true, root);
-        assert_eq!((c.name.as_str(), c.parameters.as_str(), c.temporary), ("pytest in tests (1)", "", true));
+        assert_eq!(
+            (c.name.as_str(), c.parameters.as_str(), c.temporary),
+            ("pytest in tests (1)", "", true)
+        );
         store.upsert(c);
-        assert!(store.configs.contains(&slow) && store.configs.contains(&dir), "the stored configurations are kept");
+        assert!(
+            store.configs.contains(&slow) && store.configs.contains(&dir),
+            "the stored configurations are kept"
+        );
         // Without a selection the stored configuration is reused as before.
         let mut plain = slow.clone();
         plain.name = "x".into();
-        plain.kind = RunConfigKind::Pytest { target: "tests/test_a.py::test_x".into(), keywords: String::new() };
+        plain.kind = RunConfigKind::Pytest {
+            target: "tests/test_a.py::test_x".into(),
+            keywords: String::new(),
+        };
         store.upsert(plain.clone());
-        assert_eq!(store.context_config_for_pytest("tests/test_a.py::test_x", Some("pytest for test_a.test_x"), root), plain);
+        assert_eq!(
+            store.context_config_for_pytest(
+                "tests/test_a.py::test_x",
+                Some("pytest for test_a.test_x"),
+                root
+            ),
+            plain
+        );
     }
 }

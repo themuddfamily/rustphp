@@ -28,7 +28,14 @@ pub fn parse_line(line: &str, state: &mut SgrState) -> Vec<StyledSpan> {
     let mut chars = line.chars().peekable();
     let flush = |cur: &mut String, spans: &mut Vec<StyledSpan>, st: &SgrState| {
         if !cur.is_empty() {
-            spans.push(StyledSpan { text: std::mem::take(cur), fg: st.fg, bg: st.bg, bold: st.bold, italic: st.italic, underline: st.underline });
+            spans.push(StyledSpan {
+                text: std::mem::take(cur),
+                fg: st.fg,
+                bg: st.bg,
+                bold: st.bold,
+                italic: st.italic,
+                underline: st.underline,
+            });
         }
     };
     while let Some(c) = chars.next() {
@@ -76,7 +83,11 @@ pub fn parse_line(line: &str, state: &mut SgrState) -> Vec<StyledSpan> {
 }
 
 pub(crate) fn apply_sgr(params: &str, st: &mut SgrState) {
-    let nums: Vec<u32> = if params.is_empty() { vec![0] } else { params.split(';').filter_map(|p| p.parse().ok()).collect() };
+    let nums: Vec<u32> = if params.is_empty() {
+        vec![0]
+    } else {
+        params.split(';').filter_map(|p| p.parse().ok()).collect()
+    };
     let mut i = 0;
     while i < nums.len() {
         match nums[i] {
@@ -98,14 +109,24 @@ pub(crate) fn apply_sgr(params: &str, st: &mut SgrState) {
                 if nums.get(i + 1) == Some(&5) {
                     if let Some(&c) = nums.get(i + 2) {
                         let v = Some(c.min(255) as u8);
-                        if is_fg { st.fg = v } else { st.bg = v }
+                        if is_fg {
+                            st.fg = v
+                        } else {
+                            st.bg = v
+                        }
                     }
                     i += 2;
                 } else if nums.get(i + 1) == Some(&2) {
                     // Truecolor: approximate to the nearest of 16 colors by brightness.
-                    if let (Some(&r), Some(&g), Some(&b)) = (nums.get(i + 2), nums.get(i + 3), nums.get(i + 4)) {
+                    if let (Some(&r), Some(&g), Some(&b)) =
+                        (nums.get(i + 2), nums.get(i + 3), nums.get(i + 4))
+                    {
                         let v = Some(approx_16(r as u8, g as u8, b as u8));
-                        if is_fg { st.fg = v } else { st.bg = v }
+                        if is_fg {
+                            st.fg = v
+                        } else {
+                            st.bg = v
+                        }
                     }
                     i += 4;
                 }
@@ -119,13 +140,20 @@ pub(crate) fn apply_sgr(params: &str, st: &mut SgrState) {
 fn approx_16(r: u8, g: u8, b: u8) -> u8 {
     let bright = (r as u32 + g as u32 + b as u32) > 384;
     let idx = ((r > 127) as u8) | (((g > 127) as u8) << 1) | (((b > 127) as u8) << 2);
-    if bright { idx + 8 } else { idx }
+    if bright {
+        idx + 8
+    } else {
+        idx
+    }
 }
 
 /// Strips all escape sequences.
 pub fn strip(line: &str) -> String {
     let mut st = SgrState::default();
-    parse_line(line, &mut st).into_iter().map(|s| s.text).collect()
+    parse_line(line, &mut st)
+        .into_iter()
+        .map(|s| s.text)
+        .collect()
 }
 
 #[cfg(test)]
