@@ -194,6 +194,19 @@ pub(super) struct SettingsSnapshot {
     pub frame: u64,
 }
 
+/// Allocate translated actions first so a long diagnostic cannot hide them.
+fn settings_footer(ui: &mut egui::Ui, message: Option<&str>, modified: bool, color: egui::Color32) -> [egui::Response; 3] {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let ok = ui.button(tr_static("OK"));
+        let apply = ui.add_enabled(modified, egui::Button::new(tr_static("Apply")));
+        let cancel = ui.button(tr_static("Cancel"));
+        if let Some(message) = message {
+            ui.add(egui::Label::new(egui::RichText::new(message).color(color)).truncate().show_tooltip_when_elided(false)).on_hover_text(message);
+        }
+        [ok, apply, cancel]
+    }).inner
+}
+
 fn unavailable_custom_theme_message(selected: &str, active: &str, error: &str) -> String {
     let recovery = if selected == active { "keeping last valid custom colors".to_owned() } else { format!("using {active} fallback") };
     format!("Selected UI theme unavailable; {recovery}: {error}")
@@ -728,20 +741,10 @@ impl IdeApp {
             });
             egui::Panel::bottom("settings_buttons").show_separator_line(true).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if let Some(m) = &self.settings_ui.message {
-                        ui.label(egui::RichText::new(m).color(theme.text_dim));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(tr_static("OK")).clicked() {
-                            ok = true;
-                        }
-                        if ui.add_enabled(!modified.is_empty(), egui::Button::new(tr_static("Apply"))).clicked() {
-                            apply = true;
-                        }
-                        if ui.button(tr_static("Cancel")).clicked() {
-                            cancel = true;
-                        }
-                    });
+                    let buttons = settings_footer(ui, self.settings_ui.message.as_deref(), !modified.is_empty(), theme.text_dim);
+                    ok |= buttons[0].clicked();
+                    apply |= buttons[1].clicked();
+                    cancel |= buttons[2].clicked();
                 });
             });
             egui::ScrollArea::vertical().id_salt("settings_page_scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -2100,6 +2103,30 @@ mod tests {
         // Every page is in the tree.
         for page in [SettingsPage::HttpProxy, SettingsPage::Passwords, SettingsPage::ServerCertificates] {
             assert!(TREE.iter().any(|(_, pages)| pages.iter().any(|(_, p)| *p == page)), "{page:?}");
+        }
+    }
+
+    #[test]
+    fn long_unicode_settings_error_keeps_action_buttons_inside_one_footer_row() {
+        for width in [280.0, 650.0] {
+            let ctx = egui::Context::default();
+            let message = format!("Cannot import UI theme /夜/{}: Unknown UI color acccent", "long path ".repeat(400));
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 80.0))), ..Default::default() };
+            let mut geometry = None;
+            ctx.run_ui(input, |ui| {
+                ui.horizontal(|ui| {
+                    let bounds = ui.available_rect_before_wrap();
+                    let buttons = settings_footer(ui, Some(&message), true, egui::Color32::GRAY);
+                    geometry = Some((bounds, buttons.map(|r| r.rect)));
+                });
+            }).drop_without_applying_deltas();
+            let (bounds, buttons) = geometry.unwrap();
+            for button in buttons {
+                assert!(button.min.x >= bounds.min.x && button.max.x <= bounds.max.x, "{button:?} outside {bounds:?}");
+                assert!(button.width() > 20.0 && button.height() > 10.0);
+                assert_eq!(button.center().y, buttons[0].center().y, "actions stay in one row");
+            }
+            assert!(buttons[2].max.x < buttons[1].min.x && buttons[1].max.x < buttons[0].min.x);
         }
     }
 
