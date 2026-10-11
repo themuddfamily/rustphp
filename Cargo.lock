@@ -3758,7 +3758,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs",
+ "ignore",
  "log",
+ "rustpy-core",
  "rustpy-settings",
  "serde",
  "serde_json",
@@ -3799,10 +3801,10 @@ dependencies = [
 name = "rustpy-search"
 version = "0.1.0"
 dependencies = [
- "ignore",
  "rayon",
  "regex",
  "rustpy-core",
+ "rustpy-project",
  "serde",
  "tempfile",
 ]

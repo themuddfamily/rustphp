@@ -7,6 +7,8 @@ rust-version.workspace = true
 description = "RustPy IDE: project model, interpreter discovery and run configurations"
 
 [dependencies]
+rustpy-core.workspace = true
+ignore.workspace = true
 rustpy-settings.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::{project_files_in, ProjectScope};
+use rustpy_project::{files::project_files_in, ProjectScope};
 
 /// The file list of a [`ProjectScope`], built on a background thread and
 /// shared with popups and background jobs (cloning shares the same index).

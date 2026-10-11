@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use rustpy_project::{ProjectScope, WorkspaceSnapshot};
 use rustpy_core::{Diagnostic, Severity, TextRange, TextSize};
 use rustpy_semantic::inspections::{self, InspectionOptions};
 use rustpy_semantic::module::ModuleResolver;
 use rustpy_semantic::{Analysis, FileInfo};
-use rustpy_settings::{InspectionSettings, Settings, Workspace};
+use rustpy_settings::{InspectionSettings, Settings};
 
 use crate::args::InspectArgs;
 use crate::profile::{self, Profile};
@@ -212,6 +213,10 @@ fn is_markdown(path: &Path) -> bool {
 /// excluded, ignored by Git or in a virtual environment, or only those with
 /// uncommitted changes (`-changes`).
 pub fn collect_files(project: &Path, scope: &Path, excluded: &[PathBuf], changes: bool) -> Result<Vec<PathBuf>, String> {
+    collect_files_in(project, &ProjectScope::new(scope).with_excluded(excluded.iter().cloned()), changes)
+}
+
+fn collect_files_in(project: &Path, scope: &ProjectScope, changes: bool) -> Result<Vec<PathBuf>, String> {
     let mut files: Vec<PathBuf> = if changes {
         let repo = rustpy_vcs::GitRepo::discover(project).ok_or_else(|| format!("-changes needs a Git repository, and {} is not in one", project.display()))?;
         let status = repo.status().map_err(|e| format!("git status: {e}"))?;
@@ -219,10 +224,10 @@ pub fn collect_files(project: &Path, scope: &Path, excluded: &[PathBuf], changes
             .into_iter()
             .filter(|e| !matches!(e.status, rustpy_vcs::FileStatus::Deleted | rustpy_vcs::FileStatus::Ignored))
             .map(|e| e.path.canonicalize().unwrap_or(e.path))
-            .filter(|p| p.is_file() && p.starts_with(scope) && !excluded.iter().any(|x| p.starts_with(x)))
+            .filter(|p| p.is_file() && scope.contains(p))
             .collect()
     } else {
-        rustpy_search::project_files_excluding(scope, excluded)
+        rustpy_project::files::project_files_in(scope)
     };
     files.retain(|p| is_python(p) || is_markdown(p));
     files.sort();
@@ -243,9 +248,8 @@ pub fn pick_interpreter(project: &Path, settings: &Settings, recorded: Option<&P
 }
 
 /// The analysis database for the project, set up like the IDE's.
-pub fn project_analysis(project: &Path, workspace: &Workspace, interpreter: Option<&rustpy_project::Interpreter>) -> Analysis {
-    let mut roots = vec![project.to_path_buf()];
-    roots.extend(workspace.source_roots.iter().cloned());
+pub fn project_analysis(project: &Path, workspace: &WorkspaceSnapshot, interpreter: Option<&rustpy_project::Interpreter>) -> Analysis {
+    let roots = workspace.roots();
     let analysis = match interpreter {
         Some(i) => Analysis::new(ModuleResolver::new(roots, i.search_paths(), i.major_minor()).with_platform(&i.platform)),
         None => Analysis::new(ModuleResolver::new(roots, Vec::new(), (3, 12))),
@@ -370,8 +374,14 @@ pub fn run_with(args: &InspectArgs, settings: &Settings, interpreter: Option<Opt
             }
         }
     };
-    let workspace = Workspace::load(&project);
-    let files = match collect_files(&project, &scope, &workspace.excluded_dirs, args.changes) {
+    let workspace = match WorkspaceSnapshot::try_load(vec![project.clone()]) {
+        Ok(workspace) => workspace,
+        Err(error) => { let _ = writeln!(err, "rustpy inspect: {error}"); return 2; }
+    };
+    let scope = if args.dir.is_some() {
+        ProjectScope::new(scope).with_excluded(workspace.excluded.iter().cloned())
+    } else { workspace.scope() };
+    let files = match collect_files_in(&project, &scope, args.changes) {
         Ok(f) => f,
         Err(e) => {
             let _ = writeln!(err, "rustpy inspect: {e}");
@@ -388,7 +398,7 @@ pub fn run_with(args: &InspectArgs, settings: &Settings, interpreter: Option<Opt
     }
     let interpreter = match interpreter {
         Some(i) => i,
-        None => pick_interpreter(&project, settings, workspace.interpreter.as_deref()),
+        None => pick_interpreter(&project, settings, workspace.ide_interpreter.as_deref()),
     };
     if verbose >= 2 {
         match &interpreter {
@@ -638,4 +648,42 @@ mod tests {
         let (_, out, _) = run_inspect(&InspectArgs { verbosity: 2, ..args(dir.path(), &out_dir, ReportFormat::Plain) }, &s);
         assert!(out.contains("README.md:1:") && out.contains("[Grammar]"), "{out}");
     }
+    #[test]
+    fn saved_project_structure_drives_actual_inspection_and_import_roots() {
+        let dir = project_with(&[("src/main.py", "import helper\n"), ("tests/check.py", "x = 1\n"), ("vendor/hidden.py", "undefined_hidden\n"), ("ignored.py", "undefined_ignored\n"), (".git/config", ""), (".gitignore", "ignored.py\n")]);
+        let shared = tempfile::tempdir().unwrap();
+        std::fs::write(shared.path().join("helper.py"), "value = 1\n").unwrap();
+        let model = rustpy_project::ProjectModel { content_roots: vec![shared.path().into()], source_roots: vec![dir.path().join("src")], test_roots: vec![dir.path().join("tests")], excluded: vec![dir.path().join("vendor")], ..Default::default() };
+        model.save(dir.path()).unwrap();
+        let snapshot = WorkspaceSnapshot::try_load(vec![dir.path().into()]).unwrap();
+        let analysis = project_analysis(dir.path(), &snapshot, None);
+        assert_eq!(analysis.resolver.roots, snapshot.roots());
+        assert!(analysis.resolver.roots.contains(&dir.path().join("src")));
+        assert!(analysis.resolver.roots.contains(&dir.path().join("tests")));
+        assert!(analysis.resolver.roots.contains(&shared.path().to_path_buf()));
+        let outdir = tempfile::tempdir().unwrap();
+        let mut a = args(dir.path(), outdir.path(), ReportFormat::Plain);
+        a.verbosity = 2;
+        let (_, output, error) = run_inspect(&a, &quiet_settings());
+        assert!(error.is_empty(), "{error}");
+        assert!(output.contains("Inspecting src/main.py") && output.contains("Inspecting tests/check.py"), "{output}");
+        assert!(output.contains(&format!("Inspecting {}", shared.path().join("helper.py").display())), "{output}");
+        assert!(!output.contains("Inspecting vendor/hidden.py") && !output.contains("Inspecting ignored.py"), "{output}");
+        a.dir = Some(dir.path().join("src"));
+        let (_, scoped, error) = run_inspect(&a, &quiet_settings());
+        assert!(error.is_empty(), "{error}");
+        assert!(!scoped.contains("Inspecting tests/check.py") && !scoped.contains(&shared.path().join("helper.py").display().to_string()), "{scoped}");
+    }
+
+    #[test]
+    fn malformed_shared_structure_fails_inspection_without_writing_reports() {
+        let dir = project_with(&[("main.py", "undefined_name\n"), (".rustpy/project.json", "<<<<<<< conflict")]);
+        let outdir = tempfile::tempdir().unwrap();
+        let a = args(dir.path(), &outdir.path().join("reports"), ReportFormat::Plain);
+        let (code, _, error) = run_inspect(&a, &quiet_settings());
+        assert_eq!(code, 2);
+        assert!(error.contains("project.json") && error.contains("not valid"), "{error}");
+        assert!(!a.output.exists());
+    }
+
 }

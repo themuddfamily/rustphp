@@ -171,7 +171,11 @@ impl Server {
         let base_settings = options.settings.unwrap_or_else(config::load_ide_settings);
         let init_options = init.initialization_options.clone().filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
         let config = Arc::new(Config::new(&base_settings, Some(&init_options)));
-        let model = ProjectModel::new(initial_folders(init));
+        let folders = initial_folders(init);
+        let model = match ProjectModel::try_load(folders.clone()) {
+            Ok(model) => model,
+            Err(error) => { report_project_error(&sender, error); ProjectModel::unavailable(folders) }
+        };
         let analysis = Arc::new(project::build_analysis(&model, None));
         let stubs = Arc::new(StubDir::new(options.stub_dir.unwrap_or_else(StubDir::default_location)));
         let (task_tx, task_rx) = crossbeam_channel::unbounded();
@@ -218,7 +222,7 @@ impl Server {
 
     fn after_initialized(&mut self) {
         if self.caps.watched_files_dynamic {
-            let watchers: Vec<lsp_types::FileSystemWatcher> = ["**/*.py", "**/*.pyi", "**/.editorconfig", "**/.rustpy/workspace.json", "**/pyvenv.cfg"].iter().map(|g| lsp_types::FileSystemWatcher { glob_pattern: lsp_types::GlobPattern::String(g.to_string()), kind: None }).collect();
+            let watchers: Vec<lsp_types::FileSystemWatcher> = ["**/*.py", "**/*.pyi", "**/.editorconfig", "**/.rustpy/workspace.json", "**/.rustpy/project.json", "**/pyvenv.cfg"].iter().map(|g| lsp_types::FileSystemWatcher { glob_pattern: lsp_types::GlobPattern::String(g.to_string()), kind: None }).collect();
             let options = lsp_types::DidChangeWatchedFilesRegistrationOptions { watchers };
             let reg = lsp_types::Registration { id: "rustpy-watched-files".into(), method: lsp_types::notification::DidChangeWatchedFiles::METHOD.into(), register_options: serde_json::to_value(options).ok() };
             self.send_request::<lsp_types::request::RegisterCapability>(lsp_types::RegistrationParams { registrations: vec![reg] });
@@ -231,11 +235,17 @@ impl Server {
     /// Watches the workspace folders itself when the client cannot.
     fn start_watcher(&mut self) {
         self.fs_watcher = None;
-        if self.caps.watched_files_dynamic || self.model.folders.is_empty() {
+        if self.model.folders.is_empty() {
             return;
         }
         let tx = self.task_tx.clone();
-        self.fs_watcher = crate::watcher::watch(&self.model.folders, move |changes| {
+        let mut roots = self.model.scope().walk_roots();
+        for folder in &self.model.folders { if !roots.contains(folder) { roots.push(folder.clone()); } }
+        // Client glob registrations cover workspace folders. Attached roots
+        // outside them still need our watcher, even for a dynamic client.
+        if self.caps.watched_files_dynamic { roots.retain(|r| !self.model.folders.iter().any(|f| r.starts_with(f))); }
+        if roots.is_empty() { return; }
+        self.fs_watcher = crate::watcher::watch(&roots, move |changes| {
             let _ = tx.send(Task::FilesChanged(changes));
         });
     }
@@ -596,11 +606,11 @@ impl Server {
         if paths.is_empty() {
             return;
         }
-        if paths.iter().any(|p| p.ends_with(".rustpy/workspace.json") || p.file_name().is_some_and(|n| n == "pyvenv.cfg")) {
-            let model = ProjectModel::new(self.model.folders.clone());
-            if model != self.model {
-                self.set_folders(self.model.folders.clone());
-                return;
+        if paths.iter().any(|p| p.ends_with(".rustpy/workspace.json") || p.ends_with(".rustpy/project.json") || p.file_name().is_some_and(|n| n == "pyvenv.cfg")) {
+            match ProjectModel::try_load(self.model.folders.clone()) {
+                Ok(model) if model != self.model => { self.set_folders(self.model.folders.clone()); return; }
+                Err(error) => report_project_error(&self.sender, error),
+                _ => {}
             }
         }
         self.documents_changed();
@@ -632,7 +642,10 @@ impl Server {
     // ----- project model -------------------------------------------------------------
 
     fn set_folders(&mut self, folders: Vec<PathBuf>) {
-        self.model = ProjectModel::new(folders);
+        match ProjectModel::try_load(folders) {
+            Ok(model) => self.model = model,
+            Err(error) => { report_project_error(&self.sender, error); return; }
+        }
         self.trusted = self.model.primary().is_some_and(|r| project::is_trusted(&self.config.settings, r));
         self.files = Arc::new(ProjectFiles::new(&self.model));
         log::info!("lsp: workspace folders {:?}", self.model.folders);
@@ -769,6 +782,14 @@ where
             None
         }
     }
+}
+
+
+/// Shared structure errors are visible to clients; refresh keeps the last valid scope.
+fn report_project_error(sender: &Sender<Message>, error: String) {
+    log::error!("lsp: {error}");
+    let params = lsp_types::LogMessageParams { typ: lsp_types::MessageType::ERROR, message: format!("RustPy project structure: {error}") };
+    let _ = sender.send(Message::Notification(Notification::new(lsp_types::notification::LogMessage::METHOD.into(), params)));
 }
 
 #[cfg(test)]

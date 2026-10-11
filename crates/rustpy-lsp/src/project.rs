@@ -15,53 +15,8 @@ use rustpy_settings::Settings;
 
 use crate::config::InterpreterChoice;
 
-/// Roots and folders of the open workspace.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ProjectModel {
-    /// Workspace folders (content roots), in the client's order.
-    pub folders: Vec<PathBuf>,
-    /// Folders marked *Sources Root* in the IDE (`.rustpy/workspace.json`).
-    pub source_roots: Vec<PathBuf>,
-    /// Folders marked *Excluded* in the IDE.
-    pub excluded: Vec<PathBuf>,
-    /// The interpreter the IDE recorded for the first folder.
-    pub ide_interpreter: Option<PathBuf>,
-}
-
-impl ProjectModel {
-    pub fn new(folders: Vec<PathBuf>) -> Self {
-        let mut model = ProjectModel { folders: Vec::new(), ..Default::default() };
-        for f in folders {
-            if !model.folders.contains(&f) {
-                model.folders.push(f);
-            }
-        }
-        for (i, folder) in model.folders.iter().enumerate() {
-            let ws = rustpy_settings::Workspace::load(folder);
-            if i == 0 {
-                model.ide_interpreter = ws.interpreter.clone();
-            }
-            model.source_roots.extend(ws.source_roots.into_iter().filter(|r| r.is_dir()));
-            model.excluded.extend(ws.excluded_dirs);
-        }
-        model
-    }
-
-    /// Module search roots: content roots, then Sources Roots.
-    pub fn roots(&self) -> Vec<PathBuf> {
-        let mut roots = self.folders.clone();
-        for r in &self.source_roots {
-            if !roots.contains(r) {
-                roots.push(r.clone());
-            }
-        }
-        roots
-    }
-
-    pub fn primary(&self) -> Option<&Path> {
-        self.folders.first().map(PathBuf::as_path)
-    }
-}
+// Workspace loading and persisted-root policy are owned by rustpy-project.
+pub use rustpy_project::WorkspaceSnapshot as ProjectModel;
 
 /// What module resolution needs from an interpreter.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,8 +125,7 @@ pub fn static_venv(root: &Path) -> Option<InterpreterInfo> {
 /// Walking a large tree is slow, so the list is cached until files are
 /// created or deleted (or for a short while when the client does not report that).
 pub struct ProjectFiles {
-    folders: Vec<PathBuf>,
-    excluded: Vec<PathBuf>,
+    scope: rustpy_project::ProjectScope,
     cache: Mutex<Option<(Instant, Arc<Vec<PathBuf>>)>>,
 }
 
@@ -179,10 +133,10 @@ const FILES_TTL: Duration = Duration::from_secs(10);
 
 impl ProjectFiles {
     pub fn contains(&self, path: &Path) -> bool {
-        self.folders.iter().any(|root| path.starts_with(root)) && !self.excluded.iter().any(|root| path.starts_with(root))
+        self.scope.contains(path)
     }
     pub fn new(model: &ProjectModel) -> Self {
-        Self { folders: model.folders.clone(), excluded: model.excluded.clone(), cache: Mutex::new(None) }
+        Self { scope: model.scope(), cache: Mutex::new(None) }
     }
 
     pub fn get(&self) -> Arc<Vec<PathBuf>> {
@@ -193,12 +147,8 @@ impl ProjectFiles {
             }
         }
         let mut out: Vec<PathBuf> = Vec::new();
-        for folder in &self.folders {
-            for p in rustpy_search::project_files_excluding(folder, &self.excluded) {
-                if matches!(p.extension().and_then(|e| e.to_str()), Some("py" | "pyi")) {
-                    out.push(p);
-                }
-            }
+        for p in rustpy_project::files::project_files_in(&self.scope) {
+            if matches!(p.extension().and_then(|e| e.to_str()), Some("py" | "pyi")) { out.push(p); }
         }
         out.sort();
         out.dedup();
@@ -239,9 +189,36 @@ mod tests {
         std::fs::write(root.join("pkg/mod.pyi"), "").unwrap();
         std::fs::write(root.join("README.md"), "").unwrap();
         std::fs::write(root.join("build/gen.py"), "").unwrap();
-        let mut model = ProjectModel::new(vec![root.clone()]);
+        let mut model = ProjectModel::try_load(vec![root.clone()]).unwrap();
         model.excluded.push(root.join("build"));
         let files = ProjectFiles::new(&model).get();
         assert_eq!(*files, vec![root.join("main.py"), root.join("pkg/mod.pyi")]);
     }
+    #[test]
+    fn saved_shared_structure_drives_lsp_imports_and_cached_enumeration() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app");
+        let shared = dir.path().join("shared");
+        for path in [root.join("src/main.py"), root.join("tests/check.pyi"), root.join("vendor/hidden.py"), root.join("ignored.py"), root.join(".git/config"), shared.join("helper.py")] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "ignored.py\n").unwrap();
+        rustpy_project::ProjectModel { content_roots: vec![shared.clone()], source_roots: vec![root.join("src")], test_roots: vec![root.join("tests")], excluded: vec![root.join("vendor")], ..Default::default() }.save(&root).unwrap();
+        let model = ProjectModel::try_load(vec![root.clone()]).unwrap();
+        let analysis = build_analysis(&model, None);
+        assert_eq!(analysis.resolver.roots, vec![root.clone(), shared.clone(), root.join("src"), root.join("tests")]);
+        let files = ProjectFiles::new(&model);
+        let mut expected = vec![root.join("src/main.py"), root.join("tests/check.pyi"), shared.join("helper.py")]; expected.sort();
+        assert_eq!(*files.get(), expected);
+        assert!(files.contains(&shared.join("helper.py")));
+        assert!(!files.contains(&root.join("vendor/hidden.py")));
+        let cached = files.get();
+        assert!(Arc::ptr_eq(&files.get(), &cached));
+        std::fs::write(shared.join("new.py"), "").unwrap();
+        assert_eq!(*files.get(), expected, "the existing ten-second cache is retained");
+        files.invalidate();
+        assert!(files.get().contains(&shared.join("new.py")));
+    }
+
 }

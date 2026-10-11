@@ -1,7 +1,7 @@
 //! The server's own file watcher, used when the client cannot watch files
 //! for it (no dynamic `workspace/didChangeWatchedFiles` registration, as with
 //! Neovim on Linux). Like the IDE's watcher it reports changes to Python
-//! files, folders, `.editorconfig`, `pyvenv.cfg` and `.rustpy/workspace.json`,
+//! files, folders, `.editorconfig`, `pyvenv.cfg` and shared `.rustpy/project.json` / legacy `workspace.json`,
 //! skipping VCS metadata, caches and virtual environments.
 
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ pub fn relevant(path: &Path) -> bool {
         in_rustpy_dir |= name == ".rustpy";
     }
     if in_rustpy_dir {
-        return name == "workspace.json";
+        return matches!(name, "workspace.json" | "project.json");
     }
     match path.extension().and_then(|e| e.to_str()) {
         Some("py" | "pyi") => true,
@@ -83,6 +83,7 @@ mod tests {
         assert!(relevant(Path::new("/p/newpkg")));
         assert!(relevant(Path::new("/p/.editorconfig")));
         assert!(relevant(Path::new("/p/.rustpy/workspace.json")));
+        assert!(relevant(Path::new("/p/.rustpy/project.json")));
         assert!(relevant(Path::new("/p/env/pyvenv.cfg")));
         assert!(relevant(Path::new("/p/.venv/pyvenv.cfg")));
         assert!(!relevant(Path::new("/p/.rustpy/runConfigurations.json")));

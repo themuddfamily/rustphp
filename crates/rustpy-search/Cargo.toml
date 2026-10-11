@@ -8,7 +8,7 @@ description = "RustPy IDE: find in files, file finder, fuzzy matching"
 
 [dependencies]
 rustpy-core.workspace = true
-ignore.workspace = true
+rustpy-project.workspace = true
 regex.workspace = true
 serde.workspace = true
 rayon = "1"

@@ -9,6 +9,8 @@
 mod index;
 
 pub use index::FileIndex;
+// Compatibility exports: implementation and policy belong to rustpy-project.
+pub use rustpy_project::{ProjectScope, files::{project_files, project_files_excluding, project_files_in, project_files_with_progress}};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rayon::prelude::*;
+#[cfg(test)]
 use rustpy_core::ProgressReporter;
 use serde::{Deserialize, Serialize};
 
@@ -52,8 +55,6 @@ pub struct SearchResults {
     pub files_searched: usize,
     pub truncated: bool,
 }
-
-const SKIP_DIRS: &[&str] = &["__pycache__", "node_modules", ".git", ".hg", ".svn", "venv", ".venv", "env", ".env", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", "build", "dist", "target", ".idea", ".rustpy"];
 
 /// Compiles the regex for a query under the given options.
 pub fn build_regex(query: &str, opts: &SearchOptions) -> Result<regex::Regex, String> {
@@ -112,126 +113,6 @@ fn is_text_file(path: &Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     const BINARY: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "ico", "pdf", "zip", "gz", "tar", "xz", "7z", "exe", "dll", "so", "dylib", "pyc", "pyo", "whl", "ttf", "otf", "woff", "woff2", "mp3", "mp4", "wav", "db", "sqlite", "class", "jar", "o", "a", "lock"];
     !BINARY.contains(&ext.as_str())
-}
-
-/// What a project-wide walk covers: the project root plus extra content roots,
-/// minus VCS/cache directories and the directories marked Excluded.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ProjectScope {
-    pub root: PathBuf,
-    /// Content roots besides `root` (attached folders); nested ones are walked once.
-    pub content_roots: Vec<PathBuf>,
-    /// Absolute directories whose files are left out of search, navigation and refactoring.
-    pub excluded: Vec<PathBuf>,
-}
-
-impl ProjectScope {
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), ..Default::default() }
-    }
-
-    pub fn with_excluded(mut self, excluded: impl IntoIterator<Item = PathBuf>) -> Self {
-        self.excluded = excluded.into_iter().collect();
-        self.excluded.sort();
-        self
-    }
-
-    pub fn with_content_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
-        self.content_roots = roots.into_iter().collect();
-        self.content_roots.sort();
-        self
-    }
-
-    /// Whether `path` is an excluded directory or inside one (component-wise).
-    pub fn is_excluded(&self, path: &Path) -> bool {
-        self.excluded.iter().any(|e| path.starts_with(e))
-    }
-
-    /// Whether `path` is under a walked root and not excluded.
-    pub fn contains(&self, path: &Path) -> bool {
-        self.walk_roots().iter().any(|r| path.starts_with(r)) && !self.is_excluded(path)
-    }
-
-    /// The directories to walk: the root, then the content roots that are not
-    /// inside another root.
-    pub fn walk_roots(&self) -> Vec<PathBuf> {
-        let mut roots: Vec<PathBuf> = Vec::new();
-        for r in std::iter::once(&self.root).chain(self.content_roots.iter()) {
-            if r.as_os_str().is_empty() || roots.iter().any(|seen| r.starts_with(seen)) {
-                continue;
-            }
-            roots.retain(|seen| !seen.starts_with(r));
-            roots.push(r.clone());
-        }
-        roots
-    }
-
-    /// Drops the excluded files from a list built before a folder was excluded.
-    pub fn filter(&self, files: &[PathBuf]) -> Vec<PathBuf> {
-        if self.excluded.is_empty() {
-            return files.to_vec();
-        }
-        files.iter().filter(|p| !self.is_excluded(p)).cloned().collect()
-    }
-}
-
-/// Lists project files (respecting .gitignore and skipping caches).
-pub fn project_files(root: &Path) -> Vec<PathBuf> {
-    project_files_in(&ProjectScope::new(root))
-}
-
-/// [`project_files`] without the contents of `excluded` directories (folders
-/// marked *Excluded* in the Project view).
-pub fn project_files_excluding(root: &Path, excluded: &[PathBuf]) -> Vec<PathBuf> {
-    project_files_in(&ProjectScope::new(root).with_excluded(excluded.iter().cloned()))
-}
-
-/// Lists the files of `scope`, sorted: `.gitignore` is respected, caches and
-/// VCS directories are skipped and excluded directories are not entered.
-pub fn project_files_in(scope: &ProjectScope) -> Vec<PathBuf> {
-    let roots = scope.walk_roots();
-    let Some((first, rest)) = roots.split_first() else { return Vec::new() };
-    let mut builder = ignore::WalkBuilder::new(first);
-    for r in rest {
-        builder.add(r);
-    }
-    let excluded = scope.excluded.clone();
-    builder.hidden(true).git_ignore(true).git_exclude(true).follow_links(false).max_depth(Some(24)).filter_entry(move |e| {
-        let skipped = e.path().file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n));
-        !skipped && !excluded.iter().any(|x| e.path().starts_with(x))
-    });
-    let mut files: Vec<PathBuf> = builder.build().flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).collect();
-    files.sort();
-    files.dedup();
-    files
-}
-
-/// [`project_files_excluding`] for background tasks: stops early (with the
-/// files found so far) once `progress` is cancelled.
-pub fn project_files_with_progress(root: &Path, excluded: &[PathBuf], progress: &ProgressReporter) -> Vec<PathBuf> {
-    walk_project(root, excluded, &|| progress.is_cancelled())
-}
-
-fn walk_project(root: &Path, excluded: &[PathBuf], stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
-    let excluded: Vec<PathBuf> = excluded.to_vec();
-    let walker = ignore::WalkBuilder::new(root)
-        .hidden(true)
-        .git_ignore(true)
-        .git_exclude(true)
-        .follow_links(false)
-        .max_depth(Some(24))
-        .filter_entry(move |e| !e.path().file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n)) && !excluded.iter().any(|x| e.path().starts_with(x)))
-        .build();
-    let mut out = Vec::new();
-    for entry in walker.flatten() {
-        if stop() {
-            break;
-        }
-        if entry.file_type().is_some_and(|t| t.is_file()) {
-            out.push(entry.into_path());
-        }
-    }
-    out
 }
 
 /// What a search reads besides the files on disk.
