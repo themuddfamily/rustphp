@@ -122,8 +122,8 @@ worker status lines.
 File and Code Templates (settings page, Save File as Template, New File from a template),
 editor/UI font families with installed-font fallbacks, External Tools that run their program
 directly, and accessible hints are on `main`. Main's keymap model and Project view keyboard
-handling were kept; the branch's alternatives were dropped. Its last review findings are
-still open (they are listed in `docs/review-backlog.md`):
+handling were kept; the branch's alternatives were dropped. Follow-up fixes for its last
+review findings are merged (they are listed in `docs/review-backlog.md`):
 - a Project-scheme draft that survives closing Settings or the project and is saved to the
   wrong store;
 - unbounded `#if` nesting in templates;
@@ -145,7 +145,9 @@ four areas. Their unfinished, unreviewed changes are committed as WIP on branche
 | Plugins | `paused/backlog-plugins` | `worktree-wf_3e9c8ed9-af8-3` |
 | Run/test configurations | `paused/backlog-runtest` | `worktree-wf_3e9c8ed9-af8-4` |
 
-Plugins resumed work is merged (`6f39a3a`). The other three remain unmerged.
+All resumed work is built, tested, independently reviewed and merged: plugins
+`6f39a3a`, run/test `1a32534`, networking/secrets `c9595a1`, index `a3873f9`.
+The original paused branches remain on origin as historical checkpoints.
 
 ### 3. Work through `docs/review-backlog.md`
 
@@ -213,7 +215,9 @@ Recurring conflict spots:
 ## Housekeeping
 
 - Agent worktrees from earlier work are still under `.claude/worktrees/`, with local
-  branches named `worktree-wf_*`. Everything in them is merged. Build output in them was deleted to free disk space (cargo `target` folders reach
+  branches named `worktree-wf_*`. The four resumed branches are merged; fresh backlog
+  repair branches are active, so check their status before removing anything. Cached
+  branch build output is retained for validation (cargo `target` folders reach
   5–20 GB each). Remove worktrees you no longer need with
   `git worktree remove --force <path>`, then `git worktree prune`.
 - `docs/review-backlog.md` and the status log in `roadmap.md` are the running record. Keep
