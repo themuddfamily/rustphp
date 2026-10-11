@@ -4,7 +4,7 @@
 //! `pycharm inspect`.
 //!
 //! The first argument that is not a global option picks the command: `diff`,
-//! `merge`, `format`, `inspect`, `completions`, `install-launcher` or `help`.
+//! `merge`, `format`, `inspect`, `lsp`, `completions`, `install-launcher` or `help`.
 //! Anything else opens files and folders in the IDE, so a folder that is
 //! literally called `format` is opened with `rustpy ./format`.
 
@@ -36,6 +36,8 @@ pub struct Cli {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// Language server over stdio.
+    Lsp,
     /// `rustpy [--line N] [--column M] [--wait] [path …]`: the IDE.
     Open(OpenArgs),
     /// `rustpy diff <left> <right> [<base>]`.
@@ -231,7 +233,7 @@ impl fmt::Display for ArgError {
 impl std::error::Error for ArgError {}
 
 /// The subcommand names (shell completion uses the same list).
-pub const COMMANDS: &[&str] = &["diff", "merge", "format", "inspect", "completions", "install-launcher", "help"];
+pub const COMMANDS: &[&str] = &["diff", "merge", "format", "inspect", "lsp", "completions", "install-launcher", "help"];
 
 /// A cursor over the arguments. `--name=value` is split into the option and a
 /// pending value.
@@ -344,6 +346,23 @@ where
         }
     }
     let command = match it.peek() {
+        Some("lsp") => {
+            it.next();
+            let mut command = Command::Lsp;
+            while let Some(arg) = it.next() {
+                if global_option(&arg, &mut it, &mut global, Some("lsp"))? {
+                    continue;
+                }
+                match arg.as_str() {
+                    "-h" | "--help" => {
+                        it.reject_inline(&arg, Some("lsp"))?;
+                        command = Command::Help(Some("lsp".into()));
+                    }
+                    _ => return Err(ArgError::new(Some("lsp"), format!("unexpected argument '{arg}'"))),
+                }
+            }
+            command
+        }
         Some("diff") => {
             it.next();
             parse_diff(&mut it, &mut global)?
@@ -379,6 +398,20 @@ where
         _ => parse_open(&mut it, &mut global)?,
     };
     Ok(Cli { global, command })
+}
+
+#[cfg(test)]
+#[test]
+fn lsp_accepts_global_options_on_either_side() {
+    let cli = parse(["--config-dir", "cfg", "lsp", "--log-dir=logs", "--verbose"]).unwrap();
+    assert_eq!(cli.command, Command::Lsp);
+    assert_eq!(cli.global.config_dir, Some(PathBuf::from("cfg")));
+    assert_eq!(cli.global.log_dir, Some(PathBuf::from("logs")));
+    assert!(cli.global.verbose);
+    assert_eq!(parse(["lsp", "--help"]).unwrap().command, Command::Help(Some("lsp".into())));
+    assert!(parse(["lsp", "--bogus"]).is_err());
+    assert!(parse(["lsp", "--config-dir"]).is_err());
+    assert!(matches!(parse(["./lsp"]).unwrap().command, Command::Open(_)));
 }
 
 fn parse_open(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgError> {

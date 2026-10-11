@@ -15,6 +15,7 @@ Usage:
   rustpy merge <left> <right> [<base>] <output>
   rustpy format [options] <path> ...
   rustpy inspect <project> <profile> <output-dir> [options]
+  rustpy lsp [global options]
   rustpy completions <bash|zsh|fish|powershell>
   rustpy install-launcher [<dir-or-file>] [--force]
   rustpy help [<command>]
@@ -180,6 +181,7 @@ pub fn usage(command: Option<&str>) -> String {
         Some("merge") => MERGE,
         Some("format") => FORMAT,
         Some("inspect") => INSPECT,
+        Some("lsp") => "Usage: rustpy lsp [global options]\n\nRuns the language server over stdio. Logs never go to stdout.\nGlobal options are accepted before or after lsp.\n",
         Some("completions") => COMPLETIONS,
         Some("install-launcher") => INSTALL_LAUNCHER,
         Some(_) => MAIN,

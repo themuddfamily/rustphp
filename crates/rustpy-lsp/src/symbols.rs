@@ -68,6 +68,7 @@ enum Stamp {
     Open { len: usize, hash: u64 },
 }
 
+#[derive(Clone)]
 struct Entry {
     stamp: Stamp,
     module: Option<String>,
@@ -83,6 +84,16 @@ pub struct SymbolIndex {
 }
 
 impl SymbolIndex {
+    /// Fork disk symbols and overlay this request generation's buffers.
+    pub fn with_open(&self, docs: &HashMap<PathBuf, crate::docs::Doc>, files: &crate::project::ProjectFiles, analysis: &rustpy_semantic::Analysis) -> Self {
+        let view = Self { enc: self.enc, entries: Mutex::new(self.entries.lock().clone()), top_level: Mutex::new(self.top_level.lock().clone()) };
+        for doc in docs.values().filter(|d| d.is_python && files.contains(&d.path)) {
+            let text = doc.text();
+            view.entries.lock().insert(doc.path.clone(), Entry { stamp: Stamp::Open { len: text.len(), hash: hash(text) }, module: analysis.resolver.module_name_of(&doc.path), symbols: Arc::new(index_text(text, self.enc)) });
+        }
+        view.rebuild_top();
+        view
+    }
     pub fn new(enc: Encoding) -> Self {
         Self { enc, entries: Mutex::new(HashMap::new()), top_level: Mutex::new(Arc::new(Vec::new())) }
     }
@@ -121,6 +132,12 @@ impl SymbolIndex {
         let mut entries = self.entries.lock();
         let keep: std::collections::HashSet<&PathBuf> = seen.into_iter().collect();
         entries.retain(|p, _| keep.contains(p));
+        drop(entries);
+        Some(self.rebuild_top())
+    }
+
+    fn rebuild_top(&self) -> bool {
+        let entries = self.entries.lock();
         let mut top: Vec<(String, String, OutlineKind)> = Vec::new();
         for e in entries.values() {
             let Some(m) = &e.module else { continue };
@@ -131,7 +148,7 @@ impl SymbolIndex {
         let mut current = self.top_level.lock();
         let changed = **current != top;
         *current = Arc::new(top);
-        Some(changed)
+        changed
     }
 
     /// `(name, module)` of the project's public top-level classes, functions

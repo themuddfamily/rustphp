@@ -144,7 +144,7 @@ pub fn implementation(snap: &Snapshot, params: GotoDefinitionParams) -> HResult<
     let pos = params.text_document_position_params;
     let doc = snap.doc(&pos.text_document.uri)?;
     let offset = doc.offset(pos.position, snap.enc);
-    let files = snap.files.get();
+    let files = snap.project_files();
     snap.check_cancelled()?;
     Ok(goto(snap, hierarchy::implementations(&snap.analysis, &doc.file, offset, &files)))
 }
@@ -154,7 +154,7 @@ pub fn references(snap: &Snapshot, params: ReferenceParams) -> HResult<Option<Ve
     let pos = params.text_document_position;
     let doc = snap.doc(&pos.text_document.uri)?;
     let offset = doc.offset(pos.position, snap.enc);
-    let files = snap.files.get();
+    let files = snap.project_files();
     snap.check_cancelled()?;
     let found = usages::find_usages(&snap.analysis, &doc.file, offset, &files);
     snap.check_cancelled()?;
@@ -198,7 +198,7 @@ pub fn rename(snap: &Snapshot, params: RenameParams) -> HResult<Option<Workspace
     let offset = doc.offset(pos.position, snap.enc);
     // A position just after the name still renames it.
     let offset = features::ident_at(&doc.file, offset).map(|t| t.text_range().start()).unwrap_or(offset);
-    let files = snap.files.get();
+    let files = snap.project_files();
     snap.check_cancelled()?;
     let edits = usages::rename(&snap.analysis, &doc.file, offset, &params.new_name, &files).map_err(LspError::failed)?;
     snap.check_cancelled()?;
@@ -260,9 +260,9 @@ pub fn document_symbol(snap: &Snapshot, params: DocumentSymbolParams) -> HResult
 }
 
 /// Updates the symbol index for the current project files (see [`crate::symbols::SymbolIndex::refresh`]).
-pub fn refresh_index(snap: &Snapshot) -> Option<bool> {
-    let files = snap.files.get();
-    let open = |p: &Path| snap.docs.get(p).filter(|d| d.is_python).map(|d| d.index.text_arc());
+pub fn refresh_index(snap: &Snapshot, include_open: bool) -> Option<bool> {
+    let files = if include_open { snap.project_files() } else { snap.files.get() };
+    let open = |p: &Path| include_open.then(|| snap.docs.get(p).filter(|d| d.is_python).map(|d| d.index.text_arc())).flatten();
     let module_of = |p: &Path| snap.analysis.resolver.module_name_of(p);
     snap.index.refresh(&files, &open, &module_of, &|| snap.cancel.is_cancelled())
 }
@@ -270,7 +270,7 @@ pub fn refresh_index(snap: &Snapshot) -> Option<bool> {
 /// Go to Symbol: fuzzy matching over the project's definitions.
 #[allow(deprecated)]
 pub fn workspace_symbol(snap: &Snapshot, params: WorkspaceSymbolParams) -> HResult<Option<WorkspaceSymbolResponse>> {
-    if refresh_index(snap).is_none() {
+    if refresh_index(snap, true).is_none() {
         return Err(LspError::cancelled());
     }
     let query = params.query.trim();
@@ -451,7 +451,7 @@ pub fn prepare_call_hierarchy(snap: &Snapshot, params: CallHierarchyPrepareParam
 pub fn incoming_calls(snap: &Snapshot, params: CallHierarchyIncomingCallsParams) -> HResult<Option<Vec<CallHierarchyIncomingCall>>> {
     let doc = snap.doc(&params.item.uri)?;
     let offset = doc.offset(params.item.selection_range.start, snap.enc);
-    let files = snap.files.get();
+    let files = snap.project_files();
     snap.check_cancelled()?;
     let callers = hierarchy::callers(&snap.analysis, &doc.file, offset, &files);
     snap.check_cancelled()?;

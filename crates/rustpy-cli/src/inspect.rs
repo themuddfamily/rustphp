@@ -272,7 +272,7 @@ pub fn inspect_files(analysis: &Analysis, project: &Path, files: &[PathBuf], pro
     let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16).min(files.len().max(1));
     std::thread::scope(|s| {
         for _ in 0..workers {
-            s.spawn(|| loop {
+            std::thread::Builder::new().name("rustpy-inspect".into()).stack_size(16 * 1024 * 1024).spawn_scoped(s, || loop {
                 let i = next.fetch_add(1, Ordering::SeqCst);
                 let Some(path) = files.get(i) else { break };
                 if let Ok(mut p) = progress.lock() {
@@ -300,7 +300,7 @@ pub fn inspect_files(analysis: &Analysis, project: &Path, files: &[PathBuf], pro
                 if let Ok(mut r) = results.lock() {
                     r.extend(found);
                 }
-            });
+            }).expect("cannot start an inspection worker");
         }
     });
     let mut all = results.into_inner().unwrap_or_default();
@@ -459,6 +459,20 @@ pub fn run_with(args: &InspectArgs, settings: &Settings, interpreter: Option<Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_left_associative_expression_has_enough_worker_stack() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("generated.py");
+        std::fs::write(&path, format!("__all__ = {}\n", vec!["['a']"; 9500].join(" + "))).unwrap();
+        let analysis = Analysis::for_project(dir.path());
+        let groups = rustpy_settings::InspectionSettings { spelling: false, grammar: false, ..Default::default() };
+        let profile = Profile::from_groups("Default", "test", groups);
+        let opts = inspection_options(&profile.groups, 120, (3, 12));
+        let mut visited = Vec::new();
+        inspect_files(&analysis, dir.path(), std::slice::from_ref(&path), &profile, &opts, |p| visited.push(p.to_path_buf()));
+        assert_eq!(visited, [path]);
+    }
     use crate::args::ReportFormat;
 
     fn project_with(files: &[(&str, &str)]) -> tempfile::TempDir {

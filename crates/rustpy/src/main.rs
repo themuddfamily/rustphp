@@ -2,7 +2,7 @@
 
 //! The `rustpy` launcher: `rustpy [path …]` opens the IDE, `rustpy diff` /
 //! `merge` open their windows, and `format`, `inspect`, `completions`,
-//! `install-launcher`, `help` and `--version` run without a window (see
+//! `lsp`, `install-launcher`, `help` and `--version` run without a window (see
 //! `rustpy_cli` and `rustpy --help`).
 
 use std::process::ExitCode;
@@ -15,9 +15,18 @@ fn main() -> ExitCode {
     if let Some(code) = rustpy_ui::askpass_helper_main() {
         return exit(code);
     }
-    // `rustpy lsp`: language server for other editors over stdio (no window; logs stay off stdout).
-    if std::env::args().nth(1).as_deref() == Some("lsp") {
-        logging::init(std::env::args().any(|a| a == "--verbose"), logging::Mode::Window);
+    let cli = match rustpy_cli::parse(std::env::args().skip(1)) {
+        Ok(cli) => cli,
+        Err(e) => {
+            rustpy_cli::attach_parent_console();
+            return exit(rustpy_cli::report_arg_error(&e, &mut std::io::stderr()));
+        }
+    };
+    rustpy_cli::apply_global_options(&cli.global);
+    // Stdio belongs to the protocol; initialize logging only after global options.
+    if cli.command == Command::Lsp {
+        rustpy_cli::attach_parent_console();
+        logging::init(cli.global.verbose, logging::Mode::Window);
         return match rustpy_lsp::run_stdio() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -27,14 +36,6 @@ fn main() -> ExitCode {
             }
         };
     }
-    let cli = match rustpy_cli::parse(std::env::args().skip(1)) {
-        Ok(cli) => cli,
-        Err(e) => {
-            rustpy_cli::attach_parent_console();
-            return exit(rustpy_cli::report_arg_error(&e, &mut std::io::stderr()));
-        }
-    };
-    rustpy_cli::apply_global_options(&cli.global);
     if !rustpy_cli::opens_window(&cli.command) {
         rustpy_cli::attach_parent_console();
         let code = rustpy_cli::run_headless(&cli.command, &cli.global, &mut std::io::stdout(), &mut std::io::stderr()).unwrap_or(0);

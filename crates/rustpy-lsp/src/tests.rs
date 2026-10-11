@@ -818,3 +818,33 @@ fn workspace_folders_can_be_added_and_removed() {
     }
     c.shutdown();
 }
+
+#[test]
+fn unsaved_names_refresh_auto_imports_and_quick_fixes_without_workspace_symbol_requests() {
+    let mut c = Client::start(&[("helper.py", "class OldChoice: pass\n"), ("main.py", "NewChoice()\n")]);
+    let main = c.open("main.py");
+    let _ = c.diagnostics(&main, Some(1));
+    let helper = c.open_text("helper.py", "class NewChoice: pass\n");
+    let complete = |c: &mut Client, prefix: &str| {
+        let r: Option<CompletionResponse> = c.request::<request::Completion>(CompletionParams { text_document_position: tdp(&main, pos(0, prefix.len() as u32)), work_done_progress_params: Default::default(), partial_result_params: Default::default(), context: None });
+        let Some(CompletionResponse::List(list)) = r else { panic!("completion list") };
+        list.items
+    };
+    let items = complete(&mut c, "NewChoice");
+    let item = items.iter().find(|i| i.label == "NewChoice").expect("unsaved renamed class is importable immediately");
+    assert_eq!(item.additional_text_edits.as_ref().unwrap()[0].new_text, "from helper import NewChoice\n");
+    assert!(!items.iter().any(|i| i.label == "OldChoice"));
+    let actions: Option<CodeActionResponse> = c.request::<request::CodeActionRequest>(CodeActionParams { text_document: TextDocumentIdentifier { uri: main.clone() }, range: Range::new(pos(0, 0), pos(0, 9)), context: CodeActionContext { diagnostics: Vec::new(), only: Some(vec![CodeActionKind::QUICKFIX]), trigger_kind: None }, work_done_progress_params: Default::default(), partial_result_params: Default::default() });
+    assert!(actions.unwrap().iter().any(|a| matches!(a, CodeActionOrCommand::CodeAction(a) if a.title.contains("NewChoice") && a.title.to_lowercase().contains("import"))), "an import fix uses the unsaved definition");
+    c.notify::<notification::DidChangeTextDocument>(DidChangeTextDocumentParams { text_document: VersionedTextDocumentIdentifier { uri: helper.clone(), version: 2 }, content_changes: vec![TextDocumentContentChangeEvent { range: None, range_length: None, text: "class FreshChoice: pass\n".into() }] });
+    c.notify::<notification::DidChangeTextDocument>(DidChangeTextDocumentParams { text_document: VersionedTextDocumentIdentifier { uri: main.clone(), version: 2 }, content_changes: vec![TextDocumentContentChangeEvent { range: None, range_length: None, text: "FreshChoice()\n".into() }] });
+    let error = c.raw_request(request::ResolveCompletionItem::METHOD, serde_json::to_value(item).unwrap()).unwrap_err();
+    assert_eq!(error.code, lsp_server::ErrorCode::ContentModified as i32, "stale completion edits must not be returned again");
+    assert!(complete(&mut c, "FreshChoice").iter().any(|i| i.label == "FreshChoice"));
+    c.notify::<notification::DidCloseTextDocument>(DidCloseTextDocumentParams { text_document: TextDocumentIdentifier { uri: helper } });
+    c.open_text("brand_new.py", "class FreshChoice: pass\n");
+    let items = complete(&mut c, "FreshChoice");
+    let item = items.iter().find(|i| i.label == "FreshChoice").expect("new unsaved file is importable");
+    assert_eq!(item.additional_text_edits.as_ref().unwrap()[0].new_text, "from brand_new import FreshChoice\n");
+    c.shutdown();
+}

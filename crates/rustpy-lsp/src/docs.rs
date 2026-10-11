@@ -1,11 +1,9 @@
-//! Open documents: the client's text (with incremental changes applied) and
-//! the analysis copy of exactly that text once it has been synced.
+//! Open documents: the client's text with incremental changes applied.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use lsp_types::{TextDocumentContentChangeEvent, Uri};
-use rustpy_semantic::FileInfo;
 
 use crate::line_index::{Encoding, LineIndex};
 
@@ -18,15 +16,13 @@ pub struct Doc {
     pub is_python: bool,
     /// The text and its line starts.
     pub index: Arc<LineIndex>,
-    /// The analysis file holding exactly `index.text()` (`None` until synced).
-    pub file: Option<Arc<FileInfo>>,
 }
 
 impl Doc {
     pub fn new(uri: Uri, path: PathBuf, version: i32, language_id: &str, text: String) -> Self {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         let is_python = matches!(language_id, "python" | "py" | "pyi") || matches!(ext, "py" | "pyi" | "pyw");
-        Self { uri, path, version, is_python, index: Arc::new(LineIndex::new(text)), file: None }
+        Self { uri, path, version, is_python, index: Arc::new(LineIndex::new(text)) }
     }
 
     pub fn text(&self) -> &str {
@@ -55,7 +51,6 @@ impl Doc {
             }
         }
         self.version = version;
-        self.file = None;
     }
 }
 
