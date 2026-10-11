@@ -3932,11 +3932,13 @@ dependencies = [
  "anyhow",
  "dirs",
  "indexmap",
+ "libc",
  "log",
  "rustpy-core",
  "serde",
  "serde_json",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
