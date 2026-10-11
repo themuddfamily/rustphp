@@ -306,9 +306,12 @@ reviewed and merged as `abd5975`, with integrated VCS/UI checks and native Xvfb 
   Run to Cursor cleanup, debug stdin/options, completion layout, long status and
   console Stop across hide/reopen (`/tmp/rustpy-debugconsole-qa/outcomes.json`).
   Refreshed combined-main Xvfb prefix replacement saved both files correctly
-  (`/tmp/rustpy-reviewed-final-smoke/`). OPEN follow-up: refusing an
-  existing rename restores original text but leaves a clean document's modified
-  badge; isolated repair and review are in progress.
+  (`/tmp/rustpy-reviewed-final-smoke/`). The refused-rename modified-badge
+  follow-up is repaired by independently reviewed `7e4e5b7`, merged as `452e7b9`.
+  Clean/dirty/cancel native probes and save/undo/history regressions passed;
+  integrated workspace Clippy, text/UI tests (585 passed, zero failed, one
+  ignored), rebuilt binary and tracked real-stdio checks passed. This follow-up
+  is RESOLVED. Logs: `/tmp/rustpy-rename-restored-integrated-*.log`.
 - Code insight 3: all three reproduced origin/abstract-enforcement defects FIXED
   by independently reviewed `acadf90`, merged as `e50e38f`. Deepest explicit
   project roots determine project ownership without unlocking nested virtualenv

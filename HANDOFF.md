@@ -63,19 +63,22 @@ that list. This file tells the next agent where the work stands and how to conti
   integrated workspace clippy, CLI/LSP/main/UI tests (667 passed, one ignored),
   binary build and tracked real-stdio fixture passed
   (`/tmp/rustpy-cli-lsp-integrated-*.log`).
-- Active isolated repair: `fix/rename-restored-dirty`
-  (worktree `/tmp/rustpy-rename-restored-dirty`), preserving document
-  content identity after a refused rename. Root owns documentation and sequential
-  integration. Tabs/focus native QA passed 29 bounded probes and run/rename covered
-  15 cases; evidence is `/tmp/rustpy-tabs-focus-qa/evidence.json` and
-  `/tmp/rustpy-run-rename-artifacts/outcomes.md`. Find/replace was rechecked with
-  native prefix/suffix, multiline, repeated-replace and focus cases under
-  `/tmp/rustpy-qa-find-recheck/`; initial loaded Save pauses remain recorded,
-  warm serial repeats had no freeze messages. All six original debugger/console
-  cases passed on pinned `2709fb1`, with exact per-case evidence in
-  `/tmp/rustpy-debugconsole-qa/outcomes.json`. Refreshed combined main also passed
-  native prefix replacement (`/tmp/rustpy-reviewed-final-smoke/`). The only new
-  QA repair awaiting integration is the refused-rename modified badge. Roadmap
+- Refused-rename save-state repair `7e4e5b7` passed independent exact-hash
+  review, 26 text and 557 UI tests, Clippy/build, and clean/dirty/cancel native
+  checks; merged as `452e7b9`. Integrated workspace Clippy, text/UI tests
+  (585 passed, zero failed, one ignored), rebuilt binary and real-stdio checks
+  passed. Root handle `12099` completed successfully.
+  Logs: `/tmp/rustpy-rename-restored-integrated-{clippy,tests,build,stdio}.log`.
+  Native evidence: `/tmp/rustpy-rename-restored-dirty-smoke/outcomes.md`.
+  Root owns documentation and sequential integration. Tabs/focus native QA
+  passed 29 bounded probes and run/rename covered 15 cases; evidence is
+  `/tmp/rustpy-tabs-focus-qa/evidence.json` and
+  `/tmp/rustpy-run-rename-artifacts/outcomes.md`. Find/replace was rechecked
+  under `/tmp/rustpy-qa-find-recheck/outcomes.json`; initial loaded Save pauses
+  remain recorded, warm serial repeats had no freeze messages. All six original
+  debugger/console cases passed on pinned `2709fb1`, with exact per-case evidence
+  in `/tmp/rustpy-debugconsole-qa/outcomes.json`. Refreshed combined main also
+  passed native prefix replacement (`/tmp/rustpy-reviewed-final-smoke/`). Roadmap
   diagnostic/crash-hook and custom JSON UI theme batches are active in separate
   worktrees (`/tmp/rustpy-diagnostics-fixes`, `/tmp/rustpy-custom-ui-themes`);
   they merge after that repair. Root wired the diagnostic Help/Find Action export
@@ -95,8 +98,9 @@ that list. This file tells the next agent where the work stands and how to conti
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.
 - Every feature branch is merged; nothing is waiting under `unmerged/` any more.
-- Several merged branches never finished their adversarial review. Their open findings are
-  in `docs/review-backlog.md`.
+- All original review-backlog findings have now been independently rechecked
+  and resolved; all six original QA groups were rechecked under Xvfb. New
+  roadmap batches remain unmerged until their reviews and gates pass.
 
 ## Ground rules (the user asked for these)
 

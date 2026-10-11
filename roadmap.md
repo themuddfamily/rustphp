@@ -450,13 +450,23 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-11 — Refused in-place rename now restores the correct saved-content
+  identity while preserving prior dirty edits, Save events, undo/redo branches
+  and carets. Independent review and native clean/dirty/cancel checks passed;
+  merged as `452e7b9`. Integrated workspace Clippy, text/UI tests (585 passed,
+  zero failed, one ignored), binary build and real-stdio fixture passed. All
+  original backlog findings and six QA groups are rechecked/resolved. Foundation
+  diagnostics, custom JSON UI themes and modern outline emoji font batches remain
+  under review; no broad item is marked complete before their final integration.
+
+
 - 2026-10-11 — Independently reviewed distribution/update-check (`2767842`),
   zero-width Replace in Files (`9bb6198`) and project-origin/abstract-enforcement
   (`e50e38f`) repairs merged sequentially. Combined main workspace Clippy,
   full tests (2,381 passed, zero failed, 17 ignored), desktop build and real-stdio
   fixture passed. Native QA: 29 tabs/focus probes, 15 run/rename cases and bounded
   find/replace checks; all six debugger/console cases passed on pinned `2709fb1`.
-  Refused-rename modified badge repair remains active. Foundation gap analysis found explicit missing
+  Refused-rename modified badge repair subsequently merged as `452e7b9`. Foundation gap analysis found explicit missing
   requirements, so these repairs do not change broad roadmap completion marks.
 
 
