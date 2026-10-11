@@ -26,11 +26,13 @@ bypassed by the legacy Fetch and Update Project implementations.
 
 ## Rendered documentation comments and reader mode
 
-State: independently re-audited on 2026-10-11. Most findings are fixed; library
-locking lacks a persistent/global opt-out and default folding still hides reader
-rendering. Independent cached-library probes reproduced both remaining portions.
-Existing semantic/text/package and targeted documentation/rename/link regressions
-passed. Browser launch and GUI reader checks were not exercised in this audit.
+State: all original findings resolved on 2026-10-11. Reader repairs `8e22478`
+were independently reviewed and merged as `486ca1e`. Persistent library protection
+is independent of reader rendering; rendered docstrings override default folding.
+Rebuilt-binary Xvfb checks exercised protected-library feedback, external reload,
+the settings opt-out, saving and reopening editable library sources. Evidence is
+under `/tmp/rustpy-docs-smoke/`; integrated workspace clippy and settings/UI tests
+passed (593 passed, one ignored). Browser launch remains source-reviewed only.
 
 - FIXED (reset advances the document version): original finding: Stale rendered docstrings hide real code after a file changes on disk. Document::reset (crates/rustpy-text/src/document.rs:335) rebuilds the document, which sets the version back to 0. doc_render::regions() (crates/rustpy-ui/src/editor/doc_render.rs:98-101) caches by version only, so a file that was opened and never edited keeps the OLD regions after any reload: reconcile_external_changes, reload_tab_from_disk, reload_changed_files (app.rs:740/1277/1290). REPRO: turn on Render documentation comments, open an unedited app.py, then change it on disk (git pull; I inserted 6 comment lines and chan…
 - FIXED (read-only target preflight prevents partial rename): original finding: Rename is half-applied but reported as successful. Library tabs now open read-only (app.rs:697). rename_everywhere writes closed files to disk (app/refactor_ui.rs:161) and applies edits to open tabs (refactor_ui.rs:157) without checking is_read_only. The refused edit is only logged (editor/state.rs:401). REPRO: project with a .venv whose site-packages has libdemo/__init__.py defining f; main.py calls libdemo.f(1). Open libdemo/__init__.py (e.g. by Ctrl+click), switch to main.py, press Shift+F6 on f and rename. The status says "Renamed 2 occurrence(s) to 'fg2'": main.py now calls libdemo.fg2 bu…
@@ -38,10 +40,10 @@ passed. Browser launch and GUI reader checks were not exercised in this audit.
 - FIXED (reset preserves read-only state): original finding: Reload drops a library file's read-only lock and reader mode. The same Document::reset (document.rs:335) sets read_only back to false, and lock_library_file only runs in apply_interpreter_paths. REPRO: open site-packages/libdemo/__init__.py (shows read-only and reader mode), then File › Reload from Disk, or any external change, git checkout/pull, or Synchronize. The 'read-only' label disappears, docstrings show as source, and typing changes the library buffer: the tab shows *__init__.py and the line reads 'return xabc' (smoke run3).
 - FIXED (bounded block and inline nesting): original finding: Crash on crafted docstrings. Nesting depth is a u8 and is incremented with `depth + 1` at doc_blocks.rs:386 (indented block), 428 (block quote), 436 (<Tip>) and 591 (admonition); it overflows at 256 levels and panics in dev builds, which scripts/smoke.sh uses. REPRO: a site-packages .py whose docstring has one line of 300 '> ' markers. Opening it (reader mode renders by default) kills the IDE with 'panicked at crates/rustpy-semantic/src/doc_blocks.rs:428:70: attempt to add with overflow', exit 101 (smoke run4). 300 '<Tip>' lines or a 300-step indentation staircase do the same. Release builds w…
 - FIXED (cached backwards markup lookup; crafted-input regressions): original finding: Quadratic inline-markup scan freezes the UI. markup_end (doc_blocks.rs:1027) rescans to the end of the paragraph for every `*` / `**` opener with no valid closer. A paragraph of '*a ' repeated 5,000 times (15 KB) takes 1.1 s, and 20,000 times (60 KB) takes 13 s in release (46 s in dev). It runs on the UI thread, and docstrings near the view are laid out whatever the 6 ms budget (view.rs:1475). Real docstrings are fine (worst 37 ms over 123k literals), so only a crafted library file freezes the IDE when opened.
-- PARTIALLY FIXED / OPEN (feedback exists; no persistent/global opt-out): original finding: Library sources are always read-only, with no feedback and no opt-out. app.rs:695-697 makes every library .py read-only regardless of Settings › Editor › Reader Mode 'Use reader mode…'. Keystrokes are dropped silently: only log::warn at editor/state.rs:401, with no status message or 'edit anyway?' prompt. The only way to edit is clicking the small status-bar 'read-only' label, again each time the file is reopened. REPRO: Ctrl+click into a stdlib or site-packages function and type; nothing happens and nothing says why (smoke run2). Patching a library while debugging worked before this branch. A…
+- FIXED (persistent protection preference, feedback and per-file override): original finding: Library sources are always read-only, with no feedback and no opt-out. app.rs:695-697 makes every library .py read-only regardless of Settings › Editor › Reader Mode 'Use reader mode…'. Keystrokes are dropped silently: only log::warn at editor/state.rs:401, with no status message or 'edit anyway?' prompt. The only way to edit is clicking the small status-bar 'read-only' label, again each time the file is reopened. REPRO: Ctrl+click into a stdlib or site-packages function and type; nothing happens and nothing says why (smoke run2). Patching a library while debugging worked before this branch. A…
 - FIXED (unknown directives preserve their bodies): original finding: Rendered docs silently drop directive content. directive() ends with `_ => {}` (doc_blocks.rs:615), which discards the whole body of every directive it doesn't handle. Measured over local stdlib and dist-packages: autosummary (290 occurrences, about 8.6k words, the numpy/scipy API listings), plot (130, example code), autoclass, dialect, legacy (sqlalchemy/scipy prose), testoutput (56), container, list-table, glossary, attribute. Examples: the scipy/signal/__init__.py module docstring renders without 92% of its words, and the `.. container:: topic` prose in sqlalchemy/dialects/postgresql/hstore…
 - RESOLVED (historical merge already integrated): original finding: Merge risk. The branch is based on 08487b7, about 20 commits behind main, and git merge-tree shows conflicts in 6 files: actions.rs, app.rs, app/settings_ui.rs, editor/mod.rs, editor/state.rs and editor/view.rs. main already has the same sticky-lines probe clamp, so the 'unrelated crash fix' is a duplicate. main also rewrote the primary-click/drag block (a drag now starts at the press origin) that the doc-click, link and gutter code hooks into (view.rs around lines 1079-1100), so the doc_hit/pos_from_pointer handling must be re-merged carefully and re-tested.
-- OPEN (default folds hide rendered reader docstrings): original finding: Minor. With 'fold docstrings by default' on, multi-line docstrings stay folded instead of rendering, in reader mode too: shown_regions skips folded docstrings (doc_render.rs:245) and apply_default_folds also runs for library files. Reader mode then shows `"""Add numbers...."""` placeholders instead of rendered docs (smoke run13).
+- FIXED (rendering unfolds docs and overrides default docstring folds): original finding: Minor. With 'fold docstrings by default' on, multi-line docstrings stay folded instead of rendering, in reader mode too: shown_regions skips folded docstrings (doc_render.rs:245) and apply_default_folds also runs for library files. Reader mode then shows `"""Add numbers...."""` placeholders instead of rendered docs (smoke run13).
 
 
 ## Debugger 2: inline values, breakpoint properties, hover evaluation, threads
@@ -275,16 +277,24 @@ open; resolving these Git findings does not claim all VCS operations are seriali
   of rejecting the stale request. Real stdio repros are
   `/tmp/review-lsp-unsaved.py` and `/tmp/review-lsp-race.py`. Repairs are in progress;
   this initial audit does not claim the entire server reviewed.
-- Distribution (rpm/Flatpak/Snap manifests, arm64/universal builds, Check for Updates): stopped part-way, merged as is.
+- Distribution: independent audit on 2026-10-11 confirmed four OPEN findings:
+  update requests bypass configured IDE proxy/certificate handling; stable
+  releases beyond the first page are missed; Flatpak bundles ignore requested
+  target architecture; macOS prerelease builds use an invalid short bundle
+  version. Local proxy/feed and copied-script probes reproduced these defects
+  under `/tmp/rustpy-distribution-audit/`. Repairs and stale-repository response
+  investigation are in progress. Native installation, cross-architecture
+  execution, notarization and release-workflow execution remain unverified.
 - QA-sweep fixes (find/replace, focus and settings, tabs, rename, run, debugger/console): three groups finished, three stopped part-way; reviews did not complete.
 - Code insight 3 (probable-bug inspections, external documentation, library detection): its third review did not complete.
-- Black-compatible formatter: independent audit on 2026-10-11 found two OPEN
-  data-corruption issues. Partial range formatting can apply only the deletion
-  half of a full-file diff and remove a list element while keeping valid Python.
-  Bytes literals containing literal `\\uABCD` or `\\N{en dash}` are normalized as
-  Unicode escapes, changing runtime bytes; the equivalence fingerprint repeats
-  the same normalization and accepts the change. Repros are in
-  `/tmp/rustpy-formatter-audit/`. The remaining formatter review is in progress.
+- Black-compatible formatter: original data-corruption findings FIXED by
+  independently reviewed `c3f380d`, merged as `099f241` on 2026-10-11. Range edits
+  preserve complete statements and unselected text, including CRLF offsets;
+  bytes Unicode-looking escapes preserve their runtime bytes. Full formatter
+  tests (60) and independent CPython AST probes over 465 overlapping byte
+  selections passed. Integrated workspace clippy and formatter/settings/UI
+  tests passed (653 passed, one ignored). Repros remain under
+  `/tmp/rustpy-formatter-audit/`.
 
 ## File and Code Templates, fonts, External Tools (merged 2026-10-10)
 

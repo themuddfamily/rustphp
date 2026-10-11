@@ -43,13 +43,19 @@ that list. This file tells the next agent where the work stands and how to conti
   leak inner bodies into inline values; default docstring folding hides rendered
   reader content; LSP unsaved declarations leave auto-import suggestions stale.
   These need fixes and independent review before marking their sections resolved.
+- Reader rendering and persistent library protection preference are reviewed
+  and merged as `486ca1e` (author `8e22478`); integrated clippy and settings/UI
+  tests passed (593 passed, one ignored), with Xvfb evidence under
+  `/tmp/rustpy-docs-smoke/`. Formatter range/bytes/CRLF repairs are independently
+  reviewed and merged as `099f241` (author `c3f380d`); integrated workspace
+  clippy and formatter/settings/UI tests passed (653 passed, one ignored).
 - Active isolated repair branches: `fix/core-git-guard` (Git serialization and
-  configured executable), `fix/rendered-docs-reader` (folding and persistent library
-  protection opt-out), `fix/debugger-passive-hover` (cached hover and multiline scopes),
-  CLI/LSP snapshot/launcher fixes, and `fix/review-formatter` (partial range/bytes/CRLF
-  corruption). Root owns documentation and integration; author branches do not edit
-  these records. Distribution/update-check audit found additional open issues and
-  awaits implementation. QA step 4 and roadmap gap analysis still remain.
+  configured executable), `fix/debugger-passive-hover` (cached hover and multiline
+  scopes, independent signoff received), `fix/cli-lsp-review` (snapshot/index/
+  launcher), and `fix/review-distribution` (update networking/pagination and
+  packaging metadata). Root owns documentation and sequential integration;
+  author branches do not edit these records. QA step 4 and roadmap gap analysis
+  still remain.
 - Roadmap: **70 items done `[x]`, 219 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.

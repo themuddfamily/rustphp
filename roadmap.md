@@ -450,6 +450,14 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-11 — Independently reviewed reader and formatter backlog repairs merged
+  (`486ca1e`, `099f241`). Library write protection has a persisted opt-out;
+  rendered documentation stays visible with default docstring folding. Selected
+  formatting preserves Python meaning and unselected text, including CRLF and
+  bytes escapes. Native Xvfb reader checks and independent CPython range probes
+  passed; integrated workspace clippy and 653 touched-crate tests passed (one
+  ignored). Roadmap marks remain unchanged pending complete feature gap analysis.
+
 - 2026-10-11 — All four paused backlog branches are independently reviewed and
   merged: plugins `6f39a3a`, run/test `1a32534`, networking/secrets `c9595a1`,
   persistent index `a3873f9`. Focused regressions and rebuilt-binary Xvfb checks
