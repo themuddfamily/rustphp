@@ -1,12 +1,12 @@
 //! Building and refreshing indexes.
 //!
 //! [`refresh`] brings an index up to date with the files on disk: a file
-//! whose size and modification time are unchanged keeps its entry without
-//! being read; a changed file is read and hashed, and only parsed when no
+//! is read within the size budget and hashed, and only parsed when no
 //! entry with that content hash exists (in the old index or in a shared
 //! bundle). Files are processed on a few worker threads; progress and
 //! cancellation go through [`Progress`].
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -88,7 +88,7 @@ impl Default for BuildOptions {
 pub struct RefreshStats {
     /// Files in the new index.
     pub files: usize,
-    /// Size and modification time unchanged: not read.
+    /// Content, size and modification time unchanged: not parsed.
     pub unchanged: usize,
     /// Stamp changed but the content hash did not: not parsed.
     pub rehashed: usize,
@@ -294,7 +294,7 @@ struct Outcome {
 }
 
 /// Brings `old` (if any) up to date with `files` below `roots`, reusing
-/// entries by stamp and by content hash (also from `shared` bundles), and
+/// entries by validated content hash (also from `shared` bundles), and
 /// returns the new index, or `None` when `old` is still up to date. `files`
 /// lists what to index (see [`walk_library_roots`]; a project passes its own
 /// file list).
@@ -419,37 +419,125 @@ fn rel_string(p: &Path) -> String {
     s
 }
 
-fn process(path: &Path, rel: &str, previous: Option<(u32, &crate::index::FileRec)>, old_by_hash: &FxHashMap<ContentHash, u32>, shared: &[FxHashMap<ContentHash, u32>], opts: &BuildOptions) -> Outcome {
-    let skip = || Outcome { size: 0, mtime_ns: 0, hash: ContentHash::default(), payload: Payload::Skip, how: How::Skipped };
-    let Ok(meta) = std::fs::metadata(path) else { return skip() };
+fn process(
+    path: &Path,
+    rel: &str,
+    previous: Option<(u32, &crate::index::FileRec)>,
+    old_by_hash: &FxHashMap<ContentHash, u32>,
+    shared: &[FxHashMap<ContentHash, u32>],
+    opts: &BuildOptions,
+) -> Outcome {
+    let skip = || Outcome {
+        size: 0,
+        mtime_ns: 0,
+        hash: ContentHash::default(),
+        payload: Payload::Skip,
+        how: How::Skipped,
+    };
+    let Ok(meta) = std::fs::metadata(path) else {
+        return skip();
+    };
+    if !meta.is_file() {
+        return skip();
+    }
     let (size, mtime) = (meta.len(), mtime_ns(&meta));
     let name = rel.rsplit('/').next().unwrap_or(rel);
     if extension_module_stem(name).is_some() && !name.ends_with(".py") {
-        return Outcome { size, mtime_ns: mtime, hash: ContentHash::default(), payload: Payload::Bare { extension: true }, how: How::Extension };
-    }
-    if let Some((j, f)) = previous {
-        if f.size == size && f.mtime_ns == mtime && f.flags & FILE_EXTENSION == 0 && (!f.hash.is_none() || size > opts.max_file_size) {
-            return Outcome { size, mtime_ns: mtime, hash: f.hash, payload: Payload::Old(j), how: How::Unchanged };
-        }
+        return Outcome {
+            size,
+            mtime_ns: mtime,
+            hash: ContentHash::default(),
+            payload: Payload::Bare { extension: true },
+            how: How::Extension,
+        };
     }
     if size > opts.max_file_size {
-        return Outcome { size, mtime_ns: mtime, hash: ContentHash::default(), payload: Payload::Bare { extension: false }, how: How::Bare };
+        if let Some((j, f)) = previous {
+            if f.size == size
+                && f.mtime_ns == mtime
+                && f.flags & FILE_EXTENSION == 0
+                && f.hash.is_none()
+            {
+                return Outcome {
+                    size,
+                    mtime_ns: mtime,
+                    hash: f.hash,
+                    payload: Payload::Old(j),
+                    how: How::Unchanged,
+                };
+            }
+        }
+        return Outcome {
+            size,
+            mtime_ns: mtime,
+            hash: ContentHash::default(),
+            payload: Payload::Bare { extension: false },
+            how: How::Bare,
+        };
     }
-    let Ok(bytes) = std::fs::read(path) else { return skip() };
+    let Ok(file) = crate::store::open_source(path) else {
+        return skip();
+    };
+    let Ok(opened) = file.metadata() else {
+        return skip();
+    };
+    if !opened.is_file() {
+        return skip();
+    }
+    let mtime = mtime_ns(&opened);
+    let mut bytes = Vec::new();
+    if file
+        .take(opts.max_file_size.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return skip();
+    }
+    if bytes.len() as u64 > opts.max_file_size {
+        return Outcome {
+            size: bytes.len() as u64,
+            mtime_ns: mtime,
+            hash: ContentHash::default(),
+            payload: Payload::Bare { extension: false },
+            how: How::Bare,
+        };
+    }
     let hash = ContentHash::of(&bytes);
     // The size may have changed between the stat and the read.
     let size = bytes.len() as u64;
     if let Some((j, f)) = previous {
         if f.hash == hash {
-            return Outcome { size, mtime_ns: mtime, hash, payload: Payload::Old(j), how: How::Rehashed };
+            return Outcome {
+                size,
+                mtime_ns: mtime,
+                hash,
+                payload: Payload::Old(j),
+                how: if f.size == size && f.mtime_ns == mtime {
+                    How::Unchanged
+                } else {
+                    How::Rehashed
+                },
+            };
         }
     }
     if let Some(&j) = old_by_hash.get(&hash) {
-        return Outcome { size, mtime_ns: mtime, hash, payload: Payload::Old(j), how: How::Reused };
+        return Outcome {
+            size,
+            mtime_ns: mtime,
+            hash,
+            payload: Payload::Old(j),
+            how: How::Reused,
+        };
     }
     for (k, map) in shared.iter().enumerate() {
         if let Some(&j) = map.get(&hash) {
-            return Outcome { size, mtime_ns: mtime, hash, payload: Payload::Shared(k, j), how: How::Shared };
+            return Outcome {
+                size,
+                mtime_ns: mtime,
+                hash,
+                payload: Payload::Shared(k, j),
+                how: How::Shared,
+            };
         }
     }
     let text = String::from_utf8_lossy(&bytes);
@@ -461,7 +549,13 @@ fn process(path: &Path, rel: &str, previous: Option<(u32, &crate::index::FileRec
             FileSymbols::default()
         }
     };
-    Outcome { size, mtime_ns: mtime, hash, payload: Payload::Fresh(symbols), how: How::Parsed }
+    Outcome {
+        size,
+        mtime_ns: mtime,
+        hash,
+        payload: Payload::Fresh(symbols),
+        how: How::Parsed,
+    }
 }
 
 #[cfg(test)]
@@ -557,7 +651,7 @@ mod tests {
         assert_eq!((stats.files, stats.parsed, stats.added, stats.extensions, stats.unchanged), (7, 6, 7, 1, 0), "{stats:?}");
         assert!(first.module_path("pkg._speedups").is_some());
         assert_eq!(first.module_path("types"), Some(dir.path().join("site/types-stubs/__init__.pyi")));
-        // Nothing changed: nothing is read.
+        // Nothing changed: validated content is reused without parsing.
         let (second, stats) = build(Some(&first), dir.path(), &[]);
         assert_eq!((stats.unchanged, stats.parsed, stats.added, stats.removed), (6, 0, 0, 0), "{stats:?}");
         assert!(!stats.changed());
@@ -584,6 +678,80 @@ mod tests {
         let (fourth, stats) = build(Some(&third), dir.path(), &[]);
         assert_eq!((stats.parsed, stats.reused, stats.added), (0, 1, 1), "{stats:?}");
         assert_eq!(fourth.search("Engine", &SearchOptions { classes_only: true, ..Default::default() }, &score).len(), 2);
+    }
+
+    #[test]
+    fn restored_mtime_edits_refresh_persisted_symbols_and_renames() {
+        let dir = lib_tree();
+        let path = dir.path().join("site/single.py");
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let (first, _) = build(None, dir.path(), &[]);
+        let cache = dir.path().join("cached.rpidx");
+        crate::IndexStore::save(&cache, &first).unwrap();
+        let before_len = std::fs::metadata(&path).unwrap().len();
+        write(dir.path(), "site/single.py", "def edited():\n    pass\n");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), before_len);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let first = crate::IndexStore::load(&cache).unwrap();
+        let (fresh, stats) = build(Some(&first), dir.path(), &[]);
+        assert_eq!(stats.parsed, 1);
+        assert!(fresh
+            .search("helper", &SearchOptions::default(), &score)
+            .is_empty());
+        assert_eq!(
+            fresh
+                .search("edited", &SearchOptions::default(), &score)
+                .len(),
+            1
+        );
+        crate::IndexStore::save(&cache, &fresh).unwrap();
+        let fresh = crate::IndexStore::load(&cache).unwrap();
+        std::fs::rename(&path, dir.path().join("site/renamed.py")).unwrap();
+        let (renamed, stats) = build(Some(&fresh), dir.path(), &[]);
+        assert_eq!((stats.added, stats.removed, stats.reused), (1, 1, 1));
+        assert_eq!(
+            renamed.search("edited", &SearchOptions::default(), &score)[0].module,
+            "renamed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_sources_and_index_loads_do_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe.py");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        assert!(crate::IndexStore::load(&fifo).is_err());
+        let roots = [RootSpec { path: dir.path().to_path_buf(), kind: RootKind::Project }];
+        let (_, stats) = refresh(None, IndexMeta::default(), &roots, vec![SourceFile { root: 0, path: fifo }], &[], &opts(), &Progress::default()).unwrap();
+        assert_eq!((stats.files, stats.skipped), (0, 1));
+    }
+
+    #[test]
+    fn nonregular_source_is_skipped_without_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [RootSpec {
+            path: dir.path().to_path_buf(),
+            kind: RootKind::Project,
+        }];
+        let path = dir.path().join("directory.py");
+        std::fs::create_dir(&path).unwrap();
+        let (_, stats) = refresh(
+            None,
+            IndexMeta::default(),
+            &roots,
+            vec![SourceFile { root: 0, path }],
+            &[],
+            &opts(),
+            &Progress::default(),
+        )
+        .unwrap();
+        assert_eq!((stats.files, stats.skipped), (0, 1));
     }
 
     #[test]

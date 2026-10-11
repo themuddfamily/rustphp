@@ -366,10 +366,10 @@ fn index_section(ui: &mut egui::Ui, theme: &UiTheme, title: &str, view: Option<&
         ui.horizontal(|ui| {
             let (refresh, rebuild) = actions;
             let idle = v.running.is_none();
-            if ui.add_enabled(idle && !v.suppressed, egui::Button::new("Refresh")).on_hover_text("Re-read files that changed since the last refresh").clicked() {
+            if ui.add_enabled(idle && !v.suppressed, egui::Button::new("Refresh")).on_hover_text("Validate file content and refresh changed symbols").clicked() {
                 *action = Some(refresh);
             }
-            if ui.button("Rebuild").on_hover_text("Parse every file again (shared bundles are still used)").clicked() {
+            if ui.button("Rebuild").on_hover_text("Discard cached symbols and rebuild from current files (shared bundles are still used)").clicked() {
                 *action = Some(rebuild);
             }
             if let Some(file) = v.file.as_ref().filter(|f| f.is_file()) {
