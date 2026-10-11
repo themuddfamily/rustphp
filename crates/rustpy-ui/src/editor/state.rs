@@ -505,6 +505,32 @@ impl EditorState {
         }
     }
 
+    /// Return to a retained undo branch and restore its editor selection.
+    pub fn select_history(&mut self, id: rustpy_text::HistoryId) -> Result<(), rustpy_text::HistoryError> {
+        if id == self.doc.current_history() { return Ok(()); }
+        let selections = self.doc.select_history(id)?;
+        self.last_op = LastOp::Other;
+        self.auto_closers.clear();
+        self.set_selections(selections);
+        Ok(())
+    }
+
+    pub fn begin_transaction(&mut self, label: &str) -> Result<rustpy_text::TransactionToken, rustpy_text::HistoryError> {
+        self.doc.begin_transaction(&self.selections(), Some(label))
+    }
+
+    pub fn commit_transaction(&mut self, token: rustpy_text::TransactionToken) -> Result<(), rustpy_text::HistoryError> {
+        self.doc.commit_transaction(token, &self.selections())
+    }
+
+    pub fn rollback_transaction(&mut self, token: rustpy_text::TransactionToken) -> Result<(), rustpy_text::HistoryError> {
+        let selections = self.doc.rollback_transaction(token)?;
+        self.last_op = LastOp::Other;
+        self.auto_closers.clear();
+        self.set_selections(selections);
+        Ok(())
+    }
+
     // ----- highlighting -----------------------------------------------------
 
     /// Highlight spans for the current document version (cached). With a
@@ -987,7 +1013,20 @@ impl EditorState {
         sorted.sort_by_key(|e| e.range.start());
         let carets: Vec<Caret> = self.carets.iter().map(|k| Caret::new(map_offset(&sorted, k.sel.anchor, false), map_offset(&sorted, k.sel.head, false))).collect();
         self.last_op = LastOp::Other;
-        self.apply(sorted, carets, EditGroup::Separate, Some(label))
+        let token = match self.begin_transaction(label) {
+            Ok(token) => token,
+            Err(error) => {
+                if error == rustpy_text::HistoryError::ReadOnly { self.read_only_refused = true; }
+                return false;
+            }
+        };
+        if self.apply(sorted, carets, EditGroup::Separate, Some(label)) {
+            self.commit_transaction(token).expect("the command owns the innermost transaction");
+            true
+        } else {
+            self.rollback_transaction(token).expect("the rejected command owns its transaction");
+            false
+        }
     }
 
     // ----- line helpers -----------------------------------------------------

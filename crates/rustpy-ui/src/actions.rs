@@ -62,6 +62,7 @@ actions! {
     // ----- Edit ------------------------------------------------------------
     Undo => ("$Undo", "Undo", ["Ctrl+Z"]),
     Redo => ("$Redo", "Redo", ["Ctrl+Shift+Z"]),
+    UndoHistory => ("UndoHistory", "Undo History…", []),
     Cut => ("$Cut", "Cut", ["Ctrl+X", "Shift+Delete"]),
     Copy => ("$Copy", "Copy", ["Ctrl+C", "Ctrl+Insert"]),
     Paste => ("$Paste", "Paste", ["Ctrl+V", "Shift+Insert"]),
