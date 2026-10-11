@@ -614,7 +614,7 @@ mod tests {
         let mut stale = find_project(directory.path(), &file).unwrap().unwrap();
         stale.project = Some(a);
         assert!(matches!(
-            ipc::forward_window(&stale, &args.targets, false, None),
+            ipc::forward_window(&stale, &[OpenTarget::new(&file)], false, None),
             Err(ipc::ForwardError::Rejected(_))
         ));
     }
