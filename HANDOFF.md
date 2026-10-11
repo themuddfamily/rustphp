@@ -10,9 +10,11 @@ that list. This file tells the next agent where the work stands and how to conti
 - Work resumed with **gpt-6.1-sol** subagents, as corrected by the user; the older
   Opus instruction is superseded. Plugins backlog fixes were independently
   reviewed and merged as `6f39a3a` (author commit `0ba08d2`); all six findings
-  are resolved with regressions and Xvfb checks. Agents are finishing netsec,
-  index and run/test in their existing isolated worktrees. Independent reviews
-  of netsec and index are running; root is reviewing run/test.
+  are resolved with regressions and Xvfb checks. Run/test was independently reviewed
+  by root and merged as `1a32534` (author `4bf1862`); networking/secrets was
+  independently reviewed and merged as `c9595a1` (author `7ae066f`). Index author
+  `ef469b2` has independent signoff and final-binary Xvfb acceptance; integration
+  is next, after the networking integration gate finishes.
 - Baseline `main` (`dfb900e`): workspace clippy with all targets and denied warnings
   and `cargo test --workspace --no-fail-fast` passed on 2026-10-11;
   logs are `/tmp/rustpy-main-baseline-clippy.log` and
@@ -22,6 +24,16 @@ that list. This file tells the next agent where the work stands and how to conti
   Integrated plugins workspace clippy and touched-crate tests passed;
   logs are `/tmp/rustpy-plugins-integrated-clippy.log` and
   `/tmp/rustpy-plugins-integrated-tests.log`. Push only after the gates pass.
+- Integrated run/test workspace clippy and touched-crate tests passed (661 passed,
+  one ignored); logs are `/tmp/rustpy-runtest-integrated-clippy.log` and
+  `/tmp/rustpy-runtest-integrated-tests.log`. Networking integration checks are
+  running; source review alone does not replace those gates.
+- The resumed independent backlog audit found remaining defects beyond the paused
+  branches: independent Git job owners overlap; passive debugger hover still
+  evaluates properties/subscripts/`__repr__`; multiline function/class headers
+  leak inner bodies into inline values; default docstring folding hides rendered
+  reader content; LSP unsaved declarations leave auto-import suggestions stale.
+  These need fixes and independent review before marking their sections resolved.
 - Roadmap: **70 items done `[x]`, 219 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.
