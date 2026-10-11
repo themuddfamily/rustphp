@@ -54,6 +54,8 @@ pub struct Step {
     /// Only explicit encoding conversions participate in format undo. Legacy
     /// format setters remain independent of text transactions and rollback.
     pub encoding: Option<(crate::Encoding, crate::Encoding)>,
+    /// Full format metadata belongs only to explicit prepared-save units.
+    pub format: Option<(crate::DocumentFormat, crate::DocumentFormat)>,
 }
 
 /// A user-visible undo unit. Several steps may be merged into one transaction.
@@ -180,6 +182,18 @@ impl UndoHistory {
             },
             merge,
         );
+    }
+
+    pub fn push_batch(&mut self, steps: Vec<Step>, before: Vec<Selection>, after: Vec<Selection>, label: Option<String>, content_before: u64, content_after: u64) {
+        if let Some(frame) = self.pending.last_mut() {
+            let t = &mut frame.transaction;
+            t.steps.extend(steps);
+            t.after = after;
+            t.content_after = content_after;
+            if t.label.is_none() { t.label = label; }
+        } else {
+            self.record(Transaction { steps, before, after, mergeable: false, label, content_before, content_after }, false);
+        }
     }
 
     fn record(&mut self, transaction: Transaction, merge: bool) {
