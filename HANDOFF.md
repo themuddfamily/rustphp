@@ -274,6 +274,33 @@ that list. This file tells the next agent where the work stands and how to conti
   into the isolated candidate `7f5fbc7`; workspace Clippy passed and affected tests,
   build, tracked stdio and the unchanged actual LSP probe run in `19896`. Native
   directive-policy acceptance remains pending before integrating the import owner.
+  Import owner `7f5fbc7` passed workspace Clippy, 915 affected tests (zero failures,
+  two ignored), build, all four tracked stdio cases and the unchanged three-case
+  actual LSP organize-imports probe. Root and independent Xvfb retained encoding
+  headers, original suppression targets and Unicode; a root disabled-region check
+  preserved alias order while removing the selected unused alias. Import merged
+  as `4094a38`, with independent byte-for-byte integration review preserving both
+  accepted undo/session bridges. Evidence: `/tmp/rustpy-imports-directives-native/`
+  and `/tmp/import-review-final-native/`.
+  Combined main gate `99250` passed workspace Clippy but full tests ended with
+  2,545 passed, one failed, 17 ignored (117 targets). The sole failure is the
+  existing missing-input-file fallback assertion in rustpy-run/process.rs:558;
+  the child read pip output through the container's regular-file `/dev/null`,
+  which was empty by the later test assertion. Root verified its regular-file
+  mode without changing it. Build/stdio did not run after this failed test gate.
+  A bounded independent run-stdin repair is active before retry/push.
+  Project environment owner `2890b7c` passed independent seven tests and 185-line
+  original-body/runtime parity. Its actual UI run/terminal consumers are connected
+  at isolated `d3b0dd8`, source-approved. First gate `14518` failed Clippy on a
+  now-test-only PathBuf import; final `37116` passed workspace Clippy, project/UI
+  tests and build after scoping that import correctly. Actual native run/terminal
+  acceptance remains pending. Shared diagnostic composition owner `7456e907`
+  passed 119 analysis tests (one ignored), owner Clippy and independent seven
+  focused cases/source review; client UI/LSP/CLI bridges remain pending.
+  A read-only marker gap audit found active-tab/global-version remapping misses
+  equal-version/background/net-zero edits, deleted bookmarks retained, sticky
+  highlights lacking document identity, and exact-start fold affinity loss. The
+  marker row stays partial; ordered per-document consumer regressions are needed.
   Further audited workspace-owner gaps are project environment generation, shared
   UI/LSP diagnostic composition and project-wide usage scan orchestration; a
   project duplicate-fragment detector was not found. Full workspace-layout ownership and these foundation rows remain partial.
