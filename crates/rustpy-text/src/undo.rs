@@ -51,6 +51,9 @@ pub struct Step {
     pub edits: Vec<Edit>,
     /// Edits that revert the step, in coordinates of the text *after* the step.
     pub inverse: Vec<Edit>,
+    /// Only explicit encoding conversions participate in format undo. Legacy
+    /// format setters remain independent of text transactions and rollback.
+    pub encoding: Option<(crate::Encoding, crate::Encoding)>,
 }
 
 /// A user-visible undo unit. Several steps may be merged into one transaction.

@@ -13,8 +13,8 @@ impl IdeApp {
     /// General › On Save, or EditorConfig `trim_trailing_whitespace`) and adds
     /// the final line break as one undo step, then applies EditorConfig
     /// `end_of_line` and `charset`.
-    pub(super) fn apply_save_actions(&mut self, i: usize, baseline_bytes: Option<&[u8]>) -> Result<(), rustpy_text::EncodingError> {
-        let Some(tab) = self.tabs.get_mut(i) else { return Ok(()) };
+    pub(super) fn apply_save_actions(&mut self, i: usize, baseline_bytes: Option<&[u8]>) -> anyhow::Result<()> {
+        let Some(tab) = self.tabs.get(i) else { return Ok(()) };
         let Some(path) = tab.state.path.clone() else { return Ok(()) };
         if tab.state.doc.is_read_only() || tab.image.is_some() {
             return Ok(());
@@ -24,9 +24,16 @@ impl IdeApp {
         }
         let ec = rustpy_settings::editorconfig::resolve_cached(&path);
         let policy = SavePolicy::resolve(self.settings.editor.strip_trailing_spaces_on_save, self.settings.editor.ensure_newline_at_eof, &ec);
+        // Undo can restore a different editor codec after conversion. The
+        // verified disk baseline still uses the last successfully written or
+        // explicitly reloaded codec; do not reinterpret it as the live format.
+        let baseline_encoding = if policy.strip == StripTrailing::ModifiedLines && baseline_bytes.is_some() {
+            self.encoding_override(&path).map_err(anyhow::Error::msg)?
+        } else { None };
+        let tab = &mut self.tabs[i];
         let doc = &tab.state.doc;
         // "Modified lines" are the lines that differ from the file on disk.
-        let disk = if policy.strip == StripTrailing::ModifiedLines { baseline_bytes.map(|b| Document::from_bytes(b).map(|doc| doc.text())).transpose()? } else { None };
+        let disk = if policy.strip == StripTrailing::ModifiedLines { baseline_bytes.map(|b| Document::from_bytes_with_policy(b, rustpy_text::SourcePolicy::for_path(&path), baseline_encoding).map(|doc| doc.text())).transpose()? } else { None };
         // Trailing spaces on caret lines stay (the user may be typing there).
         let mut keep: HashSet<usize> = tab.state.carets.iter().map(|c| doc.line_of(c.head())).collect();
         // In Markdown two trailing spaces are a hard line break: keep them.
@@ -43,7 +50,7 @@ impl IdeApp {
         }
         let ending = policy.line_ending.unwrap_or(doc.line_ending());
         let encoding = policy.encoding.unwrap_or(doc.encoding());
-        let bytes = encoding.encode(&ending.apply(&proposed))?;
+        let bytes = encoding.encode_with_policy(&ending.apply(&proposed), rustpy_text::SourcePolicy::for_path(&path))?;
         if rustpy_text::is_python_source_path(&path) {
             rustpy_text::Encoding::decode_python_source(&bytes)?;
         }

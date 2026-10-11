@@ -338,8 +338,12 @@ impl EditorState {
     /// Reload from disk: replaces the text (keeping the file's line separators
     /// and encoding) and detects the indentation again.
     pub fn reload_from_bytes(&mut self, bytes: &[u8]) -> Result<(), rustpy_text::EncodingError> {
-        if self.path.as_deref().is_some_and(rustpy_text::is_python_source_path) { rustpy_text::Encoding::decode_python_source(bytes)?; }
-        let loaded = Document::from_bytes(bytes)?;
+        self.reload_from_bytes_with_encoding(bytes, None)
+    }
+
+    pub fn reload_from_bytes_with_encoding(&mut self, bytes: &[u8], selected: Option<rustpy_text::Encoding>) -> Result<(), rustpy_text::EncodingError> {
+        let policy = self.path.as_deref().map(rustpy_text::SourcePolicy::for_path).unwrap_or(rustpy_text::SourcePolicy::Generic);
+        let loaded = Document::from_bytes_with_policy(bytes, policy, selected)?;
         self.reload_from_document(loaded);
         Ok(())
     }
@@ -347,9 +351,9 @@ impl EditorState {
     /// [`EditorState::reload_from_bytes`] with a document decoded elsewhere
     /// (a background reload of a large file): the carets stay where they were.
     pub fn reload_from_document(&mut self, loaded: Document) {
-        let carets = self.carets.clone();
+        let carets: Vec<_> = self.carets.iter().map(|caret| (self.doc.offset_to_position(caret.sel.anchor), self.doc.offset_to_position(caret.sel.head))).collect();
         self.doc.reload_from(loaded);
-        self.set_carets(carets);
+        self.set_carets(carets.into_iter().map(|(anchor, head)| Caret::new(self.doc.position_to_offset(anchor), self.doc.position_to_offset(head))).collect());
         self.redetect_indent();
     }
 

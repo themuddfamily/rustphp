@@ -20,6 +20,7 @@ mod cli_requests;
 mod analysis_jobs;
 mod background;
 mod file_sync;
+mod encoding_ui;
 mod diagnostics;
 mod document_markers;
 mod a11y_ui;
@@ -347,6 +348,7 @@ enum Dialog {
     KeymapReference,
     HelpTopics,
     ExternalChange(PathBuf),
+    EncodingReload(encoding_ui::EncodingReloadRequest),
     TrustProject(PathBuf),
     /// Member chooser for Pull Up / Push Down / Extract Superclass.
     Members { kind: MemberRefactoring, class_offset: TextSize, members: Vec<(String, bool)>, bases: Vec<String>, target: String, new_name: String, error: Option<String> },
@@ -492,6 +494,9 @@ pub struct IdeApp {
     vfs: Arc<rustpy_core::vfs::Vfs>,
     fs_overflow: Arc<std::sync::atomic::AtomicBool>,
     file_session: u64,
+    /// Explicit per-file decoding choices, including unknown keys for round-trip compatibility.
+    encoding_overrides: std::collections::HashMap<PathBuf, String>,
+    encoding_generation: u64,
     external_watches: std::collections::HashSet<PathBuf>,
     /// Macro recording: steps collected since Start.
     macro_recording: Option<Vec<String>>,
@@ -597,7 +602,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), import_completion: None, hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, exec_point_column: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, document_markers: Default::default(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_revisions: Default::default(), observed_revisions: Default::default(), vfs: Arc::new(rustpy_core::vfs::Vfs::new()), fs_overflow: Default::default(), file_session: 0, external_watches: Default::default(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, startup_terminal_session: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), diagnostic_export: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), import_completion: None, hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, exec_point_column: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, document_markers: Default::default(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_revisions: Default::default(), observed_revisions: Default::default(), vfs: Arc::new(rustpy_core::vfs::Vfs::new()), fs_overflow: Default::default(), file_session: 0, encoding_overrides: Default::default(), encoding_generation: 0, external_watches: Default::default(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, startup_terminal_session: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), diagnostic_export: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -638,6 +643,8 @@ impl IdeApp {
         // discovery probes (executes) the project's own venvs only once it is trusted.
         let trusted = rustpy_settings::trust_all_from_env() || self.settings.is_project_trusted(&root);
         let ws = Workspace::load(&root);
+        self.encoding_generation = self.encoding_generation.wrapping_add(1);
+        self.encoding_overrides = ws.file_encodings.iter().map(|entry| (rustpy_core::vfs::normalize_path(&entry.path), entry.encoding.clone())).collect();
         let preferred = ws.interpreter.clone();
         let (tx, rx) = crossbeam_channel::unbounded();
         let root_for_thread = root.clone();
@@ -771,7 +778,7 @@ impl IdeApp {
         // The binary probe and the hex view read only the part they show.
         if let Some((bytes, size)) = background::read_head(path, 4096 * 16) {
             let probe = &bytes[..bytes.len().min(8192)];
-            if probe.contains(&0u8) && !probe.starts_with(&[0xff, 0xfe]) && !probe.starts_with(&[0xfe, 0xff]) && !matches!(ext.as_str(), "py" | "txt" | "md") {
+            if !self.encoding_overrides.contains_key(&rustpy_core::vfs::normalize_path(path)) && probe.contains(&0u8) && !probe.starts_with(&[0xff, 0xfe]) && !probe.starts_with(&[0xfe, 0xff]) && !matches!(ext.as_str(), "py" | "txt" | "md") {
                 // Binary file: hex dump viewer (read-only).
                 let mut out = String::new();
                 for (i, chunk) in bytes.chunks(16).take(4096).enumerate() {
@@ -803,12 +810,11 @@ impl IdeApp {
         match self.file_vfs().read(&path, self.normal_editor_read_limits()) {
             Ok(snapshot) => {
                 let bytes = snapshot.bytes;
-                if rustpy_text::is_python_source_path(&path) {
-                    if let Err(error) = rustpy_text::Encoding::decode_python_source(&bytes) {
-                        self.set_status(format!("Cannot open {}: {error}", path.display())); return;
-                    }
-                }
-                let doc = match Document::from_bytes(&bytes) {
+                let selected = match self.encoding_override(&path) {
+                    Ok(selected) => selected,
+                    Err(error) => { self.set_status(format!("Cannot open {}: {error}", path.display())); return; }
+                };
+                let doc = match Document::from_bytes_with_policy(&bytes, rustpy_text::SourcePolicy::for_path(&path), selected) {
                     Ok(doc) => doc,
                     Err(error) => { self.set_status(format!("Cannot open {}: {error}", path.display())); return; }
                 };
@@ -3556,7 +3562,7 @@ impl IdeApp {
         }
         if let Err(error) = self.apply_save_actions(i, baseline_snapshot.as_ref().map(|s| s.bytes.as_ref())) { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
         let tab = &mut self.tabs[i];
-        let bytes = match tab.state.doc.to_bytes() {
+        let bytes = match tab.state.doc.to_bytes_with_policy(rustpy_text::SourcePolicy::for_path(&path)) {
             Ok(bytes) => bytes,
             Err(error) => { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
         };
@@ -3571,6 +3577,13 @@ impl IdeApp {
             Ok(revision) => {
                 self.tabs[i].state.doc.mark_saved();
                 self.disk_revisions.insert(path.clone(), Some(revision));
+                // EditorConfig may select a different save format. Persist the
+                // format actually written, after success, so reload agrees.
+                let written_encoding = self.tabs[i].state.doc.encoding();
+                if self.encoding_overrides.get(&path).map(String::as_str) != Some(written_encoding.key()) {
+                    self.publish_encoding_override(&path, written_encoding);
+                }
+                self.persist_encoding_overrides();
                 self.run_file_watchers(&path);
                 self.set_status(format!("Saved {}", path.display()));
                 if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
@@ -3623,10 +3636,27 @@ impl IdeApp {
         matches!(self.dialog, Dialog::None) && self.choice.is_none() && !self.everywhere.visible && !self.git_panel.branch_popup && self.layout.exit_prompt.is_none()
     }
 
+    /// Save per-file encoding choices without changing the editor session.
+    /// Ordinary Save does not turn current tabs into startup session records.
+    fn persist_encoding_overrides(&self) {
+        let Some(project) = &self.project else { return };
+        let mut workspace = Workspace::load(&project.root);
+        let mut records: std::collections::BTreeMap<PathBuf, String> = workspace.file_encodings.iter().map(|entry| (entry.path.clone(), entry.encoding.clone())).collect();
+        records.extend(self.encoding_overrides.iter().map(|(path, encoding)| (path.clone(), encoding.clone())));
+        workspace.file_encodings = records.into_iter().map(|(path, encoding)| rustpy_settings::FileEncodingOverride { path, encoding }).collect();
+        if let Err(error) = workspace.save(&project.root) {
+            log::warn!("cannot save file encoding choices: {error}");
+        }
+    }
+
     fn save_workspace(&self) {
         let Some(p) = &self.project else { return };
         let on_disk = Workspace::load(&p.root);
         let legacy_roots = !rustpy_project::project::ProjectModel::exists(&p.root);
+        // Choices belong to files, including files that currently have no tab.
+        // Retain unknown keys and records written while this session was open.
+        let mut file_encodings: std::collections::BTreeMap<PathBuf, String> = on_disk.file_encodings.iter().map(|entry| (entry.path.clone(), entry.encoding.clone())).collect();
+        file_encodings.extend(self.encoding_overrides.iter().map(|(path, encoding)| (path.clone(), encoding.clone())));
         let mut ws = Workspace {
             open_files: self
                 .tabs
@@ -3650,6 +3680,7 @@ impl IdeApp {
             excluded_dirs: if legacy_roots { p.tree.excluded.iter().cloned().collect() } else { Vec::new() },
             startup_tasks: on_disk.startup_tasks,
             recent_files: self.recent_files.clone(),
+            file_encodings: file_encodings.into_iter().map(|(path, encoding)| rustpy_settings::FileEncodingOverride { path, encoding }).collect(),
             root: None,
             // Line/exception breakpoints and mute are filled in by `write_to` below.
             ..Default::default()
@@ -5146,25 +5177,12 @@ impl IdeApp {
                     }
                     (pos_text, tab.state.doc.line_ending(), tab.state.doc.encoding().label(), tab.state.doc.is_read_only(), tab.state.language_label(), tab.state.overwrite_mode)
                 });
-                if let Some((pos_text, _le, enc_label, read_only, lang_name, overwrite)) = tab_info {
+                if let Some((pos_text, _le, _enc_label, read_only, lang_name, overwrite)) = tab_info {
                     if ui.add(egui::Label::new(egui::RichText::new(pos_text).color(theme.text)).sense(Sense::click())).on_hover_text("Go to Line:Column (Ctrl+G)").clicked() {
                         self.dialog = Dialog::GoToLine(String::new());
                     }
                     self.line_separator_widget(ui);
-                    ui.menu_button(egui::RichText::new(enc_label).color(theme.text), |ui| {
-                        ui.label(egui::RichText::new("File Encoding").color(theme.text_dim).small());
-                        ui.label("UTF-8 (files are written as UTF-8)");
-                        if ui.button("Add encoding cookie (# -*- coding: utf-8 -*-)").clicked() {
-                            if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                                let opts = EditOptions { auto_indent: false, ..Default::default() };
-                                let carets = t.state.carets.clone();
-                                t.state.set_carets(vec![crate::editor::Caret::at(TextSize::new(0))]);
-                                t.state.insert_text("# -*- coding: utf-8 -*-\n", &opts);
-                                t.state.set_carets(carets);
-                            }
-                            ui.close();
-                        }
-                    }).response.on_hover_text("File encoding");
+                    self.encoding_widget(ui);
                     self.indent_status_widget(ui);
                     if read_only {
                         let lock = ui.add(egui::Label::new(egui::RichText::new("read-only").color(theme.warning)).sense(Sense::click())).on_hover_text("This file is read-only (library/stub). Click to make a library source file writable.");
@@ -6332,6 +6350,7 @@ impl IdeApp {
     fn dialogs(&mut self, ctx: &egui::Context) {
         let dialog = std::mem::replace(&mut self.dialog, Dialog::None);
         match dialog {
+            Dialog::EncodingReload(request) => self.encoding_reload_dialog(ctx, request),
             Dialog::None => {}
             Dialog::GoToLine(mut text) => {
                 let mut open = true;
