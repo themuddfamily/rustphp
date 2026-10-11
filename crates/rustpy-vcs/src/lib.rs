@@ -8,6 +8,7 @@ use git2::{BranchType, Repository, RepositoryState, StatusOptions};
 use serde::{Deserialize, Serialize};
 
 pub mod askpass;
+pub mod local_history;
 mod graph;
 mod job;
 mod merge_text;

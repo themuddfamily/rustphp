@@ -4103,7 +4103,9 @@ dependencies = [
  "git2",
  "log",
  "rustpy-core",
+ "rustpy-settings",
  "serde",
+ "serde_json",
  "similar 3.2.0",
  "tempfile",
 ]
