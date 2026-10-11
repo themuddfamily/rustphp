@@ -3583,7 +3583,7 @@ impl IdeApp {
                 if self.encoding_overrides.get(&path).map(String::as_str) != Some(written_encoding.key()) {
                     self.publish_encoding_override(&path, written_encoding);
                 }
-                self.save_workspace();
+                self.persist_encoding_overrides();
                 self.run_file_watchers(&path);
                 self.set_status(format!("Saved {}", path.display()));
                 if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
@@ -3634,6 +3634,19 @@ impl IdeApp {
     /// document behind it).
     fn editor_keyboard(&self) -> bool {
         matches!(self.dialog, Dialog::None) && self.choice.is_none() && !self.everywhere.visible && !self.git_panel.branch_popup && self.layout.exit_prompt.is_none()
+    }
+
+    /// Save per-file encoding choices without changing the editor session.
+    /// Ordinary Save does not turn current tabs into startup session records.
+    fn persist_encoding_overrides(&self) {
+        let Some(project) = &self.project else { return };
+        let mut workspace = Workspace::load(&project.root);
+        let mut records: std::collections::BTreeMap<PathBuf, String> = workspace.file_encodings.iter().map(|entry| (entry.path.clone(), entry.encoding.clone())).collect();
+        records.extend(self.encoding_overrides.iter().map(|(path, encoding)| (path.clone(), encoding.clone())));
+        workspace.file_encodings = records.into_iter().map(|(path, encoding)| rustpy_settings::FileEncodingOverride { path, encoding }).collect();
+        if let Err(error) = workspace.save(&project.root) {
+            log::warn!("cannot save file encoding choices: {error}");
+        }
     }
 
     fn save_workspace(&self) {
