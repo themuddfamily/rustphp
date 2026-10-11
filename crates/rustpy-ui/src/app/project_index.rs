@@ -6,7 +6,8 @@
 //! the Search Everywhere symbol scan and the TODO scan run on workers too.
 
 use super::*;
-use rustpy_search::{FileIndex, ProjectScope};
+use rustpy_project::ProjectScope;
+use rustpy_search::FileIndex;
 
 /// `(path, 0-based line, text)` rows for the TODO tool window.
 pub(super) type TodoList = Vec<(PathBuf, usize, String)>;
@@ -67,7 +68,7 @@ impl IdeApp {
     /// roots, without excluded folders (None without a project).
     pub(super) fn project_scope(&self) -> Option<ProjectScope> {
         let p = self.project.as_ref()?;
-        Some(ProjectScope::new(&p.root).with_content_roots(p.tree.content_roots.iter().cloned()).with_excluded(p.tree.excluded.iter().cloned()))
+        Some(ProjectScope::from_model(&p.root, &p.tree.model()))
     }
 
     /// Whether the cached list can stand in for a walk of `scope`: it was built
@@ -89,7 +90,7 @@ impl IdeApp {
                 return files.as_ref().clone();
             }
         }
-        rustpy_search::project_files_in(&scope)
+        rustpy_project::files::project_files_in(&scope)
     }
 
     /// After a burst of file-system events (debounced): reloads a changed
@@ -186,7 +187,7 @@ impl IdeApp {
     fn files_for_worker(&self) -> Option<impl FnOnce() -> Vec<PathBuf> + Send + 'static> {
         let scope = self.project_scope()?;
         let cached = if self.cached_list_is_current(&scope) { self.project_index.files.files() } else { None };
-        Some(move || cached.map(|f| f.as_ref().clone()).unwrap_or_else(|| rustpy_search::project_files_in(&scope)))
+        Some(move || cached.map(|f| f.as_ref().clone()).unwrap_or_else(|| rustpy_project::files::project_files_in(&scope)))
     }
 
     /// TODO tool window: rescans on a worker thread at most every 15 s while it is shown.
@@ -291,7 +292,7 @@ mod tests {
         std::fs::write(dir.join("notes.md"), "FIXME later\n").unwrap();
         std::fs::write(dir.join("vendor/b.py"), "# TODO vendored\n").unwrap();
         let scope = ProjectScope::new(&dir).with_excluded([dir.join("vendor")]);
-        let todos = scan_todos(&rustpy_search::project_files_in(&scope));
+        let todos = scan_todos(&rustpy_project::files::project_files_in(&scope));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(todos, vec![(dir.join("a.py"), 0, "TODO: fix".to_string()), (dir.join("notes.md"), 0, "FIXME later".to_string())]);
     }

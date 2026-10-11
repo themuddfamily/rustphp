@@ -1,10 +1,16 @@
 //! RustPy project structure, interpreter discovery and run configuration persistence.
 
 pub mod config;
+pub mod files;
 pub mod interpreter;
 pub mod probe;
 pub mod project;
+pub mod scope;
+pub mod workspace;
 
 pub use config::{RunConfig, RunConfigKind, RunConfigStore};
 pub use interpreter::{discover_interpreters, discover_interpreters_with, Interpreter};
 pub use project::{ProjectModel, RootKind};
+
+pub use scope::ProjectScope;
+pub use workspace::WorkspaceSnapshot;

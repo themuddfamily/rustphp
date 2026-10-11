@@ -848,3 +848,75 @@ fn unsaved_names_refresh_auto_imports_and_quick_fixes_without_workspace_symbol_r
     assert_eq!(item.additional_text_edits.as_ref().unwrap()[0].new_text, "from brand_new import FreshChoice\n");
     c.shutdown();
 }
+
+#[test]
+fn invalid_initial_shared_project_reports_error_and_keeps_open_documents_usable() {
+    let mut c = Client::start(&[(".rustpy/project.json", "<<<<<<< conflict"), ("main.py", "def local():\n    return 1\n")]);
+    let document = c.open("main.py");
+    let symbols: Option<DocumentSymbolResponse> = c.request::<request::DocumentSymbolRequest>(DocumentSymbolParams { text_document: TextDocumentIdentifier { uri: document }, work_done_progress_params: Default::default(), partial_result_params: Default::default() });
+    assert!(symbols.is_some());
+    assert!(c.notifications.iter().filter(|n| n.method == notification::LogMessage::METHOD).map(|n| serde_json::from_value::<LogMessageParams>(n.params.clone()).unwrap()).any(|p| p.typ == MessageType::ERROR && p.message.contains("project.json") && p.message.contains("not valid")), "{:?}", c.notifications);
+    let symbols: Option<WorkspaceSymbolResponse> = c.request::<request::WorkspaceSymbolRequest>(WorkspaceSymbolParams { query: "local".into(), work_done_progress_params: Default::default(), partial_result_params: Default::default() });
+    // Open documents remain available while an invalid initial scope contributes
+    // no other files from disk.
+    assert!(symbols.is_some());
+    c.shutdown();
+}
+
+#[test]
+fn saved_shared_project_roots_reach_protocol_consumers_and_failed_reload_keeps_scope() {
+    let src = "from helper import answer\nfrom test_support import stub\nfrom external import attached_scope_member\nanswer()\nstub()\nattached_scope_member()\n";
+    let mut c = Client::start(&[("main.py", src), ("src/helper.py", "def answer():\n    return 1\n"), ("tests/test_support.pyi", "def stub() -> int: ...\n"), ("vendor/hidden.py", "def hidden_scope_member(): pass\n"), ("ignored.py", "def ignored_scope_member(): pass\n"), (".git/config", ""), (".gitignore", "ignored.py\n")]);
+    let shared = tempfile::tempdir().unwrap();
+    std::fs::write(shared.path().join("external.py"), "def attached_scope_member():\n    return 1\n").unwrap();
+    let root = c.root();
+    rustpy_project::ProjectModel { content_roots: vec![shared.path().into()], source_roots: vec![root.join("src")], test_roots: vec![root.join("tests")], excluded: vec![root.join("vendor")], ..Default::default() }.save(&root).unwrap();
+    c.notify::<notification::DidChangeWatchedFiles>(DidChangeWatchedFilesParams { changes: vec![FileEvent { uri: c.uri(".rustpy/project.json"), typ: FileChangeType::CREATED }] });
+    let document = c.open("main.py");
+    let definition = |c: &mut Client, name: &str| -> Vec<Location> {
+        let result: Option<GotoDefinitionResponse> = c.request::<request::GotoDefinition>(GotoDefinitionParams { text_document_position_params: tdp(&document, find(src, &format!("{name}()"), 0)), work_done_progress_params: Default::default(), partial_result_params: Default::default() });
+        match result { Some(GotoDefinitionResponse::Array(v)) => v, Some(GotoDefinitionResponse::Scalar(l)) => vec![l], _ => Vec::new() }
+    };
+    assert_eq!(definition(&mut c, "answer")[0].uri, c.uri("src/helper.py"));
+    assert_eq!(definition(&mut c, "stub")[0].uri, c.uri("tests/test_support.pyi"));
+    assert_eq!(definition(&mut c, "attached_scope_member")[0].uri, uri(&shared.path().join("external.py")));
+    for query in ["hidden_scope_member", "ignored_scope_member"] {
+        let symbols: Option<WorkspaceSymbolResponse> = c.request::<request::WorkspaceSymbolRequest>(WorkspaceSymbolParams { query: query.into(), work_done_progress_params: Default::default(), partial_result_params: Default::default() });
+        assert!(match symbols { None => true, Some(WorkspaceSymbolResponse::Flat(v)) => v.is_empty(), Some(WorkspaceSymbolResponse::Nested(v)) => v.is_empty() }, "{query} escaped the project scope");
+    }
+    std::fs::write(rustpy_project::ProjectModel::path_for(&root), "<<<<<<< conflict").unwrap();
+    c.notify::<notification::DidChangeWatchedFiles>(DidChangeWatchedFilesParams { changes: vec![FileEvent { uri: c.uri(".rustpy/project.json"), typ: FileChangeType::CHANGED }] });
+    assert_eq!(definition(&mut c, "answer")[0].uri, c.uri("src/helper.py"));
+    assert!(c.notifications.iter().filter(|n| n.method == notification::LogMessage::METHOD).map(|n| serde_json::from_value::<LogMessageParams>(n.params.clone()).unwrap()).any(|p| p.typ == MessageType::ERROR && p.message.contains("project.json")), "{:?}", c.notifications);
+    c.shutdown();
+}
+
+#[test]
+fn attached_root_changes_invalidate_lsp_cache_with_native_and_dynamic_clients() {
+    for dynamic in [false, true] {
+        let mut capabilities = serde_json::to_value(client_caps()).unwrap();
+        capabilities["workspace"]["didChangeWatchedFiles"] = json!({"dynamicRegistration": dynamic});
+        let mut c = Client::start_with(&[("main.py", "x = 1\n")], serde_json::from_value(capabilities).unwrap(), json!({}));
+        let attached = tempfile::tempdir().unwrap();
+        std::fs::write(attached.path().join("existing.py"), "def existing_attached_scope_file(): pass\n").unwrap();
+        let root = c.root();
+        rustpy_project::ProjectModel { content_roots: vec![attached.path().into()], ..Default::default() }.save(&root).unwrap();
+        c.notify::<notification::DidChangeWatchedFiles>(DidChangeWatchedFilesParams { changes: vec![FileEvent { uri: c.uri(".rustpy/project.json"), typ: FileChangeType::CREATED }] });
+        let query = |c: &mut Client, name: &str| -> bool {
+            let symbols: Option<WorkspaceSymbolResponse> = c.request::<request::WorkspaceSymbolRequest>(WorkspaceSymbolParams { query: name.into(), work_done_progress_params: Default::default(), partial_result_params: Default::default() });
+            match symbols { Some(WorkspaceSymbolResponse::Flat(v)) => v.iter().any(|s| s.name == name), Some(WorkspaceSymbolResponse::Nested(v)) => v.iter().any(|s| s.name == name), None => false }
+        };
+        assert!(query(&mut c, "existing_attached_scope_file"));
+        std::fs::write(attached.path().join("new.py"), "def new_attached_scope_file(): pass\n").unwrap();
+        // No client notification: this must arrive through the attached-root
+        // watcher, before the preserved ten-second enumeration cache expires.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut found = false;
+        while Instant::now() < deadline {
+            if query(&mut c, "new_attached_scope_file") { found = true; break; }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert!(found, "attached root was not watched (dynamic client: {dynamic})");
+        c.shutdown();
+    }
+}
