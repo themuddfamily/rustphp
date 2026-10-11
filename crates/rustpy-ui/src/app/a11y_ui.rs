@@ -22,7 +22,7 @@ impl IdeApp {
         if name.starts_with(rustpy_settings::ui_themes::PREFIX) {
             match crate::theme::custom::load(&Settings::config_dir(), name) {
                 Ok(theme) => self.apply_custom_ui_theme(name, theme, ctx),
-                Err(e) => self.settings_ui.message = Some(format!("Cannot apply UI theme: {e}")),
+                Err(e) => self.settings_ui.message = Some(format!("Cannot apply UI theme; keeping current theme colors: {e}")),
             }
             return;
         }
@@ -58,7 +58,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.scheme.name = "My editor scheme".into();
         app.settings.editor.color_scheme = app.scheme.name.clone();
-        app.settings_ui.snapshot = Some(Box::new(settings_ui::SettingsSnapshot { settings: app.settings.clone(), scheme: app.scheme.clone(), keymap: app.keymap.clone(), frame: app.frame_count }));
+        app.settings_ui.snapshot = Some(Box::new(settings_ui::SettingsSnapshot { settings: app.settings.clone(), theme: app.theme.clone(), scheme: app.scheme.clone(), keymap: app.keymap.clone(), frame: app.frame_count }));
         let mut def = rustpy_settings::ui_themes::Theme::parse(br##"{"name":"Night","base":"Light","colors":{"accent":"#123456"}}"##).unwrap();
         let id = "custom:night.json";
         app.apply_custom_ui_theme(id, crate::theme::custom::from_definition(id, &def).unwrap(), &ctx);
