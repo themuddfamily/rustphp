@@ -135,13 +135,23 @@ that list. This file tells the next agent where the work stands and how to conti
   Root UI bridges are independently approved: analysis/refactor `0ae2588`
   (28 namespace substitutions) and project `4a8a650` (owner imports/paths only).
   Both isolated branches passed workspace Clippy; UI/service tests and builds
-  are running in sessions `69182` and `75173`, respectively. Logs:
+  were started in sessions `69182` and `75173`, respectively. Analysis/refactor
+  session `69182` completed successfully (690 tests, zero failures, one ignored;
+  build passed). Native acceptance found a real blocker: converting a class at
+  offset zero puts `@dataclass` before its new import, producing invalid Python.
+  `/tmp/rustpy-crate-ui-smoke/project/person.py` records the actual saved result;
+  the author is repairing edit composition in `refactor2.rs`, with regressions
+  through the actual Document application path. This branch is held from merge.
+  Project session `75173` remains live. Logs:
   `/tmp/rustpy-crate-ui-{clippy,tests,build}.log` and
   `/tmp/rustpy-project-ui-{clippy,tests,build}.log`. Native acceptance remains
   pending final binaries. The rename branch retains its separate app bridge.
   New independent source batches: shared persisted project scope services at
   `/tmp/rustpy-project-scopes` (CLI/LSP currently omit UI-saved root marks), and
   supported PEP 263 encoding-cookie precedence at `/tmp/rustpy-text-encodings`.
+  Encoding author `e6d44d1` passed 31 text tests, text Clippy and 21 Python oracle
+  fixtures; independent review is active. Unsupported codecs, malformed-byte
+  errors and BOM-cookie conflicts remain for a later fallible decoding API.
   Both retain further roadmap gaps rather than claim full subsystem completion.
   Root owns excluded crate-import bridges in
   `app.rs`, `refactor_ui.rs`, `index_ui.rs` after those authors freeze. None of these
