@@ -450,6 +450,14 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-11 — Preparatory architecture boundary move `073a6f4` independently
+  reviewed and merged as `6a8327f`: semantic calls/usages use lower edit helpers;
+  import placement no longer depends on inspections. All moved function bodies
+  and 47-line before/after output probe are unchanged. Integrated workspace Clippy,
+  semantic/CLI/LSP/UI tests (1,050 passed, zero failed, 2 ignored), build
+  and stdio checks passed (`/tmp/rustpy-boundaries-integrated-*.log`). Actual crate
+  relocation is a separate active batch; workspace-layout remains `[~]`.
+
 - 2026-10-11 — Foundation custom JSON themes (`778c7b7`) and modern outline emoji
   (`05b583c`) independently reviewed and merged. Themes validate RGB chrome keys,
   retain last-valid colors on invalid reload/Cancel, preserve editor schemes and

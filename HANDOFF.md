@@ -105,11 +105,18 @@ that list. This file tells the next agent where the work stands and how to conti
   content validation/invalidation at `/tmp/rustpy-foundation-indexes`; actual
   analysis/refactor crate relocation at `/tmp/rustpy-foundation-boundaries`
   (`foundation/crate-owners`, frozen author `c534bb7`, gates in progress).
-  Preparatory helper move `073a6f4` has root independent signoff, 350 tests plus one
-  ignored, Clippy/build, and byte-identical before/after outputs; integration is
-  queued. VFS owns core, semantic `db.rs` and filesystem UI adapters; crate work
+  Preparatory helper move `073a6f4` has root independent signoff and is merged
+  as `6a8327f`. All moved helper bodies and before/after outputs are unchanged.
+  Integrated workspace Clippy, semantic/CLI/LSP/UI tests (1,050 passed, zero
+  failed, 2 ignored), desktop build and real-stdio checks passed. Logs:
+  `/tmp/rustpy-boundaries-integrated-{clippy,tests,build,stdio}.log`. VFS owns core, semantic `db.rs` and filesystem UI adapters; crate work
   owns semantic operations/queries, excluding `db.rs`; index work owns persistent
-  index and symbol-index UI adapters. Root owns excluded crate-import bridges in
+  index and symbol-index UI adapters. Index behavior commit `bfc60f5` and text
+  follow-up `fa15830` have independent source/behavior signoff; final exact-binary
+  author/reviewer checks remain pending before merge. VFS independent review is
+  active; current findings cover virtual keys, regular-file reads, checked-save
+  bypasses and external/content-root watcher ownership. Author is repairing these.
+  Root owns excluded crate-import bridges in
   `app.rs`, `refactor_ui.rs`, `index_ui.rs` after those authors freeze. None of these
   three §0.1 requirements is marked complete. Agents explicitly use `gpt-6.1-sol`,
   no nested delegation. Further gaps include project crate ownership, session
