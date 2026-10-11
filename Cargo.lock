@@ -3777,6 +3777,7 @@ dependencies = [
  "rustpy-core",
  "rustpy-semantic",
  "rustpy-syntax",
+ "rustpy-text",
  "tempdir",
 ]
 
