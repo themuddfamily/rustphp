@@ -88,17 +88,27 @@ that list. This file tells the next agent where the work stands and how to conti
   passed native prefix replacement (`/tmp/rustpy-reviewed-final-smoke/`). Roadmap
   custom JSON UI theme repair is active at `/tmp/rustpy-custom-ui-themes`.
   Follow-up `e333303` repairs last-valid colors on Cancel after an invalid reload
-  and distinguishes retained colors from startup fallback. Final native and
-  independent exact-source checks are pending. Diagnostics is merged above.
-  Independent font review found 🙂/🫠 missing in all four editor faces despite
-  existing font tests; an installed bitmap-color font rendered empty glyphs.
-  An outline emoji repair is active at `/tmp/rustpy-modern-emoji`; its one-line
-  startup-theme integration waits for the custom-theme author to freeze, avoiding
-  overlapping edits. Actual-glyph probes pass the proposed outline fallback;
-  final gates, native checks and independent review are still required. Read-only roadmap gap analyses
-  identified missing VFS, diagnostics/crash hooks, session scroll/untitled restore,
-  navigation bar, custom UI themes, encoding correctness, marker consumers and
-  an undo tree. No partial requirement has been marked complete from this audit.
+  and distinguishes retained colors from startup fallback. Independent exact-hash
+  review and native Cancel/retained-colors/startup-fallback checks passed; author
+  native import tests found long error messages clip Settings footer buttons.
+  A bounded footer repair is in progress before integration.
+  Outline emoji branch `3961931` at `/tmp/rustpy-modern-emoji` passed independent
+  exact-source/binary review, 621 tests (one ignored), Clippy/build, and independent
+  bundled/custom-font Xvfb rendering, caret and UTF-8 save checks. Font-only commits
+  are `28ced54` and `7ac262b`; its copied theme commits avoid concurrent edits.
+  Integration waits for the final theme footer repair and sequential main gates.
+  Native evidence: `/tmp/emoji-review-native/{bundled,custom}/final.png` and
+  `/tmp/theme-review-cancel/`. No real-display or native Windows/macOS claim.
+  The next §0.1 batches are active in separate areas: shared VFS and connected
+  editor/watch/reload/save repair at `.claude/worktrees/backlog-netsec` (branch
+  `fix/foundation-vfs`); preparatory language helper boundaries at
+  `/tmp/rustpy-foundation-boundaries` (branch `foundation/language-boundaries`).
+  VFS owns core, semantic `db.rs` and filesystem UI adapters; boundary work owns
+  semantic helper modules and consumers, excluding `db.rs`. Neither is complete
+  or marked on the roadmap. Both agents were explicitly started with
+  `gpt-6.1-sol`; no nested delegation. Read-only gap analyses also identified
+  session scroll/untitled restore, navigation bar, encoding correctness, marker
+  consumers and an undo tree. Partial requirements remain partial until verified.
   Independent templates audit resolved all six original findings (source/process
   probes and existing regressions); no fresh template GUI check is claimed.
 - Roadmap: **71 items done `[x]`, 218 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
