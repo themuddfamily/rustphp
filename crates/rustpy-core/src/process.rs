@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn a_command_ignoring_sigterm_is_killed_after_the_grace_period() {
-        let mut child = Command::new("sh").args(["-c", "trap '' TERM; sleep 30"]).stdout(Stdio::null()).spawn().unwrap();
+        let mut child = Command::new("sh").args(["-c", "trap '' TERM; sleep 30"]).stdout(Stdio::piped()).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(100));
         let start = Instant::now();
         terminate(&mut child, Duration::from_millis(300));
