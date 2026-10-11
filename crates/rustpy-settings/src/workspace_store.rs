@@ -87,6 +87,12 @@ impl WorkspaceSnapshot {
 pub struct WorkspaceSession {
     pub open_files: Vec<OpenFileState>,
     pub active_file: Option<PathBuf>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::deserialize_editor_layout"
+    )]
+    pub editor_layout: Option<crate::EditorLayout>,
     pub expanded_dirs: Vec<PathBuf>,
     pub tool_windows: ToolWindowLayout,
     pub recent_files: Vec<PathBuf>,
@@ -96,6 +102,7 @@ impl WorkspaceSession {
         Self {
             open_files: ws.open_files.clone(),
             active_file: ws.active_file.clone(),
+            editor_layout: ws.editor_layout.clone(),
             expanded_dirs: ws.expanded_dirs.clone(),
             tool_windows: ws.tool_windows.clone(),
             recent_files: ws.recent_files.clone(),
@@ -384,6 +391,18 @@ impl WorkspaceStore {
             fields.extend(["source_roots", "excluded_dirs"]);
         }
         if let Some(value) = &patch.session {
+            let mut desired = Workspace {
+                open_files: value.open_files.clone(),
+                active_file: value.active_file.clone(),
+                editor_layout: value.editor_layout.clone(),
+                expanded_dirs: value.expanded_dirs.clone(),
+                tool_windows: value.tool_windows.clone(),
+                recent_files: value.recent_files.clone(),
+                ..Default::default()
+            };
+            desired.map_paths(|path| Some(self.key(path)));
+            desired.normalize_editor_layout();
+            let value = &WorkspaceSession::from_workspace(&desired);
             merge(
                 &WorkspaceSession::from_workspace(base),
                 &WorkspaceSession::from_workspace(&ws),
@@ -392,12 +411,14 @@ impl WorkspaceStore {
             )?;
             ws.open_files = value.open_files.clone();
             ws.active_file = value.active_file.clone();
+            ws.editor_layout = value.editor_layout.clone();
             ws.expanded_dirs = value.expanded_dirs.clone();
             ws.tool_windows = value.tool_windows.clone();
             ws.recent_files = value.recent_files.clone();
             fields.extend([
                 "open_files",
                 "active_file",
+                "editor_layout",
                 "expanded_dirs",
                 "tool_windows",
                 "recent_files",
@@ -427,6 +448,7 @@ impl WorkspaceStore {
             "root",
             "open_files",
             "active_file",
+            "editor_layout",
             "expanded_dirs",
             "interpreter",
             "breakpoints",
@@ -438,7 +460,7 @@ impl WorkspaceStore {
             "file_encodings",
         ]) {
             if let Some(value) = encoded.get(field) {
-                overlay(&mut raw[field], value);
+                overlay(&mut raw[field], value, &self.project);
             } else {
                 raw.as_object_mut().unwrap().remove(field);
             }
@@ -568,12 +590,27 @@ fn bookmarks(ws: &Workspace) -> BTreeMap<(PathBuf, usize), BookmarkState> {
         .collect()
 }
 
+fn same_record_path(old: Option<&Value>, new: Option<&Value>, project: &Path) -> bool {
+    let path = |value: Option<&Value>| {
+        value.and_then(Value::as_str).map(|path| {
+            normalize_path(&if Path::new(path).is_absolute() {
+                PathBuf::from(path)
+            } else {
+                project.join(path)
+            })
+        })
+    };
+    match (path(old), path(new)) {
+        (Some(old), Some(new)) => old == new,
+        _ => false,
+    }
+}
 // Preserve unknown nested fields and record fields when changing known values.
-fn overlay(old: &mut Value, new: &Value) {
+fn overlay(old: &mut Value, new: &Value, project: &Path) {
     match (old, new) {
         (Value::Object(old), Value::Object(new)) => {
             for (k, v) in new {
-                overlay(old.entry(k.clone()).or_insert(Value::Null), v);
+                overlay(old.entry(k.clone()).or_insert(Value::Null), v, project);
             }
         }
         (Value::Array(old), Value::Array(new)) => {
@@ -585,14 +622,14 @@ fn overlay(old: &mut Value, new: &Value) {
                         .iter()
                         .find(|v| {
                             (value.get("path").is_some()
-                                && v.get("path") == value.get("path")
+                                && same_record_path(v.get("path"), value.get("path"), project)
                                 && v.get("line") == value.get("line"))
                                 || (value.get("name").is_some()
                                     && v.get("name") == value.get("name"))
                         })
                         .cloned()
                         .unwrap_or(Value::Null);
-                    overlay(&mut result, value);
+                    overlay(&mut result, value, project);
                     result
                 })
                 .collect();
@@ -602,6 +639,22 @@ fn overlay(old: &mut Value, new: &Value) {
 }
 fn normalize_record_paths(raw: &mut Value, project: &Path) {
     let saved_root = raw.get("root").and_then(Value::as_str).map(PathBuf::from);
+    let remap = |value: &mut Value| {
+        if let Some(path) = value.as_str() {
+            let path = PathBuf::from(path);
+            let path = if path.is_relative() {
+                project.join(path)
+            } else if let Some(old) = &saved_root {
+                path.strip_prefix(old)
+                    .map(|rel| project.join(rel))
+                    .unwrap_or(path)
+            } else {
+                path
+            };
+            let path = normalize_path(&path);
+            *value = serde_json::to_value(path.strip_prefix(project).unwrap_or(&path)).unwrap();
+        }
+    };
     for field in [
         "file_encodings",
         "open_files",
@@ -610,25 +663,34 @@ fn normalize_record_paths(raw: &mut Value, project: &Path) {
     ] {
         if let Some(records) = raw.get_mut(field).and_then(Value::as_array_mut) {
             for record in records {
-                if let Some(path) = record.get("path").and_then(Value::as_str) {
-                    let path = PathBuf::from(path);
-                    let path = if path.is_relative() {
-                        project.join(path)
-                    } else if let Some(old) = &saved_root {
-                        path.strip_prefix(old)
-                            .map(|rel| project.join(rel))
-                            .unwrap_or(path)
-                    } else {
-                        path
-                    };
-                    let path = normalize_path(&path);
-                    record["path"] =
-                        serde_json::to_value(path.strip_prefix(project).unwrap_or(&path)).unwrap();
+                if let Some(path) = record.get_mut("path") {
+                    remap(path);
                 }
             }
         }
     }
+    if let Some(layout) = raw.get_mut("editor_layout").and_then(Value::as_object_mut) {
+        if let Some(groups) = layout.get_mut("groups").and_then(Value::as_array_mut) {
+            for member in groups {
+                if let Some(path) = member.get_mut("path") {
+                    remap(path);
+                }
+            }
+        }
+        if let Some(active) = layout.get_mut("group_active").and_then(Value::as_array_mut) {
+            for path in active {
+                remap(path);
+            }
+        }
+        if let Some(path) = layout
+            .get_mut("detached")
+            .and_then(|value| value.get_mut("path"))
+        {
+            remap(path);
+        }
+    }
 }
+
 fn read_checked(path: &Path) -> Result<Option<Vec<u8>>, WorkspaceError> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
