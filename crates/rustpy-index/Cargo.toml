@@ -8,6 +8,7 @@ description = "RustPy IDE: persistent symbol indexes for interpreter libraries a
 
 [dependencies]
 rustpy-syntax.workspace = true
+rustpy-text.workspace = true
 rustc-hash.workspace = true
 log.workspace = true
 serde.workspace = true

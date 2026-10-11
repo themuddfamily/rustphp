@@ -108,6 +108,8 @@ pub struct RefreshStats {
     pub large: usize,
     /// Unreadable files.
     pub skipped: usize,
+    /// Files omitted because their declared source encoding is invalid.
+    pub encoding_errors: Vec<(PathBuf, String)>,
     /// The list of roots differs from the old index's.
     pub roots_changed: bool,
     pub elapsed_ms: u64,
@@ -121,7 +123,7 @@ impl RefreshStats {
 
     pub fn summary(&self) -> String {
         format!(
-            "{} files ({} unchanged, {} parsed, {} from shared indexes, {} reused, {} added, {} removed) in {:.1} s",
+            "{} files ({} unchanged, {} parsed, {} from shared indexes, {} reused, {} added, {} removed, {} encoding errors) in {:.1} s",
             self.files,
             self.unchanged,
             self.parsed,
@@ -129,6 +131,7 @@ impl RefreshStats {
             self.reused + self.rehashed,
             self.added,
             self.removed,
+            self.encoding_errors.len(),
             self.elapsed_ms as f64 / 1000.0
         )
     }
@@ -283,6 +286,7 @@ enum How {
     Extension,
     Bare,
     Skipped,
+    EncodingError(String),
 }
 
 struct Outcome {
@@ -362,7 +366,7 @@ pub fn refresh(old: Option<&SymbolIndex>, meta: IndexMeta, roots: &[RootSpec], f
     for (k, (i, o)) in outcomes.iter().enumerate() {
         let Some(rel) = rels[*i].as_deref() else { continue };
         let root = files[*i].root;
-        match o.how {
+        match &o.how {
             How::Unchanged => stats.unchanged += 1,
             How::Rehashed => stats.rehashed += 1,
             How::Reused => stats.reused += 1,
@@ -371,6 +375,7 @@ pub fn refresh(old: Option<&SymbolIndex>, meta: IndexMeta, roots: &[RootSpec], f
             How::Extension => stats.extensions += 1,
             How::Bare => stats.large += 1,
             How::Skipped => stats.skipped += 1,
+            How::EncodingError(error) => { stats.skipped += 1; stats.encoding_errors.push((files[*i].path.clone(), error.clone())); },
         }
         if matches!(o.payload, Payload::Skip) || !present.insert((root, rel)) {
             continue;
@@ -505,6 +510,14 @@ fn process(
     let hash = ContentHash::of(&bytes);
     // The size may have changed between the stat and the read.
     let size = bytes.len() as u64;
+    let text = match rustpy_text::Encoding::decode_python_source(&bytes) {
+        Ok(text) => text,
+        Err(error) => { log::warn!("index: cannot decode {}: {error}", path.display()); return Outcome { how: How::EncodingError(error.to_string()), ..skip() }; }
+    };
+    // Older index entries were extracted as UTF-8. Re-extract transcoded
+    // sources rather than reusing their raw-byte hash with different text.
+    let previous = previous.filter(|_| text.as_bytes() == bytes);
+    let old_by_hash = if text.as_bytes() == bytes { old_by_hash } else { &FxHashMap::default() };
     if let Some((j, f)) = previous {
         if f.hash == hash {
             return Outcome {
@@ -529,7 +542,7 @@ fn process(
             how: How::Reused,
         };
     }
-    for (k, map) in shared.iter().enumerate() {
+    for (k, map) in shared.iter().enumerate().filter(|_| text.as_bytes() == bytes) {
         if let Some(&j) = map.get(&hash) {
             return Outcome {
                 size,
@@ -540,7 +553,6 @@ fn process(
             };
         }
     }
-    let text = String::from_utf8_lossy(&bytes);
     // A parser bug must not take the IDE down: such a file gets no symbols.
     let symbols = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| extract(&text))) {
         Ok(s) => s,
@@ -608,6 +620,21 @@ mod tests {
 
     fn score(name: &str, q: &str) -> Option<i32> {
         name.to_lowercase().contains(&q.to_lowercase()).then_some(1)
+    }
+
+    #[test]
+    fn source_encodings_are_decoded_and_errors_are_reported() {
+        let dir = lib_tree(); let path = dir.path().join("site/encoded.py");
+        std::fs::write(&path, b"# coding: latin-1\r\ndef caf\xe9():\r\n    pass\r\n").unwrap();
+        let (index, stats) = build(None, dir.path(), &[]);
+        assert!(stats.encoding_errors.is_empty());
+        assert!(!index.search("café", &crate::SearchOptions::default(), &score).is_empty());
+        std::fs::write(&path, b"# coding: utf-8\n\xff").unwrap();
+        let (index, stats) = build(Some(&index), dir.path(), &[]);
+        assert_eq!(stats.encoding_errors.len(), 1);
+        assert_eq!(stats.encoding_errors[0].0, path);
+        assert!(stats.encoding_errors[0].1.contains("UTF-8"));
+        assert!(index.search("café", &crate::SearchOptions::default(), &score).is_empty());
     }
 
     #[test]

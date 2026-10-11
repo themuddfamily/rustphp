@@ -450,6 +450,8 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-11 — Reviewed structural search and Local History engines moved to their actual owners and passed independent Xvfb replacement/revert checks. CRLF LSP boundary fix passed real-stdio UTF-8/16/32 probes. Fallible encoding consumers and isolated file-sync test fixtures merged as `6156a96`; author and independent scoped gates passed, combined main gates pending. Import optimizer ownership and connected debugger-column navigation are under root combined validation. Undo tree/nested transactions and session scroll batches started independently. Foundation partial marks remain unchanged until their complete requirements are proved.
+
 - 2026-10-11 — User reaffirmed `gpt-6.1-sol` for every agent; historical Opus/Claude
   instructions are superseded. Independent audit corrected edit transactions to
   partial: grouping/typing merge exist, but nested begin/commit/rollback is absent.
