@@ -489,7 +489,7 @@ fn submodule_imports_in_a_package_are_not_reexports() {
     let init = db.file_for_path(&p.path("pkg/__init__.py")).unwrap();
     let off = TextSize::new(init.text.find("core").unwrap() as u32);
     if let Some(usages::Symbol::Name { def, .. }) = usages::symbol_at(&db, &init, off) {
-        assert!(usages::reexport_usages(&db, &def, &files).is_empty(), "submodule imports are not re-exports");
+        assert!(rustpy_search::usages::reexport_usages(&db, &def, &files).is_empty(), "submodule imports are not re-exports");
     } else {
         panic!("no symbol at `core`");
     }

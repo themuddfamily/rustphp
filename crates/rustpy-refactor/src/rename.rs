@@ -13,7 +13,8 @@ use rustpy_semantic::db::{Analysis, FileInfo};
 use rustpy_semantic::infer::Inferer;
 use rustpy_semantic::scope::{BindingKind, ScopeKind};
 use rustpy_semantic::types::Type;
-use rustpy_semantic::usages::{find_usages, find_usages_with_progress, is_library_file, is_renaming_alias, line_info, name_origin, same_binding, search_usages, symbol_at, text_occurrences, Symbol, Usage};
+use rustpy_search::usages::{find_usages, find_usages_with_progress, search_usages};
+use rustpy_semantic::usages::{is_library_file, is_renaming_alias, line_info, name_origin, same_binding, symbol_at, text_occurrences, Symbol, Usage};
 
 /// Rename edits grouped by file: `(path, [(range, new text)])`.
 pub type RenameEdits = Vec<(PathBuf, Vec<(TextRange, String)>)>;

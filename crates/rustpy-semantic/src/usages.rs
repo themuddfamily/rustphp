@@ -1,11 +1,9 @@
 //! Find Usages, Highlight Usages and symbol resolution (roadmap §2.7–2.8).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use rayon::prelude::*;
-use rustpy_core::{Cancelled, ProgressReporter, TextRange, TextSize};
+use rustpy_core::{TextRange, TextSize};
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
@@ -530,43 +528,52 @@ fn reaching_usages(inf: &Inferer<'_>, file: &Arc<FileInfo>, anchor: &Definition,
     out
 }
 
-/// Usages in other project files of the module-level import binding `def`
-/// (a re-export such as `from .core import Engine` in `pkg/__init__.py`):
-/// `from pkg import Engine`, `pkg.Engine`, and names reaching it through
-/// further imports or star imports. Removing the import breaks them.
-pub fn reexport_usages(db: &Analysis, def: &Definition, project_files: &[PathBuf]) -> Vec<Usage> {
-    let BindingKind::Import(info) = &def.binding().kind else { return Vec::new() };
-    if def.binding().scope != def.file.scopes.module_scope() {
-        return Vec::new();
-    }
-    // `from . import core` / `import pkg.core` in a package: the name is a
-    // submodule, and `from pkg import core` elsewhere loads it by itself, so
-    // those importers do not depend on this line.
-    if let Some(name) = &info.name {
-        let module = info.module.trim_start_matches('.');
-        let dotted = if module.is_empty() { name.to_string() } else { format!("{module}.{name}") };
-        if db.module_relative(&def.file, info.level, &dotted).is_some() {
-            return Vec::new();
+/// Semantic matching context for a module-level re-export. Project candidate
+/// loading, ordering and deduplication belong to rustpy-search.
+pub struct ReexportQuery<'db> {
+    inf: Inferer<'db>,
+    def: Definition,
+    name: String,
+}
+
+impl<'db> ReexportQuery<'db> {
+    pub fn prepare(db: &'db Analysis, def: &Definition) -> Option<Self> {
+        let BindingKind::Import(info) = &def.binding().kind else {
+            return None;
+        };
+        if def.binding().scope != def.file.scopes.module_scope() {
+            return None;
         }
-    } else {
-        return Vec::new();
-    }
-    let inf = Inferer::new(db);
-    let name = def.binding().name.to_string();
-    let mut seen: std::collections::HashSet<&Path> = std::collections::HashSet::from([def.file.path.as_path()]);
-    let mut out = Vec::new();
-    for path in project_files {
-        if path.extension().and_then(|e| e.to_str()) != Some("py") || !seen.insert(path.as_path()) {
-            continue;
+        // `from . import core` / `import pkg.core` in a package: the name is a
+        // submodule, and `from pkg import core` elsewhere loads it by itself, so
+        // those importers do not depend on this line.
+        if let Some(name) = &info.name {
+            let module = info.module.trim_start_matches('.');
+            let dotted = if module.is_empty() {
+                name.to_string()
+            } else {
+                format!("{module}.{name}")
+            };
+            if db.module_relative(&def.file, info.level, &dotted).is_some() {
+                return None;
+            }
+        } else {
+            return None;
         }
-        let Some(f) = db.file_for_path(path) else { continue };
-        if f.text.contains(name.as_str()) {
-            out.extend(reaching_usages(&inf, &f, def, &name));
-        }
+        Some(Self {
+            inf: Inferer::new(db),
+            def: def.clone(),
+            name: def.binding().name.to_string(),
+        })
     }
-    out.sort_by(|a, b| a.path.cmp(&b.path).then(a.range.start().cmp(&b.range.start())));
-    out.dedup_by(|a, b| a.path == b.path && a.range == b.range);
-    out
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn in_file(&self, file: &Arc<FileInfo>) -> Vec<Usage> {
+        reaching_usages(&self.inf, file, &self.def, &self.name)
+    }
 }
 
 /// Usages of the symbol at `offset` within the same file (Highlight Usages).
@@ -718,109 +725,99 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
     out
 }
 
-/// Find Usages across the project: the symbol's file plus every project
-/// file whose text mentions the name (then verified semantically).
-///
-/// For callers that wait for the answer (the UI thread: Show Usages, Go to
-/// Declaration on a definition, Call Hierarchy, Safe Delete, Change
-/// Signature): the files are scanned in parallel in the caller's rayon pool
-/// (the global one), never behind the background scans of
-/// [`rustpy_core::parallel`].
-pub fn find_usages(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Vec<Usage> {
-    search_usages(db, file, offset, project_files, &ProgressReporter::new()).unwrap_or_default()
+/// Resolved semantic context for a usage search. It does not load or scan
+/// project candidates; the search owner supplies one file at a time.
+pub struct UsageQuery {
+    symbol: Symbol,
+    seed_files: Vec<Arc<FileInfo>>,
+    searches_project: bool,
+    callee_names: Vec<String>,
+    constructor: Option<(Arc<FileInfo>, TextRange, TextRange)>,
 }
 
-/// [`find_usages`] as a background task: project files are scanned in
-/// parallel in the background scan pool (results keep the order of a
-/// sequential scan), the scan is reported to `progress`, and it stops with
-/// `Err(Cancelled)` once `progress` is cancelled. Only files whose text
-/// mentions the name are parsed.
-pub fn find_usages_with_progress(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf], progress: &ProgressReporter) -> Result<Vec<Usage>, Cancelled> {
-    rustpy_core::parallel::in_background_pool(|| search_usages(db, file, offset, project_files, progress))
-}
-
-/// The search behind [`find_usages`] and [`find_usages_with_progress`], in
-/// the current rayon pool.
-pub fn search_usages(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf], progress: &ProgressReporter) -> Result<Vec<Usage>, Cancelled> {
-    progress.check()?;
-    let offset = crate::clamp_offset(file, offset);
-    let Some(sym) = symbol_at(db, file, offset) else { return Ok(Vec::new()) };
-    let name = sym.name().to_string();
-    let mut out = usages_of_in_file(db, &sym, file);
-    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    seen.insert(file.path.clone());
-    let inf = Inferer::new(db);
-    let origin = match &sym {
-        Symbol::Name { def, .. } => Some(name_origin(&inf, def)),
-        _ => None,
-    };
-    // The symbol's own file, and the file its name comes from.
-    let def_files: Vec<Arc<FileInfo>> = match &sym {
-        // (Not the origin when it is a stub or library file: its internal uses
-        // are no project usages.)
-        Symbol::Name { def, .. } => [Some(def.file.clone()), origin.as_ref().map(|o| o.file.clone()).filter(|f| !is_library_file(db, f))].into_iter().flatten().collect(),
-        Symbol::Member { decl, .. } => decl.iter().map(|(f, _)| f.clone()).collect(),
-        Symbol::Keyword { .. } => Vec::new(),
-    };
-    for df in def_files {
-        if seen.insert(df.path.clone()) {
-            out.extend(usages_of_in_file(db, &sym, &df));
-        }
-    }
-    // Local symbols (function scope) never escape their file, except
-    // parameters: keyword arguments name them at call sites anywhere.
-    let mut callee_names: Vec<String> = Vec::new();
-    if let (Symbol::Name { def, .. }, Some(origin)) = (&sym, &origin) {
-        let s = origin.file.scopes.scope(origin.binding().scope);
-        if !matches!(s.kind, ScopeKind::Module | ScopeKind::Class) {
-            match keyword_param(def) {
-                Some(kp) => {
-                    callee_names = kp.callee_names;
-                    // Subclasses inheriting the constructor are called by their own name (`Big(size=1)`).
-                    if let Some((class, func)) = &kp.constructor {
-                        callee_names.extend(crate::calls::classes_inheriting(db, &def.file, class, func, project_files).into_iter().map(|c| c.name));
+impl UsageQuery {
+    pub fn prepare(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<Self> {
+        let sym = symbol_at(db, file, crate::clamp_offset(file, offset))?;
+        let origin = match &sym {
+            Symbol::Name { def, .. } => Some(name_origin(&Inferer::new(db), def)),
+            _ => None,
+        };
+        // Definition, then non-library origin: the search owner deduplicates
+        // these against the caller file without changing their order.
+        let seed_files = match &sym {
+            Symbol::Name { def, .. } => [
+                Some(def.file.clone()),
+                origin
+                    .as_ref()
+                    .map(|o| o.file.clone())
+                    .filter(|f| !is_library_file(db, f)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            Symbol::Member { decl, .. } => decl.iter().map(|(f, _)| f.clone()).collect(),
+            Symbol::Keyword { .. } => Vec::new(),
+        };
+        let mut searches_project = true;
+        let mut callee_names = Vec::new();
+        let mut constructor = None;
+        if let (Symbol::Name { def, .. }, Some(origin)) = (&sym, &origin) {
+            let scope = origin.file.scopes.scope(origin.binding().scope);
+            if !matches!(scope.kind, ScopeKind::Module | ScopeKind::Class) {
+                match keyword_param(def) {
+                    Some(kp) => {
+                        callee_names = kp.callee_names;
+                        constructor = kp.constructor.map(|(class, func)| {
+                            (
+                                def.file.clone(),
+                                class.syntax().text_range(),
+                                func.syntax().text_range(),
+                            )
+                        });
                     }
+                    None => searches_project = false,
                 }
-                None => return Ok(out),
             }
         }
-    }
-    progress.check()?;
-    let candidates: Vec<&PathBuf> = project_files.iter().filter(|p| seen.insert((*p).clone()) && p.extension().and_then(|e| e.to_str()) == Some("py")).collect();
-    let total = candidates.len();
-    let scanned = AtomicUsize::new(0);
-    let per_file: Vec<Vec<Usage>> = candidates
-        .par_iter()
-        .map(|path| {
-            if progress.is_cancelled() {
-                return Vec::new();
-            }
-            let done = scanned.fetch_add(1, Ordering::Relaxed) + 1;
-            if done % 16 == 1 || done == total {
-                progress.set_step(done, total);
-                progress.set_details(path.display().to_string());
-            }
-            // Cheap text test before parsing: most files never mention the name.
-            let Some(text) = db.current_text(path) else { return Vec::new() };
-            if !text.contains(name.as_str()) {
-                return Vec::new();
-            }
-            if !callee_names.is_empty() && !callee_names.iter().any(|c| text.contains(c.as_str())) {
-                return Vec::new();
-            }
-            let Some(other) = db.file_for_path(path) else { return Vec::new() };
-            usages_of_in_file(db, &sym, &other)
+        Some(Self {
+            symbol: sym,
+            seed_files,
+            searches_project,
+            callee_names,
+            constructor,
         })
-        .collect();
-    progress.check()?;
-    out.extend(per_file.into_iter().flatten());
-    Ok(out)
+    }
+
+    pub fn name(&self) -> &str {
+        self.symbol.name()
+    }
+    pub fn seed_files(&self) -> &[Arc<FileInfo>] {
+        &self.seed_files
+    }
+    pub fn searches_project(&self) -> bool {
+        self.searches_project
+    }
+    pub fn callee_names(&self) -> &[String] {
+        &self.callee_names
+    }
+    pub fn constructor(&self) -> Option<(Arc<FileInfo>, ast::ClassDef, ast::FuncDef)> {
+        let (file, class, func) = self.constructor.as_ref()?;
+        let root = file.parse.syntax_node();
+        Some((
+            file.clone(),
+            crate::edit_helpers::node_with_range(&root, *class).and_then(ast::ClassDef::cast)?,
+            crate::edit_helpers::node_with_range(&root, *func).and_then(ast::FuncDef::cast)?,
+        ))
+    }
+    pub fn in_file(&self, db: &Analysis, file: &Arc<FileInfo>) -> Vec<Usage> {
+        usages_of_in_file(db, &self.symbol, file)
+    }
 }
 
 /// Whether the usages of `sym` can be in other files: module and class
 /// members, and parameters (keyword arguments name them at call sites
 /// anywhere); local variables never escape their function. The same test
-/// as [`find_usages_with_progress`] makes.
+/// as the project usage search makes.
 fn escapes_file(db: &Analysis, sym: &Symbol) -> bool {
     match sym {
         Symbol::Name { def, .. } => {

@@ -1526,7 +1526,7 @@ impl IdeApp {
             HierarchyKind::Method => hierarchy::method_hierarchy(&analysis, &file, caret, &files).into_iter().collect(),
             HierarchyKind::Callers => {
                 let path = file.path.clone();
-                vec![hierarchy::HierarchyNode { name: name.clone(), path, range: self.tabs[i].state.doc.word_range_at(caret).unwrap_or(TextRange::empty(caret)), detail: String::new(), children: hierarchy::callers(&analysis, &file, caret, &files) }]
+                vec![hierarchy::HierarchyNode { name: name.clone(), path, range: self.tabs[i].state.doc.word_range_at(caret).unwrap_or(TextRange::empty(caret)), detail: String::new(), children: rustpy_search::usages::callers(&analysis, &file, caret, &files) }]
             }
             HierarchyKind::Callees => {
                 let path = file.path.clone();
@@ -1558,7 +1558,7 @@ impl IdeApp {
         };
         let files = self.project_files();
         let children = match kind {
-            HierarchyKind::Callers => hierarchy::callers(&analysis, &file, range.start(), &files),
+            HierarchyKind::Callers => rustpy_search::usages::callers(&analysis, &file, range.start(), &files),
             HierarchyKind::Callees => hierarchy::callees(&analysis, &file, range.start()),
             _ => Vec::new(),
         };

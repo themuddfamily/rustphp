@@ -390,7 +390,7 @@ impl IdeApp {
         };
         let name = self.tabs[i].state.doc.word_range_at(offset).map(|r| self.tabs[i].state.doc.slice(r)).unwrap_or_default();
         let files = self.project_files();
-        let all = usages::find_usages(&analysis, &file, offset, &files);
+        let all = rustpy_search::usages::find_usages(&analysis, &file, offset, &files);
         let found: Vec<Usage> = all.iter().filter(|u| !u.is_definition).cloned().collect();
         match found.len() {
             0 if all.is_empty() => self.set_status(format!("Cannot find usages of '{name}'")),

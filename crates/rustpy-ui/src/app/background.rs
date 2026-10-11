@@ -499,7 +499,7 @@ impl IdeApp {
         let handle = TaskManager::global().task(title).exclusive(USAGES_TASK).spawn(move |progress| {
             progress.set_text("Searching for usages");
             let files = if usages::searches_project(&analysis, &file, caret) { rustpy_search::project_files_with_progress(&root, &excluded, progress) } else { Vec::new() };
-            Ok(usages::find_usages_with_progress(&analysis, &file, caret, &files, progress)?)
+            Ok(rustpy_search::usages::find_usages_with_progress(&analysis, &file, caret, &files, progress)?)
         });
         self.bg.usages = Some(UsagesJob { name, purpose, handle });
         true
