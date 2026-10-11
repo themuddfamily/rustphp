@@ -245,7 +245,9 @@ mod tests {
 
     #[test]
     fn startup_terminal_cancels_on_session_change_and_finishes_disconnected_discovery() {
-        let mut app = IdeApp::new(Settings::default(), None);
+        let initial = tempfile::tempdir().unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(initial.path().to_path_buf()));
+        assert_eq!(app.project.as_ref().unwrap().root, initial.path());
         app.terminal_on_start = Some("old-project-command".into());
         assert!(app.take_startup_terminal(0.5).is_none());
         app.file_session = app.file_session.wrapping_add(1);
