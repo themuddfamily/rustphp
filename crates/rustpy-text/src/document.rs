@@ -728,6 +728,69 @@ mod tests {
     }
 
     #[test]
+    fn ascii_latin1_cookie_controls_later_edit_and_save() {
+        let original = b"#!/usr/bin/python\r\n# coding: latin-1\r\ns = \"ascii\"\r\n";
+        let mut d = Document::from_bytes(original);
+        assert_eq!(d.encoding(), Encoding::Latin1);
+        assert_eq!(d.line_ending(), LineEnding::CrLf);
+        assert!(!d.is_modified());
+        let at = d.text().find("ascii").unwrap() as u32;
+        d.edit(vec![Edit::replace(TextRange::new(ts(at), ts(at + 5)), "é")], &[], &[], EditGroup::Separate, None).unwrap();
+        assert!(d.is_modified());
+        let saved = b"#!/usr/bin/python\r\n# coding: latin-1\r\ns = \"\xe9\"\r\n";
+        assert_eq!(d.to_bytes(), saved);
+        d.mark_saved();
+        d.reload_from_bytes(saved);
+        assert_eq!(d.encoding(), Encoding::Latin1);
+        assert!(d.text().contains("é"));
+        assert!(!d.is_modified());
+        assert_eq!(d.to_bytes(), saved);
+    }
+
+    #[test]
+    fn latin1_cookie_preserves_utf8_shaped_bytes_on_load_and_reload() {
+        let bytes = b"# coding: latin-1\r\ns = \"\xc3\xa9\"\r\n";
+        let mut d = Document::from_bytes(bytes);
+        assert!(d.text().contains("Ã©"));
+        assert_eq!(d.to_bytes(), bytes);
+        d.reload_from_bytes(bytes);
+        assert_eq!(d.encoding(), Encoding::Latin1);
+        assert_eq!(d.to_bytes(), bytes);
+    }
+
+    #[test]
+    fn cookies_use_physical_lines_for_cr_crlf_and_mixed_files() {
+        // Expected values verified with CPython compile(bytes), whose universal
+        // newline handling differs from tokenize(BytesIO.readline) for lone CR.
+        for first_end in ["\r", "\r\n", "\n"] {
+            for second_end in ["\r", "\r\n", "\n"] {
+                for (lines, encoding, value) in [
+                    (vec!["# coding: latin-1", "x = 1"], Encoding::Latin1, "Ã©"),
+                    (vec!["# comment", "# coding: latin-1"], Encoding::Latin1, "Ã©"),
+                    (vec!["", "# coding: latin-1"], Encoding::Latin1, "Ã©"),
+                    (vec!["# comment", "x = 1", "# coding: latin-1"], Encoding::Utf8, "é"),
+                    (vec!["x = 1", "# coding: latin-1"], Encoding::Utf8, "é"),
+                    (vec!["x = '# coding: latin-1'", "# comment"], Encoding::Utf8, "é"),
+                ] {
+                    let source = format!("{}{}{}{}{}s = \"é\"\r", lines[0], first_end, lines[1], second_end,
+                        if lines.len() > 2 { format!("{}\r", lines[2]) } else { String::new() });
+                    let mut d = Document::from_bytes(source.as_bytes());
+                    assert_eq!(d.encoding(), encoding, "{source:?}");
+                    assert!(d.text().contains(&format!("s = \"{value}\"")), "{source:?}: {}", d.text());
+                    assert!(!d.is_modified());
+                    d.reload_from_bytes(source.as_bytes());
+                    assert_eq!(d.encoding(), encoding);
+                    // Saves can normalize mixed separators, but retain each byte
+                    // representing the Python string's declared encoding.
+                    let reloaded = Document::from_bytes(&d.to_bytes());
+                    assert_eq!(reloaded.text(), d.text());
+                    assert_eq!(reloaded.encoding(), encoding);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn crlf_roundtrip() {
         let mut d = Document::from_bytes(b"a\r\nb\r\n");
         assert_eq!(d.line_ending(), LineEnding::CrLf);
