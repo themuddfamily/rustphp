@@ -736,7 +736,7 @@ mod tests {
             )
             .unwrap();
         }
-        let mut server = ipc::Server::start_secondary(directory.path()).unwrap();
+        let server = ipc::Server::start_secondary(directory.path()).unwrap();
         server.set_project(Some(directory.path())).unwrap();
         assert_eq!(live_windows(directory.path()).unwrap().len(), 1);
         assert_eq!(
