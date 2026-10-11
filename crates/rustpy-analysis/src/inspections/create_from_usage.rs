@@ -9,8 +9,8 @@ use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
 use super::{body_insert_point, enclosing_stmt, indent_at, line_end_incl, line_start, token_at, ts, QuickFix};
-use crate::db::FileInfo;
-use crate::scope::ScopeKind;
+use rustpy_semantic::db::FileInfo;
+use rustpy_semantic::scope::ScopeKind;
 
 /// Quick fixes for one `PyUnresolvedReferences` diagnostic.
 pub(super) fn fixes_for(file: &Arc<FileInfo>, d: &Diagnostic) -> Vec<QuickFix> {
@@ -67,7 +67,7 @@ fn name_fixes(file: &Arc<FileInfo>, text: &str, name_node: &SyntaxNode, name: &s
         }
     }
     if let Some(range) = func_scope {
-        if let Some(func) = crate::edit_helpers::node_with_range(&file.parse.syntax_node(), range).and_then(ast::FuncDef::cast) {
+        if let Some(func) = rustpy_semantic::edit_helpers::node_with_range(&file.parse.syntax_node(), range).and_then(ast::FuncDef::cast) {
             if let Some(edit) = create_parameter(&func, name) {
                 fixes.push(QuickFix { title: format!("Create parameter '{name}'"), edits: vec![edit] });
             }

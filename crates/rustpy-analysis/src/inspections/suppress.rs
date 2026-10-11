@@ -18,7 +18,7 @@ use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::{indent_at, line_end_incl, line_start, ts, QuickFix};
-use crate::db::FileInfo;
+use rustpy_semantic::db::FileInfo;
 
 /// Codes a line marker silences (`None`: all of them).
 type Codes = Option<Vec<String>>;
@@ -379,7 +379,7 @@ mod tests {
     use std::path::Path;
 
     use super::super::{inspect, InspectionOptions, Problem};
-    use crate::db::Analysis;
+    use rustpy_semantic::db::Analysis;
 
     fn run(src: &str) -> Vec<Problem> {
         let db = Analysis::for_project(Path::new("/proj"));

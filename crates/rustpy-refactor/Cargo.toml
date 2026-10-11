@@ -1,0 +1,16 @@
+[package]
+name = "rustpy-refactor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPy IDE: extraction, inlining, class, module and signature refactorings"
+
+[dependencies]
+rustpy-core.workspace = true
+rustpy-syntax.workspace = true
+rustpy-semantic.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempdir = "0.3"

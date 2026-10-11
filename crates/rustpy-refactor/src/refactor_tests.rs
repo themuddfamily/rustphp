@@ -9,10 +9,10 @@ use std::sync::Arc;
 use rustpy_core::{TextRange, TextSize};
 
 use crate::change_signature::{self, ParamKind, SigParam};
-use crate::db::{Analysis, FileInfo};
-use crate::module::ModuleResolver;
+use rustpy_semantic::db::{Analysis, FileInfo};
+use rustpy_semantic::module::ModuleResolver;
 use crate::refactor::{self, apply_edits, Edit, SafeDeleteError};
-use crate::usages;
+use rustpy_semantic::usages;
 
 fn at(src: &str, needle: &str) -> TextSize {
     TextSize::new(src.find(needle).unwrap_or_else(|| panic!("needle {needle:?}")) as u32)

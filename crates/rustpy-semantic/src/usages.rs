@@ -381,7 +381,7 @@ fn untyped_receiver_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, kw: &SyntaxNod
 /// Ranges of the parameter `name` in the docstring of the function at
 /// `func_range`: Sphinx `:param name:` / `:param type name:` / `:type
 /// name:`, Google `name (type):` / `name:` and NumPy `name : type` entries.
-pub(crate) fn docstring_param_ranges(file: &FileInfo, func_range: TextRange, name: &str) -> Vec<TextRange> {
+pub fn docstring_param_ranges(file: &FileInfo, func_range: TextRange, name: &str) -> Vec<TextRange> {
     let Some(func) = crate::edit_helpers::node_with_range(&file.parse.syntax_node(), func_range).and_then(ast::FuncDef::cast) else { return Vec::new() };
     let Some(doc) = func.docstring() else { return Vec::new() };
     let r = doc.syntax().text_range();

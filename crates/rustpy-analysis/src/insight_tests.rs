@@ -7,9 +7,9 @@ use std::sync::Arc;
 use rustpy_core::TextSize;
 use rustpy_syntax::ast::{self, AstNode};
 
-use crate::db::{Analysis, FileInfo};
-use crate::features;
-use crate::infer::Inferer;
+use rustpy_semantic::db::{Analysis, FileInfo};
+use rustpy_semantic::features;
+use rustpy_semantic::infer::Inferer;
 
 fn setup(src: &str) -> (Analysis, Arc<FileInfo>) {
     let db = Analysis::for_project(Path::new("/proj"));
@@ -130,14 +130,14 @@ fn super_completion_navigation_and_parameter_info() {
 fn super_calls_are_usages_of_the_parent_method() {
     let (db, f) = setup(SUPER_SRC);
     // From the parent's definition…
-    let usages = crate::usages::usages_in_file(&db, &f, at(SUPER_SRC, "save(self, commit", 0));
+    let usages = rustpy_semantic::usages::usages_in_file(&db, &f, at(SUPER_SRC, "save(self, commit", 0));
     let hits: Vec<usize> = usages.iter().map(|u| usize::from(u.range.start())).collect();
     assert!(hits.contains(&(SUPER_SRC.find("super().save(commit)").unwrap() + 8)), "{hits:?}");
     assert!(hits.contains(&(SUPER_SRC.find("super(Child, self).save()").unwrap() + 19)), "{hits:?}");
     // …and from the `super().save` reference itself.
-    let sym = crate::usages::symbol_at(&db, &f, at(SUPER_SRC, "super().save(commit)", 9)).unwrap();
+    let sym = rustpy_semantic::usages::symbol_at(&db, &f, at(SUPER_SRC, "super().save(commit)", 9)).unwrap();
     match sym {
-        crate::usages::Symbol::Member { decl: Some((_, r)), .. } => assert_eq!(usize::from(r.start()), SUPER_SRC.find("save(self, commit").unwrap()),
+        rustpy_semantic::usages::Symbol::Member { decl: Some((_, r)), .. } => assert_eq!(usize::from(r.start()), SUPER_SRC.find("save(self, commit").unwrap()),
         other => panic!("{other:?}"),
     }
 }
@@ -370,7 +370,7 @@ fn interpreter() -> Interp {
 }
 
 fn analysis_for(interp: &Interp, version: (u32, u32), platform: &str) -> Analysis {
-    Analysis::new(crate::module::ModuleResolver::new(vec![interp.root.clone()], vec![interp.lib.clone()], version).with_platform(platform))
+    Analysis::new(rustpy_semantic::module::ModuleResolver::new(vec![interp.root.clone()], vec![interp.lib.clone()], version).with_platform(platform))
 }
 
 fn open(db: &Analysis, interp: &Interp, src: &str) -> Arc<FileInfo> {

@@ -13,10 +13,10 @@ use rustpy_syntax::{SyntaxKind, SyntaxNode};
 use smol_str::SmolStr;
 
 use super::{body_insert_point, full_lines, indent_at, line_start, ts, QuickFix, Sink};
-use crate::db::{Analysis, FileInfo};
-use crate::infer::Inferer;
-use crate::scope::{BindingKind, ScopeKind};
-use crate::types::Type;
+use rustpy_semantic::db::{Analysis, FileInfo};
+use rustpy_semantic::infer::Inferer;
+use rustpy_semantic::scope::{BindingKind, ScopeKind};
+use rustpy_semantic::types::Type;
 
 pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
     let db = inf.db;
@@ -94,8 +94,8 @@ fn redeclarations(file: &Arc<FileInfo>, root: &SyntaxNode, sink: &mut Sink) {
             let defs: Vec<_> = ids.iter().map(|id| file.scopes.binding(*id)).filter(|b| matches!(b.kind, BindingKind::Function | BindingKind::Class)).collect();
             for pair in defs.windows(2) {
                 let (b1, b2) = (pair[0], pair[1]);
-                let n1 = crate::edit_helpers::node_with_range(root, b1.node_range);
-                let n2 = crate::edit_helpers::node_with_range(root, b2.node_range);
+                let n1 = rustpy_semantic::edit_helpers::node_with_range(root, b1.node_range);
+                let n2 = rustpy_semantic::edit_helpers::node_with_range(root, b2.node_range);
                 let (Some(n1), Some(n2)) = (n1, n2) else { continue };
                 if n1.parent() != n2.parent() {
                     continue;
@@ -122,7 +122,7 @@ const SITE_BUILTINS: &[&str] = &["exit", "quit", "copyright", "credits", "licens
 fn shadowing_builtins(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
     let Some(builtins) = db.builtins() else { return };
     let names: HashSet<SmolStr> = builtins.scopes.scope(builtins.scopes.module_scope()).bindings.keys().cloned().collect();
-    let mut seen: HashSet<(crate::scope::ScopeId, SmolStr)> = HashSet::new();
+    let mut seen: HashSet<(rustpy_semantic::scope::ScopeId, SmolStr)> = HashSet::new();
     for b in &file.scopes.bindings {
         if !matches!(b.kind, BindingKind::Param | BindingKind::Assignment | BindingKind::Function | BindingKind::Class | BindingKind::For | BindingKind::With | BindingKind::Walrus | BindingKind::Annotation) {
             continue;
@@ -799,7 +799,7 @@ fn missing_super_init(inf: &Inferer<'_>, file: &Arc<FileInfo>, text: &str, node:
         if info.is_protocol || info.is_enum_like || info.is_dataclass {
             continue;
         }
-        let defines_init = inf.mro(&c).iter().take_while(|k| k.name != "object").any(|k| inf.class_info(k).is_some_and(|i| i.members.get("__init__").is_some_and(|m| matches!(m.kind, crate::classes::MemberKind::Method))));
+        let defines_init = inf.mro(&c).iter().take_while(|k| k.name != "object").any(|k| inf.class_info(k).is_some_and(|i| i.members.get("__init__").is_some_and(|m| matches!(m.kind, rustpy_semantic::classes::MemberKind::Method))));
         if !defines_init {
             continue;
         }

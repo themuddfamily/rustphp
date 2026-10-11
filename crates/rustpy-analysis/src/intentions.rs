@@ -13,9 +13,9 @@ use rustpy_core::{TextRange, TextSize};
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
-use crate::db::{Analysis, FileInfo};
-use crate::edit_helpers::{after_last_line, ancestor_at, deletion_range, element_with_comma, indent_at, is_assignment_target, is_atom, line_start, normalize, reindent, rng, slice, stmt_lines, token_at, Edit};
-use crate::scope::BindingKind;
+use rustpy_semantic::db::{Analysis, FileInfo};
+use rustpy_semantic::edit_helpers::{after_last_line, ancestor_at, deletion_range, element_with_comma, indent_at, is_assignment_target, is_atom, line_start, normalize, reindent, rng, slice, stmt_lines, token_at, Edit};
+use rustpy_semantic::scope::BindingKind;
 
 /// A code-transform intention: a title and the edits that apply it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,9 +24,9 @@ pub struct Intention {
     pub edits: Vec<Edit>,
 }
 
-/// Applies `edits` to `text` (same as [`crate::edit_helpers::apply_edits`]).
+/// Applies `edits` to `text` (same as [`rustpy_semantic::edit_helpers::apply_edits`]).
 pub fn apply_edits(text: &str, edits: &[Edit]) -> String {
-    crate::edit_helpers::apply_edits(text, edits)
+    rustpy_semantic::edit_helpers::apply_edits(text, edits)
 }
 
 type IntentionFn = fn(&Arc<FileInfo>, TextSize) -> Option<Intention>;
@@ -62,7 +62,7 @@ const ALL: &[IntentionFn] = &[
 
 /// All intentions applicable at `offset`.
 pub fn intentions_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let _ = db;
     ALL.iter().filter_map(|f| f(file, offset)).collect()
 }
@@ -218,7 +218,7 @@ fn string_parts(raw: &str) -> Option<(String, char, String, bool)> {
 /// Invert 'if' condition: negates the condition and swaps the branches
 /// (an `if` without `else` gets a `pass` body and the old body as `else`).
 pub fn invert_if(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let if_ = if_at(&root, offset)?;
     if if_.elif_clauses().next().is_some() {
@@ -241,7 +241,7 @@ pub fn invert_if(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
 
 /// Split `if a and b:` into nested `if a:` / `if b:`.
 pub fn split_if(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let if_ = if_at(&root, offset)?;
     if !is_plain_if(&if_) {
@@ -266,7 +266,7 @@ pub fn split_if(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
 
 /// Merge `if a:` containing only `if b:` into `if a and b:`.
 pub fn merge_ifs(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let outer = if_at(&root, offset)?;
     if !is_plain_if(&outer) {
@@ -289,7 +289,7 @@ pub fn merge_ifs(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
 
 /// `a < b` → `b > a`.
 pub fn flip_comparison(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let c = ancestor_at::<ast::CompareExpr>(&root, offset)?;
     let (l, op, r) = single_compare(&c)?;
@@ -299,7 +299,7 @@ pub fn flip_comparison(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intenti
 
 /// `a == b` → `a != b`; `not a == b` → `a != b`.
 pub fn negate_comparison(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let c = ancestor_at::<ast::CompareExpr>(&root, offset)?;
     let (l, op, r) = single_compare(&c)?;
@@ -318,7 +318,7 @@ pub fn negate_comparison(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inten
 
 /// Removes parentheses that do not change the meaning.
 pub fn remove_redundant_parens(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let p = ancestor_at::<ast::ParenExpr>(&root, offset)?;
     let inner = p.inner()?;
@@ -349,7 +349,7 @@ pub fn remove_redundant_parens(file: &Arc<FileInfo>, offset: TextSize) -> Option
 
 /// Switches a single-quoted literal to double quotes (and vice versa).
 pub fn convert_quotes(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, _) = root_and_text(file);
     let s = string_at(&root, offset)?;
     let (prefix, q, content, triple) = string_parts(&s.raw_text())?;
@@ -608,7 +608,7 @@ fn is_simple_name(expr: &str) -> bool {
 
 /// Convert `%` formatting or `str.format` to an f-string.
 pub fn convert_to_fstring(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let tok = token_at(&root, offset)?;
     for n in tok.parent_ancestors() {
@@ -631,7 +631,7 @@ pub fn convert_to_fstring(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
 
 /// Toggles between single- and triple-quoted string literals.
 pub fn convert_triple_quoted(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, _) = root_and_text(file);
     let s = string_at(&root, offset)?;
     let (prefix, q, content, triple) = string_parts(&s.raw_text())?;
@@ -652,7 +652,7 @@ pub fn convert_triple_quoted(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
 
 /// Splits a string literal at the caret into two implicitly concatenated literals.
 pub fn split_string(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let s = string_at(&root, offset)?;
     let (prefix, q, _, triple) = string_parts(&s.raw_text())?;
@@ -674,7 +674,7 @@ pub fn split_string(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention>
 
 /// Joins implicitly concatenated string literals into one.
 pub fn join_string(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, _) = root_and_text(file);
     let c = ancestor_at::<ast::ConcatStringExpr>(&root, offset)?;
     let mut parts: Vec<(String, char, String)> = Vec::new();
@@ -700,7 +700,7 @@ pub fn join_string(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> 
 
 /// `dict(a=1, b=2)` → `{"a": 1, "b": 2}`.
 pub fn dict_call_to_literal(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let call = token_at(&root, offset)?.parent_ancestors().filter_map(ast::CallExpr::cast).find(|c| matches!(c.callee(), Some(ast::Expr::Name(n)) if n.name_text() == "dict"))?;
     let mut items: Vec<String> = Vec::new();
@@ -743,7 +743,7 @@ fn is_empty_collection(text: &str, value: &ast::Expr, kind: &CompKind) -> bool {
 
 /// `result = []; for x in it: (if c:) result.append(e)` → comprehension.
 pub fn loop_to_comprehension(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let for_ = header_at(&root, offset, |f: &ast::ForStmt| f.body())?;
     if for_.else_clause().is_some() || for_.is_async() {
@@ -802,7 +802,7 @@ pub fn loop_to_comprehension(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
 
 /// `result = [e for x in it if c]` → explicit loop.
 pub fn comprehension_to_loop(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let a = ancestor_at::<ast::AssignStmt>(&root, offset)?;
     let targets = a.targets();
@@ -848,7 +848,7 @@ pub fn comprehension_to_loop(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
 
 /// `f = lambda x: x + 1` → `def f(x): return x + 1`.
 pub fn lambda_to_function(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let a = ancestor_at::<ast::AssignStmt>(&root, offset)?;
     let targets = a.targets();
@@ -880,7 +880,7 @@ fn def_line_start(text: &str, f: &ast::FuncDef) -> usize {
 
 /// Adds `@property` to a parameterless method.
 pub fn method_to_property(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let f = func_at(&root, offset)?;
     if !f.is_method() || f.decorators().next().is_some() || f.name_text().starts_with("__") {
@@ -900,7 +900,7 @@ pub fn method_to_property(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
 
 /// Removes a sole `@property` decorator.
 pub fn property_to_method(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let f = func_at(&root, offset)?;
     let decos: Vec<ast::Decorator> = f.decorators().collect();
@@ -912,7 +912,7 @@ pub fn property_to_method(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
 
 /// Inserts a missing `self` parameter.
 pub fn add_self(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let f = func_at(&root, offset)?;
     if !f.is_method() {
@@ -935,7 +935,7 @@ pub fn add_self(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
 
 /// `@staticmethod` for a method that never uses `self`.
 pub fn make_static(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let f = func_at(&root, offset)?;
     if !f.is_method() || f.decorators().next().is_some() || f.name_text().starts_with("__") {
@@ -958,7 +958,7 @@ pub fn make_static(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> 
 /// Moves a `@staticmethod` out of its class as a module-level function and
 /// rewrites `Class.name(...)` / `self.name(...)` calls in this file.
 pub fn static_to_function(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let f = func_at(&root, offset)?;
     let decos: Vec<ast::Decorator> = f.decorators().collect();
@@ -1028,7 +1028,7 @@ fn return_bool(stmt: &ast::Stmt) -> Option<bool> {
 
 /// `if c: return True else: return False` → `return c`.
 pub fn simplify_bool_return(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let if_ = if_at(&root, offset)?;
     if if_.elif_clauses().next().is_some() {
@@ -1062,7 +1062,7 @@ pub fn simplify_bool_return(file: &Arc<FileInfo>, offset: TextSize) -> Option<In
 
 /// `x = a if c else b` → `if c: x = a else: x = b` (also for `return`).
 pub fn ternary_to_if(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let stmt = token_at(&root, offset)?.parent_ancestors().find_map(ast::Stmt::cast)?;
     let (prefix, value) = match &stmt {
@@ -1087,7 +1087,7 @@ pub fn ternary_to_if(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention
 
 /// `if c: x = a else: x = b` → `x = a if c else b` (also for `return`).
 pub fn if_to_ternary(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let if_ = if_at(&root, offset)?;
     if if_.elif_clauses().next().is_some() {
@@ -1117,13 +1117,13 @@ pub fn if_to_ternary(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention
 // ---------------------------------------------------------------------------
 
 /// Binding id of an import alias node.
-fn alias_binding(file: &FileInfo, alias: &ast::ImportAlias) -> Option<crate::scope::BindingId> {
-    file.scopes.bindings.iter().enumerate().find(|(_, b)| matches!(b.kind, BindingKind::Import(_)) && alias.text_range().contains_range(b.range)).map(|(i, _)| crate::scope::BindingId(i as u32))
+fn alias_binding(file: &FileInfo, alias: &ast::ImportAlias) -> Option<rustpy_semantic::scope::BindingId> {
+    file.scopes.bindings.iter().enumerate().find(|(_, b)| matches!(b.kind, BindingKind::Import(_)) && alias.text_range().contains_range(b.range)).map(|(i, _)| rustpy_semantic::scope::BindingId(i as u32))
 }
 
 /// `from a.b import c` → `import a.b` + `a.b.c` at usages.
 pub fn from_import_to_import(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let imp = ancestor_at::<ast::ImportFromStmt>(&root, offset)?;
     if imp.level() != 0 || imp.is_star() {
@@ -1145,7 +1145,7 @@ pub fn from_import_to_import(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
 
 /// `import a.b` with usages `a.b.c` → `from a.b import c`.
 pub fn import_to_from_import(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let imp = ancestor_at::<ast::ImportStmt>(&root, offset)?;
     let aliases: Vec<ast::ImportAlias> = imp.aliases().collect();
@@ -1192,10 +1192,10 @@ pub fn import_to_from_import(file: &Arc<FileInfo>, offset: TextSize) -> Option<I
 
 /// Moves an import statement to the top-level import block.
 pub fn move_import_to_top(file: &Arc<FileInfo>, offset: TextSize) -> Option<Intention> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let stmt = token_at(&root, offset)?.parent_ancestors().find(|n| matches!(n.kind(), SyntaxKind::IMPORT_STMT | SyntaxKind::IMPORT_FROM_STMT))?;
-    let insert_at: usize = crate::import_placement::import_insert_offset(file).into();
+    let insert_at: usize = rustpy_semantic::import_placement::import_insert_offset(file).into();
     let start: usize = stmt.text_range().start().into();
     let at_top = stmt.parent().is_some_and(|p| p.kind() == SyntaxKind::MODULE);
     if at_top && start < insert_at {

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use lsp_types::{Diagnostic, DiagnosticSeverity, DiagnosticTag, NumberOrString};
 use rustpy_core::{Severity, TextRange, TextSize};
-use rustpy_semantic::inspections::{self, QuickFix};
+use rustpy_analysis::inspections::{self, QuickFix};
 
 use crate::snapshot::{DocView, Snapshot};
 

@@ -1,0 +1,22 @@
+[package]
+name = "rustpy-analysis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPy IDE: inspections, quick fixes and code intentions"
+
+[dependencies]
+rustpy-core.workspace = true
+rustpy-syntax.workspace = true
+rustpy-semantic.workspace = true
+rustpy-refactor.workspace = true
+rustpy-packages.workspace = true
+smol_str.workspace = true
+rustc-hash.workspace = true
+once_cell.workspace = true
+rayon = "1"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempdir = "0.3"

@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::{inspect, install_package_target, install_package_title, InspectionOptions};
-use crate::db::Analysis;
+use rustpy_semantic::db::Analysis;
 
 /// `(message, install fix titles)` of the "No module named" problems.
 fn missing_modules(db: &Analysis, path: &Path, src: &str) -> Vec<(String, Vec<String>)> {
@@ -43,7 +43,7 @@ fn namespace_packages_install_their_own_distribution() {
     // `google.cloud` resolve as namespace packages.
     std::fs::create_dir_all(site.join("google/cloud/storage")).unwrap();
     std::fs::write(site.join("google/cloud/storage/__init__.py"), "").unwrap();
-    let db = Analysis::new(crate::module::ModuleResolver::new(vec![proj.clone()], vec![site.clone()], (3, 12)));
+    let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(vec![proj.clone()], vec![site.clone()], (3, 12)));
     let src = "import google.cloud.firestore\nimport google.colab\nimport google.cloud.storage\n";
     let got = missing_modules(&db, &proj.join("m.py"), src);
     assert_eq!(got.iter().find(|(m, _)| m == "No module named 'google.cloud.firestore'").map(|(_, t)| t.clone()), Some(vec!["Install package 'google-cloud-firestore'".to_string()]), "{got:?}");
@@ -51,7 +51,7 @@ fn namespace_packages_install_their_own_distribution() {
     assert!(got.iter().all(|(m, t)| !m.contains("google.colab") || t.is_empty()), "{got:?}");
     assert!(!got.iter().any(|(m, _)| m.contains("google.cloud.storage")), "{got:?}");
     // `from <namespace> import <subpackage>` with nothing of the namespace installed.
-    let db = Analysis::new(crate::module::ModuleResolver::new(vec![proj.clone()], Vec::new(), (3, 12)));
+    let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(vec![proj.clone()], Vec::new(), (3, 12)));
     let got = missing_modules(&db, &proj.join("m.py"), "from google.cloud import firestore\nfrom google import colab\n");
     let titles: Vec<String> = got.iter().flat_map(|(_, t)| t.clone()).collect();
     assert_eq!(titles, vec!["Install package 'google-cloud-firestore'".to_string()], "{got:?}");
@@ -81,7 +81,7 @@ fn installed_packages_resolve_after_invalidation() {
     let (proj, site) = (dir.path().join("proj"), dir.path().join("site"));
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&site).unwrap();
-    let db = Analysis::new(crate::module::ModuleResolver::new(vec![proj.clone()], vec![site.clone()], (3, 12)));
+    let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(vec![proj.clone()], vec![site.clone()], (3, 12)));
     let path = proj.join("m.py");
     assert_eq!(missing_modules(&db, &path, "import yaml\n").len(), 1);
     // pip installs the package: the failed lookup is cached until invalidated.

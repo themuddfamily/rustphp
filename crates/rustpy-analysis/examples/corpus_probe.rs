@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use rustpy_semantic::db::Analysis;
-use rustpy_semantic::inspections::{inspect, InspectionOptions};
+use rustpy_analysis::inspections::{inspect, InspectionOptions};
 use rustpy_semantic::module::ModuleResolver;
 
 fn main() {

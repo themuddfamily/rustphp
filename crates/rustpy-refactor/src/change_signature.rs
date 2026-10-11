@@ -18,12 +18,12 @@ use rustpy_core::{TextRange, TextSize};
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::SyntaxKind;
 
-use crate::calls::{function_call_sites, CallSite};
-use crate::db::{Analysis, FileInfo};
-use crate::edit_helpers::{ancestor_at, apply_edits, indent_at, is_identifier, node_with_range, slice, Edit};
+use rustpy_semantic::calls::{function_call_sites, CallSite};
+use rustpy_semantic::db::{Analysis, FileInfo};
+use rustpy_semantic::edit_helpers::{ancestor_at, apply_edits, indent_at, is_identifier, node_with_range, slice, Edit};
 use crate::refactor2::MultiFileRefactoring;
-use crate::scope::BindingKind;
-pub use crate::types::ParamKind;
+use rustpy_semantic::scope::BindingKind;
+pub use rustpy_semantic::types::ParamKind;
 
 /// One parameter of the edited signature.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,7 +114,7 @@ fn render_params(params: &[SigParam]) -> Vec<String> {
 
 /// The signature of the function around `offset`.
 pub fn signature_model(file: &FileInfo, offset: TextSize) -> Result<SignatureModel, String> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let func = ancestor_at::<ast::FuncDef>(&file.parse.syntax_node(), offset).ok_or("Place the caret inside a function")?;
     model_of(&func)
 }
@@ -211,7 +211,7 @@ pub struct ChangeSummary {
     /// Files with rewritten calls.
     pub files: usize,
     /// Calls left alone (for a Find window), with the reason.
-    pub skipped: Vec<(crate::usages::Usage, String)>,
+    pub skipped: Vec<(rustpy_semantic::usages::Usage, String)>,
 }
 
 impl ChangeSummary {
@@ -287,7 +287,7 @@ pub fn change_signature(db: &Analysis, file: &Arc<FileInfo>, model: &SignatureMo
                         def_edits.push((b.range, p.name.clone()));
                     }
                 }
-                for r in crate::usages::docstring_param_ranges(file, func.syntax().text_range(), &orig.name) {
+                for r in rustpy_semantic::usages::docstring_param_ranges(file, func.syntax().text_range(), &orig.name) {
                     def_edits.push((r, p.name.clone()));
                 }
             }
@@ -344,8 +344,8 @@ pub fn change_signature(db: &Analysis, file: &Arc<FileInfo>, model: &SignatureMo
     Ok((MultiFileRefactoring { title: format!("Change signature of '{}'", model.func_name), changes }, summary))
 }
 
-fn site_usage(site: &CallSite) -> crate::usages::Usage {
-    crate::usages::usage_at(&site.file, site.call.syntax().text_range(), false, false)
+fn site_usage(site: &CallSite) -> rustpy_semantic::usages::Usage {
+    rustpy_semantic::usages::usage_at(&site.file, site.call.syntax().text_range(), false, false)
 }
 
 /// The range between the brackets of a parameter or argument list.
@@ -547,7 +547,7 @@ fn rebuild_call(model: &SignatureModel, site: &CallSite, args: &ast::ArgList, te
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit_helpers::apply_edits;
+    use rustpy_semantic::edit_helpers::apply_edits;
     use std::path::Path;
 
     struct Project {

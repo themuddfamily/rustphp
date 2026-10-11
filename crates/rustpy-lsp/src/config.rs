@@ -90,9 +90,9 @@ impl Config {
         settings.get("rustpy").or(Some(settings)).filter(|v| v.is_object())
     }
 
-    pub fn inspection_options(&self, project_symbols: Vec<(String, String)>, python_version: (u32, u32)) -> rustpy_semantic::inspections::InspectionOptions {
+    pub fn inspection_options(&self, project_symbols: Vec<(String, String)>, python_version: (u32, u32)) -> rustpy_analysis::inspections::InspectionOptions {
         let i = &self.settings.inspections;
-        rustpy_semantic::inspections::InspectionOptions {
+        rustpy_analysis::inspections::InspectionOptions {
             max_line_length: self.settings.editor.right_margin,
             pep8: i.pep8,
             unused_imports: i.unused_imports,

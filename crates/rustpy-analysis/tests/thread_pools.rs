@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rustpy_core::ProgressReporter;
-use rustpy_semantic::inspections::{self, InspectionOptions};
+use rustpy_analysis::inspections::{self, InspectionOptions};
 use rustpy_semantic::{usages, Analysis, FileInfo, TextSize};
 
 /// The tests block pools the other one needs: one at a time.

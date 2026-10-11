@@ -659,11 +659,10 @@ mod tests {
             });
             assert!(used < 400, "{used} binding types computed for one pass over the reads");
             let used = computations(|| {
-                crate::inspections::inspect(&db, &file, &Default::default());
                 crate::features::inlay_hints(&db, &file, true, true);
                 crate::features::diagnostics(&db, &file);
             });
-            assert!(used < 2_000, "{used} binding types computed by inspections, inlay hints and diagnostics");
+            assert!(used < 2_000, "{used} binding types computed by inlay hints and diagnostics");
         }
     }
 
@@ -809,21 +808,6 @@ mod tests {
         let file = db.file(id).unwrap();
         let items = crate::features::complete(&db, &file, rustpy_core::TextSize::new(src2.len() as u32 - 1));
         assert!(items.iter().any(|i| i.label == "go"), "{:?}", items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn type_checks_use_narrowed_and_reaching_types() {
-        let run = |src: &str| -> Vec<String> {
-            let db = Analysis::for_project(Path::new("/proj"));
-            let id = db.set_file_text(Path::new("/proj/m.py"), src);
-            let file = db.file(id).unwrap();
-            crate::inspections::inspect(&db, &file, &Default::default()).into_iter().filter(|p| p.diagnostic.code == "PyTypeChecker").map(|p| p.diagnostic.message).collect()
-        };
-        // No "got 'int | None'" inside a None check.
-        assert!(run("def g(n: int) -> int:\n    return n\n\n\ndef f(x: int | None):\n    if x is not None:\n        g(x)\n").is_empty());
-        // A rebound name is checked with the binding that reaches the call.
-        let m = run("def g(n: int) -> int:\n    return n\n\n\nv = 1\ng(v)\nv = 'a'\ng(v)\n");
-        assert_eq!(m, vec!["Expected type 'int', got 'str' instead".to_string()]);
     }
 
     #[test]
