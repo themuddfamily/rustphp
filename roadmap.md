@@ -62,7 +62,7 @@ equivalent and are listed only for completeness.
 - [x] Rope-backed document with O(log n) edits and line/column ⇄ offset mapping
 - [x] UTF-8 storage with code-point and UTF-16 column conversions (for LSP/DAP)
 - [x] Line-ending detection and normalization (LF / CRLF / CR), mixed endings warning
-- [~] Encoding detection (UTF-8 w/ and w/o BOM, UTF-16, Latin-1, PEP 263 `# -*- coding` cookie), transcode on load/save
+- [x] Encoding detection (UTF-8 w/ and w/o BOM, UTF-16, Latin-1, PEP 263 `# -*- coding` cookie), transcode on load/save
 - [x] Edit transactions (grouped edits, nested), command merging for typing
 - [x] Undo/redo tree with caret and selection restore, undo grouping per command
 - [x] Document versioning + change events (ranges, old/new text) for incremental consumers
@@ -178,7 +178,7 @@ equivalent and are listed only for completeness.
 - [~] Intention bulb (Alt+Enter) with grouped actions: quick fixes, intentions, inspection toggles, "Edit inspection profile setting", "Disable inspection", "Run inspection on…", "Suppress for statement/function/class/file"
 - [~] External change reload prompt, read-only prompts, "File was changed in editor and on disk" conflict dialog, "Make writable" for read-only files
 - [~] Code style application on paste/typing (indent), EditorConfig (`.editorconfig`) support with import of `root`, `indent_style`, `indent_size`, `tab_width`, `end_of_line`, `charset`, `trim_trailing_whitespace`, `insert_final_newline`, `max_line_length`, and `ij_*` IDE properties
-- [~] Encoding/line separator status bar widgets with change actions (convert file; "Reload in…") — separator conversion exists; encoding conversion and explicit reload actions remain missing
+- [x] Encoding/line separator status bar widgets with change actions (convert file; "Reload in…") — Convert writes current text with atomic cookie/encoding Undo; Reload confirms dirty discard, never writes, and retains explicit per-file choices
 - [~] Line separators: change for file / project, warn on mixed, "Convert Line Separators"
 - [~] Macros: record (Edit → Macros → Start/Stop Macro Recording), play back, edit, bind shortcut
 - [x] Quick Lists (user-defined action lists invoked by shortcut) — Ctrl+Alt+Shift+Q popup, list edited in Settings › Keymap
@@ -449,6 +449,8 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-11 — Encoding Convert/Reload and Document format history merged as `a8fa6ef` after independent source/backend/UI/native acceptance. Explicit generic/Python policies, UTF-8 and UTF-16 BOM choices, Latin1 and PEP 263 cookie repair are validated before conversion writes; Reload preserves disk bytes and persists choices. Final isolated `1a5d6c0` passed workspace Clippy, 825 affected tests (zero failed, one ignored), actual launcher build and seven stdio checks; independent UI replay passed 657 plus two integration tests. Fresh root and independent Xvfb proved current dirty conversion, BOMless UTF16, Reload/reopen, Cancel/Undo and exact Convert→Undo→Save bytes. Native-found baseline-codec bug has real RED plus two additive regressions and reviewed repair; old CLI-library build/stdio/widget and unfocused Undo probes remain explicitly excluded. Encoding foundation and status-widget rows complete: 79/210/2. Broader Save atomicity, caret-line whitespace setting and project-wide line separators remain partial. Exact-main full gates precede publication.
 
 - 2026-10-11 — Shared Document UTF-16 positions and actual LSP/DAP consumers merged as `781e907` after independent source and protocol acceptance. Rope-indexed Document conversion avoids flattening; immutable raw snapshots preserve CR/CRLF/LF bytes, negotiated UTF-8/16/32 ranges and invalid-unit clamping. Debugpy remains explicitly scalar-based. Reviewed cache-event repair `8b0978c` fixes the full-suite LSP failure without weakening stale-request guards: configured generated-cache writes preserve pending responses, while project/user-stub edits still invalidate. Marker/cache main `c4f9000` passed full 2,656 tests (zero failed, 17 ignored), Clippy/build/stdio. Shared union `3a355c6` passed 833 affected tests (zero failed, one ignored), Clippy/build/stdio and actual three-encoding protocol probes; independent fresh probes and 41 actual debug tests passed. Root fresh Xvfb captured exact joined-marker restoration and Unicode exception navigation at scalar column25 (byte29/UTF-16unit26). Two earlier native setups are explicitly excluded. UTF-16 row complete; counts 77/212/2. Final exact-HEAD full gates precede publication.
 
