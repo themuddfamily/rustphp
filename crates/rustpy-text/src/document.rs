@@ -759,6 +759,38 @@ mod tests {
     }
 
     #[test]
+    fn cookies_use_physical_lines_for_cr_crlf_and_mixed_files() {
+        // Expected values verified with CPython compile(bytes), whose universal
+        // newline handling differs from tokenize(BytesIO.readline) for lone CR.
+        for first_end in ["\r", "\r\n", "\n"] {
+            for second_end in ["\r", "\r\n", "\n"] {
+                for (lines, encoding, value) in [
+                    (vec!["# coding: latin-1", "x = 1"], Encoding::Latin1, "Ã©"),
+                    (vec!["# comment", "# coding: latin-1"], Encoding::Latin1, "Ã©"),
+                    (vec!["", "# coding: latin-1"], Encoding::Latin1, "Ã©"),
+                    (vec!["# comment", "x = 1", "# coding: latin-1"], Encoding::Utf8, "é"),
+                    (vec!["x = 1", "# coding: latin-1"], Encoding::Utf8, "é"),
+                    (vec!["x = '# coding: latin-1'", "# comment"], Encoding::Utf8, "é"),
+                ] {
+                    let source = format!("{}{}{}{}{}s = \"é\"\r", lines[0], first_end, lines[1], second_end,
+                        if lines.len() > 2 { format!("{}\r", lines[2]) } else { String::new() });
+                    let mut d = Document::from_bytes(source.as_bytes());
+                    assert_eq!(d.encoding(), encoding, "{source:?}");
+                    assert!(d.text().contains(&format!("s = \"{value}\"")), "{source:?}: {}", d.text());
+                    assert!(!d.is_modified());
+                    d.reload_from_bytes(source.as_bytes());
+                    assert_eq!(d.encoding(), encoding);
+                    // Saves can normalize mixed separators, but retain each byte
+                    // representing the Python string's declared encoding.
+                    let reloaded = Document::from_bytes(&d.to_bytes());
+                    assert_eq!(reloaded.text(), d.text());
+                    assert_eq!(reloaded.encoding(), encoding);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn crlf_roundtrip() {
         let mut d = Document::from_bytes(b"a\r\nb\r\n");
         assert_eq!(d.line_ending(), LineEnding::CrLf);

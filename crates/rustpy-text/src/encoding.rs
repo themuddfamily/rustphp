@@ -202,13 +202,17 @@ fn python_cookie(bytes: &[u8]) -> Option<Encoding> {
             Some(Encoding::Latin1)
         } else { None }
     }
-    let mut lines = bytes.splitn(3, |b| *b == b'\n');
-    let first = lines.next()?;
+    fn physical_line(bytes: &[u8]) -> (&[u8], &[u8]) {
+        let end = bytes.iter().position(|b| matches!(b, b'\r' | b'\n')).unwrap_or(bytes.len());
+        let separator = if bytes.get(end) == Some(&b'\r') && bytes.get(end + 1) == Some(&b'\n') { 2 } else { usize::from(end < bytes.len()) };
+        (&bytes[..end], &bytes[end + separator..])
+    }
+    let (first, rest) = physical_line(bytes);
     if let Some(name) = line_cookie(first) { return supported(name); }
     // Python only consults line two after a comment or blank first line.
     let first = first.iter().copied().find(|b| !matches!(b, b' ' | b'\t' | 0x0c));
-    if !matches!(first, None | Some(b'#' | b'\r')) { return None; }
-    supported(line_cookie(lines.next()?)?)
+    if !matches!(first, None | Some(b'#')) { return None; }
+    supported(line_cookie(physical_line(rest).0)?)
 }
 
 impl fmt::Display for Encoding {
