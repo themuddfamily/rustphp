@@ -27,19 +27,7 @@ fn actions_in(src: &str, from: &str, until: &str) -> Vec<Action> {
 
 /// Variant names matched by an arm of `IdeApp::handle_action`.
 fn handled_actions(app_src: &str) -> HashSet<String> {
-    let start = app_src.find("    fn handle_action(").expect("handle_action");
-    let body = &app_src[start..];
-    let body = &body[..body[1..].find("\n    fn ").map(|e| e + 1).unwrap_or(body.len())];
-    let mut out = HashSet::new();
-    for line in body.lines() {
-        let Some((pattern, _)) = line.trim().split_once("=>") else { continue };
-        let pattern = pattern.split(" if ").next().unwrap_or("");
-        let names: Vec<&str> = pattern.split('|').map(str::trim).collect();
-        if names.iter().all(|n| n.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && n.chars().all(|c| c.is_ascii_alphanumeric())) {
-            out.extend(names.iter().map(|n| n.to_string()));
-        }
-    }
-    out
+    super::source_inspection::handled_actions(app_src)
 }
 
 #[test]

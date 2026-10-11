@@ -773,8 +773,6 @@ impl IdeApp {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     /// Every action of the Run menu has its own `handle_action` arm ("Debug…"
     /// used to end in the "is not implemented yet" catch-all).
     #[test]
@@ -782,9 +780,7 @@ mod tests {
         let src = include_str!("../app.rs");
         let start = src.find("ui.menu_button(\"Run\"").expect("Run menu");
         let menu = &src[start..start + src[start..].find(']').expect("Run menu actions")];
-        let body = &src[src.find("    fn handle_action(").expect("handle_action")..];
-        let body = &body[..body[1..].find("\n    fn ").map(|e| e + 1).unwrap_or(body.len())];
-        let arms: HashSet<&str> = body.lines().filter_map(|l| l.trim().split_once("=>")).flat_map(|(pattern, _)| pattern.split(" if ").next().unwrap_or("").split('|').map(str::trim)).collect();
+        let arms = super::super::source_inspection::handled_actions(src);
         let actions: Vec<String> = menu.match_indices("Action::").map(|(i, _)| menu[i + "Action::".len()..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect()).collect();
         for expected in ["ChooseRunConfiguration", "ChooseDebugConfiguration", "Rerun", "RunAnything", "Stop"] {
             assert!(actions.iter().any(|a| a == expected), "{expected} is not in the Run menu: {actions:?}");

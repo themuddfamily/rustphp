@@ -43,6 +43,8 @@ mod session_ui;
 mod undo_history;
 #[cfg(test)]
 mod menu_tests;
+#[cfg(test)]
+mod source_inspection;
 mod navigation;
 mod plugins_ui;
 mod netsec_ui;
