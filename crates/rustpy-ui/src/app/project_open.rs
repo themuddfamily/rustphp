@@ -267,4 +267,23 @@ mod tests {
         assert!(app.terminal_on_start.is_none());
     }
 
+    #[test]
+    fn startup_terminal_ignores_old_project_discovery_events() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(first.path().to_path_buf()));
+        let (old_tx, old_rx) = crossbeam_channel::unbounded();
+        app.project.as_mut().unwrap().interpreter_rx = Some(old_rx);
+        app.terminal_on_start = Some("old command".into());
+        assert!(app.take_startup_terminal(5.0).is_none());
+        app.open_project(second.path());
+        assert!(old_tx.send(Vec::new()).is_err(), "switch drops old discovery receiver");
+        let (_new_tx, new_rx) = crossbeam_channel::unbounded();
+        app.project.as_mut().unwrap().interpreter_rx = Some(new_rx);
+        app.poll_interpreters();
+        assert!(app.interpreter_discovery_pending(), "old event cannot finish new discovery");
+        assert!(app.take_startup_terminal(5.0).is_none());
+        assert_eq!(app.terminal_panel.tab_count(), 0);
+    }
+
 }
