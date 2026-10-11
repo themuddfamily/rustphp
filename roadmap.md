@@ -450,6 +450,19 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-11 — Actual analysis/refactor ownership `c764b43` merged as `033f0af`
+  after independent review, combined workspace Clippy, 1,043 tests (2 ignored),
+  build, stdio and corrected native conversion checks. Native QA discovered
+  coincident import/decorator insertion ordering; seven real Document/Python
+  regression fixtures now cover it. Supported Python encoding-cookie precedence
+  `41204bd` merged as `ac8db84`, with independent 32 tests and 125 compiler/tokenize
+  oracle fixtures covering CR/CRLF/LF, Latin-1 and BOM/UTF-16 roundtrips.
+  Encoding remains partial pending consistent fallible readers/writers.
+  Combined workspace Clippy passed; full tests/build/stdio are in progress.
+  Shared project-scope candidate `12bc8e4` passed independent source review,
+  759 UI/service tests, workspace Clippy/build and native attached-root navigation;
+  final sequential integration is queued. Rename and environment setup remain active.
+
 - 2026-10-11 — VFS integrated workspace Clippy, core/semantic/index/UI tests
   (1,017 passed, zero failed, 3 ignored), binary build and real-stdio regression
   passed through `6690a20`. Root Xvfb verified same-size/restored-mtime disk

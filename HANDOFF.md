@@ -143,25 +143,40 @@ that list. This file tells the next agent where the work stands and how to conti
   offset zero puts `@dataclass` before its new import, producing invalid Python.
   `/tmp/rustpy-crate-ui-smoke/project/person.py` records the actual saved result;
   repaired in independently reviewed `c764b43`, with seven Document edit/undo/redo
-  and Python execution fixtures. Final combined gate session `95302` and native
-  retry remain pending; this branch is held from merge.
+  and Python execution fixtures. Final combined gate `95302` passed (1,043 tests,
+  zero failures, 2 ignored), workspace Clippy/build/stdio and actual native retry
+  passed. The saved conversion parses, compiles and executes in Python; screenshot
+  `/tmp/rustpy-crate-ui-smoke/dataclass-fixed.png`. Merged as `033f0af`.
   Project session `75173` completed successfully: 847 tests, zero failures,
   one ignored, workspace Clippy and build passed. Actual Xvfb run consumed a
   legacy saved configuration, explicit interpreter/environment and shared source
   root, printed `PROJECT_OWNER_OK` and exited zero (`/tmp/rustpy-project-ui-smoke/run.png`).
-  Project ownership merged as `db8fb27`; integrated Clippy passed and remaining
-  tests/build/stdio are running in session `81124` on the released VFS target.
-  Do not mutate main source while that gate reads it. Logs:
+  Project ownership merged as `db8fb27`; integrated Clippy, 862 tests (zero
+  failures, one ignored), build and stdio passed; session `81124` closed.
+  Current-main Xvfb execution also passed (`integrated-run.png` in that directory).
+  Logs:
   `/tmp/rustpy-crate-ui-{clippy,tests,build}.log` and
   `/tmp/rustpy-project-ui-{clippy,tests,build}.log`. Native acceptance remains
   pending final binaries. The rename branch retains its separate app bridge.
   New independent source batches: shared persisted project scope services at
   `/tmp/rustpy-project-scopes` (CLI/LSP currently omit UI-saved root marks), and
   supported PEP 263 encoding-cookie precedence at `/tmp/rustpy-text-encodings`.
-  Scope author `35f3491` passed 187 tests, Clippy/build; independent scoped review
-  is active and root UI bridge is pending. Encoding follow-up `41204bd` corrects
+  Scope author `35f3491` passed independent 187 tests/source review; root bridge
+  `12bc8e4` passed source review and workspace Clippy, 759 tests (zero failures,
+  one ignored), build and actual attached-root Go to File navigation. Session
+  `46786` closed successfully; native evidence `/tmp/rustpy-project-scopes-ui-smoke/`.
+  The branch is ready after the live main gate closes. Encoding follow-up `41204bd` corrects
   CR-only physical line boundaries: 32 tests/text Clippy and 125 independent
-  Python oracle fixtures passed. Ready after the live main gate closes.
+  Python oracle fixtures passed and merged as `ac8db84`. Combined workspace Clippy
+  passed; full tests/build/stdio are running in root session `29579`, using the
+  original VFS target. Logs `/tmp/rustpy-owners-combined-*.log`; do not mutate main
+  source until that gate closes. Rename candidate `260994e` integrates this main,
+  retains the dataclass fix, and adds its one UI bridge; independent integration
+  source review passed. Its workspace Clippy passed; remaining gates session
+  `62559` use main target, native rename acceptance pending.
+  Two new isolated batches implement project-owned setup/environment lifecycle
+  (`/tmp/rustpy-project-setup`) and consistent fallible encoding readers/writers
+  (`/tmp/rustpy-encoding-errors`). These exclude each other's components.
   Unsupported codecs, malformed-byte
   errors and BOM-cookie conflicts remain for a later fallible decoding API.
   Both retain further roadmap gaps rather than claim full subsystem completion.
