@@ -273,7 +273,7 @@ pub struct EditorState {
     /// Inlay hints for `semantic_version` (sorted by offset).
     pub inlay_hints: Vec<rustpy_semantic::features::InlayHint>,
     /// Quick fixes per diagnostic range (parallel to `extra_diagnostics` entries that have fixes).
-    pub quick_fixes: Vec<(TextRange, Vec<rustpy_semantic::inspections::QuickFix>)>,
+    pub quick_fixes: Vec<(TextRange, Vec<rustpy_analysis::inspections::QuickFix>)>,
     /// Usages of the symbol under the caret: `(range, is_write)`.
     pub usage_highlights: Vec<(TextRange, bool)>,
     /// Caret offset the usage highlights were computed for.

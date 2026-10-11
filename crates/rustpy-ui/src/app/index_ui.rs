@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::symbol_index::{default_bundle_path, format_age, format_size, IndexSnapshot, IndexView};
-use rustpy_semantic::inspections::Problem;
+use rustpy_analysis::inspections::Problem;
 
 /// Import fixes offered for one unresolved reference, all sources together.
 const MAX_IMPORT_FIXES: usize = 8;

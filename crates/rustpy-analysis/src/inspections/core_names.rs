@@ -16,10 +16,10 @@ use rustpy_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use smol_str::SmolStr;
 
 use super::{indent_at, line_end_incl, QuickFix, Sink};
-use crate::db::{Analysis, FileInfo};
-use crate::infer::Inferer;
-use crate::scope::{BindingKind, ScopeId, ScopeKind};
-use crate::types::{ClassRef, Type};
+use rustpy_semantic::db::{Analysis, FileInfo};
+use rustpy_semantic::infer::Inferer;
+use rustpy_semantic::scope::{BindingKind, ScopeId, ScopeKind};
+use rustpy_semantic::types::{ClassRef, Type};
 
 /// Title of the fix that starts the Rename refactoring at the problem (the
 /// IDE runs the action instead of applying edits).
@@ -697,7 +697,7 @@ impl Unbound<'_, '_> {
         exits
     }
 
-    fn function_always_exits(&self, def: &crate::types::FunctionRef) -> bool {
+    fn function_always_exits(&self, def: &rustpy_semantic::types::FunctionRef) -> bool {
         let Some(file) = self.inf.db.file(def.file) else { return false };
         if file.is_stub {
             return false;
@@ -1197,7 +1197,7 @@ fn uses_abc_meta(db: &Analysis, inf: &Inferer<'_>, c: &ClassRef) -> bool {
     let abc_class = |cls: &ClassRef, name: &str| {
         cls.name == name && db.file(cls.file).is_some_and(|f| {
             f.module_name.as_deref() == Some("abc")
-                && crate::external_docs::origin_of(db, &f, "abc") == crate::external_docs::Origin::Stdlib
+                && rustpy_semantic::external_docs::origin_of(db, &f, "abc") == rustpy_semantic::external_docs::Origin::Stdlib
         })
     };
     inf.mro(c).iter().any(|cls| {
@@ -1285,7 +1285,7 @@ fn abstract_classes(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, root
             continue;
         }
         let mut fixes = Vec::new();
-        if let Ok(r) = crate::refactor2::implement_abstract_methods(db, file, name.text_range().start()) {
+        if let Ok(r) = rustpy_refactor::refactor2::implement_abstract_methods(db, file, name.text_range().start()) {
             fixes.push(QuickFix { title: "Implement abstract methods".into(), edits: r.edits });
         }
         sink.push(name.text_range(), Severity::WeakWarning, "PyAbstractClass", format!("Class {} must implement all abstract methods", name.text()), fixes);
@@ -1331,7 +1331,7 @@ fn func_def_with_range(root: &SyntaxNode, range: TextRange) -> Option<ast::FuncD
 
 /// Whether the function behind `sig` is an async generator (`async def`
 /// with `yield`), whose call returns an async iterator, not a coroutine.
-fn is_async_generator(db: &Analysis, sig: &crate::types::Signature) -> bool {
+fn is_async_generator(db: &Analysis, sig: &rustpy_semantic::types::Signature) -> bool {
     let Some(def) = &sig.def else { return false };
     let Some(f) = db.file(def.file) else { return false };
     let Some(body) = func_def_with_range(&f.parse.syntax_node(), def.range).and_then(|f| f.body()) else { return false };
@@ -1384,7 +1384,7 @@ fn async_calls(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, sink:
 mod tests {
     use std::path::Path;
 
-    use crate::db::Analysis;
+    use rustpy_semantic::db::Analysis;
     use crate::inspections::{inspect, InspectionOptions, Problem};
 
     fn run_in(path: &str, src: &str) -> Vec<Problem> {
@@ -1406,7 +1406,7 @@ mod tests {
 
     fn apply(src: &str, problems: &[Problem], code: &str, title: &str) -> String {
         let fix = problems.iter().filter(|p| p.diagnostic.code == code).flat_map(|p| p.fixes.iter()).find(|f| f.title.starts_with(title)).unwrap_or_else(|| panic!("no fix {title}"));
-        crate::edit_helpers::apply_edits(src, &fix.edits)
+        rustpy_semantic::edit_helpers::apply_edits(src, &fix.edits)
     }
 
     #[test]

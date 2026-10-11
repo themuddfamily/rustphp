@@ -11,6 +11,7 @@ rustpy-core.workspace = true
 rustpy-text.workspace = true
 rustpy-syntax.workspace = true
 rustpy-semantic.workspace = true
+rustpy-analysis.workspace = true
 rustpy-format.workspace = true
 rustpy-search.workspace = true
 rustpy-highlight.workspace = true

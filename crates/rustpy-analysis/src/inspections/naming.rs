@@ -8,8 +8,8 @@ use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::SyntaxKind;
 
 use super::{body_insert_point, ts, QuickFix, Sink};
-use crate::db::FileInfo;
-use crate::scope::{BindingKind, ScopeKind};
+use rustpy_semantic::db::FileInfo;
+use rustpy_semantic::scope::{BindingKind, ScopeKind};
 
 const NAMING: &str = "PyPep8Naming";
 const DOCSTRING: &str = "PyMissingOrEmptyDocstring";

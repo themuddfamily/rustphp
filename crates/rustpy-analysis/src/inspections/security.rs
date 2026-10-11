@@ -7,7 +7,7 @@ use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::SyntaxKind;
 
 use super::Sink;
-use crate::db::FileInfo;
+use rustpy_semantic::db::FileInfo;
 
 const SECRET_WORDS: &[&str] = &["password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "private_key", "access_key", "auth_key", "client_secret"];
 const NOT_SECRET_SUFFIXES: &[&str] = &["_name", "_header", "_field", "_param", "_file", "_path", "_url", "_env", "_prefix", "_type", "_label", "_key_name", "_var", "_option", "_arg", "_help", "_prompt", "_title", "_message", "_msg", "_text", "_format", "_pattern", "_regex", "_re"];

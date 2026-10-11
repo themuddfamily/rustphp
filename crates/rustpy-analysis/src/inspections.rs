@@ -28,14 +28,14 @@ use rustpy_core::{CancellationToken, Cancelled, Diagnostic, ProgressReporter, Se
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
-use crate::db::{Analysis, FileInfo};
-use crate::scope::{BindingKind, ScopeKind};
+use rustpy_semantic::db::{Analysis, FileInfo};
+use rustpy_semantic::scope::{BindingKind, ScopeKind};
 
 pub use core_names::RENAME_ELEMENT_FIX;
 
 /// A text edit inside the inspected file.
-pub use crate::edit_helpers::Edit;
-pub use crate::import_placement::import_insert_offset;
+pub use rustpy_semantic::edit_helpers::Edit;
+pub use rustpy_semantic::import_placement::import_insert_offset;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuickFix {
@@ -141,7 +141,7 @@ pub(crate) fn enclosing_stmt(node: &SyntaxNode) -> Option<SyntaxNode> {
 
 /// Scope owning `node`, found through the syntax tree (robust at block
 /// boundaries where offsets are ambiguous).
-pub(crate) fn scope_of_node(file: &FileInfo, node: &SyntaxNode) -> crate::scope::ScopeId {
+pub(crate) fn scope_of_node(file: &FileInfo, node: &SyntaxNode) -> rustpy_semantic::scope::ScopeId {
     for anc in node.ancestors().skip(1) {
         if matches!(anc.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::LAMBDA_EXPR | SyntaxKind::CLASS_DEF | SyntaxKind::LIST_COMP | SyntaxKind::SET_COMP | SyntaxKind::DICT_COMP | SyntaxKind::GENERATOR_EXPR | SyntaxKind::MODULE) {
             if let Some(s) = file.scopes.scope_for_node(anc.text_range()) {
@@ -207,7 +207,7 @@ pub fn inspect_cancellable(db: &Analysis, file: &Arc<FileInfo>, opts: &Inspectio
     let mut out: Vec<Problem> = Vec::new();
     token.check()?;
     // Semantic + syntax diagnostics with import fixes for unresolved names.
-    for d in crate::features::diagnostics(db, file) {
+    for d in rustpy_semantic::features::diagnostics(db, file) {
         let mut fixes = Vec::new();
         if d.code == "PyUnresolvedReferences" && d.message.starts_with("Unresolved reference '") {
             let name = d.message.trim_start_matches("Unresolved reference '").trim_end_matches('\'');
@@ -227,7 +227,7 @@ pub fn inspect_cancellable(db: &Analysis, file: &Arc<FileInfo>, opts: &Inspectio
     }
     let mut sink = Sink::new();
     // One inferer for every inspection: class, MRO and signature caches are shared.
-    let inf = crate::infer::Inferer::new(db);
+    let inf = rustpy_semantic::infer::Inferer::new(db);
     if opts.type_checker {
         token.check()?;
         type_check::run(&inf, file, &mut sink);
@@ -270,7 +270,7 @@ pub fn inspect_cancellable(db: &Analysis, file: &Arc<FileInfo>, opts: &Inspectio
         out.extend(pep8(file, opts.max_line_length));
     }
     if opts.incorrect_docstrings {
-        for (range, message) in crate::docstrings::docstring_problems(db, file) {
+        for (range, message) in rustpy_semantic::docstrings::docstring_problems(db, file) {
             out.push(Problem { diagnostic: Diagnostic::new(range, Severity::WeakWarning, "PyIncorrectDocstring", message), fixes: Vec::new() });
         }
     }
@@ -326,7 +326,7 @@ fn inspect_files_here(db: &Analysis, paths: &[PathBuf], opts: &InspectionOptions
 fn install_package_fix(db: &Analysis, file: &FileInfo, d: &Diagnostic) -> Option<QuickFix> {
     let module = d.message.strip_prefix("No module named '")?.strip_suffix('\'')?;
     let top = module.split('.').next().filter(|t| !t.is_empty())?;
-    if crate::typeshed::stub_for_module(top).is_some() {
+    if rustpy_semantic::typeshed::stub_for_module(top).is_some() {
         return None;
     }
     let provider = rustpy_packages::provider_for_module(module).or_else(|| {
@@ -413,7 +413,7 @@ fn unused_import_bindings(file: &Arc<FileInfo>) -> Vec<(TextRange, TextRange, St
         if exported.iter().any(|e| e == b.name.as_str()) {
             continue;
         }
-        let id = crate::scope::BindingId(i as u32);
+        let id = rustpy_semantic::scope::BindingId(i as u32);
         if used_names.contains(b.name.as_str()) || file.scopes.references.iter().any(|r| r.resolved == Some(id)) {
             continue;
         }
@@ -484,7 +484,7 @@ fn unused_variables(file: &Arc<FileInfo>) -> Vec<Problem> {
         if scope.globals.iter().any(|g| g == &b.name) || scope.nonlocals.iter().any(|g| g == &b.name) {
             continue;
         }
-        let id = crate::scope::BindingId(i as u32);
+        let id = rustpy_semantic::scope::BindingId(i as u32);
         // Used if any reference in the scope resolves to any binding of this name in the scope
         // (flow-insensitive: a later read counts for all assignments).
         let ids = file.scopes.bindings_in(b.scope, &b.name);
@@ -667,7 +667,7 @@ fn strip_strings_and_comments(line: &str) -> String {
 /// Standard library top-level module names (from typeshed) for import grouping.
 fn is_stdlib(module: &str) -> bool {
     let top = module.split('.').next().unwrap_or(module);
-    crate::typeshed::module_available(top, (3, 12)) && crate::typeshed::stub_for_module(top).is_some()
+    rustpy_semantic::typeshed::module_available(top, (3, 12)) && rustpy_semantic::typeshed::stub_for_module(top).is_some()
 }
 
 /// Quick fixes that import an unresolved `name`.
@@ -792,7 +792,7 @@ pub fn optimize_imports(file: &Arc<FileInfo>) -> Vec<Edit> {
         let top = module.trim_start_matches('.').split('.').next().unwrap_or("").to_string();
         let group = if module == "__future__" {
             &mut future
-        } else if module.starts_with('.') || project_roots.iter().any(|r| r == &top) || crate::typeshed::stub_for_module(&top).is_none() && file.path.parent().map(|d| d.join(format!("{top}.py")).exists() || d.join(&top).is_dir()).unwrap_or(false) {
+        } else if module.starts_with('.') || project_roots.iter().any(|r| r == &top) || rustpy_semantic::typeshed::stub_for_module(&top).is_none() && file.path.parent().map(|d| d.join(format!("{top}.py")).exists() || d.join(&top).is_dir()).unwrap_or(false) {
             &mut local
         } else if is_stdlib(&module) {
             &mut stdlib

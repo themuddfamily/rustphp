@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::{inspect, Edit, InspectionOptions, Problem};
-use crate::db::{Analysis, FileInfo};
+use rustpy_semantic::db::{Analysis, FileInfo};
 
 fn setup(src: &str) -> (Analysis, Arc<FileInfo>) {
     let db = Analysis::for_project(Path::new("/proj"));

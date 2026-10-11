@@ -9,10 +9,10 @@ use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
 use super::Sink;
-use crate::db::FileInfo;
-use crate::infer::{Inferer, SynthKind};
-use crate::scope::BindingKind;
-use crate::types::{LiteralValue, ParamKind, Signature, Type};
+use rustpy_semantic::db::FileInfo;
+use rustpy_semantic::infer::{Inferer, SynthKind};
+use rustpy_semantic::scope::BindingKind;
+use rustpy_semantic::types::{LiteralValue, ParamKind, Signature, Type};
 
 const ARGS: &str = "PyArgumentList";
 const TYPES: &str = "PyTypeChecker";
@@ -26,7 +26,7 @@ pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
     let env = if file.is_stub { db.resolver.static_env() } else { db.resolver.static_env().for_user_code() };
     for node in root.descendants() {
         // Version/platform branches that cannot run on the target interpreter.
-        if matches!(node.kind(), SyntaxKind::CALL_EXPR | SyntaxKind::FUNC_DEF | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::ATTRIBUTE_EXPR) && crate::static_cond::in_dead_branch(&node, &env) {
+        if matches!(node.kind(), SyntaxKind::CALL_EXPR | SyntaxKind::FUNC_DEF | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::ATTRIBUTE_EXPR) && rustpy_semantic::static_cond::in_dead_branch(&node, &env) {
             continue;
         }
         match node.kind() {
@@ -92,7 +92,7 @@ fn callable_signature(inf: &Inferer<'_>, file: &Arc<FileInfo>, callee: &ast::Exp
     let mut annotated: Vec<String> = Vec::new();
     if let Some(def) = &sig.def {
         let f = inf.db.file(def.file)?;
-        let node = crate::edit_helpers::node_with_range(&f.parse.syntax_node(), def.range).and_then(ast::FuncDef::cast)?;
+        let node = rustpy_semantic::edit_helpers::node_with_range(&f.parse.syntax_node(), def.range).and_then(ast::FuncDef::cast)?;
         for d in node.decorators() {
             let name = d.name_text().unwrap_or_default();
             if !SIGNATURE_PRESERVING.contains(&name.as_str()) {
@@ -146,7 +146,7 @@ fn declared_global(file: &FileInfo, name: &str) -> bool {
 fn single_binding(file: &FileInfo, expr: &ast::Expr) -> bool {
     let ast::Expr::Name(n) = expr else { return false };
     if std::env::var("RUSTPY_TC_GATE").as_deref() != Ok("base") {
-        if let Some(ids) = crate::narrow::reaching_bindings(file, n) {
+        if let Some(ids) = rustpy_semantic::narrow::reaching_bindings(file, n) {
             return ids.len() == 1 && !declared_global(file, &n.name_text());
         }
     }
@@ -179,7 +179,7 @@ fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: 
     }
     let callee_ty = inf.type_of_expr(file, &callee);
     let Some(Checkable { sig, annotated, mapping_arg }) = callable_signature(inf, file, &callee, &callee_ty) else { return };
-    let typed = |p: &crate::types::Param| annotated.iter().any(|a| *a == p.name.as_str());
+    let typed = |p: &rustpy_semantic::types::Param| annotated.iter().any(|a| *a == p.name.as_str());
     let mut positional: Vec<ast::Expr> = Vec::new();
     let mut keywords: Vec<ast::KeywordArg> = Vec::new();
     let mut has_star = false;

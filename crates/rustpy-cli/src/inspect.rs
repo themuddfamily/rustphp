@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rustpy_core::{Diagnostic, Severity, TextRange, TextSize};
-use rustpy_semantic::inspections::{self, InspectionOptions};
+use rustpy_analysis::inspections::{self, InspectionOptions};
 use rustpy_semantic::module::ModuleResolver;
 use rustpy_semantic::{Analysis, FileInfo};
 use rustpy_settings::{InspectionSettings, Settings, Workspace};

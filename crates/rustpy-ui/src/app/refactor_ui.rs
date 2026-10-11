@@ -4,8 +4,8 @@
 //! and Delete in the Project view, and Move (F6).
 
 use super::*;
-use rustpy_semantic::refactor::{MoveTarget, SafeDeleteError};
-use rustpy_semantic::refactor2::{self, FileOp};
+use rustpy_refactor::refactor::{MoveTarget, SafeDeleteError};
+use rustpy_refactor::refactor2::{self, FileOp};
 
 /// Safe Delete found usages: offer "Delete Anyway".
 pub(super) struct SafeDeleteState {

@@ -185,7 +185,7 @@ fn is_private(module: &str) -> bool {
 
 /// Whether the definition comes from the standard library, an installed
 /// package or the project.
-pub(crate) fn origin_of(db: &Analysis, file: &FileInfo, module: &str) -> Origin {
+pub fn origin_of(db: &Analysis, file: &FileInfo, module: &str) -> Origin {
     if file.path.starts_with("<typeshed>") {
         // Bundled stdlib stubs; a compiled package's placeholder lives under `@compiled`.
         return if file.path.starts_with("<typeshed>/@compiled") { Origin::Library } else { Origin::Stdlib };

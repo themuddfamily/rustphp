@@ -1012,7 +1012,10 @@ impl<'a> Inferer<'a> {
 
     // ----- calls ------------------------------------------------------------------
 
-    pub(crate) fn call_args(&self, file: &Arc<FileInfo>, c: &ast::CallExpr) -> (Vec<Type>, Vec<(SmolStr, Type)>) {
+    /// Inferred positional, generator and named argument types for a call.
+    /// Unpacked `*args` and `**kwargs` are omitted, as their arity and names
+    /// may be unknown. The result can be passed to overload selection.
+    pub fn call_args(&self, file: &Arc<FileInfo>, c: &ast::CallExpr) -> (Vec<Type>, Vec<(SmolStr, Type)>) {
         let mut pos = Vec::new();
         let mut kw = Vec::new();
         if let Some(args) = c.arg_list() {

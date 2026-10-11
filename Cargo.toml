@@ -17,6 +17,8 @@ rustpy-highlight = { path = "crates/rustpy-highlight" }
 rustpy-settings = { path = "crates/rustpy-settings" }
 rustpy-semantic = { path = "crates/rustpy-semantic" }
 rustpy-project = { path = "crates/rustpy-project" }
+rustpy-analysis = { path = "crates/rustpy-analysis" }
+rustpy-refactor = { path = "crates/rustpy-refactor" }
 rustpy-run = { path = "crates/rustpy-run" }
 rustpy-terminal = { path = "crates/rustpy-terminal" }
 rustpy-vcs = { path = "crates/rustpy-vcs" }

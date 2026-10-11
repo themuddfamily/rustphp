@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use rustpy_core::TextSize;
 
-use crate::db::{Analysis, FileInfo};
-use crate::features;
-use crate::module::ModuleResolver;
+use rustpy_semantic::db::{Analysis, FileInfo};
+use rustpy_semantic::features;
+use rustpy_semantic::module::ModuleResolver;
 
 fn touch(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -64,7 +64,7 @@ fn compiled_modules_and_stub_packages_produce_no_false_errors() {
     assert!(etree.is_stub && etree.path.starts_with("<typeshed>"), "{}", etree.path.display());
     assert_eq!(etree.module_name.as_deref(), Some("lxml.etree"));
     // The stub package types the runtime package (`-> int` only exists in the stub).
-    let inf = crate::infer::Inferer::new(&db);
+    let inf = rustpy_semantic::infer::Inferer::new(&db);
     let module = db.module("requests").unwrap();
     assert!(module.path.starts_with(site.join("requests-stubs")));
     let get = inf.resolve_in_module(&module, "get", 0).unwrap();
@@ -149,10 +149,10 @@ fn project_venv_packages_are_libraries_with_short_names() {
     assert!(unresolved(&db, &main).is_empty(), "{:?}", unresolved(&db, &main));
     let src = main.text.to_string();
     let files = vec![root.join("main.py"), root.join("src/own/__init__.py")];
-    let err = crate::usages::rename(&db, &main, TextSize::new(src.find("fetch('u')").unwrap() as u32), "get", &files).unwrap_err();
+    let err = rustpy_semantic::usages::rename(&db, &main, TextSize::new(src.find("fetch('u')").unwrap() as u32), "get", &files).unwrap_err();
     assert!(err.contains("library"), "{err}");
     // The project's own sources stay renameable.
-    assert!(crate::usages::rename(&db, &main, TextSize::new(src.find("mine()").unwrap() as u32), "ours", &files).is_ok());
+    assert!(rustpy_semantic::usages::rename(&db, &main, TextSize::new(src.find("mine()").unwrap() as u32), "ours", &files).is_ok());
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn module_getattr_provides_attributes() {
     let db = Analysis::for_project(&root);
     let f = open(&db, &root.join("main.py"));
     assert!(unresolved(&db, &f).is_empty(), "{:?}", unresolved(&db, &f));
-    let inf = crate::infer::Inferer::new(&db);
+    let inf = rustpy_semantic::infer::Inferer::new(&db);
     let lazy = db.module("lazy").unwrap();
-    assert_eq!(inf.lookup_member(&crate::types::Type::Module(lazy.id), "anything").map(|t| t.to_string()).as_deref(), Some("int"));
+    assert_eq!(inf.lookup_member(&rustpy_semantic::types::Type::Module(lazy.id), "anything").map(|t| t.to_string()).as_deref(), Some("int"));
 }

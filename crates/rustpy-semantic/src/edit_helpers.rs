@@ -49,30 +49,30 @@ pub fn try_apply_edits(text: &str, edits: &[Edit]) -> Result<String, String> {
 // Text helpers (shared with `intentions`)
 // ---------------------------------------------------------------------------
 
-pub(crate) fn ts(n: usize) -> TextSize {
+pub fn ts(n: usize) -> TextSize {
     TextSize::new(n as u32)
 }
 
-pub(crate) fn rng(s: usize, e: usize) -> TextRange {
+pub fn rng(s: usize, e: usize) -> TextRange {
     TextRange::new(ts(s), ts(e.max(s)))
 }
 
-pub(crate) fn line_start(text: &str, off: usize) -> usize {
+pub fn line_start(text: &str, off: usize) -> usize {
     text[..off.min(text.len())].rfind('\n').map(|i| i + 1).unwrap_or(0)
 }
 
 /// Offset of the `\n` ending the line containing `off` (or the text length).
-pub(crate) fn line_end(text: &str, off: usize) -> usize {
+pub fn line_end(text: &str, off: usize) -> usize {
     let off = off.min(text.len());
     text[off..].find('\n').map(|i| off + i).unwrap_or(text.len())
 }
 
-pub(crate) fn next_line_start(text: &str, off: usize) -> usize {
+pub fn next_line_start(text: &str, off: usize) -> usize {
     let e = line_end(text, off);
     (e + 1).min(text.len())
 }
 
-pub(crate) fn indent_at(text: &str, off: usize) -> String {
+pub fn indent_at(text: &str, off: usize) -> String {
     let ls = line_start(text, off);
     text[ls..].chars().take_while(|c| *c == ' ' || *c == '\t').collect()
 }
@@ -80,7 +80,7 @@ pub(crate) fn indent_at(text: &str, off: usize) -> String {
 /// Whole lines of a statement (including the trailing newline). Compound
 /// statements end at the DEDENT position after trailing blank lines, which
 /// are stepped back over.
-pub(crate) fn stmt_lines(text: &str, range: TextRange) -> TextRange {
+pub fn stmt_lines(text: &str, range: TextRange) -> TextRange {
     let start = line_start(text, range.start().into());
     let mut end: usize = usize::from(range.end()).min(text.len());
     while end > start && text.as_bytes()[end - 1].is_ascii_whitespace() {
@@ -92,7 +92,7 @@ pub(crate) fn stmt_lines(text: &str, range: TextRange) -> TextRange {
 /// Lines of a statement to delete: its own lines plus the blank lines that
 /// follow when the statement is preceded by a blank line (or starts the
 /// file), so that the surrounding spacing is preserved.
-pub(crate) fn deletion_range(text: &str, range: TextRange) -> TextRange {
+pub fn deletion_range(text: &str, range: TextRange) -> TextRange {
     let lines = stmt_lines(text, range);
     let start: usize = lines.start().into();
     let mut end: usize = lines.end().into();
@@ -111,7 +111,7 @@ pub(crate) fn deletion_range(text: &str, range: TextRange) -> TextRange {
 /// (`import os; import sys`, `if x: import os`) loses only itself and one
 /// `;`, and a statement on lines of its own takes those lines (see
 /// [`deletion_range`]).
-pub(crate) fn statement_removals(text: &str, stmts: &[SyntaxNode]) -> Vec<Edit> {
+pub fn statement_removals(text: &str, stmts: &[SyntaxNode]) -> Vec<Edit> {
     let mut out: Vec<Edit> = Vec::new();
     let mut emptied: Vec<SyntaxNode> = Vec::new();
     for stmt in stmts {
@@ -175,7 +175,7 @@ fn single_statement_removal(text: &str, stmt: &SyntaxNode, removed: &[SyntaxNode
 }
 
 /// Offset right after the last non-blank line ending before `end`.
-pub(crate) fn after_last_line(text: &str, end: usize) -> usize {
+pub fn after_last_line(text: &str, end: usize) -> usize {
     let mut e = end.min(text.len());
     while e > 0 && text.as_bytes()[e - 1].is_ascii_whitespace() {
         e -= 1;
@@ -183,19 +183,19 @@ pub(crate) fn after_last_line(text: &str, end: usize) -> usize {
     next_line_start(text, e)
 }
 
-pub(crate) fn slice(text: &str, range: TextRange) -> &str {
+pub fn slice(text: &str, range: TextRange) -> &str {
     let s = usize::from(range.start()).min(text.len());
     let e = usize::from(range.end()).min(text.len()).max(s);
     &text[s..e]
 }
 
 /// Collapses whitespace runs (for structural text comparison).
-pub(crate) fn normalize(s: &str) -> String {
+pub fn normalize(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Re-indents `body` (a sequence of lines) from `from` to `to` indentation.
-pub(crate) fn reindent(body: &str, from: &str, to: &str) -> String {
+pub fn reindent(body: &str, from: &str, to: &str) -> String {
     let mut out = String::new();
     for line in body.split_inclusive('\n') {
         let content = line.trim_end_matches('\n');
@@ -216,12 +216,12 @@ pub(crate) fn reindent(body: &str, from: &str, to: &str) -> String {
     out
 }
 
-pub(crate) fn is_identifier(name: &str) -> bool {
+pub fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     matches!(chars.next(), Some(c) if rustpy_core::is_ident_start(c)) && chars.all(rustpy_core::is_ident_continue) && !crate::features::PYTHON_KEYWORDS.contains(&name)
 }
 
-pub(crate) fn to_snake(s: &str) -> String {
+pub fn to_snake(s: &str) -> String {
     let mut out = String::new();
     let mut prev_lower = false;
     for c in s.chars() {
@@ -249,7 +249,7 @@ pub(crate) fn to_snake(s: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// Non-trivia token at `offset` (right-biased).
-pub(crate) fn token_at(root: &SyntaxNode, offset: TextSize) -> Option<SyntaxToken> {
+pub fn token_at(root: &SyntaxNode, offset: TextSize) -> Option<SyntaxToken> {
     let offset = offset.min(root.text_range().end());
     match root.token_at_offset(offset) {
         TokenAtOffset::Single(t) => Some(t),
@@ -265,12 +265,12 @@ pub(crate) fn token_at(root: &SyntaxNode, offset: TextSize) -> Option<SyntaxToke
 }
 
 /// Innermost typed ancestor of the token at `offset`.
-pub(crate) fn ancestor_at<N: AstNode>(root: &SyntaxNode, offset: TextSize) -> Option<N> {
+pub fn ancestor_at<N: AstNode>(root: &SyntaxNode, offset: TextSize) -> Option<N> {
     token_at(root, offset)?.parent_ancestors().find_map(N::cast)
 }
 
 /// The node with exactly this range (innermost).
-pub(crate) fn node_with_range(root: &SyntaxNode, range: TextRange) -> Option<SyntaxNode> {
+pub fn node_with_range(root: &SyntaxNode, range: TextRange) -> Option<SyntaxNode> {
     let el = root.covering_element(range);
     let node = match el {
         NodeOrToken::Node(n) => n,
@@ -280,18 +280,18 @@ pub(crate) fn node_with_range(root: &SyntaxNode, range: TextRange) -> Option<Syn
 }
 
 /// Nearest statement containing `node` (including itself).
-pub(crate) fn stmt_of(node: &SyntaxNode) -> Option<ast::Stmt> {
+pub fn stmt_of(node: &SyntaxNode) -> Option<ast::Stmt> {
     node.ancestors().find_map(ast::Stmt::cast)
 }
 
 /// Enclosing function definition of `node` (excluding `node` itself).
-pub(crate) fn enclosing_func(node: &SyntaxNode) -> Option<ast::FuncDef> {
+pub fn enclosing_func(node: &SyntaxNode) -> Option<ast::FuncDef> {
     node.ancestors().skip(1).find_map(ast::FuncDef::cast)
 }
 
 /// Whether `node` is written to by its parent (assignment target, loop
 /// variable, `del` target, walrus target, ...).
-pub(crate) fn is_assignment_target(node: &SyntaxNode) -> bool {
+pub fn is_assignment_target(node: &SyntaxNode) -> bool {
     let Some(parent) = node.parent() else { return false };
     let first = parent.children().next();
     let is_first = first.as_ref() == Some(node);
@@ -306,13 +306,13 @@ pub(crate) fn is_assignment_target(node: &SyntaxNode) -> bool {
 }
 
 /// Whether an expression can be substituted into any context without parentheses.
-pub(crate) fn is_atom(expr: &ast::Expr) -> bool {
+pub fn is_atom(expr: &ast::Expr) -> bool {
     matches!(expr, ast::Expr::Name(_) | ast::Expr::Literal(_) | ast::Expr::String(_) | ast::Expr::FString(_) | ast::Expr::Paren(_) | ast::Expr::List(_) | ast::Expr::Set(_) | ast::Expr::Dict(_) | ast::Expr::ListComp(_) | ast::Expr::SetComp(_) | ast::Expr::DictComp(_) | ast::Expr::Attribute(_) | ast::Expr::Subscript(_) | ast::Expr::Call(_))
         || matches!(expr, ast::Expr::Tuple(t) if t.syntax().first_token().is_some_and(|t| t.kind() == SyntaxKind::L_PAREN))
 }
 
 /// Text of `value` substituted for `at`, parenthesized when the context requires it.
-pub(crate) fn substitution_text(text: &str, value: &ast::Expr, at: &SyntaxNode) -> String {
+pub fn substitution_text(text: &str, value: &ast::Expr, at: &SyntaxNode) -> String {
     let src = slice(text, value.text_range()).trim().to_string();
     if is_atom(value) {
         return src;
@@ -339,7 +339,7 @@ pub(crate) fn substitution_text(text: &str, value: &ast::Expr, at: &SyntaxNode) 
 }
 
 /// Range of a list element plus its separating comma (and whitespace).
-pub(crate) fn element_with_comma(text: &str, node: &SyntaxNode) -> TextRange {
+pub fn element_with_comma(text: &str, node: &SyntaxNode) -> TextRange {
     let mut s: usize = node.text_range().start().into();
     let mut e: usize = node.text_range().end().into();
     // Following comma?

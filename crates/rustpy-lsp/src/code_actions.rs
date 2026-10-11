@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use lsp_types::{CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CodeActionResponse};
 use rustpy_core::TextRange;
-use rustpy_semantic::inspections;
+use rustpy_analysis::inspections;
 
 use crate::diagnostics::{self, FileProblems};
 use crate::snapshot::{DocView, HResult, Snapshot};
@@ -77,7 +77,7 @@ pub fn code_action(snap: &Snapshot, params: CodeActionParams) -> HResult<Option<
                 actions.push(single(title, CodeActionKind::REFACTOR_REWRITE, vec![(r, text)], None)?);
             }
         }
-        for it in rustpy_semantic::intentions::intentions_at(&snap.analysis, &doc.file, at) {
+        for it in rustpy_analysis::intentions::intentions_at(&snap.analysis, &doc.file, at) {
             if it.edits.is_empty() || disabled.contains(&it.title) || actions.iter().any(|a| a.title == it.title) {
                 continue;
             }

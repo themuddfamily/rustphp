@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::refactor_preview::{GroupKind, PreviewItem, RefactorPreview};
-use rustpy_semantic::refactor2::FileOp;
+use rustpy_refactor::refactor2::FileOp;
 use rustpy_semantic::usages::{RenameConflict, RenameOptions, RenamePlan};
 
 /// Where Rename started: the symbol at `offset` in `path`, at document `version`.

@@ -4,7 +4,7 @@
 //!
 //! Every operation returns non-overlapping text edits over the current file
 //! text (`(TextRange, String)` byte ranges, same shape as
-//! [`crate::inspections::QuickFix::edits`]).
+//! inspection quick-fix edits).
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -14,11 +14,11 @@ use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::rowan::NodeOrToken;
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
-use crate::db::{Analysis, FileInfo};
-use crate::edit_helpers::{ts, rng, line_start, indent_at, stmt_lines, deletion_range, statement_removals, after_last_line, slice, normalize, reindent, is_identifier, to_snake, token_at, ancestor_at, node_with_range, stmt_of, enclosing_func, is_assignment_target, substitution_text, element_with_comma};
-pub use crate::edit_helpers::{apply_edits, try_apply_edits, Edit};
-use crate::scope::{BindingId, BindingKind, ScopeId, ScopeKind};
-use crate::usages::{self, Symbol};
+use rustpy_semantic::db::{Analysis, FileInfo};
+use rustpy_semantic::edit_helpers::{ts, rng, line_start, indent_at, stmt_lines, deletion_range, statement_removals, after_last_line, slice, normalize, reindent, is_identifier, to_snake, token_at, ancestor_at, node_with_range, stmt_of, enclosing_func, is_assignment_target, substitution_text, element_with_comma};
+pub use rustpy_semantic::edit_helpers::{apply_edits, try_apply_edits, Edit};
+use rustpy_semantic::scope::{BindingId, BindingKind, ScopeId, ScopeKind};
+use rustpy_semantic::usages::{self, Symbol};
 
 /// Result of a refactoring: edits plus the ranges of the introduced name in
 /// the *resulting* text (for an in-place rename right after applying).
@@ -71,7 +71,7 @@ pub(crate) fn expr_at(file: &FileInfo, range: TextRange) -> Option<ast::Expr> {
 /// Expression ranges containing the caret, innermost first (for an
 /// "extract which expression?" chooser).
 pub fn expression_candidates(file: &FileInfo, offset: TextSize) -> Vec<TextRange> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let root = file.parse.syntax_node();
     let Some(tok) = token_at(&root, offset) else { return Vec::new() };
     let mut out: Vec<TextRange> = Vec::new();
@@ -651,7 +651,7 @@ pub fn extract_variable(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, r
 /// Inlines the local variable at `offset` (a single simple assignment) into
 /// all its reads and removes the assignment.
 pub fn inline_variable(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<Refactoring, String> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let text: &str = &file.text;
     let root = file.parse.syntax_node();
     let sym = usages::symbol_at(db, file, offset).ok_or("Place the caret on a variable")?;
@@ -944,7 +944,7 @@ pub fn introduce_constant(file: &Arc<FileInfo>, range: TextRange, replace_all: b
     if !constant_can_replace(file, expr.syntax(), &name) {
         return Err("This literal cannot be replaced by a name here (annotation or match pattern)".into());
     }
-    let insert_at: usize = crate::import_placement::import_insert_offset(file).into();
+    let insert_at: usize = rustpy_semantic::import_placement::import_insert_offset(file).into();
     let occurrences = if replace_all { constant_occurrences(file, &expr, &name) } else { vec![expr.text_range()] };
     if occurrences.iter().any(|r| usize::from(r.start()) < insert_at) {
         return Err("The literal is used before the import block".into());
@@ -1107,7 +1107,7 @@ fn line_no(text: &str, off: usize) -> usize {
 /// becomes a required positional parameter and every call in this file gets
 /// a placeholder argument named like the parameter.
 pub fn add_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, name: &str, default: Option<&str>) -> Result<Refactoring, String> {
-    let func_offset = crate::clamp_offset(file, func_offset);
+    let func_offset = rustpy_semantic::clamp_offset(file, func_offset);
     if !is_identifier(name) {
         return Err(format!("'{name}' is not a valid parameter name"));
     }
@@ -1181,7 +1181,7 @@ pub fn add_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize,
 /// Removes the plain parameter at `index` (counting `self`) from the function
 /// at `func_offset` and from every call in this file.
 pub fn remove_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, index: usize) -> Result<Refactoring, String> {
-    let func_offset = crate::clamp_offset(file, func_offset);
+    let func_offset = rustpy_semantic::clamp_offset(file, func_offset);
     let text: &str = &file.text;
     let func = func_at(file, func_offset)?;
     let params = func.params().ok_or("The function has no parameter list")?;
@@ -1223,7 +1223,7 @@ pub fn remove_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSi
 /// parameter that becomes the `i`-th one. Positional arguments at call
 /// sites are permuted accordingly.
 pub fn reorder_parameters(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, order: &[usize]) -> Result<Refactoring, String> {
-    let func_offset = crate::clamp_offset(file, func_offset);
+    let func_offset = rustpy_semantic::clamp_offset(file, func_offset);
     let text: &str = &file.text;
     let func = func_at(file, func_offset)?;
     let params = func.params().ok_or("The function has no parameter list")?;
@@ -1405,7 +1405,7 @@ fn delete_blockers(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, plan: 
         // from here (a re-export, `from .core import Engine` in `pkg/__init__.py`).
         Some(id) => {
             let mut v: Vec<usages::Usage> = file.scopes.references_to(id).into_iter().map(|r| usages::usage_at(file, r.range, r.is_write, false)).collect();
-            v.extend(usages::reexport_usages(db, &crate::infer::Definition { file: file.clone(), binding: id }, project_files));
+            v.extend(usages::reexport_usages(db, &rustpy_semantic::infer::Definition { file: file.clone(), binding: id }, project_files));
             v
         }
         None => usages::find_usages(db, file, offset, project_files).into_iter().filter(|u| !u.is_definition && !(u.path == file.path && plan.def_range.contains_range(u.range))).collect(),
@@ -1418,7 +1418,7 @@ fn delete_blockers(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, plan: 
 /// Deletes the definition at `offset` when nothing in the project uses it;
 /// otherwise reports every usage ([`SafeDeleteError::Used`]).
 pub fn safe_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[std::path::PathBuf]) -> Result<Refactoring, SafeDeleteError> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let plan = plan_delete(db, file, offset)?;
     let usages = delete_blockers(db, file, offset, &plan, project_files);
     if !usages.is_empty() {
@@ -1432,7 +1432,7 @@ pub fn safe_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, projec
 /// name` imports of it from other files, which would otherwise fail when the
 /// importing module loads. A block left without statements keeps a `pass`.
 pub fn safe_delete_anyway(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[std::path::PathBuf]) -> Result<crate::refactor2::MultiFileRefactoring, String> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let plan = plan_delete(db, file, offset)?;
     let mut changes: Vec<(std::path::PathBuf, Vec<Edit>)> = vec![(file.path.clone(), plan.edits.clone())];
     // Import aliases naming the symbol, grouped by importing statement:
@@ -1500,7 +1500,7 @@ pub enum MoveTarget {
 
 /// The Move refactoring that applies at `offset`, if any.
 pub fn move_target_at(file: &FileInfo, offset: TextSize) -> Option<MoveTarget> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let tok = token_at(&file.parse.syntax_node(), offset)?;
     if let Some(func) = tok.parent_ancestors().find_map(ast::FuncDef::cast) {
         if !func.is_method() && enclosing_func(func.syntax()).is_some() {
@@ -1518,7 +1518,7 @@ pub fn move_target_at(file: &FileInfo, offset: TextSize) -> Option<MoveTarget> {
 /// Moves the nested function at `offset` out of its enclosing function to the
 /// module level (after the enclosing top-level statement).
 pub fn move_to_top_level(file: &Arc<FileInfo>, offset: TextSize) -> Result<Refactoring, String> {
-    let offset = crate::clamp_offset(file, offset);
+    let offset = rustpy_semantic::clamp_offset(file, offset);
     let text: &str = &file.text;
     let func = func_at(file, offset)?;
     if func.is_method() {

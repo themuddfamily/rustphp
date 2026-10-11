@@ -3,7 +3,7 @@
 //! one step to the definition and every call site in the project.
 
 use super::*;
-use rustpy_semantic::change_signature::{self, ParamKind, SigParam, SignatureModel};
+use rustpy_refactor::change_signature::{self, ParamKind, SigParam, SignatureModel};
 
 pub(super) struct ChangeSignatureState {
     pub path: PathBuf,
