@@ -247,6 +247,9 @@ pub struct EditorState {
     pub rainbow_brackets: bool,
     /// Set by commands when the view should scroll to the primary caret.
     pub scroll_to_caret: bool,
+    /// An edit was refused because the document is read-only (the app says so
+    /// once; see [`EditorState::take_read_only_refusal`]).
+    pub read_only_refused: bool,
     pub last_op: LastOp,
     /// Highlight cache: (document version, spans).
     highlight: Option<(u64, Vec<Span>)>,
@@ -303,9 +306,14 @@ pub struct EditorState {
 }
 
 impl EditorState {
+    /// Whether typing was refused because the file is read-only since the last call.
+    pub fn take_read_only_refusal(&mut self) -> bool {
+        std::mem::take(&mut self.read_only_refused)
+    }
+
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
-        let mut s = Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), folds_version: 0, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, soft_wrap: None, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), selection_extended: None, occurrences: None, block: None, last_edit_offset: None, textmate: None, detected_indent: None, indent_override: None, doc_render: Default::default() };
+        let mut s = Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, read_only_refused: false, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), folds_version: 0, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, soft_wrap: None, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), selection_extended: None, occurrences: None, block: None, last_edit_offset: None, textmate: None, detected_indent: None, indent_override: None, doc_render: Default::default() };
         s.redetect_indent();
         s
     }
@@ -453,7 +461,11 @@ impl EditorState {
                 true
             }
             Err(e) => {
-                log::warn!("edit rejected: {e}");
+                if matches!(e, rustpy_text::EditError::ReadOnly) {
+                    self.read_only_refused = true;
+                } else {
+                    log::warn!("edit rejected: {e}");
+                }
                 false
             }
         }
