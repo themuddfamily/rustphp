@@ -2,6 +2,7 @@
 //! offsets ([`TextSize`]) with line/column ([`Position`]) conversions.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use ropey::{Rope, RopeSlice};
 use rustpy_core::{Position, TextRange, TextSize};
@@ -80,16 +81,29 @@ pub enum EditError {
 const CHANGE_LOG_LIMIT: usize = 64;
 const UNDO_LIMIT: usize = 10_000;
 
+/// A shared text snapshot and its undo identity, for an edit session that may
+/// restore its original text. It does not capture save state or file format.
+#[derive(Debug)]
+pub struct ContentCheckpoint {
+    rope: Rope,
+    content_id: u64,
+    save_generation: u64,
+    incarnation: Arc<()>,
+}
+
 /// Rope-backed text document. Text is always LF-normalized UTF-8 internally.
 #[derive(Debug)]
 pub struct Document {
     rope: Rope,
+    saved_rope: Rope,
+    incarnation: Arc<()>,
     version: u64,
     /// Identity of the current *content*; restored by undo/redo so that
     /// returning to the saved state reports "not modified".
     content_id: u64,
     next_content_id: u64,
     saved_content_id: u64,
+    save_generation: u64,
     line_ending: LineEnding,
     mixed_line_endings: bool,
     encoding: Encoding,
@@ -113,12 +127,16 @@ impl Document {
     pub fn new(text: &str) -> Self {
         let (line_ending, mixed) = LineEnding::detect(text);
         let normalized = LineEnding::normalize_to_lf(text);
+        let rope = Rope::from_str(&normalized);
         Self {
-            rope: Rope::from_str(&normalized),
+            saved_rope: rope.clone(),
+            rope,
+            incarnation: Arc::new(()),
             version: 0,
             content_id: 0,
             next_content_id: 1,
             saved_content_id: 0,
+            save_generation: 0,
             line_ending,
             mixed_line_endings: mixed,
             encoding: Encoding::Utf8,
@@ -172,12 +190,50 @@ impl Document {
     pub fn is_modified(&self) -> bool {
         self.content_id != self.saved_content_id || self.format() != self.saved_format
     }
+    /// Captures the content before a reversible editing session. Rope cloning
+    /// shares its storage; it does not copy the editor or its undo history.
+    pub fn content_checkpoint(&self) -> ContentCheckpoint {
+        ContentCheckpoint {
+            rope: self.rope.clone(),
+            content_id: self.content_id,
+            save_generation: self.save_generation,
+            incarnation: Arc::clone(&self.incarnation),
+        }
+    }
+
+    /// Recognizes an exact restoration of a session's original text without
+    /// saving it. Unrelated edits prevent restoration; format changes and any
+    /// save made during the session retain their existing dirty-state meaning.
+    pub fn recognize_restored_content(&mut self, checkpoint: &ContentCheckpoint) -> bool {
+        if !Arc::ptr_eq(&self.incarnation, &checkpoint.incarnation) || self.rope != checkpoint.rope {
+            return false;
+        }
+        // An explicit undo may already have returned to the saved identity.
+        // Keep it clean without changing redo of the originally dirty state.
+        if self.save_generation == checkpoint.save_generation && self.content_id == self.saved_content_id {
+            return true;
+        }
+        // A net-zero edit may already have been dirty when the session began.
+        // Only a save during the session may replace that original identity.
+        let restored = if self.save_generation != checkpoint.save_generation && self.rope == self.saved_rope { self.saved_content_id } else { checkpoint.content_id };
+        if self.content_id != restored {
+            self.undo.restore_content_identity(self.content_id, restored);
+            self.content_id = restored;
+        }
+        if checkpoint.content_id != restored {
+            self.undo.restore_content_identity(checkpoint.content_id, restored);
+        }
+        true
+    }
+
     /// Marks the current content as persisted. [`Document::to_bytes`] writes one
     /// line separator throughout, so a file with mixed separators is no longer
     /// mixed once saved.
     pub fn mark_saved(&mut self) {
+        self.save_generation += 1;
         self.mixed_line_endings = false;
         self.saved_content_id = self.content_id;
+        self.saved_rope = self.rope.clone();
         self.saved_format = self.format();
     }
     fn format(&self) -> (LineEnding, Encoding, bool) {
@@ -496,6 +552,117 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restored_content_recognizes_a_later_save_of_the_original_text() {
+        let mut doc = Document::new("A");
+        let checkpoint = doc.content_checkpoint();
+        let replace = |doc: &mut Document, text: &str| doc.set_text(text, &[], &[]).unwrap();
+        replace(&mut doc, "B");
+        replace(&mut doc, "A");
+        doc.mark_saved();
+        replace(&mut doc, "C");
+        replace(&mut doc, "A");
+        assert!(doc.recognize_restored_content(&checkpoint));
+        assert!(!doc.is_modified());
+        doc.undo();
+        assert_eq!(doc.text(), "C");
+        assert!(doc.is_modified());
+        doc.redo();
+        assert_eq!(doc.text(), "A");
+        assert!(!doc.is_modified());
+    }
+
+    #[test]
+    fn recognizing_a_dirty_checkpoint_after_undo_does_not_redirty_saved_text() {
+        let mut doc = Document::new("A");
+        for text in ["B", "A"] {
+            doc.set_text(text, &[], &[]).unwrap();
+        }
+        let checkpoint = doc.content_checkpoint();
+        assert!(doc.is_modified());
+        doc.undo();
+        doc.undo();
+        assert!(!doc.is_modified());
+        assert!(doc.recognize_restored_content(&checkpoint));
+        assert!(!doc.is_modified());
+        doc.redo();
+        doc.redo();
+        assert_eq!(doc.text(), "A");
+        assert!(doc.is_modified(), "redo preserves the originally dirty identity");
+    }
+
+    #[test]
+    fn saving_an_old_saved_identity_after_checkpoint_is_still_a_save() {
+        let mut doc = Document::new("A");
+        for text in ["B", "A"] {
+            doc.set_text(text, &[], &[]).unwrap();
+        }
+        let checkpoint = doc.content_checkpoint();
+        assert!(doc.is_modified());
+        doc.undo();
+        doc.undo();
+        doc.mark_saved();
+        assert!(doc.recognize_restored_content(&checkpoint));
+        assert!(!doc.is_modified());
+        doc.redo();
+        doc.redo();
+        assert_eq!(doc.text(), "A");
+        assert!(!doc.is_modified());
+    }
+
+    #[test]
+    fn recognizing_a_saved_original_alias_keeps_deeper_undo_clean() {
+        let mut doc = Document::new("A");
+        let checkpoint = doc.content_checkpoint();
+        for text in ["B", "A"] {
+            doc.set_text(text, &[], &[]).unwrap();
+        }
+        doc.mark_saved();
+        assert!(doc.recognize_restored_content(&checkpoint));
+        assert!(!doc.is_modified());
+        doc.undo();
+        assert_eq!(doc.text(), "B");
+        assert!(doc.is_modified());
+        doc.undo();
+        assert_eq!(doc.text(), "A");
+        assert!(!doc.is_modified());
+    }
+
+    #[test]
+    fn recognizing_original_text_after_undo_keeps_redo_identity_coherent() {
+        let mut doc = Document::new("A");
+        let checkpoint = doc.content_checkpoint();
+        for text in ["B", "A", "C"] {
+            doc.set_text(text, &[], &[]).unwrap();
+        }
+        doc.undo();
+        assert!(doc.recognize_restored_content(&checkpoint));
+        assert!(!doc.is_modified());
+        assert!(doc.can_redo());
+        doc.redo();
+        assert_eq!(doc.text(), "C");
+        assert!(doc.is_modified());
+        doc.undo();
+        assert_eq!(doc.text(), "A");
+        assert!(!doc.is_modified());
+    }
+
+    #[test]
+    fn a_content_checkpoint_cannot_clean_another_document_or_a_reload() {
+        let original = Document::new("A");
+        let checkpoint = original.content_checkpoint();
+        let mut different = Document::new("B");
+        different.set_text("A", &[], &[]).unwrap();
+        assert!(!different.recognize_restored_content(&checkpoint));
+        assert!(different.is_modified());
+        let mut reset = Document::new("A");
+        let checkpoint = reset.content_checkpoint();
+        reset.reset("B");
+        reset.set_text("A", &[], &[]).unwrap();
+        assert!(!reset.recognize_restored_content(&checkpoint));
+        assert!(reset.is_modified());
+    }
+
     #[test]
     fn clamp_moves_stale_offsets_to_character_boundaries() {
         let d = Document::new("aé b");
