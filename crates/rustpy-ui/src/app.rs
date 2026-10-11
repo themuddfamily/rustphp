@@ -7,8 +7,8 @@ use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use rustpy_core::{TextRange, TextSize};
 use rustpy_run::{Interpreter, RunConfig, RunConfigKind, RunConfigStore, RunSession};
 use rustpy_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo, SignatureHelp};
-use rustpy_semantic::inspections::{self, InspectionOptions, QuickFix};
-use rustpy_semantic::refactor::{self, Refactoring};
+use rustpy_analysis::inspections::{self, InspectionOptions, QuickFix};
+use rustpy_refactor::refactor::{self, Refactoring};
 use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
@@ -1523,7 +1523,7 @@ impl IdeApp {
         for step in rustpy_gherkin::unresolved_steps(&feature, &defs) {
             let range = TextRange::new(TextSize::new(step.text_range.start as u32), TextSize::new(step.text_range.end as u32));
             diags.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::WeakWarning, message: format!("Undefined step reference: {}", step.text), code: "BehaveUndefinedStep".into() });
-            fixes.push((range, vec![rustpy_semantic::inspections::QuickFix { title: format!("Create step definition: {} {}", step.keyword, step.text), edits: Vec::new() }]));
+            fixes.push((range, vec![rustpy_analysis::inspections::QuickFix { title: format!("Create step definition: {} {}", step.keyword, step.text), edits: Vec::new() }]));
         }
         for d in &feature.diagnostics {
             let range = TextRange::new(TextSize::new(d.range.start as u32), TextSize::new(d.range.end as u32));
@@ -1946,12 +1946,12 @@ impl IdeApp {
     }
 
     /// Applies file operations from multi-file refactorings (edits to open tabs or disk, create/move/delete).
-    fn apply_file_ops(&mut self, ops: Vec<rustpy_semantic::refactor2::FileOp>, title: &str) {
+    fn apply_file_ops(&mut self, ops: Vec<rustpy_refactor::refactor2::FileOp>, title: &str) {
         self.apply_file_ops_failures(ops, title);
     }
 
     /// [`Self::apply_file_ops`], returning the edits of closed files that could not be written.
-    fn apply_file_ops_failures(&mut self, ops: Vec<rustpy_semantic::refactor2::FileOp>, title: &str) -> Vec<String> {
+    fn apply_file_ops_failures(&mut self, ops: Vec<rustpy_refactor::refactor2::FileOp>, title: &str) -> Vec<String> {
         let _operation = match self.project.as_ref().and_then(|p| p.git.as_ref()) {
             Some(git) => match rustpy_vcs::RepositoryOperation::enter(git.root(), title) {
                 Ok(operation) => Some(operation),
@@ -1959,7 +1959,7 @@ impl IdeApp {
             },
             None => None,
         };
-        use rustpy_semantic::refactor2::FileOp;
+        use rustpy_refactor::refactor2::FileOp;
         let mut touched = 0;
         let touched_paths = refactor_ui::file_op_paths(&ops);
         let mut failed: Vec<String> = Vec::new();
@@ -2031,10 +2031,10 @@ impl IdeApp {
         failed
     }
 
-    fn apply_multi(&mut self, r: Result<rustpy_semantic::refactor2::MultiFileRefactoring, String>) {
+    fn apply_multi(&mut self, r: Result<rustpy_refactor::refactor2::MultiFileRefactoring, String>) {
         match r {
             Ok(m) => {
-                let ops = m.changes.into_iter().map(|(p, e)| rustpy_semantic::refactor2::FileOp::Edit(p, e)).collect();
+                let ops = m.changes.into_iter().map(|(p, e)| rustpy_refactor::refactor2::FileOp::Edit(p, e)).collect();
                 let title = m.title.clone();
                 self.apply_file_ops(ops, &title);
             }
@@ -3337,7 +3337,7 @@ impl IdeApp {
             if rustpy_semantic::docstrings::generate(&analysis, &file, caret, self.docstring_format()).is_some() {
                 fixes.push(QuickFix { title: "Insert documentation string stub".into(), edits: Vec::new() });
             }
-            for it in rustpy_semantic::intentions::intentions_at(&analysis, &file, caret) {
+            for it in rustpy_analysis::intentions::intentions_at(&analysis, &file, caret) {
                 if !fixes.iter().any(|f| f.title == it.title) {
                     fixes.push(QuickFix { title: it.title, edits: it.edits });
                 }
@@ -4234,7 +4234,7 @@ impl IdeApp {
                 self.sync_analysis_now();
                 let Some((analysis, file)) = self.analysis_file(i) else { return };
                 let caret = self.tabs[i].state.primary().head();
-                let r = rustpy_semantic::refactor2::make_abstract(&analysis, &file, caret);
+                let r = rustpy_refactor::refactor2::make_abstract(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
             ImplementAbstractMethods => {
@@ -4242,7 +4242,7 @@ impl IdeApp {
                 self.sync_analysis_now();
                 let Some((analysis, file)) = self.analysis_file(i) else { return };
                 let caret = self.tabs[i].state.primary().head();
-                let r = rustpy_semantic::refactor2::implement_abstract_methods(&analysis, &file, caret);
+                let r = rustpy_refactor::refactor2::implement_abstract_methods(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
             ConvertToDataclass => {
@@ -4250,7 +4250,7 @@ impl IdeApp {
                 self.sync_analysis_now();
                 let Some((analysis, file)) = self.analysis_file(i) else { return };
                 let caret = self.tabs[i].state.primary().head();
-                let r = rustpy_semantic::refactor2::convert_to_dataclass(&analysis, &file, caret);
+                let r = rustpy_refactor::refactor2::convert_to_dataclass(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
             AddTypeHints => {
@@ -4258,7 +4258,7 @@ impl IdeApp {
                 self.sync_analysis_now();
                 let Some((analysis, file)) = self.analysis_file(i) else { return };
                 let caret = self.tabs[i].state.primary().head();
-                let r = rustpy_semantic::refactor2::add_type_hints(&analysis, &file, caret);
+                let r = rustpy_refactor::refactor2::add_type_hints(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
             IntroduceTypeAlias => {
@@ -4269,7 +4269,7 @@ impl IdeApp {
                     self.set_status("Select a type annotation expression to introduce an alias");
                     return;
                 }
-                let r = rustpy_semantic::refactor2::introduce_type_alias(&file, k.range(), "Alias");
+                let r = rustpy_refactor::refactor2::introduce_type_alias(&file, k.range(), "Alias");
                 self.apply_refactoring(r);
             }
             InlineTypeAlias => {
@@ -4277,13 +4277,13 @@ impl IdeApp {
                 self.sync_analysis_now();
                 let Some((analysis, file)) = self.analysis_file(i) else { return };
                 let caret = self.tabs[i].state.primary().head();
-                let r = rustpy_semantic::refactor2::inline_type_alias(&analysis, &file, caret);
+                let r = rustpy_refactor::refactor2::inline_type_alias(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
             ConvertToPackage => {
                 let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
                 match path {
-                    Some(p) => match rustpy_semantic::refactor2::convert_to_package(&p) {
+                    Some(p) => match rustpy_refactor::refactor2::convert_to_package(&p) {
                         Ok(ops) => self.apply_file_ops(ops, "Convert to package"),
                         Err(e) => self.set_status(e),
                     },
@@ -4293,7 +4293,7 @@ impl IdeApp {
             ConvertToModule => {
                 let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
                 match path.and_then(|p| if p.file_name().and_then(|n| n.to_str()) == Some("__init__.py") { p.parent().map(Path::to_path_buf) } else { None }) {
-                    Some(dir) => match rustpy_semantic::refactor2::convert_to_module(&dir) {
+                    Some(dir) => match rustpy_refactor::refactor2::convert_to_module(&dir) {
                         Ok(ops) => self.apply_file_ops(ops, "Convert to module"),
                         Err(e) => self.set_status(e),
                     },
@@ -7180,7 +7180,7 @@ impl IdeApp {
                     if let Some((analysis, file)) = self.analysis_file(i) {
                         match kind {
                             MemberRefactoring::PullUp => {
-                                let r = rustpy_semantic::refactor2::pull_members_up(&analysis, &file, class_offset, &selected, &target);
+                                let r = rustpy_refactor::refactor2::pull_members_up(&analysis, &file, class_offset, &selected, &target);
                                 match r {
                                     Err(e) => self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error: Some(e) },
                                     ok => self.apply_multi(ok),
@@ -7188,14 +7188,14 @@ impl IdeApp {
                             }
                             MemberRefactoring::PushDown => {
                                 let files = self.project_files();
-                                let r = rustpy_semantic::refactor2::push_members_down(&analysis, &file, class_offset, &selected, &files);
+                                let r = rustpy_refactor::refactor2::push_members_down(&analysis, &file, class_offset, &selected, &files);
                                 match r {
                                     Err(e) => self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error: Some(e) },
                                     ok => self.apply_multi(ok),
                                 }
                             }
                             MemberRefactoring::ExtractSuperclass => {
-                                let r = rustpy_semantic::refactor2::extract_superclass(&analysis, &file, class_offset, new_name.trim(), &selected);
+                                let r = rustpy_refactor::refactor2::extract_superclass(&analysis, &file, class_offset, new_name.trim(), &selected);
                                 match r {
                                     Err(e) => self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error: Some(e) },
                                     ok => self.apply_refactoring(ok),
@@ -7241,7 +7241,7 @@ impl IdeApp {
                         let caret = self.tabs[i].state.primary().head();
                         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
                         let files = self.project_files();
-                        match rustpy_semantic::refactor2::move_symbol(&analysis, &file, caret, &target, &root, &files) {
+                        match rustpy_refactor::refactor2::move_symbol(&analysis, &file, caret, &target, &root, &files) {
                             Ok(ops) => self.apply_file_ops(ops, "Move symbol"),
                             Err(e) => self.set_status(format!("Cannot move: {e}")),
                         }
@@ -8676,15 +8676,15 @@ fn spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core::Diagn
     let mut fixes = Vec::new();
     for t in typos {
         diags.push(rustpy_core::Diagnostic { range: t.range, severity: rustpy_core::Severity::Typo, message: format!("Typo: In word '{}'", t.word), code: "SpellCheckingInspection".into() });
-        let mut fx: Vec<rustpy_semantic::inspections::QuickFix> = t.suggestions.iter().take(5).map(|s| rustpy_semantic::inspections::QuickFix { title: format!("Change to '{s}'"), edits: vec![(t.range, s.clone())] }).collect();
-        fx.push(rustpy_semantic::inspections::QuickFix { title: format!("Save '{}' to dictionary", t.word.to_lowercase()), edits: Vec::new() });
+        let mut fx: Vec<rustpy_analysis::inspections::QuickFix> = t.suggestions.iter().take(5).map(|s| rustpy_analysis::inspections::QuickFix { title: format!("Change to '{s}'"), edits: vec![(t.range, s.clone())] }).collect();
+        fx.push(rustpy_analysis::inspections::QuickFix { title: format!("Save '{}' to dictionary", t.word.to_lowercase()), edits: Vec::new() });
         fixes.push((t.range, fx));
     }
     (diags, fixes)
 }
 
 /// Grammar issues as typo-style diagnostics plus "Replace with" quick fixes.
-type QuickFixes = Vec<(TextRange, Vec<rustpy_semantic::inspections::QuickFix>)>;
+type QuickFixes = Vec<(TextRange, Vec<rustpy_analysis::inspections::QuickFix>)>;
 
 fn grammar_diagnostics(issues: &[rustpy_grammar::Issue]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
     let mut diags = Vec::new();
@@ -8693,7 +8693,7 @@ fn grammar_diagnostics(issues: &[rustpy_grammar::Issue]) -> (Vec<rustpy_core::Di
         let range = TextRange::new(TextSize::new(i.range.start as u32), TextSize::new(i.range.end as u32));
         diags.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Typo, message: format!("Grammar: {}", i.message), code: "Grammar".into() });
         if !i.replacements.is_empty() {
-            fixes.push((range, i.replacements.iter().map(|r| rustpy_semantic::inspections::QuickFix { title: format!("Replace with '{r}'"), edits: vec![(range, r.clone())] }).collect()));
+            fixes.push((range, i.replacements.iter().map(|r| rustpy_analysis::inspections::QuickFix { title: format!("Replace with '{r}'"), edits: vec![(range, r.clone())] }).collect()));
         }
     }
     (diags, fixes)
