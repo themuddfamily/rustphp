@@ -160,6 +160,8 @@ pub struct EditorSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReaderModeSettings {
+    /// Protect library source files from editing until explicitly unlocked.
+    pub protect_library_sources: bool,
     /// Open library and read-only files in reader mode.
     pub enabled: bool,
     /// Show documentation comments rendered.
@@ -172,7 +174,7 @@ pub struct ReaderModeSettings {
 
 impl Default for ReaderModeSettings {
     fn default() -> Self {
-        Self { enabled: true, render_docs: true, show_warnings: false, increase_line_height: false }
+        Self { protect_library_sources: true, enabled: true, render_docs: true, show_warnings: false, increase_line_height: false }
     }
 }
 
@@ -1123,6 +1125,18 @@ mod tests {
         assert_eq!((loaded.line_breakpoints[0].path.clone(), loaded.line_breakpoints[0].condition.as_str()), (b.join("main.py"), "x > 1"));
         assert_eq!(loaded.line_breakpoints[1].path, library, "files outside the project keep their path");
         std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn library_source_protection_defaults_safely_and_persists_independently_of_reader_mode() {
+        let old: Settings = serde_json::from_str(r#"{"editor":{"reader_mode":{"enabled":false}}}"#).unwrap();
+        assert!(old.editor.reader_mode.protect_library_sources);
+        assert!(!old.editor.reader_mode.enabled);
+        let mut settings = Settings::default();
+        settings.editor.reader_mode.protect_library_sources = false;
+        let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(!restored.editor.reader_mode.protect_library_sources);
+        assert!(restored.editor.reader_mode.enabled);
     }
 
     #[test]

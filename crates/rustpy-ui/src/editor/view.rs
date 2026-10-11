@@ -292,7 +292,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     // Folding: "collapse by default" settings once per file; no folds while
     // folding is off; the primary caret is never inside a hidden region.
     if cfg.settings.code_folding {
-        state.apply_default_folds(cfg.settings.fold_imports_by_default, cfg.settings.fold_docstrings_by_default);
+        state.apply_default_folds(cfg.settings.fold_imports_by_default, cfg.settings.fold_docstrings_by_default && !super::doc_render::renders_any(state));
     } else if !state.folded.is_empty() {
         state.expand_all_folds();
     }
@@ -2083,6 +2083,27 @@ mod clone_caret_gesture_tests {
         v.track_ctrl(false, Modifiers::NONE, 5.1);
         v.track_ctrl(true, ctrl, 5.6);
         assert!(!v.clones_caret(Key::ArrowDown, ctrl));
+    }
+
+    #[test]
+    fn reader_documentation_remains_visible_when_default_docstring_folding_is_enabled() {
+        let mut state = EditorState::from_text("def f():\n    \"\"\"First line.\n    More documentation.\n    \"\"\"\n    return 1\n", super::super::Language::Python);
+        state.doc.set_read_only(true);
+        let settings = EditorSettings { fold_docstrings_by_default: true, ..Default::default() };
+        let scheme = ColorScheme::darcula();
+        let theme = UiTheme::dark();
+        let opts = EditOptions::default();
+        let keymap = Keymap::default_keymap();
+        let mut view = EditorView::new(egui::Id::new("reader-fold-test"));
+        let cfg = ViewConfig { scheme: &scheme, theme: &theme, settings: &settings, opts: &opts, keymap: &keymap, font_size: 14.0, search_highlights: &[], request_focus: false, run_lines: &[], line_changes: &[], breakpoints: &[], exec_line: None, inline_values: &[], bookmarks: &[], annotations: None, coverage: &[], keyboard: false };
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            show(ui, &mut state, &mut view, &cfg);
+        }).drop_without_applying_deltas();
+        assert!(super::super::doc_render::reader_mode(&state));
+        assert!(state.hidden_line_ranges().is_empty());
+        assert_eq!(super::super::doc_render::shown_regions(&mut state, &[]).len(), 1);
     }
 
     #[test]

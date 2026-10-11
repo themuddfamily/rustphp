@@ -65,6 +65,8 @@ pub struct DocRender {
     reader_pinned: Option<bool>,
     /// Reader mode in effect (updated by [`sync`]).
     reader: bool,
+    /// A library source identified by the interpreter/project paths (not a bundled stub).
+    library_source: bool,
     /// The user made this read-only library file writable ([`make_writable`]).
     unlocked: bool,
     /// The settings' "render by default" value last applied (`None`: apply it again).
@@ -158,16 +160,28 @@ pub fn sync(state: &mut EditorState, settings: &EditorSettings) {
     if !supported(state) {
         return;
     }
+    if state.doc_render.library_source && !state.doc_render.unlocked {
+        if !settings.reader_mode.protect_library_sources {
+            state.doc.set_read_only(false);
+        } else if !state.doc.is_modified() {
+            state.doc.set_read_only(true);
+        }
+    }
     let read_only = state.doc.is_read_only();
     let dr = &mut state.doc_render;
-    dr.reader = dr.reader_pinned.unwrap_or(settings.reader_mode.enabled && read_only);
+    dr.reader = dr.reader_pinned.unwrap_or(settings.reader_mode.enabled && (read_only || (dr.library_source && !dr.unlocked)));
     let want = if dr.reader { settings.reader_mode.render_docs } else { settings.render_doc_comments };
-    if dr.settings_default != Some(want) {
+    let changed = dr.settings_default != Some(want);
+    if changed {
         dr.settings_default = Some(want);
         dr.default = want;
         dr.flipped.clear();
     }
     remap_anchors(state);
+    if changed && want {
+        let docs = regions(state);
+        unfold(state, &docs);
+    }
 }
 
 /// Moves the switched-docstring anchors through the document changes made
@@ -427,12 +441,20 @@ pub fn make_writable(state: &mut EditorState) -> bool {
 /// library source becomes read-only like the ones opened afterwards (editors
 /// restored at startup open before the interpreter is found), unless the
 /// user made it writable.
-pub fn lock_library_file(state: &mut EditorState, search_paths: &[PathBuf], roots: &[PathBuf]) {
+pub fn lock_library_file(state: &mut EditorState, search_paths: &[PathBuf], roots: &[PathBuf], protect: bool) {
     let Some(path) = &state.path else { return };
-    if state.doc_render.unlocked || state.doc.is_read_only() || state.doc.is_modified() || !opens_read_only(path, search_paths, roots) {
+    if path.starts_with("<typeshed>") {
+        return; // Bundled stubs always remain protected.
+    }
+    state.doc_render.library_source = opens_read_only(path, search_paths, roots);
+    if !state.doc_render.library_source || state.doc_render.unlocked {
         return;
     }
-    state.doc.set_read_only(true);
+    if !protect {
+        state.doc.set_read_only(false);
+    } else if !state.doc.is_modified() {
+        state.doc.set_read_only(true);
+    }
 }
 
 /// Switches reader mode for this editor (it then keeps the choice); the
@@ -1020,25 +1042,91 @@ mod tests {
         };
         // A standard-library editor restored before the interpreter was found.
         let mut s = at("/usr/lib/python3.12/textwrap.py");
-        lock_library_file(&mut s, &search, &roots);
+        lock_library_file(&mut s, &search, &roots, true);
         assert!(s.doc.is_read_only());
         // The status bar switch makes it writable, and it stays so when the interpreter changes.
         assert!(make_writable(&mut s));
         assert!(!s.doc.is_read_only());
-        lock_library_file(&mut s, &search, &roots);
+        lock_library_file(&mut s, &search, &roots, true);
         assert!(!s.doc.is_read_only());
         // Project files, modified editors and bundled stubs are left alone.
         let mut p = at("/home/u/proj/a.py");
-        lock_library_file(&mut p, &search, &roots);
+        lock_library_file(&mut p, &search, &roots, true);
         assert!(!p.doc.is_read_only());
         let mut m = at("/usr/lib/python3.12/m.py");
         insert(&mut m, TextSize::new(0), "# x\n", TextSize::new(0));
-        lock_library_file(&mut m, &search, &roots);
+        lock_library_file(&mut m, &search, &roots, true);
         assert!(!m.doc.is_read_only());
         let mut stub = at("<typeshed>/os/path.pyi");
         stub.doc.set_read_only(true);
         assert!(!make_writable(&mut stub));
         assert!(stub.doc.is_read_only());
+    }
+
+    #[test]
+    fn global_library_editing_policy_is_independent_of_reader_mode_and_survives_reload() {
+        let mut s = editor(SRC);
+        s.path = Some("/tmp/site-packages/demo.py".into());
+        let mut settings = EditorSettings::default();
+        lock_library_file(&mut s, &[], &[], true);
+        sync(&mut s, &settings);
+        assert!(s.doc.is_read_only() && reader_mode(&s));
+        settings.reader_mode.enabled = false;
+        sync(&mut s, &settings);
+        assert!(s.doc.is_read_only() && !reader_mode(&s), "rendering preference does not remove protection");
+        settings.reader_mode.protect_library_sources = false;
+        sync(&mut s, &settings);
+        assert!(!s.doc.is_read_only());
+        let src = s.doc.text();
+        s.doc.reset(&src);
+        lock_library_file(&mut s, &[], &[], false);
+        sync(&mut s, &settings);
+        assert!(!s.doc.is_read_only(), "reload and interpreter discovery honor the global policy");
+        settings.reader_mode.enabled = true;
+        sync(&mut s, &settings);
+        assert!(reader_mode(&s) && !s.doc.is_read_only(), "editing and reader presentation are independent");
+        let mut reopened = editor(SRC);
+        reopened.path = s.path.clone();
+        lock_library_file(&mut reopened, &[], &[], false);
+        sync(&mut reopened, &settings);
+        assert!(!reopened.doc.is_read_only(), "the persisted setting applies to reopened files");
+        settings.reader_mode.protect_library_sources = true;
+        sync(&mut s, &settings);
+        assert!(s.doc.is_read_only(), "reenabling protection locks clean library sources");
+        let mut stub = editor(SRC);
+        stub.path = Some("<typeshed>/demo.pyi".into());
+        stub.doc.set_read_only(true);
+        settings.reader_mode.protect_library_sources = false;
+        lock_library_file(&mut stub, &[], &[], false);
+        sync(&mut stub, &settings);
+        assert!(stub.doc.is_read_only(), "bundled stubs remain protected");
+    }
+
+    #[test]
+    fn reenabling_library_protection_preserves_unsaved_edits_and_explicit_unlocks() {
+        let mut s = editor(SRC);
+        s.path = Some("/tmp/site-packages/demo.py".into());
+        lock_library_file(&mut s, &[], &[], false);
+        insert(&mut s, TextSize::new(0), "# edited\n", TextSize::new(0));
+        sync(&mut s, &EditorSettings::default());
+        assert!(!s.doc.is_read_only() && s.doc.is_modified());
+        let mut unlocked = editor(SRC);
+        unlocked.path = s.path.clone();
+        lock_library_file(&mut unlocked, &[], &[], true);
+        assert!(make_writable(&mut unlocked));
+        sync(&mut unlocked, &EditorSettings::default());
+        assert!(!unlocked.doc.is_read_only(), "the explicit per-file unlock remains honored");
+    }
+
+    #[test]
+    fn enabling_rendering_reveals_existing_docstring_folds() {
+        let mut s = editor(SRC);
+        s.apply_default_folds(false, true);
+        assert!(!s.hidden_line_ranges().is_empty());
+        s.doc.set_read_only(true);
+        sync(&mut s, &EditorSettings::default());
+        assert!(reader_mode(&s) && s.hidden_line_ranges().is_empty());
+        assert_eq!(shown(&mut s), vec![0, 6, 15]);
     }
 
     #[test]

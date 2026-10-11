@@ -776,11 +776,11 @@ impl IdeApp {
         }
         match std::fs::read(&path) {
             Ok(bytes) => {
-                let mut doc = Document::from_bytes(&bytes);
+                let doc = Document::from_bytes(&bytes);
                 // Python library sources open read-only, so in reader mode (Settings › Editor › Reader Mode).
                 let (search_paths, roots) = self.project.as_ref().map(|p| (p.analysis.resolver.search_paths.as_slice(), p.analysis.resolver.roots.as_slice())).unwrap_or((&[], &[]));
-                doc.set_read_only(crate::editor::doc_render::opens_read_only(&path, search_paths, roots));
                 let mut state = EditorState::new(doc, Some(path.clone()));
+                crate::editor::doc_render::lock_library_file(&mut state, search_paths, roots, self.settings.editor.reader_mode.protect_library_sources);
                 self.attach_textmate_grammar(&mut state);
                 self.push_tab(state);
             }
@@ -870,7 +870,7 @@ impl IdeApp {
         for tab in &mut self.tabs {
             tab.state.synced_version = None;
             tab.state.semantic_version = None;
-            crate::editor::doc_render::lock_library_file(&mut tab.state, &analysis.resolver.search_paths, &analysis.resolver.roots);
+            crate::editor::doc_render::lock_library_file(&mut tab.state, &analysis.resolver.search_paths, &analysis.resolver.roots, self.settings.editor.reader_mode.protect_library_sources);
         }
         if let Some(p) = &mut self.project {
             p.analysis = analysis;
