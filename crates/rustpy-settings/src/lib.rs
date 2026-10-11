@@ -119,6 +119,8 @@ pub struct EditorSettings {
     pub highlight_matching_brace: bool,
     pub highlight_usages_on_caret_move: bool,
     pub strip_trailing_spaces_on_save: StripTrailing,
+    /// Preserve trailing spaces on every caret head line when stripping on save.
+    pub keep_trailing_spaces_on_caret_line: bool,
     pub ensure_newline_at_eof: bool,
     pub auto_indent: bool,
     pub auto_close_brackets: bool,
@@ -227,6 +229,7 @@ impl Default for EditorSettings {
             highlight_matching_brace: true,
             highlight_usages_on_caret_move: true,
             strip_trailing_spaces_on_save: StripTrailing::ModifiedLines,
+            keep_trailing_spaces_on_caret_line: true,
             ensure_newline_at_eof: true,
             auto_indent: true,
             auto_close_brackets: true,

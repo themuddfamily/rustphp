@@ -1417,6 +1417,11 @@ impl IdeApp {
                 }
             }
         });
+        ui.checkbox(&mut e.keep_trailing_spaces_on_caret_line, "Always keep trailing spaces on caret lines")
+            .on_hover_text("Protect the line at every caret head, including multiple carets. Selection anchor lines are not protected unless they also contain a caret head. Applies when trailing spaces are stripped, including when EditorConfig enables stripping.");
+        if e.strip_trailing_spaces_on_save == rustpy_settings::StripTrailing::None {
+            ui.label("Caret-line protection applies only when stripping is enabled; EditorConfig can enable it for individual files.");
+        }
         ui.checkbox(&mut e.ensure_newline_at_eof, "Ensure every saved file ends with a line break");
     }
 
