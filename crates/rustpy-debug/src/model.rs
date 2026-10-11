@@ -304,14 +304,66 @@ fn floor_boundary(text: &str, at: usize) -> usize {
     at
 }
 
-/// Where a `completions` request points for byte offset `cursor` of `text`:
-/// the 1-based line and the 1-based column (in characters) within that line.
-/// pydevd only reads that line of a multi-line input (the first one when no
-/// line is sent).
+/// Units of a one-based DAP column. The protocol specifies UTF-16, but the
+/// debugpy/pydevd adapter uses Python string (Unicode scalar) indices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColumnEncoding {
+    #[default]
+    Utf16,
+    /// Compatibility with debugpy's scalar completion and stack-frame columns.
+    DebugpyScalar,
+}
+
+impl ColumnEncoding {
+    fn width(self, c: char) -> usize {
+        match self {
+            Self::Utf16 => c.len_utf16(),
+            Self::DebugpyScalar => 1,
+        }
+    }
+
+    /// Convert a byte cursor on a source line to a one-based column. Invalid
+    /// byte offsets round down; oversized offsets stop at the line ending.
+    pub fn column(self, line: &str, cursor: usize) -> usize {
+        let line = source_line(line);
+        line[..floor_boundary(line, cursor)].chars().map(|c| self.width(c)).sum::<usize>() + 1
+    }
+
+    /// Convert a one-based column to a byte cursor on a source line. Zero maps
+    /// to the start, UTF-16 surrogate interiors round down, and oversized
+    /// columns stop before the line ending. Work is bounded by the line length.
+    pub fn byte_offset(self, line: &str, column: usize) -> usize {
+        let line = source_line(line);
+        let target = column.saturating_sub(1);
+        let mut units = 0;
+        for (byte, c) in line.char_indices() {
+            let width = self.width(c);
+            if target < units + width {
+                return byte;
+            }
+            units += width;
+        }
+        line.len()
+    }
+
+    /// Convert a byte cursor in multi-line input to a one-based line and column.
+    pub fn position(self, text: &str, cursor: usize) -> (usize, usize) {
+        let cursor = floor_boundary(text, cursor);
+        let before = &text[..cursor];
+        let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        (before.matches('\n').count() + 1, self.column(&text[line_start..], cursor - line_start))
+    }
+}
+
+fn source_line(text: &str) -> &str {
+    let line = text.split_once('\n').map(|(line, _)| line).unwrap_or(text);
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+/// debugpy completion position for a UTF-8 byte cursor. Kept for existing
+/// callers; new protocol boundaries should select their encoding explicitly.
 pub fn completion_position(text: &str, cursor: usize) -> (usize, usize) {
-    let before = &text[..floor_boundary(text, cursor)];
-    let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
-    (before.matches('\n').count() + 1, before[line_start..].chars().count() + 1)
+    ColumnEncoding::DebugpyScalar.position(text, cursor)
 }
 
 /// Start (byte offset) of the identifier that ends at `cursor`.
@@ -500,6 +552,29 @@ mod tests {
         let c = Completions { id: 2, text: "f(it)".into(), cursor: 4, items: vec![item("items")] };
         assert!(c.visible_for("f(ite)", 5).is_some());
         assert_eq!(c.visible_for("f(ite]", 5), None);
+    }
+
+    #[test]
+    fn columns_convert_utf16_and_debugpy_scalars_at_boundaries() {
+        let line = "a😀e\u{301}z\r\nnext";
+        let content = "a😀e\u{301}z";
+        for encoding in [ColumnEncoding::Utf16, ColumnEncoding::DebugpyScalar] {
+            for byte in content.char_indices().map(|(byte, _)| byte).chain([content.len()]) {
+                assert_eq!(encoding.byte_offset(line, encoding.column(line, byte)), byte);
+            }
+            assert_eq!(encoding.column(line, 3), 2, "inside astral UTF-8 bytes rounds down");
+            assert_eq!(encoding.byte_offset(line, 0), 0);
+            assert_eq!(encoding.byte_offset(line, usize::MAX), content.len());
+            assert_eq!(encoding.column(line, usize::MAX), encoding.column(content, content.len()));
+            assert_eq!(encoding.position("😀\nabc", usize::MAX), (2, 4));
+            assert_eq!(encoding.position("😀\r\nabc", "😀\r".len()), (1, encoding.column("😀", 4)));
+        }
+        assert_eq!(ColumnEncoding::default(), ColumnEncoding::Utf16);
+        assert_eq!(ColumnEncoding::Utf16.byte_offset(line, 3), 1, "surrogate interior rounds down");
+        assert_eq!(ColumnEncoding::Utf16.column(line, 5), 4);
+        assert_eq!(ColumnEncoding::DebugpyScalar.column(line, 5), 3);
+        assert_eq!(ColumnEncoding::Utf16.column("e\u{301}", 3), 3, "combining mark is a separate code unit");
+        assert_eq!(ColumnEncoding::Utf16.position("", usize::MAX), (1, 1));
     }
 
     #[test]
