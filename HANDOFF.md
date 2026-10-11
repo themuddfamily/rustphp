@@ -14,15 +14,16 @@ that list. This file tells the next agent where the work stands and how to conti
   by root and merged as `1a32534` (author `4bf1862`); networking/secrets was
   independently reviewed and merged as `c9595a1` (author `7ae066f`). Index author
   `ef469b2` has independent signoff and final-binary Xvfb acceptance and is now
-  merged. All four paused branches are integrated; the combined workspace gate
-  is running before the checkpoint push.
+  merged. All four paused branches are integrated; combined workspace clippy,
+  the full test suite (2,348 passed, zero failed, 17 ignored), and binary build
+  passed. Logs are `/tmp/rustpy-four-backlogs-integrated-{clippy,tests,build}.log`.
 - Baseline `main` (`dfb900e`): workspace clippy with all targets and denied warnings
   and `cargo test --workspace --no-fail-fast` passed on 2026-10-11;
   logs are `/tmp/rustpy-main-baseline-clippy.log` and
   `/tmp/rustpy-main-baseline-tests.log`.
 
-- The last pushed baseline is `dfb900e`; resumed work is not pushed yet.
-  Integrated plugins workspace clippy and touched-crate tests passed;
+- The baseline before this batch was `dfb900e`; `origin/main` records the latest
+  published checkpoint. Integrated plugins workspace clippy and touched-crate tests passed;
   logs are `/tmp/rustpy-plugins-integrated-clippy.log` and
   `/tmp/rustpy-plugins-integrated-tests.log`. Push only after the gates pass.
 - Integrated run/test workspace clippy and touched-crate tests passed (661 passed,
@@ -31,12 +32,24 @@ that list. This file tells the next agent where the work stands and how to conti
   clippy and touched-crate tests also passed; logs are
   `/tmp/rustpy-netsec-integrated-clippy.log` and
   `/tmp/rustpy-netsec-integrated-tests.log`.
+- Combined-binary Xvfb import completion accepted and saved the correct import and
+  identifier. Warm and fresh-configuration repeats had no freeze/panic messages.
+  The initial run reported a 9.2-second Save pause while branch caches were being
+  copied; retain that observation when investigating disk-load responsiveness.
+  Screenshots/logs are under `/tmp/rustpy-combined-backlogs-smoke/`.
 - The resumed independent backlog audit found remaining defects beyond the paused
   branches: independent Git job owners overlap; passive debugger hover still
   evaluates properties/subscripts/`__repr__`; multiline function/class headers
   leak inner bodies into inline values; default docstring folding hides rendered
   reader content; LSP unsaved declarations leave auto-import suggestions stale.
   These need fixes and independent review before marking their sections resolved.
+- Active isolated repair branches: `fix/core-git-guard` (Git serialization and
+  configured executable), `fix/rendered-docs-reader` (folding and persistent library
+  protection opt-out), `fix/debugger-passive-hover` (cached hover and multiline scopes),
+  CLI/LSP snapshot/launcher fixes, and `fix/review-formatter` (partial range/bytes/CRLF
+  corruption). Root owns documentation and integration; author branches do not edit
+  these records. Distribution/update-check audit found additional open issues and
+  awaits implementation. QA step 4 and roadmap gap analysis still remain.
 - Roadmap: **70 items done `[x]`, 219 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.

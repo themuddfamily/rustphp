@@ -456,7 +456,8 @@ equivalent and are listed only for completeness.
   passed. Import completion uses a separate worker with isolated unsaved-buffer
   analysis; server reruns preserve output on failure and release sockets before
   replacement; bridge peers and native certificate restrictions are checked.
-  Combined workspace validation is running. These are backlog repairs; roadmap
+  Combined workspace clippy, full tests (2,348 passed; 17 ignored), binary build,
+  and Xvfb import acceptance/save checks passed. These are backlog repairs; roadmap
   completion marks remain unchanged pending section-by-section gap analysis.
 
 - 2026-10-11 — Resumed review backlog with gpt-6.1-sol agents. Plugins fixes
