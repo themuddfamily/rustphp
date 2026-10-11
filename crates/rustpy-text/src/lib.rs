@@ -4,9 +4,11 @@
 mod document;
 mod encoding;
 mod marker;
+mod position;
 mod undo;
 pub mod util;
 
+pub use position::{ColumnUnits, TextIndex, TextPosition, line_column, line_offset, text_position};
 pub use document::{ContentCheckpoint, Document, Edit, EditError, EditGroup, Selection};
 pub use encoding::{is_python_source_path, Encoding, EncodingError, LineEnding};
 pub use rustpy_core::{Position, TextRange, TextSize};

@@ -3604,6 +3604,7 @@ dependencies = [
  "log",
  "rustpy-project",
  "rustpy-run",
+ "rustpy-text",
  "serde",
  "serde_json",
  "tempfile",

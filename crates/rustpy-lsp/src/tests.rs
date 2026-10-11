@@ -920,3 +920,49 @@ fn attached_root_changes_invalidate_lsp_cache_with_native_and_dynamic_clients() 
         c.shutdown();
     }
 }
+
+#[test]
+fn shared_positions_drive_unicode_incremental_diagnostics_completion_and_tokens() {
+    // Hand-counted prefix `"é😀é"; `: UTF-8 bytes13, UTF-16 units9, scalars8.
+    // The source deliberately mixes CRLF, raw CR and LF.
+    for (kind, column) in [(PositionEncodingKind::UTF8, 13), (PositionEncodingKind::UTF16, 9), (PositionEncodingKind::UTF32, 8)] {
+        let mut caps = client_caps();
+        caps.general.as_mut().unwrap().position_encodings = Some(vec![kind.clone()]);
+        let mut c = Client::start_with(&[("m.py", "known = 1\r\n\"é😀é\"; missing\rprint(known)\n")], caps, json!({}));
+        assert_eq!(c.init.capabilities.position_encoding, Some(kind));
+        let uri = c.open("m.py");
+        let diagnostics = c.diagnostics(&uri, Some(1));
+        let missing = diagnostics.iter().find(|d| d.message == "Unresolved reference 'missing'").expect("missing diagnostic");
+        assert_eq!(missing.range, Range::new(pos(1, column), pos(1, column + 7)));
+        c.notify::<notification::DidChangeTextDocument>(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier { uri: uri.clone(), version: 2 },
+            content_changes: vec![TextDocumentContentChangeEvent { range: Some(Range::new(pos(1, column), pos(1, column + 7))), range_length: None, text: "kn".into() }],
+        });
+        let diagnostics = c.diagnostics(&uri, Some(2));
+        let partial = diagnostics.iter().find(|d| d.message == "Unresolved reference 'kn'").expect("incremental replacement diagnostic");
+        assert_eq!(partial.range, Range::new(pos(1, column), pos(1, column + 2)));
+        let completion: Option<CompletionResponse> = c.request::<request::Completion>(CompletionParams { text_document_position: tdp(&uri, pos(1, column + 2)), work_done_progress_params: Default::default(), partial_result_params: Default::default(), context: None });
+        let Some(CompletionResponse::List(list)) = completion else { panic!("completion list") };
+        let known = list.items.iter().find(|i| i.label == "known").expect("known variable completion");
+        let Some(CompletionTextEdit::Edit(edit)) = &known.text_edit else { panic!("completion edit: {:?}", known.text_edit) };
+        assert_eq!(edit.range, Range::new(pos(1, column), pos(1, column + 2)));
+        c.notify::<notification::DidChangeTextDocument>(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier { uri: uri.clone(), version: 3 },
+            content_changes: vec![TextDocumentContentChangeEvent { range: Some(Range::new(pos(1, column), pos(1, column + 2))), range_length: None, text: "known".into() }],
+        });
+        assert!(!c.diagnostics(&uri, Some(3)).iter().any(|d| d.message.starts_with("Unresolved reference")));
+        let tokens: Option<SemanticTokensResult> = c.request::<request::SemanticTokensFullRequest>(SemanticTokensParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, work_done_progress_params: Default::default(), partial_result_params: Default::default() });
+        let Some(SemanticTokensResult::Tokens(tokens)) = tokens else { panic!("semantic tokens") };
+        let (mut line, mut character) = (0, 0);
+        let mut decoded = Vec::new();
+        for token in tokens.data {
+            line += token.delta_line;
+            character = if token.delta_line == 0 { character + token.delta_start } else { token.delta_start };
+            decoded.push((line, character, token.length));
+        }
+        assert!(decoded.contains(&(1, 0, column - 2)), "Unicode string token: {decoded:?}");
+        assert!(decoded.contains(&(1, column, 5)), "edited name token: {decoded:?}");
+        assert!(decoded.contains(&(2, 6, 5)), "raw-CR following line token: {decoded:?}");
+        c.shutdown();
+    }
+}

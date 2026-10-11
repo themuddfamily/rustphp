@@ -385,6 +385,39 @@ impl Document {
         let col = (pos.column as usize).min(len);
         TextSize::new(self.rope.char_to_byte(line_start + col) as u32)
     }
+    /// Zero-based encoded position in the normalized document. Unlike the
+    /// legacy scalar API, positions stop before line endings. Rope indexes
+    /// provide conversions without flattening or scanning the document.
+    pub fn offset_to_encoded_position(&self, offset: TextSize, units: crate::ColumnUnits) -> crate::TextPosition {
+        let off = usize::from(self.clamp(offset));
+        let line = self.rope.byte_to_line(off);
+        let start = self.rope.line_to_byte(line);
+        let content = self.line_slice(line);
+        let byte = (off - start).min(content.len_bytes());
+        let character = content.byte_to_char(byte);
+        let column = match units {
+            crate::ColumnUnits::Bytes => content.char_to_byte(character),
+            crate::ColumnUnits::Scalars => character,
+            crate::ColumnUnits::Utf16 => content.char_to_utf16_cu(character),
+        };
+        crate::TextPosition::new(line, column)
+    }
+
+    /// Convert an encoded position to a byte offset. Lines past EOF map to
+    /// EOF, oversized columns stop before the newline, and byte/surrogate
+    /// interiors round down. Existing scalar API behavior is unchanged.
+    pub fn encoded_position_to_offset(&self, position: crate::TextPosition, units: crate::ColumnUnits) -> TextSize {
+        if position.line >= self.line_count() {
+            return self.len();
+        }
+        let content = self.line_slice(position.line);
+        let character = match units {
+            crate::ColumnUnits::Bytes => content.byte_to_char(position.column.min(content.len_bytes())),
+            crate::ColumnUnits::Scalars => position.column.min(content.len_chars()),
+            crate::ColumnUnits::Utf16 => content.utf16_cu_to_char(position.column.min(content.len_utf16_cu())),
+        };
+        TextSize::new((self.rope.line_to_byte(position.line) + content.char_to_byte(character)) as u32)
+    }
     /// Byte range of the identifier-like word containing or touching `offset`.
     pub fn word_range_at(&self, offset: TextSize) -> Option<TextRange> {
         let is_word = |c: char| rustpy_core::is_ident_continue(c);
