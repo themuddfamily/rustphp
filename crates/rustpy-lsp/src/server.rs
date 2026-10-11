@@ -602,6 +602,10 @@ impl Server {
 
     /// Files changed on disk (reported by the client or by the server's watcher).
     fn files_changed(&mut self, changes: Vec<(PathBuf, lsp_types::FileChangeType)>) {
+        // Navigation materializes bundled stubs on disk. These owned cache
+        // writes must not invalidate the request that produced them, including
+        // when the configured cache lives inside a watched workspace.
+        let changes: Vec<_> = changes.into_iter().filter(|(path, _)| !self.stubs.contains_generated_path(path)).collect();
         let paths: Vec<PathBuf> = changes.iter().map(|(p, _)| p.clone()).collect();
         if paths.is_empty() {
             return;
@@ -905,4 +909,81 @@ mod snapshot_tests {
             assert_eq!(response.response_result.unwrap_err().code, ErrorCode::ContentModified as i32);
         }
     }
+
+    #[test]
+    fn generated_stub_events_preserve_pending_type_definition() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let main = root.join("main.py");
+        let text = "value = 'x'\n";
+        std::fs::write(&main, text).unwrap();
+        let uri = paths::uri_from_path(&main).unwrap();
+        let cache = root.join(".stubs");
+        let init: InitializeParams = serde_json::from_value(json!({"rootUri": paths::uri_from_path(&root).unwrap(), "capabilities": {}, "initializationOptions": {"interpreter": "none"}})).unwrap();
+        let (server_conn, client) = Connection::memory();
+        let (mut server, _) = Server::new(server_conn.sender, &init, Encoding::Utf16, ServerOptions { settings: Some(Settings::default()), stub_dir: Some(cache.clone()) });
+        server.did_open(DidOpenTextDocumentParams { text_document: TextDocumentItem { uri: uri.clone(), language_id: "python".into(), version: 1, text: text.into() } });
+        let mut snap = server.snapshot(CancellationToken::new());
+        snap.prepare();
+        let epoch = server.state_epoch;
+        let cached_files = server.files.get();
+        let id = RequestId::from(71);
+        server.pending.insert(id.clone(), (CancellationToken::new(), epoch));
+        let params = serde_json::from_value(json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": 0}})).unwrap();
+        let result = handlers::type_definition(&snap, params).unwrap().unwrap();
+        let lsp_types::GotoDefinitionResponse::Array(locations) = &result else { panic!("type locations") };
+        let generated = paths::path_from_uri(&locations[0].uri).unwrap();
+        assert!(generated.starts_with(&cache));
+        assert!(generated.ends_with("builtins.pyi"));
+        assert!(generated.is_file(), "actual bundled stub materialization");
+        server.on_task(Task::FilesChanged(vec![(cache, lsp_types::FileChangeType::CREATED), (generated, lsp_types::FileChangeType::CREATED)]));
+        // Apply the debounced batch exactly as the protocol loop does.
+        server.fs_due = None;
+        let changes = std::mem::take(&mut server.fs_pending);
+        server.files_changed(changes);
+        assert_eq!(server.state_epoch, epoch, "owned cache writes are not workspace edits");
+        assert!(Arc::ptr_eq(&cached_files, &server.files.get()), "cache events preserve the project file inventory");
+        server.on_task(Task::Response(Response::new_ok(id.clone(), result)));
+        loop {
+            if let Message::Response(response) = client.receiver.recv_timeout(Duration::from_secs(2)).unwrap() {
+                assert_eq!(response.id, id);
+                let value = response.response_result.unwrap();
+                assert!(!value.as_array().unwrap().is_empty());
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn project_and_user_stub_events_still_invalidate_pending_responses() {
+        for (name, mixed, created) in [("main.py", false, false), ("main.py", false, true), ("user.pyi", false, false), ("user.pyi", false, true), (".stubs-other/user.pyi", false, false), (".stubs/../user.pyi", false, false), ("user.pyi", true, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let cache = root.join(".stubs");
+            let init: InitializeParams = serde_json::from_value(json!({"rootUri": paths::uri_from_path(&root).unwrap(), "capabilities": {}, "initializationOptions": {"interpreter": "none"}})).unwrap();
+            let (server_conn, client) = Connection::memory();
+            let (mut server, _) = Server::new(server_conn.sender, &init, Encoding::Utf16, ServerOptions { settings: Some(Settings::default()), stub_dir: Some(cache.clone()) });
+            let epoch = server.state_epoch;
+            let cached_files = server.files.get();
+            let id = RequestId::from(72);
+            server.pending.insert(id.clone(), (CancellationToken::new(), epoch));
+            let typ = if created { lsp_types::FileChangeType::CREATED } else { lsp_types::FileChangeType::CHANGED };
+            let mut changes = vec![(root.join(name), typ)];
+            if mixed {
+                changes.push((cache.join("builtins.pyi"), lsp_types::FileChangeType::CREATED));
+            }
+            server.files_changed(changes);
+            assert_eq!(server.state_epoch, epoch + 1, "{name}, mixed={mixed}");
+            assert_eq!(Arc::ptr_eq(&cached_files, &server.files.get()), !created, "real creates invalidate the inventory; content-only edits retain it");
+            server.on_task(Task::Response(Response::new_ok(id.clone(), json!([]))));
+            loop {
+                if let Message::Response(response) = client.receiver.recv_timeout(Duration::from_secs(2)).unwrap() {
+                    assert_eq!(response.id, id);
+                    assert_eq!(response.response_result.unwrap_err().code, ErrorCode::ContentModified as i32);
+                    break;
+                }
+            }
+        }
+    }
+
 }
