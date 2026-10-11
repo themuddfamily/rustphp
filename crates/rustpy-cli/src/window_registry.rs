@@ -198,12 +198,8 @@ pub fn live_windows(config: &Path) -> io::Result<Vec<WindowInfo>> {
         Err(e) => return Err(e),
     };
     let mut live = Vec::new();
-    for (index, entry) in entries.enumerate() {
-        if index >= MAX_WINDOWS {
-            return Err(io::Error::other(
-                "window registry exceeds discovery limit; retry after stale entries are pruned",
-            ));
-        }
+    let mut published = 0;
+    for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -224,6 +220,12 @@ pub fn live_windows(config: &Path) -> io::Result<Vec<WindowInfo>> {
         // lease. Never create/probe a lease in an unpublished starting directory.
         if !directory.join(RECORD).try_exists()? {
             continue;
+        }
+        published += 1;
+        if published > MAX_WINDOWS {
+            return Err(io::Error::other(
+                "window registry exceeds discovery limit; retry after stale entries are pruned",
+            ));
         }
         let lease = match ipc::try_existing_lock_file(&directory.join("lease")) {
             Ok(lease) => lease,
@@ -720,6 +722,43 @@ mod tests {
             ipc::try_lock_file(&lease).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn abandoned_unpublished_directories_do_not_exhaust_discovery() {
+        let directory = tempfile::tempdir().unwrap();
+        for _ in 0..MAX_WINDOWS + 1 {
+            std::fs::create_dir_all(
+                directory
+                    .path()
+                    .join(DIRECTORY)
+                    .join(ipc::new_token().unwrap()),
+            )
+            .unwrap();
+        }
+        let mut server = ipc::Server::start_secondary(directory.path()).unwrap();
+        server.set_project(Some(directory.path())).unwrap();
+        assert_eq!(live_windows(directory.path()).unwrap().len(), 1);
+        assert_eq!(
+            find_project(directory.path(), directory.path())
+                .unwrap()
+                .unwrap()
+                .id,
+            server.window_id()
+        );
+    }
+
+    #[test]
+    fn published_windows_still_have_a_bounded_discovery_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let servers: Vec<_> = (0..MAX_WINDOWS + 1)
+            .map(|_| ipc::Server::start_secondary(directory.path()).unwrap())
+            .collect();
+        let error = live_windows(directory.path()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(error.to_string().contains("discovery limit"));
+        drop(servers);
+        assert!(live_windows(directory.path()).unwrap().is_empty());
     }
 
     #[test]
