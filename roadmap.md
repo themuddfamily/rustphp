@@ -52,9 +52,9 @@ equivalent and are listed only for completeness.
   - `crates/rustpy-ui` — egui/eframe front-end: editor widget, tool windows, dialogs, popups, status bar
   - `crates/rustpy-lsp` — optional LSP server exposing the engine to other editors
   - `src/main.rs` — the `rustpy` binary (IDE launcher + CLI subcommands)
-- [~] Shared `rustpy-core` utilities: file IDs, VFS abstraction, cancellation tokens, background task scheduler, event bus — cancellation tokens, task manager with progress and history, event bus, cancellable processes (rustpy-core); no VFS abstraction yet
-- [~] Virtual file system with change watching (notify), external-change detection and reload prompts
-- [~] Persistent caches / indexes with invalidation ("Invalidate Caches")
+- [x] Shared `rustpy-core` utilities: file IDs, VFS abstraction, cancellation tokens, background task scheduler, event bus
+- [x] Virtual file system with change watching (notify), external-change detection and reload prompts
+- [x] Persistent caches / indexes with invalidation ("Invalidate Caches")
 - [x] Logging (idea.log equivalent), diagnostics bundle, crash reporting hooks
 - [~] CI: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, headless UI smoke test — formatting failures are currently masked by `|| true`; strict formatting gate and existing formatting debt remain
 
@@ -449,6 +449,18 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-11 — VFS integrated workspace Clippy, core/semantic/index/UI tests
+  (1,017 passed, zero failed, 3 ignored), binary build and real-stdio regression
+  passed through `6690a20`. Root Xvfb verified same-size/restored-mtime disk
+  rewrite reloaded the editor (`/tmp/rustpy-vfs-integrated-smoke/reload.png`),
+  supplementing independent dirty-save conflict and external-parent checks.
+  Shared core utilities, watched VFS and persistent-cache invalidation rows are
+  now complete. Project ownership `4a8a650` independently reviewed and merged
+  as `db8fb27`; premerge workspace Clippy, 847 tests, build, stdio and native
+  legacy configuration/environment/shared-source-root execution passed.
+  Integrated project gates are running. Current counts: 75 complete, 214 partial,
+  2 not started. Full workspace-layout ownership remains partial.
 
 - 2026-10-11 — Shared VFS author `a7daf46` independently reviewed and merged
   as `6690a20`. Shared bounded snapshots connect semantic freshness, editor disk
