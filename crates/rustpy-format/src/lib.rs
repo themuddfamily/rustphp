@@ -35,6 +35,8 @@ use rustpy_syntax::rowan::NodeOrToken;
 use rustpy_syntax::SyntaxKind::{self, *};
 use rustpy_syntax::SyntaxNode;
 
+pub mod imports;
+
 mod black;
 mod equiv;
 

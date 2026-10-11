@@ -10,6 +10,7 @@ description = "RustPy IDE: inspections, quick fixes and code intentions"
 rustpy-core.workspace = true
 rustpy-syntax.workspace = true
 rustpy-semantic.workspace = true
+rustpy-format.workspace = true
 rustpy-refactor.workspace = true
 rustpy-packages.workspace = true
 smol_str.workspace = true

@@ -352,86 +352,26 @@ pub fn install_package_target(title: &str) -> Option<&str> {
     title.strip_prefix("Install package '")?.strip_suffix('\'')
 }
 
-/// Names exported via `__all__` (string literals).
-fn dunder_all(file: &FileInfo) -> Vec<String> {
-    let mut out = Vec::new();
-    let root = file.parse.syntax_node();
-    let Some(module) = ast::Module::cast(root) else { return out };
-    for stmt in module.statements() {
-        if let ast::Stmt::Assign(a) = stmt {
-            if a.targets().iter().any(|t| matches!(t, ast::Expr::Name(n) if n.name_text() == "__all__")) {
-                if let Some(v) = a.value() {
-                    for s in v.syntax().descendants().filter_map(ast::StringExpr::cast) {
-                        out.push(s.value());
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Unused import bindings: `(name range, statement/alias node range, message)`.
+/// Unused import bindings after inspection suppression policy.
 fn unused_import_bindings(file: &Arc<FileInfo>) -> Vec<(TextRange, TextRange, String, String)> {
     let suppressions = Suppressions::new(file);
-    let exported = dunder_all(file);
-    let module_scope = file.scopes.module_scope();
-    // Names that are read anywhere through a module-level import binding. A
-    // reference resolves to one binding only, but `import xml.dom` and
-    // `import xml.sax` both bind `xml` (and try/except imports rebind a name),
-    // so every import of a used name counts as used.
-    let mut used_names: std::collections::HashSet<&str> = file
-        .scopes
-        .references
-        .iter()
-        .filter_map(|r| r.resolved)
-        .map(|id| file.scopes.binding(id))
-        .filter(|b| b.scope == module_scope && matches!(b.kind, BindingKind::Import(_)))
-        .map(|b| b.name.as_str())
-        .collect();
-    // Forward references in string annotations (`x: "Decimal"`).
-    for tok in file.parse.syntax_node().descendants_with_tokens().filter_map(|e| e.into_token()) {
-        if tok.kind() == rustpy_syntax::SyntaxKind::STRING && tok.parent_ancestors().any(|a| matches!(a.kind(), rustpy_syntax::SyntaxKind::ANNOTATION | rustpy_syntax::SyntaxKind::RETURN_ANNOTATION)) {
-            let t = tok.text();
-            for word in t.split(|c: char| !rustpy_core::is_ident_continue(c)).filter(|w| !w.is_empty()) {
-                if let Some(b) = file.scopes.bindings.iter().find(|b| b.name.as_str() == word && b.scope == module_scope) {
-                    used_names.insert(b.name.as_str());
-                }
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for (i, b) in file.scopes.bindings.iter().enumerate() {
-        let BindingKind::Import(info) = &b.kind else { continue };
-        if b.scope != module_scope || info.module == "__future__" {
-            continue;
-        }
-        // Re-export conventions: `import x as x`, `from m import y as y`.
-        if info.alias.as_deref() == Some(b.name.as_str()) {
-            continue;
-        }
-        if exported.iter().any(|e| e == b.name.as_str()) {
-            continue;
-        }
-        let id = rustpy_semantic::scope::BindingId(i as u32);
-        if used_names.contains(b.name.as_str()) || file.scopes.references.iter().any(|r| r.resolved == Some(id)) {
-            continue;
-        }
-        // `import x  # noqa: F401` keeps an import for its side effects
-        // (and keeps Optimize Imports from removing it).
-        if suppressions.is_suppressed(&Diagnostic::new(b.range, Severity::Warning, "PyUnusedImports", "")) {
-            continue;
-        }
-        let what = if info.name.is_some() { format!("Unused import '{}'", b.name) } else { format!("Unused import statement 'import {}'", info.module) };
-        out.push((b.range, b.node_range, what, b.name.to_string()));
-    }
-    out
+    rustpy_semantic::imports::unused_import_candidates(file).into_iter().filter(|b| !suppressions.is_suppressed(&Diagnostic::new(b.range, Severity::Warning, "PyUnusedImports", ""))).map(|b| {
+        let what = if b.is_from { format!("Unused import '{}'", b.name) } else { format!("Unused import statement 'import {}'", b.module) };
+        (b.range, b.node_range, what, b.name)
+    }).collect()
+}
+
+/// Import binding ranges that may be removed, respecting inspection suppressions.
+pub fn unused_import_ranges(file: &Arc<FileInfo>) -> Vec<TextRange> {
+    unused_import_bindings(file).into_iter().map(|(range, _, _, _)| range).collect()
 }
 
 fn unused_imports(file: &Arc<FileInfo>) -> Vec<Problem> {
     let mut out = Vec::new();
-    let optimize = optimize_imports(file);
-    for (range, node_range, what, name) in unused_import_bindings(file) {
+    let bindings = unused_import_bindings(file);
+    let ranges: Vec<TextRange> = bindings.iter().map(|(range, _, _, _)| *range).collect();
+    let optimize = rustpy_format::imports::optimize_imports(file, &ranges);
+    for (range, node_range, what, name) in bindings {
         let fix = remove_import_fix(file, &node_range);
         let mut fixes = vec![QuickFix { title: format!("Remove unused import '{name}'"), edits: fix }];
         if !optimize.is_empty() {
@@ -664,12 +604,6 @@ fn strip_strings_and_comments(line: &str) -> String {
 // ---------------------------------------------------------------------------
 // Import helpers
 
-/// Standard library top-level module names (from typeshed) for import grouping.
-fn is_stdlib(module: &str) -> bool {
-    let top = module.split('.').next().unwrap_or(module);
-    rustpy_semantic::typeshed::module_available(top, (3, 12)) && rustpy_semantic::typeshed::stub_for_module(top).is_some()
-}
-
 /// Quick fixes that import an unresolved `name`.
 pub fn import_fixes(db: &Analysis, file: &Arc<FileInfo>, name: &str, project_symbols: &[(String, String)]) -> Vec<QuickFix> {
     let mut fixes = Vec::new();
@@ -733,102 +667,6 @@ const STDLIB_SYMBOLS: &[(&str, &[&str])] = &[
     ("statistics", &["mean", "median", "stdev"]),
 ];
 
-/// Edits that remove unused imports and sort the leading import block
-/// (future, stdlib, third-party, project), each group alphabetically.
-pub fn optimize_imports(file: &Arc<FileInfo>) -> Vec<Edit> {
-    let root = file.parse.syntax_node();
-    let Some(module) = ast::Module::cast(root) else { return Vec::new() };
-    let text: &str = &file.text;
-    // Leading contiguous import statements (skipping the docstring).
-    let mut block: Vec<ast::Stmt> = Vec::new();
-    for (i, stmt) in module.statements().enumerate() {
-        match &stmt {
-            ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) => block.push(stmt),
-            ast::Stmt::Expr(e) if i == 0 && matches!(e.expr(), Some(ast::Expr::String(_))) => {}
-            _ => break,
-        }
-    }
-    if block.is_empty() {
-        return Vec::new();
-    }
-    // Unused names.
-    let unused: std::collections::HashSet<TextRange> = unused_import_bindings(file).iter().map(|(r, _, _, _)| *r).collect();
-    let exported = dunder_all(file);
-    let _ = exported;
-    let mut future = Vec::new();
-    let mut stdlib = Vec::new();
-    let mut third = Vec::new();
-    let mut local = Vec::new();
-    let project_roots: Vec<String> = file.module_name.iter().map(|m| m.split('.').next().unwrap_or("").to_string()).collect();
-    for stmt in &block {
-        let rendered = match stmt {
-            ast::Stmt::Import(i) => {
-                let names: Vec<String> = i.aliases().filter(|a| !unused.contains(&a.alias().or_else(|| a.name_token()).map(|t| t.text_range()).unwrap_or_default())).map(|a| a.syntax().text().to_string().split_whitespace().collect::<Vec<_>>().join(" ")).collect();
-                if names.is_empty() {
-                    continue;
-                }
-                let module = i.aliases().next().map(|a| a.name()).unwrap_or_default();
-                (module, names.into_iter().map(|n| format!("import {n}")).collect::<Vec<_>>())
-            }
-            ast::Stmt::ImportFrom(f) => {
-                let module = f.module_path();
-                if f.is_star() {
-                    (module.clone(), vec![format!("from {module} import *")])
-                } else {
-                    let mut names: Vec<String> = f.aliases().filter(|a| !unused.contains(&a.alias().or_else(|| a.name_token()).map(|t| t.text_range()).unwrap_or_default())).map(|a| a.syntax().text().to_string().split_whitespace().collect::<Vec<_>>().join(" ")).collect();
-                    if names.is_empty() {
-                        continue;
-                    }
-                    names.sort();
-                    names.dedup();
-                    let line = format!("from {module} import {}", names.join(", "));
-                    let rendered = if line.len() > 100 { format!("from {module} import (\n    {},\n)", names.join(",\n    ")) } else { line };
-                    (module, vec![rendered])
-                }
-            }
-            _ => continue,
-        };
-        let (module, lines) = rendered;
-        let top = module.trim_start_matches('.').split('.').next().unwrap_or("").to_string();
-        let group = if module == "__future__" {
-            &mut future
-        } else if module.starts_with('.') || project_roots.iter().any(|r| r == &top) || rustpy_semantic::typeshed::stub_for_module(&top).is_none() && file.path.parent().map(|d| d.join(format!("{top}.py")).exists() || d.join(&top).is_dir()).unwrap_or(false) {
-            &mut local
-        } else if is_stdlib(&module) {
-            &mut stdlib
-        } else {
-            &mut third
-        };
-        for l in lines {
-            group.push((module.clone(), l));
-        }
-    }
-    let sort = |g: &mut Vec<(String, String)>| {
-        g.sort_by(|a, b| a.1.starts_with("import ").cmp(&b.1.starts_with("import ")).reverse().then(a.0.to_lowercase().cmp(&b.0.to_lowercase())).then(a.1.cmp(&b.1)));
-        g.dedup_by(|a, b| a.1 == b.1);
-    };
-    for g in [&mut future, &mut stdlib, &mut third, &mut local] {
-        sort(g);
-    }
-    let mut groups: Vec<String> = Vec::new();
-    for g in [&future, &stdlib, &third, &local] {
-        if !g.is_empty() {
-            groups.push(g.iter().map(|(_, l)| l.clone()).collect::<Vec<_>>().join("\n"));
-        }
-    }
-    let new_block = groups.join("\n\n");
-    let start: usize = block.first().unwrap().text_range().start().into();
-    let end: usize = block.last().unwrap().text_range().end().into();
-    // Keep the original trailing newline handling: replace statement range only.
-    let old = &text[start..end];
-    let old_trimmed = old.trim_end();
-    let end = start + old_trimmed.len();
-    if old_trimmed == new_block {
-        return Vec::new();
-    }
-    vec![(TextRange::new(ts(start), ts(end)), new_block)]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -871,9 +709,29 @@ mod tests {
         let fixed = apply(src, &p.fixes[0].edits);
         assert!(fixed.starts_with("import sys, json\n"), "{fixed}");
         // Optimize imports: removes unused, sorts, groups.
-        let edits = optimize_imports(&f);
+        let edits = rustpy_format::imports::optimize_imports(&f, &unused_import_ranges(&f));
         let fixed = apply(src, &edits);
         assert!(fixed.starts_with("import sys\nfrom typing import List\n"), "{fixed}");
+    }
+
+    #[test]
+    fn unused_import_policy_filters_facts_before_formatting() {
+        let src = "import os  # noqa: F401\nimport sys  # noqa\n# noinspection PyUnusedImports\nimport json\n# noinspection PyUnresolvedReferences\nimport decimal\nimport pathlib\n";
+        let (_, file) = setup(src);
+        assert_eq!(rustpy_semantic::imports::unused_import_candidates(&file).iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), vec!["os", "sys", "json", "decimal", "pathlib"]);
+        let ranges = unused_import_ranges(&file);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(&src[usize::from(ranges[0].start())..usize::from(ranges[0].end())], "pathlib");
+        let problems = unused_imports(&file);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].diagnostic.message, "Unused import statement 'import pathlib'");
+        assert_eq!(problems[0].fixes[0].title, "Remove unused import 'pathlib'");
+        let optimized = rustpy_format::imports::optimize_imports(&file, &ranges);
+        assert_eq!(problems[0].fixes[1].title, "Optimize imports");
+        assert_eq!(problems[0].fixes[1].edits, optimized);
+        let output = apply(src, &optimized);
+        assert!(output.contains("import os\n") && output.contains("import sys\n") && output.contains("import json\n"), "{output}");
+        assert!(!output.contains("pathlib"), "{output}");
     }
 
     #[test]

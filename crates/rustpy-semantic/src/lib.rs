@@ -4,6 +4,7 @@
 pub mod deprecation;
 pub mod edit_helpers;
 pub mod import_placement;
+pub mod imports;
 pub mod endpoints;
 pub mod external_docs;
 pub mod runtime_docs;
