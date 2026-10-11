@@ -3992,9 +3992,11 @@ name = "rustpy-updates"
 version = "0.1.0"
 dependencies = [
  "log",
+ "rustpy-net",
  "serde",
  "serde_json",
  "ureq",
+ "url",
 ]
 
 [[package]]
