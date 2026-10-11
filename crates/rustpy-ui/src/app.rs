@@ -448,6 +448,7 @@ pub struct IdeApp {
     group_active: [Option<egui::Id>; 2],
     /// `(path, 1-based line)` of the current execution point.
     exec_point: Option<(PathBuf, usize)>,
+    exec_point_column: Option<usize>,
     debug_was_stopped: bool,
     templates: Vec<LiveTemplate>,
     template_session: Option<TemplateSession>,
@@ -585,7 +586,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), import_completion: None, hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_revisions: Default::default(), observed_revisions: Default::default(), vfs: Arc::new(rustpy_core::vfs::Vfs::new()), fs_overflow: Default::default(), file_session: 0, external_watches: Default::default(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), diagnostic_export: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), import_completion: None, hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, exec_point_column: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_revisions: Default::default(), observed_revisions: Default::default(), vfs: Arc::new(rustpy_core::vfs::Vfs::new()), fs_overflow: Default::default(), file_session: 0, external_watches: Default::default(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), diagnostic_export: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -985,18 +986,12 @@ impl IdeApp {
         }
         let stopped = d.is_stopped();
         let frame = d.current_frame().cloned();
+        let column_encoding = d.column_encoding();
         if stopped {
             if let Some(f) = frame {
                 if let Some(path) = f.path.clone() {
-                    let target = Some((path.clone(), f.line));
-                    if self.exec_point != target {
-                        self.exec_point = target;
-                        if path.is_file() {
-                            self.open_file(&path);
-                            if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                                tab.state.go_to_line(f.line, None);
-                            }
-                        }
+                    if self.debug_frame_location_changed(&path, f.line, f.column) {
+                        self.navigate_debug_frame(&path, f.line, f.column, column_encoding);
                     }
                 }
             }
@@ -1005,6 +1000,7 @@ impl IdeApp {
             }
         } else {
             self.exec_point = None;
+            self.exec_point_column = None;
         }
         self.debug_was_stopped = stopped;
     }
@@ -5966,13 +5962,9 @@ impl IdeApp {
                 let events = self.debug_panel.ui(ui, &theme, self.debug.as_mut(), mono);
                 for ev in events {
                     match ev {
-                        DebugEvent::Navigate(path, line) => {
-                            if path.is_file() {
-                                self.exec_point = Some((path.clone(), line));
-                                self.open_file(&path);
-                                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                                    tab.state.go_to_line(line, None);
-                                }
+                        DebugEvent::Navigate(path, line, column) => {
+                            if let Some(encoding) = self.debug.as_ref().map(DebugSession::column_encoding) {
+                                self.navigate_debug_frame(&path, line, column, encoding);
                             }
                         }
                         DebugEvent::Status(m) => self.set_status(m),

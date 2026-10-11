@@ -10,6 +10,29 @@ use rustpy_debug::{DebugOptions, LaunchSetup};
 use rustpy_settings::ExceptionClassState;
 
 impl IdeApp {
+    pub(super) fn debug_frame_location_changed(&self, path: &Path, line: usize, column: usize) -> bool {
+        self.exec_point.as_ref().is_none_or(|(current_path, current_line)| current_path != path || *current_line != line)
+            || self.exec_point_column != Some(column)
+    }
+
+    /// Frame columns use the adapter's wire units; editor columns count scalars.
+    pub(super) fn navigate_debug_frame(&mut self, path: &Path, line: usize, column: usize, encoding: rustpy_debug::ColumnEncoding) {
+        self.exec_point = Some((path.to_path_buf(), line));
+        self.exec_point_column = Some(column);
+        if !path.is_file() {
+            return;
+        }
+        self.open_file(path);
+        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            let scalar_column = (column > 0 && line > 0 && line <= tab.state.doc.line_count()).then(|| {
+                let text = tab.state.doc.line_text(line - 1);
+                let byte = encoding.byte_offset(&text, column);
+                text[..byte].chars().count() + 1
+            });
+            tab.state.go_to_line(line, scalar_column);
+        }
+    }
+
     /// Sends the breakpoints of `path` and the global breakpoint settings to the session.
     pub(super) fn sync_breakpoints(&mut self, path: &Path) {
         if let Some(d) = self.debug.as_mut().filter(|d| d.is_active()) {
@@ -515,5 +538,48 @@ impl IdeApp {
             }
         }
         next
+    }
+}
+
+#[cfg(test)]
+mod frame_navigation_tests {
+    use super::*;
+    use rustpy_debug::ColumnEncoding;
+
+    fn fixture() -> (tempfile::TempDir, IdeApp, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.py");
+        std::fs::write(&path, "(\"😀é\", 1)[1] / 0\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(dir.path());
+        let app = IdeApp::new(settings, Some(dir.path().to_path_buf()));
+        assert!(app.tabs.is_empty());
+        (dir, app, path)
+    }
+
+    #[test]
+    fn adapter_columns_navigate_to_the_same_unicode_operator() {
+        let (_dir, mut app, path) = fixture();
+        for (encoding, column) in [(ColumnEncoding::DebugpyScalar, 15), (ColumnEncoding::Utf16, 16)] {
+            app.navigate_debug_frame(&path, 1, column, encoding);
+            let state = &app.tabs[app.active.unwrap()].state;
+            let offset = usize::from(state.primary().head());
+            assert_eq!(offset, 18);
+            assert!(state.doc.text()[offset..].starts_with('/'));
+        }
+    }
+
+    #[test]
+    fn another_column_on_the_same_frame_line_moves_the_caret() {
+        let (_dir, mut app, path) = fixture();
+        app.navigate_debug_frame(&path, 1, 15, ColumnEncoding::DebugpyScalar);
+        assert!(!app.debug_frame_location_changed(&path, 1, 15));
+        assert!(app.debug_frame_location_changed(&path, 1, 17));
+        app.navigate_debug_frame(&path, 1, 17, ColumnEncoding::DebugpyScalar);
+        let state = &app.tabs[app.active.unwrap()].state;
+        assert!(state.doc.text()[usize::from(state.primary().head())..].starts_with('0'));
+        assert!(!app.debug_frame_location_changed(&path, 1, 17));
+        app.navigate_debug_frame(&path, 1, 0, ColumnEncoding::DebugpyScalar);
+        assert_eq!(app.tabs[app.active.unwrap()].state.primary().head(), TextSize::new(0));
     }
 }
