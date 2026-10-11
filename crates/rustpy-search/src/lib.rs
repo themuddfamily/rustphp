@@ -448,7 +448,7 @@ pub fn replace_edits(text: &str, query: &str, replacement: &str, opts: &SearchOp
     let mut out = Vec::new();
     for (i, (off, line)) in lines_with_offsets(text).enumerate() {
         for m in re.find_iter(line) {
-            if m.start() == m.end() || !keep(i, m.start()) {
+            if !keep(i, m.start()) {
                 continue;
             }
             out.push((off + m.start()..off + m.end(), replacement_text(&re, line, m.start(), replacement, opts.regex)));
@@ -711,6 +711,26 @@ mod tests {
         assert!(edits.iter().all(|(_, t)| t == "$1"));
         let re = build_regex(r"(\w+)=(\w+)", &opts).unwrap();
         assert_eq!(replacement_text(&re, "a=b c=d", 4, "$2=$1", true), "d=c");
+    }
+
+    #[test]
+    fn zero_width_replacements_preserve_lines_unicode_and_exclusions() {
+        let opts = SearchOptions { regex: true, ..Default::default() };
+        for ending in ["\n", "\r\n"] {
+            let text = format!("alpha{ending}βeta{ending}");
+            let edits = replace_edits(&text, "^", "start_", &opts, &|_, _| true).unwrap();
+            assert_eq!(edits.len(), 2);
+            assert_eq!(apply_edits(&text, &edits), format!("start_alpha{ending}start_βeta{ending}"));
+            let edits = replace_edits(&text, "$", "_end", &opts, &|_, _| true).unwrap();
+            assert_eq!(edits.len(), 2);
+            assert_eq!(apply_edits(&text, &edits), format!("alpha_end{ending}βeta_end{ending}"));
+            let edits = replace_edits(&text, "^", "start_", &opts, &|line, _| line != 0).unwrap();
+            assert_eq!(apply_edits(&text, &edits), format!("alpha{ending}start_βeta{ending}"));
+        }
+        let edits = replace_edits("é中", "()", "${1}_", &opts, &|_, _| true).unwrap();
+        assert_eq!(apply_edits("é中", &edits), "_é_中_");
+        let edits = replace_edits("a\n\nb", "^|$", "|", &opts, &|_, _| true).unwrap();
+        assert_eq!(apply_edits("a\n\nb", &edits), "|a|\n|\n|b|");
     }
 
     /// The general (char-based) scorer, without the ASCII fast path.
