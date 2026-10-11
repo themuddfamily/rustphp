@@ -261,12 +261,30 @@ open; resolving these Git findings does not claim all VCS operations are seriali
 
 ## Merged without any review
 
-- Command-line launcher (`rustpy diff/merge/format/inspect`, single instance, completions): stopped part-way, merged as is.
-- `rustpy lsp` language server: stopped part-way, merged as is.
+- Command-line launcher (`rustpy diff/merge/format/inspect`, single instance, completions):
+  initial independent audit on 2026-10-11 found two OPEN issues. `inspect` aborts
+  with a stack overflow on a valid 76 KB Python file containing 9,500 concatenated
+  list terms because scoped workers use default stacks. Global options before
+  `lsp` wrongly dispatch the GUI because only argv[1] is checked. CLI/LSP repairs
+  are in progress; the remaining launcher behavior still needs complete review.
+- `rustpy lsp` language server: initial independent audit on 2026-10-11 found two
+  OPEN issues. Unsaved declarations do not refresh auto-import completion or
+  import fixes until another operation refreshes the workspace index. Request
+  snapshots share mutable analysis with later document changes; a queued rename
+  returned new byte offsets through old line indexes as unversioned edits instead
+  of rejecting the stale request. Real stdio repros are
+  `/tmp/review-lsp-unsaved.py` and `/tmp/review-lsp-race.py`. Repairs are in progress;
+  this initial audit does not claim the entire server reviewed.
 - Distribution (rpm/Flatpak/Snap manifests, arm64/universal builds, Check for Updates): stopped part-way, merged as is.
 - QA-sweep fixes (find/replace, focus and settings, tabs, rename, run, debugger/console): three groups finished, three stopped part-way; reviews did not complete.
 - Code insight 3 (probable-bug inspections, external documentation, library detection): its third review did not complete.
-- Black-compatible formatter: its review did not complete.
+- Black-compatible formatter: independent audit on 2026-10-11 found two OPEN
+  data-corruption issues. Partial range formatting can apply only the deletion
+  half of a full-file diff and remove a list element while keeping valid Python.
+  Bytes literals containing literal `\\uABCD` or `\\N{en dash}` are normalized as
+  Unicode escapes, changing runtime bytes; the equivalence fingerprint repeats
+  the same normalization and accepts the change. Repros are in
+  `/tmp/rustpy-formatter-audit/`. The remaining formatter review is in progress.
 
 ## File and Code Templates, fonts, External Tools (merged 2026-10-10)
 
