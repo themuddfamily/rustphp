@@ -235,6 +235,51 @@ fn decode_fragment(text: &str) -> String {
     decoded.strip_prefix('X').unwrap_or(&decoded).to_string()
 }
 
+/// Decode bytes directly, independently of the formatter's escape normalizer
+/// and the string decoder. In particular, \u, \U and \N remain literal bytes,
+/// and octal escapes wrap at 256, as they do in CPython.
+fn decode_bytes_literal(text: &str) -> Option<Vec<u8>> {
+    let prefix_len = text.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let raw = text[..prefix_len].bytes().any(|b| b.eq_ignore_ascii_case(&b'r'));
+    let quoted = &text[prefix_len..];
+    let quote = if quoted.starts_with("\"\"\"") { "\"\"\"" } else if quoted.starts_with("'''") { "'''" } else if quoted.starts_with('"') { "\"" } else { "'" };
+    let body = quoted.strip_prefix(quote)?.strip_suffix(quote)?.as_bytes();
+    if !body.is_ascii() { return None; }
+    if raw { return Some(body.to_vec()); }
+    let mut out = Vec::with_capacity(body.len());
+    let mut i = 0;
+    while i < body.len() {
+        let byte = body[i];
+        i += 1;
+        if byte != b'\\' { out.push(byte); continue; }
+        let escape = *body.get(i)?;
+        i += 1;
+        match escape {
+            b'\\' | b'\'' | b'"' => out.push(escape),
+            b'a' => out.push(7), b'b' => out.push(8), b'f' => out.push(12),
+            b'n' => out.push(10), b'r' => out.push(13), b't' => out.push(9), b'v' => out.push(11),
+            b'\n' => {},
+            b'x' => {
+                let high = char::from(*body.get(i)?).to_digit(16)?;
+                let low = char::from(*body.get(i + 1)?).to_digit(16)?;
+                out.push((high * 16 + low) as u8);
+                i += 2;
+            }
+            b'0'..=b'7' => {
+                let mut value = u16::from(escape - b'0');
+                for _ in 0..2 {
+                    let Some(&digit @ b'0'..=b'7') = body.get(i) else { break };
+                    value = value * 8 + u16::from(digit - b'0');
+                    i += 1;
+                }
+                out.push((value & 255) as u8);
+            }
+            _ => { out.push(b'\\'); out.push(escape); }
+        }
+    }
+    Some(out)
+}
+
 fn token(t: &SyntaxToken, out: &mut Vec<String>) {
     let kind: SyntaxKind = t.kind();
     let text = t.text();
@@ -243,13 +288,19 @@ fn token(t: &SyntaxToken, out: &mut Vec<String>) {
         | FSTRING_END | TSTRING_END => {}
         STRING => {
             let prefix = prefix_of(text);
+            if prefix.contains('b') {
+                out.push(match decode_bytes_literal(text) {
+                    Some(value) => format!("bytes:{value:?}"),
+                    None => format!("invalid-bytes:{text:?}"),
+                });
+                return;
+            }
             let normalized = normalize_unicode_escape_sequences(text);
             let mut value = decode_string_literal(&normalized);
-            if is_string_statement(t) && !prefix.contains('b') {
+            if is_string_statement(t) {
                 value = normalize_docstring(&value);
             }
-            let kind = if prefix.contains('b') { "bytes" } else { "str" };
-            out.push(format!("{kind}:{value:?}"));
+            out.push(format!("str:{value:?}"));
         }
         FSTRING_START | TSTRING_START => out.push(format!("fstart:{}", prefix_of(text))),
         FSTRING_MIDDLE | TSTRING_MIDDLE => {

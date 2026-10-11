@@ -255,6 +255,9 @@ pub fn normalize_unicode_escape_sequences(text: &str) -> String {
     if prefix.to_lowercase().contains('r') {
         return text.to_string();
     }
+    // Python does not decode Unicode escapes in bytes literals. Their spelling
+    // is literal data, so changing its case changes the bytes themselves.
+    let bytes = prefix.to_lowercase().contains('b');
     let c: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -274,10 +277,10 @@ pub fn normalize_unicode_escape_sequences(text: &str) -> String {
         }
         let hex = |from: usize, n: usize| -> bool { from + n <= c.len() && c[from..from + n].iter().all(|x| x.is_ascii_hexdigit()) };
         let body_len = match c.get(j) {
-            Some('u') if hex(j + 1, 4) => Some(5),
-            Some('U') if hex(j + 1, 8) => Some(9),
+            Some('u') if !bytes && hex(j + 1, 4) => Some(5),
+            Some('U') if !bytes && hex(j + 1, 8) => Some(9),
             Some('x') if hex(j + 1, 2) => Some(3),
-            Some('N') if c.get(j + 1) == Some(&'{') => {
+            Some('N') if !bytes && c.get(j + 1) == Some(&'{') => {
                 let mut k = j + 2;
                 while k < c.len() && (c[k].is_ascii_alphanumeric() || c[k] == ' ' || c[k] == '-') {
                     k += 1;

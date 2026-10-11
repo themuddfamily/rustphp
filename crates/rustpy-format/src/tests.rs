@@ -340,6 +340,143 @@ fn format_range_returns_minimal_edit() {
     .is_empty());
 }
 
+fn apply_format_edits(src: &str, edits: &[(TextRange, String)]) -> String {
+    let mut applied = src.to_string();
+    for (range, text) in edits.iter().rev() {
+        applied.replace_range(usize::from(range.start())..usize::from(range.end()), text);
+    }
+    applied
+}
+
+/// The guard and formatter must not share the same incorrect interpretation of
+/// a literal or a partial edit. These small fixtures also run through CPython.
+fn assert_python_equivalent(before: &str, after: &str) {
+    let script = r#"
+import ast, contextlib, io, sys
+before, after = sys.argv[1:]
+assert ast.dump(ast.parse(before), include_attributes=False) == ast.dump(ast.parse(after), include_attributes=False)
+def run(source):
+    namespace, output = {}, io.StringIO()
+    with contextlib.redirect_stdout(output):
+        exec(compile(source, '<formatter regression>', 'exec'), namespace)
+    values = {name: value for name, value in namespace.items() if name != '__builtins__' and not callable(value)}
+    return output.getvalue(), values
+assert run(before) == run(after)
+"#;
+    let result = std::process::Command::new("python3").args(["-W", "ignore", "-c", script, before, after]).output().expect("Python 3 is required for independent formatter regressions");
+    assert!(result.status.success(), "CPython rejected the transformation: {}", String::from_utf8_lossy(&result.stderr));
+}
+
+#[test]
+fn partial_ranges_preserve_complete_transformations_and_boundaries() {
+    let opts = FormatOptions::black();
+    let src = "x = [\n  1,\n  2\n]\nprint(x)\n";
+    // A single list item used to become a deletion, silently changing [1, 2]
+    // into [2]. The opening line alone used to leave unmatched brackets.
+    for (start, end) in [(6, 11), (0, 6)] {
+        assert!(matches!(format_range(src, TextRange::new(TextSize::new(start), TextSize::new(end)), &opts), Err(FormatError::Unsafe(_))));
+    }
+    let list_end = src.find("print").unwrap();
+    let edits = format_range(src, TextRange::new(TextSize::new(0), TextSize::new(list_end as u32)), &opts).unwrap();
+    let applied = apply_format_edits(src, &edits);
+    assert_eq!(applied, "x = [1, 2]\nprint(x)\n");
+    assert_python_equivalent(src, &applied);
+
+    let adjacent = "x=1\ny=2\nz=3\n";
+    for (start, end, expected) in [(0, 4, "x = 1\ny=2\nz=3\n"), (4, 8, "x=1\ny = 2\nz=3\n")] {
+        let range = TextRange::new(TextSize::new(start), TextSize::new(end));
+        let applied = apply_format_edits(adjacent, &format_range(adjacent, range, &opts).unwrap());
+        assert_eq!(applied, expected, "the line at the selection's ending boundary is excluded");
+        assert_python_equivalent(adjacent, &applied);
+    }
+    // The complete selected statement must format independently of an
+    // unselected adjacent statement that also happens to need formatting.
+    let adjacent_collapse = "x = [\n  1,\n  2\n]\ny=3\n";
+    for (start, end, expected) in [(0, 17, "x = [1, 2]\ny=3\n"), (17, 21, "x = [\n  1,\n  2\n]\ny = 3\n")] {
+        let edits = format_range(adjacent_collapse, TextRange::new(TextSize::new(start), TextSize::new(end)), &opts).unwrap();
+        let applied = apply_format_edits(adjacent_collapse, &edits);
+        assert_eq!(applied, expected);
+        assert_python_equivalent(adjacent_collapse, &applied);
+    }
+}
+
+#[test]
+fn partial_ranges_validate_the_resulting_block_indentation() {
+    let src = "if True:\n  x=1\n  y=2\nprint(x,y)\n";
+    let opts = FormatOptions::black();
+    // The equal-length line pairing is insufficient by itself: this would
+    // indent x by four spaces while leaving y at two, producing invalid Python.
+    assert!(matches!(format_range(src, TextRange::new(TextSize::new(9), TextSize::new(15)), &opts), Err(FormatError::Unsafe(_))));
+    let block_end = src.find("print").unwrap();
+    let edits = format_range(src, TextRange::new(TextSize::new(0), TextSize::new(block_end as u32)), &opts).unwrap();
+    let applied = apply_format_edits(src, &edits);
+    assert_eq!(applied, "if True:\n    x = 1\n    y = 2\nprint(x,y)\n");
+    assert_python_equivalent(src, &applied);
+}
+
+#[test]
+fn range_edits_use_original_crlf_offsets_and_replacements() {
+    let opts = FormatOptions::black();
+    let src = "x=1\r\ny=2\r\nprint(x,y)\r\n";
+    let whole = TextRange::new(TextSize::new(0), TextSize::new(src.len() as u32));
+    let applied = apply_format_edits(src, &format_range(src, whole, &opts).unwrap());
+    assert_eq!(applied, "x = 1\r\ny = 2\r\nprint(x, y)\r\n");
+    assert_python_equivalent(src, &applied);
+    let selected = TextRange::new(TextSize::new(5), TextSize::new(10));
+    let applied = apply_format_edits(src, &format_range(src, selected, &opts).unwrap());
+    assert_eq!(applied, "x=1\r\ny = 2\r\nprint(x,y)\r\n");
+    assert_python_equivalent(src, &applied);
+    // Both the middle of CRLF and the next line's start exclude that next line.
+    for end in [4, 5] {
+        let range = TextRange::new(TextSize::new(0), TextSize::new(end));
+        let applied = apply_format_edits(src, &format_range(src, range, &opts).unwrap());
+        assert_eq!(applied, "x = 1\r\ny=2\r\nprint(x,y)\r\n");
+    }
+    let unicode = "é=1\r\nb=2\r\n";
+    let selected = TextRange::new(TextSize::new(6), TextSize::new(11));
+    let applied = apply_format_edits(unicode, &format_range(unicode, selected, &opts).unwrap());
+    assert_eq!(applied, "é=1\r\nb = 2\r\n");
+    assert_python_equivalent(unicode, &applied);
+    let old_mac = "x=1\ry=2\r";
+    let whole = TextRange::new(TextSize::new(0), TextSize::new(old_mac.len() as u32));
+    let applied = apply_format_edits(old_mac, &format_range(old_mac, whole, &opts).unwrap());
+    assert_eq!(applied, "x = 1\ry = 2\r");
+    assert_python_equivalent(old_mac, &applied);
+}
+
+#[test]
+fn bytes_literals_preserve_cpython_values_and_literal_unicode_spelling() {
+    let src = r#"values = [b'\uABCD', B'\U0001FACE', b'\N{en dash}', b'\xAB', b'\00\01\000\101\377\400\777', br'\uABCD\xAB\"', b'a\
+b']
+"#;
+    for quote in [QuoteStyle::Double, QuoteStyle::Preserve, QuoteStyle::Single] {
+        let opts = FormatOptions { quote, ..FormatOptions::black() };
+        let out = format_source(src, &opts).unwrap();
+        assert!(out.contains(r"\uABCD") && out.contains(r"\U0001FACE") && out.contains(r"\N{en dash}"));
+        assert_python_equivalent(src, &out);
+    }
+    for (before, after) in [(r"b'\uABCD'", r"b'\uabcd'"), (r"b'\U0001FACE'", r"b'\U0001face'"), (r"b'\N{en dash}'", r"b'\N{EN DASH}'")] {
+        let before = format!("x = {before}\n");
+        let after = format!("x = {after}\n");
+        assert_ne!(semantic_fingerprint(&before), semantic_fingerprint(&after));
+        assert!(matches!(check_equivalent(&rustpy_syntax::parse(&before).syntax_node(), &after), Err(FormatError::Unsafe(_))), "the independent safety check must catch a broken normalizer");
+    }
+    for (before, after) in [(r"b'\777'", r"b'\xff'"), (r"b'\01'", r"b'\x01'"), (r"br'\xAB'", r"b'\\xAB'")] {
+        let before = format!("x = {before}\n");
+        let after = format!("x = {after}\n");
+        assert_eq!(semantic_fingerprint(&before), semantic_fingerprint(&after));
+        assert_python_equivalent(&before, &after);
+    }
+    // Cover every three-digit octal escape, including CPython's byte wrap,
+    // against a separate hexadecimal spelling and CPython's actual values.
+    let octal = (0..512).map(|n| format!("b'\\{n:03o}'")).collect::<Vec<_>>().join(", ");
+    let hex = (0..512).map(|n| format!("b'\\x{:02x}'", n & 255)).collect::<Vec<_>>().join(", ");
+    let before = format!("values = [{octal}]\n");
+    let after = format!("values = [{hex}]\n");
+    assert_eq!(semantic_fingerprint(&before), semantic_fingerprint(&after));
+    assert_python_equivalent(&before, &after);
+}
+
 #[test]
 fn idempotent_on_samples() {
     let samples = [
