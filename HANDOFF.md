@@ -301,6 +301,30 @@ that list. This file tells the next agent where the work stands and how to conti
   equal-version/background/net-zero edits, deleted bookmarks retained, sticky
   highlights lacking document identity, and exact-start fold affinity loss. The
   marker row stays partial; ordered per-document consumer regressions are needed.
+  The independently authored stdin repair `204bf0e` uses a closed fallback pipe
+  across ordinary run, debug and runtime type collection. It preserves real-file
+  redirects and interactive unset/empty paths. Author run tests passed five repeats
+  (150 executions); root independently passed all 30 run tests and the actual
+  debug redirect/disappearance test. It merged sequentially after source review;
+  `/dev/null` was not modified. The first root debug selector matched zero tests;
+  corrected exact selector passed one real case, recorded separately.
+  Project environment `d3b0dd8` passed 656 affected tests (one ignored), Clippy,
+  build and independent actual run/new-terminal checks; it is now merged. Actual
+  runs verify all root kinds and explicit PYTHONPATH precedence. Login-shell PATH
+  adjustments and early terminal creation before interpreter discovery are legacy
+  behavior, not fixed by this ownership relocation. An external saved interpreter
+  outside discovery candidates also falls back to a discovered interpreter; retain
+  that session-restoration gap for a dedicated follow-up. Root first native fixture
+  used an invalid inside-project content root, then corrected it to supported external
+  roots and verified the run. Failed early/reused terminal captures are retained;
+  independent new-terminal acceptance after discovery verifies selected venv
+  variables, executable and persisted choice. Evidence:
+  `/tmp/rustpy-project-env-native/` and `/tmp/project-env-independent-native/`.
+  Shared analysis client bridges are frozen at isolated `b3688c8` after UI/CLI
+  and LSP agents edited disjoint files. They preserve stage order/stub/dictionary
+  policies, client scheduling/cache/library enrich/inlays, and propagate cancellation
+  without publishing partial/empty results. Root `91627` runs workspace Clippy,
+  affected tests/build/stdio; independent connected-source review is underway.
   Further audited workspace-owner gaps are project environment generation, shared
   UI/LSP diagnostic composition and project-wide usage scan orchestration; a
   project duplicate-fragment detector was not found. Full workspace-layout ownership and these foundation rows remain partial.
