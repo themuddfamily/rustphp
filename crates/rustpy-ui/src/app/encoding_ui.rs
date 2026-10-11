@@ -309,6 +309,38 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
     #[test]
+    fn successful_editorconfig_save_updates_explicit_choice_before_reopen() {
+        let (directory, mut app, path) = fixture("m.txt", "é\n".as_bytes());
+        std::fs::write(directory.path().join(".editorconfig"), "root=true\n[*]\ncharset=utf-8\n").unwrap();
+        rustpy_settings::editorconfig::invalidate_cache();
+        let request = reload_request(&mut app, Encoding::Latin1);
+        let snapshot = app.file_vfs().read(&path, app.editor_read_limits()).unwrap();
+        let document = Document::from_bytes_with_policy(&snapshot.bytes, SourcePolicy::Generic, Some(Encoding::Latin1)).unwrap();
+        app.apply_encoding_reload(request, Ok((document, snapshot)));
+        let text = app.tabs[0].state.doc.text(); assert_eq!(text, "Ã©\n");
+        assert_eq!(app.encoding_override(&path).unwrap(), Some(Encoding::Latin1));
+        assert!(app.save_tab(0));
+        assert_eq!(app.tabs[0].state.doc.encoding(), Encoding::Utf8);
+        assert_eq!(app.encoding_override(&path).unwrap(), Some(Encoding::Utf8));
+        app.close_tab(0); app.open_file(&path);
+        assert_eq!(app.tabs[0].state.doc.text(), text);
+        assert_eq!(app.tabs[0].state.doc.encoding(), Encoding::Utf8);
+        assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes());
+    }
+    #[test]
+    fn failed_editorconfig_save_does_not_publish_new_override() {
+        let (directory, mut app, path) = fixture("m.txt", "😀\n".as_bytes());
+        app.publish_encoding_override(&path, Encoding::Utf8);
+        std::fs::write(directory.path().join(".editorconfig"), "root=true\n[*]\ncharset=latin1\n").unwrap();
+        rustpy_settings::editorconfig::invalidate_cache();
+        let generation = app.encoding_generation; let bytes = std::fs::read(&path).unwrap();
+        let version = app.tabs[0].state.doc.version();
+        assert!(!app.save_tab(0));
+        assert_eq!(app.encoding_override(&path).unwrap(), Some(Encoding::Utf8));
+        assert_eq!(app.encoding_generation, generation); assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(app.tabs[0].state.doc.version(), version);
+    }
+    #[test]
     fn unknown_saved_choice_and_readonly_conversion_are_visible_and_inert() {
         let (_directory, mut app, path) = fixture("m.txt", b"original\n");
         app.encoding_overrides.insert(path.clone(), "future-codec".into());
