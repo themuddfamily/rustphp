@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
-use std::net::TcpListener;
+use crate::port::DebugPortLease;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -192,23 +192,25 @@ pub struct DebugSession {
     completion_seq: u64,
     /// "Process finished with exit code N" was printed.
     exit_reported: bool,
-}
-
-fn free_port() -> anyhow::Result<u16> {
-    let l = TcpListener::bind("127.0.0.1:0")?;
-    Ok(l.local_addr()?.port())
+    // Last field: release after transport/child fields and explicit teardown.
+    _port_lease: DebugPortLease,
 }
 
 impl DebugSession {
     /// Launches `cfg` under `python -m debugpy --listen` and connects.
     pub fn launch(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path, setup: LaunchSetup) -> anyhow::Result<DebugSession> {
-        let port = free_port()?;
+        Self::launch_on_port(id, cfg, interpreter, project_root, setup, DebugPortLease::acquire()?)
+    }
+
+    fn launch_on_port(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path, setup: LaunchSetup, mut port_lease: DebugPortLease) -> anyhow::Result<DebugSession> {
+        let port = port_lease.port();
         let (program, debug_args, cwd, env) = debug_command(cfg, interpreter, project_root, port, &setup.options)?;
         let (tx, rx) = unbounded();
         let mut cmd = Command::new(&program);
         // A "Redirect input from" file replaces the console's input pipe.
         let stdin = rustpy_run::process::config_stdin(cfg, project_root).unwrap_or_else(Stdio::piped);
         cmd.args(&debug_args).current_dir(&cwd).envs(&env).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
+        port_lease.hand_off();
         let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("Cannot run program \"{}\": {e}", program.display()))?;
         if cfg.input_file(project_root).is_some() {
             // Close a failed redirect's fallback pipe; a real file has no parent writer.
@@ -263,6 +265,7 @@ impl DebugSession {
             errors: Vec::new(),
             completion_seq: 0,
             exit_reported: false,
+            _port_lease: port_lease,
         };
         match DapClient::connect(&format!("127.0.0.1:{port}"), Duration::from_secs(20)) {
             Ok(mut client) => {
@@ -1215,9 +1218,12 @@ impl DebugSession {
 
 impl Drop for DebugSession {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.child {
+        self.client = None;
+        if let Some(mut child) = self.child.take() {
             let _ = child.kill();
+            let _ = child.wait();
         }
+        // The logical port lease drops after teardown, including failed starts.
     }
 }
 
@@ -1396,6 +1402,76 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         false
+    }
+
+    #[test]
+    fn failed_spawn_releases_its_port_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease = DebugPortLease::acquire().unwrap();
+        let port = lease.port();
+        let mut cfg = RunConfig::for_script(&dir.path().join("main.py"));
+        cfg.interpreter = Some(dir.path().join("missing-interpreter"));
+        assert!(DebugSession::launch_on_port(9000, &cfg, None, dir.path(), LaunchSetup::default(), lease).is_err());
+        assert!(!crate::port::is_leased(port));
+    }
+
+    #[test]
+    fn failed_child_keeps_lease_until_session_teardown() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let (mut session, _) = launch_script(9001, &py, dir.path(), "failed.py", "pass\n", "--invalid-rustpy-fixture-option", |_| LaunchSetup::default());
+        let port = session._port_lease.port();
+        assert!(wait_until(&mut session, |s| matches!(s.state, DebugState::Failed(_)), 10));
+        assert!(crate::port::is_leased(port));
+        drop(session);
+        assert!(!crate::port::is_leased(port));
+    }
+
+    #[test]
+    fn simultaneous_debugpy_sessions_keep_their_markers_frames_and_ports() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let mut workers = Vec::new();
+        for n in 0..4 {
+            let (py, root, barrier) = (py.clone(), dir.path().to_path_buf(), barrier.clone());
+            workers.push(std::thread::spawn(move || {
+                let marker = format!("owned_session_{n}");
+                let name = format!("session_{n}.py");
+                barrier.wait();
+                let (session, path) = launch_script(9100 + n, &py, &root, &name, &format!("marker = '{marker}'\nprint(marker, flush=True)\n1 / 0\n"), "", |_| LaunchSetup { exceptions: ExceptionBreakpoints { on_terminate: true, ..Default::default() }, ..Default::default() });
+                (session, path, marker, n)
+            }));
+        }
+        // All sessions coexist before any can stop or release its port.
+        let mut sessions: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+        let ports: HashSet<_> = sessions.iter().map(|s| s.0._port_lease.port()).collect();
+        assert_eq!(ports.len(), 4);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(30) {
+            for (session, _, _, _) in &mut sessions { session.poll(); }
+            if sessions.iter().all(|s| s.0.is_stopped() && !s.0.frames.is_empty()) { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut traces = Vec::new();
+        for (mut session, path, marker, n) in sessions {
+            let port = session._port_lease.port();
+            let pid = session.child.as_ref().unwrap().id();
+            assert!(session.is_stopped() && !session.frames.is_empty(), "session={} state={:?} output={}", session.id, session.state, output_text(&session));
+            assert_eq!(session.id, 9100 + n);
+            assert_eq!(session.frames[0].path.as_deref(), Some(path.as_path()));
+            assert_eq!(session.frames[0].line, 3);
+            assert!(output_text(&session).contains(&marker));
+            for other in 0..4 {
+                if other != n { assert!(!output_text(&session).contains(&format!("owned_session_{other}"))); }
+            }
+            session.stop();
+            assert!(crate::port::is_leased(port), "stop cannot release a still-owned session's port");
+            drop(session);
+            assert!(!crate::port::is_leased(port));
+            traces.push((9100 + n, port, pid, path));
+        }
+        eprintln!("concurrent debugpy ownership traces (session, port, child PID, frame): {traces:?}");
     }
 
     /// python3 with debugpy installed (the debugpy tests are skipped without it).
