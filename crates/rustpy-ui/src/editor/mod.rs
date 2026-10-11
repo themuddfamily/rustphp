@@ -13,6 +13,7 @@ pub mod python_indent;
 pub mod state;
 pub mod rich_copy;
 pub mod save_actions;
+pub mod session;
 pub mod smart_keys;
 pub mod soft_wrap;
 pub mod structure_moves;

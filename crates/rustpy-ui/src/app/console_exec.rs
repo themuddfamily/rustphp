@@ -59,6 +59,7 @@ impl IdeApp {
             self.py_console.execute_fragment(&fragment.code);
         }
         if let Some(pos) = fragment.next_caret {
+            self.tabs[i].view.cancel_session_restore();
             self.tabs[i].state.move_primary_to(pos);
         }
         self.focus_editor = true;

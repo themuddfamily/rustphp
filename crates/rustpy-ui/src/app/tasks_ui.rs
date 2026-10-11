@@ -83,8 +83,7 @@ impl IdeApp {
                 .tabs
                 .iter()
                 .filter_map(|t| {
-                    let pos = t.state.primary_position();
-                    t.state.path.clone().map(|path| rustpy_settings::OpenFileState { path, caret_line: pos.line, caret_column: pos.column, scroll_line: 0, pinned: t.pinned })
+                    t.state.path.clone().map(|path| t.view.session_position(&t.state).into_open_file_state(path, t.pinned))
                 })
                 .collect(),
             active_file: self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()),
@@ -101,11 +100,7 @@ impl IdeApp {
         }
         for f in &ctx.open_files {
             if f.path.is_file() {
-                self.open_file(&f.path);
-                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                    tab.state.move_primary_to(rustpy_core::Position::new(f.caret_line, f.caret_column));
-                    tab.pinned = f.pinned;
-                }
+                self.restore_editor_session(f);
             }
         }
         if let Some(active) = ctx.active_file {

@@ -726,7 +726,9 @@ impl IdeApp {
                     let mut state = EditorState::new(doc, Some(path.clone()));
                     let (size, read_only) = loaded_file_state(snapshot.bytes.len(), false);
                     state.doc.set_read_only(read_only);
-                    self.tabs[i].state = state;
+                    let tab = &mut self.tabs[i];
+                    tab.state = state;
+                    tab.view.complete_session_load(&mut tab.state);
                     // Later changes on disk are told apart from this version.
                     self.disk_revisions.insert(path.clone(), Some(snapshot.revision));
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

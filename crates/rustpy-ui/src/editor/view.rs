@@ -11,6 +11,7 @@ use rustpy_settings::EditorSettings;
 use rustpy_text::util::char_width;
 
 use super::state::{Caret, EditOptions, EditorState};
+use super::session::SessionPosition;
 use crate::actions::{Action, Keymap};
 use crate::theme::{mono_family, rgb, UiTheme};
 
@@ -53,6 +54,14 @@ pub struct EditorView {
     visible_lines: Option<(usize, usize)>,
     /// See [`DocAnchor`].
     doc_anchor: Option<DocAnchor>,
+    /// Top logical source line after the last completed viewport frame.
+    top_line: u32,
+    /// A saved viewport also remains available for tabs not rendered yet.
+    pending_scroll_line: Option<u32>,
+    /// A large-file placeholder cannot clamp the saved caret until its document arrives.
+    pending_session_caret: Option<Position>,
+    /// Discard a restore if editing/navigation supersedes it before layout.
+    session_restore_guard: Option<(u64, Position)>,
 }
 
 /// A line shown at the end of a frame (the caret's, else the first), to keep
@@ -73,7 +82,52 @@ struct DocAnchor {
 
 impl EditorView {
     pub fn new(id: egui::Id) -> Self {
-        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, last_click_pos: egui::Pos2::ZERO, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None, change_popup: None, last_ctrl_press: -10.0, ctrl_twice: false, visible_lines: None, doc_anchor: None }
+        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, last_click_pos: egui::Pos2::ZERO, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None, change_popup: None, last_ctrl_press: -10.0, ctrl_twice: false, visible_lines: None, doc_anchor: None, top_line: 0, pending_scroll_line: None, pending_session_caret: None, session_restore_guard: None }
+    }
+
+    /// Capture caret and viewport independently, including a not-yet-loaded tab.
+    pub fn session_position(&self, state: &EditorState) -> SessionPosition {
+        let current = self.session_restore_is_current(state);
+        SessionPosition {
+            caret: self.pending_session_caret.filter(|_| current).unwrap_or_else(|| state.primary_position()),
+            scroll_line: self.pending_scroll_line.filter(|_| current).unwrap_or(self.top_line),
+        }
+    }
+
+    /// Restore a session without scrolling to its caret. A large-file placeholder
+    /// retains both positions until its real document is first rendered.
+    pub fn restore_session_position(&mut self, state: &mut EditorState, position: SessionPosition, document_loaded: bool) {
+        if document_loaded {
+            state.move_primary_to(position.caret);
+            self.pending_session_caret = None;
+        } else {
+            self.pending_session_caret = Some(position.caret);
+        }
+        self.pending_scroll_line = Some(position.scroll_line);
+        self.session_restore_guard = Some((state.doc.version(), state.primary_position()));
+        self.doc_anchor = None;
+    }
+
+    /// Called only after a guarded asynchronous load replaces the placeholder's
+    /// state. An empty loaded file is still a completed load: clamp its caret.
+    pub fn complete_session_load(&mut self, state: &mut EditorState) {
+        if let Some(caret) = self.pending_session_caret.take() {
+            state.move_primary_to(caret);
+            self.session_restore_guard = Some((state.doc.version(), state.primary_position()));
+        }
+    }
+
+    /// Explicit navigation (including a jump into an unloaded tab) supersedes
+    /// session restoration even when the placeholder clamps every caret to zero.
+    pub fn cancel_session_restore(&mut self) {
+        self.pending_session_caret = None;
+        self.pending_scroll_line = None;
+        self.session_restore_guard = None;
+        self.doc_anchor = None;
+    }
+
+    fn session_restore_is_current(&self, state: &EditorState) -> bool {
+        self.session_restore_guard.is_none_or(|(version, caret)| version == state.doc.version() && caret == state.primary_position())
     }
 
     /// Whether `key` continues the "press Ctrl twice and hold, then Up/Down"
@@ -271,6 +325,9 @@ struct LineLayout {
 
 /// Lays out and paints the editor; processes input. Returns app-level events.
 pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, cfg: &ViewConfig) -> Vec<ViewEvent> {
+    if !view.session_restore_is_current(state) {
+        view.cancel_session_restore();
+    }
     let mut events = Vec::new();
     view.ctrl_click = None;
     view.hovered_offset = None;
@@ -399,7 +456,19 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     // a pixel offset, which rows changing above it (docstrings laid out late) would
     // turn into another line.
     let mut scroll = egui::ScrollArea::both().id_salt(view.id.with("scroll")).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).animated(!super::doc_render::renders_any(state));
-    if let Some(y) = anchored_offset {
+    let restoring = if view.pending_session_caret.is_none() { view.pending_scroll_line } else { None };
+    let restore_offset = restoring.map(|line| session_scroll_row(line, &line_to_row, &rows) as f32 * line_h + 2.0);
+    if let Some(offset) = restore_offset {
+        // A previous caret-scroll animation otherwise overrides an explicit
+        // offset in egui's begin pass (notably after replacing a placeholder).
+        let scroll_id = ui.make_persistent_id(egui::IdSalt::new(view.id.with("scroll")));
+        let horizontal = egui::scroll_area::State::load(ui.ctx(), scroll_id).map_or(0.0, |state| state.offset.x);
+        let mut fresh = egui::scroll_area::State::default();
+        fresh.offset = Vec2::new(horizontal, offset);
+        fresh.store(ui.ctx(), scroll_id);
+        scroll = scroll.animated(false).vertical_scroll_offset(offset);
+        state.scroll_to_caret = false;
+    } else if let Some(y) = anchored_offset {
         scroll = scroll.vertical_scroll_offset(y);
     }
     let output = scroll.show_viewport(ui, |ui, viewport| {
@@ -1579,13 +1648,36 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     // The line to keep in place next frame (unless this frame edited the text):
     // the caret's while it is on screen, else the first line shown.
     let offset = output.state.offset.y;
+    if let Some(target) = restore_offset {
+        // egui may initially clamp against the previous frame's content size
+        // (a placeholder, resize, or late doc layout). Retry using current rows.
+        let expected = target.clamp(0.0, (output.content_size.y - output.inner_rect.height()).max(0.0));
+        if (offset - expected).abs() <= 0.5 {
+            view.pending_scroll_line = None;
+            view.session_restore_guard = None;
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
     let top_row = (((offset - 2.0) / line_h).floor().max(0.0) as usize).min(rows.len().saturating_sub(1));
+    view.top_line = rows.get(top_row).copied().unwrap_or(0).min(u32::MAX as usize) as u32;
     let bottom_row = ((offset + output.inner_rect.height() - 2.0) / line_h).floor().max(0.0) as usize;
     let caret_line = state.doc.line_of(state.primary().head());
     let caret_shown = line_to_row.get(caret_line).copied().flatten().is_some_and(|r| top_row <= r && r < bottom_row);
     let anchor_line = if caret_shown { Some(caret_line) } else { rows.get(top_row).copied() };
     view.doc_anchor = anchor_line.filter(|_| state.doc.version() == version_at_start).and_then(|line| Some(DocAnchor { version: version_at_start, signature: doc_signature, line_h, line, row: line_to_row.get(line).copied().flatten()?, offset }));
     events
+}
+
+/// Map a logical source line to its first visual row. Hidden lines restore to
+/// their visible preceding header; out-of-range session lines clamp to the file.
+fn session_scroll_row(line: u32, line_to_row: &[Option<usize>], rows: &[usize]) -> usize {
+    let line = (line as usize).min(line_to_row.len().saturating_sub(1));
+    if let Some(row) = line_to_row.get(line).copied().flatten() {
+        return row;
+    }
+    let preceding = rows.partition_point(|&source_line| source_line <= line).saturating_sub(1);
+    rows.get(preceding).and_then(|&source_line| line_to_row.get(source_line)).copied().flatten().unwrap_or(0)
 }
 
 /// Whether an action is handled inside the editor (as opposed to the app).
@@ -2117,3 +2209,164 @@ mod clone_caret_gesture_tests {
 }
 
 
+
+#[cfg(test)]
+mod session_scroll_tests {
+    use super::*;
+    use super::super::Language;
+
+    fn frame(ctx: &egui::Context, state: &mut EditorState, view: &mut EditorView, settings: &EditorSettings) {
+        let scheme = ColorScheme::darcula();
+        let theme = UiTheme::dark();
+        let opts = EditOptions::default();
+        let keymap = Keymap::default_keymap();
+        let cfg = ViewConfig { scheme: &scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size: 14.0, search_highlights: &[], request_focus: false, run_lines: &[], line_changes: &[], breakpoints: &[], exec_line: None, inline_values: &[], bookmarks: &[], annotations: None, coverage: &[], keyboard: false };
+        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 220.0))), ..Default::default() }, |ui| {
+            show(ui, state, view, &cfg);
+        }).drop_without_applying_deltas();
+    }
+
+    fn context() -> egui::Context {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx
+    }
+
+    #[test]
+    fn actual_viewport_roundtrips_workspace_without_moving_caret_to_top_line() {
+        let source = (0..120).map(|i| format!("value_{i} = {i}\n")).collect::<String>();
+        let mut state = EditorState::from_text(&source, Language::Python);
+        let mut view = EditorView::new(egui::Id::new("session-source"));
+        let settings = EditorSettings::default();
+        let ctx = context();
+        let position = SessionPosition { caret: Position::new(3, 2), scroll_line: 45 };
+        view.restore_session_position(&mut state, position, true);
+        frame(&ctx, &mut state, &mut view, &settings);
+        frame(&ctx, &mut state, &mut view, &settings);
+        assert_eq!(view.session_position(&state), position);
+        assert!(view.pending_scroll_line.is_none());
+        assert_eq!(view.top_line, 45);
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("m.py");
+        std::fs::write(&path, &source).unwrap();
+        let mut workspace = rustpy_settings::Workspace::default();
+        workspace.open_files.push(view.session_position(&state).into_open_file_state(path, true));
+        workspace.save(fixture.path()).unwrap();
+        let saved = rustpy_settings::Workspace::load(fixture.path()).open_files.remove(0);
+        assert!(saved.pinned);
+        let mut reopened = EditorState::from_text(&source, Language::Python);
+        let mut new_view = EditorView::new(egui::Id::new("session-reopened"));
+        new_view.restore_session_position(&mut reopened, SessionPosition::from(&saved), true);
+        let reopened_ctx = context();
+        frame(&reopened_ctx, &mut reopened, &mut new_view, &settings);
+        frame(&reopened_ctx, &mut reopened, &mut new_view, &settings);
+        assert_eq!(new_view.session_position(&reopened), position);
+        assert_eq!(reopened.primary_position(), Position::new(3, 2));
+    }
+
+    #[test]
+    fn wraps_and_rendered_documentation_restore_logical_source_lines() {
+        for wrapped in [false, true] {
+            let source = format!("def documented():\n    \"\"\"Heading.\n\n    Detailed documentation with enough text to wrap and change visual height.\n    \"\"\"\n    pass\n{}", (0..100).map(|i| format!("# line {i} {}\n", "long comment ".repeat(15))).collect::<String>());
+            let mut state = EditorState::from_text(&source, Language::Python);
+            let settings = EditorSettings { soft_wrap: wrapped, render_doc_comments: true, ..Default::default() };
+            let mut view = EditorView::new(egui::Id::new(("session-docs", wrapped)));
+            let ctx = context();
+            let position = SessionPosition { caret: Position::new(0, 0), scroll_line: 30 };
+            view.restore_session_position(&mut state, position, true);
+            for _ in 0..4 { frame(&ctx, &mut state, &mut view, &settings); }
+            assert!(view.pending_scroll_line.is_none(), "wrapped={wrapped}");
+            assert_eq!(view.top_line, 30);
+            assert_eq!(view.session_position(&state), position, "wrapped={wrapped}");
+            assert!(!super::super::doc_render::shown_regions(&mut state, &[]).is_empty());
+            if wrapped { assert!(view.wrap_cache.as_ref().unwrap().2.iter().any(|&rows| rows > 1)); }
+        }
+    }
+
+    #[test]
+    fn deferred_large_document_positions_survive_placeholder_and_state_replacement() {
+        let mut placeholder = EditorState::from_text("", Language::Python);
+        let mut view = EditorView::new(egui::Id::new("session-deferred"));
+        let position = SessionPosition { caret: Position::new(60, 3), scroll_line: 40 };
+        view.restore_session_position(&mut placeholder, position, false);
+        assert_eq!(view.session_position(&placeholder), position, "saving before load must retain both positions");
+        let ctx = context();
+        frame(&ctx, &mut placeholder, &mut view, &EditorSettings::default());
+        assert_eq!(view.session_position(&placeholder), position);
+        let source = (0..120).map(|i| format!("value_{i} = {i}\n")).collect::<String>();
+        let mut loaded = EditorState::from_text(&source, Language::Python);
+        assert_eq!(view.session_position(&loaded), position, "background replacement must not lose the pending caret");
+        view.complete_session_load(&mut loaded);
+        for _ in 0..4 { frame(&ctx, &mut loaded, &mut view, &EditorSettings::default()); }
+        assert!(view.pending_scroll_line.is_none());
+        assert_eq!(view.top_line, 40);
+        assert_eq!(view.session_position(&loaded), position);
+        assert_eq!(loaded.primary_position(), position.caret);
+    }
+
+    #[test]
+    fn explicit_load_completion_restores_empty_document_and_cancellation_wins() {
+        let position = SessionPosition { caret: Position::new(60, 3), scroll_line: 40 };
+        let mut state = EditorState::from_text("", Language::Python);
+        let mut view = EditorView::new(egui::Id::new("session-empty-loaded"));
+        view.restore_session_position(&mut state, position, false);
+        let mut loaded = EditorState::from_text("", Language::Python);
+        view.complete_session_load(&mut loaded);
+        let ctx = context();
+        for _ in 0..3 { frame(&ctx, &mut loaded, &mut view, &EditorSettings::default()); }
+        assert!(view.pending_scroll_line.is_none() && view.pending_session_caret.is_none());
+        assert_eq!(view.session_position(&loaded), SessionPosition::default());
+
+        view.restore_session_position(&mut state, position, false);
+        view.cancel_session_restore();
+        let mut loaded = EditorState::from_text(&"x = 1\n".repeat(100), Language::Python);
+        loaded.move_primary_to(Position::new(12, 1));
+        view.complete_session_load(&mut loaded);
+        assert_eq!(loaded.primary_position(), Position::new(12, 1));
+        assert!(view.pending_scroll_line.is_none());
+    }
+
+    #[test]
+    fn editing_and_navigation_before_layout_supersede_saved_viewport() {
+        let source = "x = 1\n".repeat(100);
+        for edit in [false, true] {
+            let mut state = EditorState::from_text(&source, Language::Python);
+            let mut view = EditorView::new(egui::Id::new(("session-superseded", edit)));
+            view.restore_session_position(&mut state, SessionPosition { caret: Position::new(3, 2), scroll_line: 45 }, true);
+            if edit {
+                state.apply_text_edits(vec![(TextRange::empty(TextSize::new(0)), "# change\n".into())], "User edit");
+            } else {
+                state.move_primary_to(Position::new(12, 1));
+            }
+            let caret = state.primary_position();
+            assert_eq!(view.session_position(&state).caret, caret);
+            assert_eq!(view.session_position(&state).scroll_line, 0);
+            frame(&context(), &mut state, &mut view, &EditorSettings::default());
+            assert!(view.pending_scroll_line.is_none() && view.pending_session_caret.is_none());
+            assert_eq!(state.primary_position(), caret);
+        }
+    }
+
+    #[test]
+    fn editing_placeholder_cancels_deferred_session_before_completion() {
+        let mut state = EditorState::from_text("", Language::Python);
+        let mut view = EditorView::new(egui::Id::new("session-placeholder-edited"));
+        view.restore_session_position(&mut state, SessionPosition { caret: Position::new(60, 3), scroll_line: 40 }, false);
+        state.apply_text_edits(vec![(TextRange::empty(TextSize::new(0)), "x = 1\n".into())], "User edit");
+        let caret = state.primary_position();
+        frame(&context(), &mut state, &mut view, &EditorSettings::default());
+        assert!(view.pending_session_caret.is_none() && view.pending_scroll_line.is_none());
+        view.complete_session_load(&mut state);
+        assert_eq!(state.primary_position(), caret);
+    }
+
+    #[test]
+    fn hidden_and_out_of_range_lines_choose_visible_header_and_first_wrapped_row() {
+        let (rows, _, line_to_row) = build_rows(8, &[(2, 4)], Some(&[3, 2, 1, 1, 1, 4, 1, 1]));
+        assert_eq!(session_scroll_row(1, &line_to_row, &rows), 3);
+        assert_eq!(session_scroll_row(4, &line_to_row, &rows), 3);
+        assert_eq!(session_scroll_row(5, &line_to_row, &rows), 5);
+        assert_eq!(session_scroll_row(u32::MAX, &line_to_row, &rows), 10);
+        assert_eq!(session_scroll_row(10, &[], &[]), 0);
+    }
+}
