@@ -1,0 +1,92 @@
+//! Project import paths and selected-interpreter environment for new processes.
+//!
+//! Inherited values are explicit inputs: the caller reads its process environment
+//! and retains responsibility for run-configuration overrides.
+
+use std::path::{Path, PathBuf};
+
+use crate::{Interpreter, ProjectModel};
+
+/// The project's content and Sources/Test Sources roots followed by inherited
+/// `PYTHONPATH`. Content roots retain their model order; source and test roots
+/// are sorted together. Values are displayed and joined without deduplication,
+/// normalization or splitting the inherited value.
+pub fn pythonpath_for(
+    root: &Path,
+    model: &ProjectModel,
+    add_content_roots: bool,
+    add_source_roots: bool,
+    inherited_pythonpath: Option<&str>,
+) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if add_content_roots {
+        parts.push(root.display().to_string());
+        parts.extend(model.content_roots.iter().map(|r| r.display().to_string()));
+    }
+    if add_source_roots {
+        let mut roots: Vec<&PathBuf> = model.source_roots.iter().chain(&model.test_roots).collect();
+        roots.sort();
+        parts.extend(roots.into_iter().map(|r| r.display().to_string()));
+    }
+    if let Some(existing) = inherited_pythonpath {
+        if !existing.is_empty() {
+            parts.push(existing.to_owned());
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(if cfg!(windows) { ";" } else { ":" }))
+    }
+}
+
+/// Environment for new terminal tabs. Activation is controlled by the terminal
+/// setting and uses the selected interpreter, without running an activation script.
+pub fn terminal_env(
+    activate_virtualenv: bool,
+    interpreter: Option<&Interpreter>,
+    inherited_path: &str,
+) -> Vec<(String, String)> {
+    if activate_virtualenv {
+        venv_env(interpreter, inherited_path)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Environment that activates the selected interpreter's virtualenv in new shells.
+/// The interpreter directory is prepended even when inherited `PATH` is empty.
+/// Non-virtualenv interpreters and a missing selection produce no overrides.
+pub fn venv_env(interpreter: Option<&Interpreter>, inherited_path: &str) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if let Some(i) = interpreter {
+        if i.is_venv {
+            let bin = i
+                .path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            env.push((
+                "VIRTUAL_ENV".into(),
+                i.prefix.to_string_lossy().into_owned(),
+            ));
+            env.push((
+                "PATH".into(),
+                format!(
+                    "{}{}{}",
+                    bin.display(),
+                    if cfg!(windows) { ";" } else { ":" },
+                    inherited_path
+                ),
+            ));
+            env.push((
+                "VIRTUAL_ENV_PROMPT".into(),
+                i.prefix
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ));
+        }
+    }
+    env
+}
