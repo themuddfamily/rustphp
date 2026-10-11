@@ -1161,6 +1161,12 @@ class Keywords(unittest.TestCase):
         self.assertSetEqual(set1={1}, set2={1})
         self.assertSequenceEqual(seq1=[1], seq2=[1])
         self.assertEqual(first=1, second=1)
+        self.assertCountEqual(first=[1, 2], second=[2, 1])
+        self.assertMultiLineEqual(first="a\\nb", second="a\\nb")
+        import inspect
+        for name in ("assertEqual", "assertDictEqual", "assertListEqual", "assertTupleEqual", "assertSetEqual", "assertSequenceEqual", "assertCountEqual", "assertMultiLineEqual"):
+            wrapped = getattr(unittest.TestCase, name)
+            self.assertEqual(inspect.signature(wrapped), inspect.signature(wrapped.__wrapped__))
 
     def test_failing_keyword_call(self):
         self.assertDictEqual(d2={"a": 2}, d1={"a": 1})

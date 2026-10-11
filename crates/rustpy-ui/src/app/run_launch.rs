@@ -122,10 +122,12 @@ impl IdeApp {
             return;
         }
         if let Some(id) = replaces {
-            self.run_panel.replace_running(id);
+            if let Some(old) = self.run_panel.sessions.iter_mut().find(|s| s.id == id && s.is_running()) {
+                old.stop();
+            }
         }
         match mode {
-            RunMode::Run => self.start_run(cfg),
+            RunMode::Run => self.start_run(cfg, replaces),
             RunMode::Debug => self.start_debug(cfg),
             RunMode::Coverage | RunMode::Profile => self.start_measured(cfg, mode),
         }
@@ -138,7 +140,7 @@ impl IdeApp {
         }
     }
 
-    fn start_run(&mut self, cfg: RunConfig) {
+    fn start_run(&mut self, cfg: RunConfig, replaces: Option<u64>) {
         if is_test_kind(&cfg) {
             self.run_test_config(&cfg);
             return;
@@ -165,6 +167,12 @@ impl IdeApp {
         let id = self.next_session_id;
         self.next_session_id += 1;
         let session = if self.settings.collect_runtime_types { rustpy_run::typecollect::spawn_collecting(id, &launch, p.interpreter.as_ref(), &p.root) } else { RunSession::spawn(id, &launch, p.interpreter.as_ref(), &p.root) };
+        // Preserve the old tab and its output if spawning the replacement failed.
+        if !matches!(session.status, rustpy_run::SessionStatus::Failed(_)) {
+            if let Some(old) = replaces {
+                self.run_panel.sessions.retain(|s| s.id != old);
+            }
+        }
         self.run_panel.add_session(session);
         self.run_panel.record_launch(id, cfg);
         self.bottom = Some(BottomTool::Run);
@@ -476,6 +484,10 @@ impl IdeApp {
     /// its replacement starts (not in safe mode, with a missing input file,
     /// or when its `$Prompt$` is cancelled).
     pub(super) fn rerun_session(&mut self, id: u64) {
+        if self.safe_mode {
+            self.set_status(SAFE_MODE);
+            return;
+        }
         // An External Tool's session repeats its command line (tools_ui.rs).
         if let Some(cfg) = self.run_panel.sessions.iter().find(|s| s.id == id).and_then(|s| s.config.clone()).filter(|c| matches!(c.kind, RunConfigKind::Program { .. })) {
             self.start_program_session(cfg, true);
@@ -491,17 +503,30 @@ impl IdeApp {
         match plan {
             RerunPlan::Config(cfg) => self.launch_resolved(cfg, RunMode::Run, false, Some(id)),
             RerunPlan::Command(name, spec) => {
-                self.run_panel.replace_running(id);
-                self.spawn_command_session(&name, spec);
+                self.spawn_command_session_replacing(&name, spec, Some(id));
             }
         }
     }
 
     fn spawn_command_session(&mut self, name: &str, spec: CommandSpec) {
+        self.spawn_command_session_replacing(name, spec, None);
+    }
+
+    fn spawn_command_session_replacing(&mut self, name: &str, spec: CommandSpec, replaces: Option<u64>) {
         let id = self.next_session_id;
         self.next_session_id += 1;
         let env: std::collections::BTreeMap<String, String> = spec.env.iter().cloned().collect();
+        if let Some(old) = replaces {
+            if let Some(session) = self.run_panel.sessions.iter_mut().find(|s| s.id == old && s.is_running()) {
+                session.stop();
+            }
+        }
         let session = RunSession::spawn_command(id, name, &spec.program, &spec.args, &spec.cwd, &env);
+        if !matches!(session.status, rustpy_run::SessionStatus::Failed(_)) {
+            if let Some(old) = replaces {
+                self.run_panel.sessions.retain(|s| s.id != old);
+            }
+        }
         self.run_panel.launcher.commands.insert(name.to_string(), spec);
         self.run_panel.add_session(session);
         self.bottom = Some(BottomTool::Run);
@@ -847,6 +872,98 @@ mod rerun_tests {
         assert!(kept_while_asking && kept_after_cancel, "nothing stops before the answer");
         assert_eq!(answered, Some(id), "the prompt knows the session it replaces");
         assert!(sessions.iter().all(|(s, _)| *s != id) && sessions.iter().any(|(_, n)| n == "srv"), "{sessions:?}");
+    }
+
+    #[test]
+    fn server_rerun_releases_socket_before_replacement_executes() {
+        let dir = scratch("server-socket");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        std::fs::write(dir.0.join("srv.py"), "import os, signal, socket, time\nsignal.signal(signal.SIGTERM, lambda *_: time.sleep(30))\ns = socket.socket()\ns.bind(('127.0.0.1', int(__import__('sys').argv[1])))\ns.listen()\nopen('ready', 'w').write(str(os.getpid()))\ntime.sleep(30)\n").unwrap();
+        let mut app = app_with_project(&dir.0);
+        let cfg = RunConfig { parameters: port.to_string(), working_dir: Some(dir.0.clone()), ..RunConfig::for_script(&dir.0.join("srv.py")) };
+        app.launch_config(cfg, RunMode::Run);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !dir.0.join("ready").exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let first_pid = std::fs::read_to_string(dir.0.join("ready")).ok();
+        let id = app.run_panel.sessions[0].id;
+        app.rerun_session(id);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut second_pid = first_pid.clone();
+        while second_pid == first_pid && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            second_pid = std::fs::read_to_string(dir.0.join("ready")).ok();
+        }
+        stop_all(&mut app);
+        assert!(first_pid.is_some() && second_pid.is_some() && first_pid != second_pid, "replacement must bind the same port after the old process exits");
+    }
+
+    #[test]
+    fn failed_replacement_preserves_session_output() {
+        let dir = scratch("spawn-failure");
+        let mut app = app_with_project(&dir.0);
+        let cfg = RunConfig { interpreter: Some(dir.0.join("missing-python")), ..RunConfig::for_script(&dir.0.join("srv.py")) };
+        let id = running(&mut app, &cfg);
+        app.run_panel.sessions.iter_mut().find(|s| s.id == id).unwrap().output.push(rustpy_run::OutputChunk { kind: rustpy_run::OutputKind::Stdout, text: "valuable output".into() });
+        app.rerun_session(id);
+        let kept = app.run_panel.sessions.iter().any(|s| s.id == id && s.output.iter().any(|chunk| chunk.text == "valuable output"));
+        let failed = app.run_panel.sessions.iter().any(|s| s.id != id && matches!(s.status, rustpy_run::SessionStatus::Failed(_)));
+        stop_all(&mut app);
+        assert!(kept && failed, "failed spawn must retain the original output and report the failure");
+    }
+
+    #[test]
+    fn failed_rerun_preserves_output_after_the_old_session_is_polled() {
+        let dir = scratch("finished-output");
+        let mut app = app_with_project(&dir.0);
+        let cfg = RunConfig { interpreter: Some(dir.0.join("missing-python")), ..RunConfig::for_script(&dir.0.join("srv.py")) };
+        let id = running(&mut app, &cfg);
+        let old = app.run_panel.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        old.output.push(rustpy_run::OutputChunk { kind: rustpy_run::OutputKind::Stdout, text: "valuable output".into() });
+        old.stop();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while old.is_running() && std::time::Instant::now() < deadline {
+            old.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!old.is_running());
+        app.rerun_session(id);
+        app.run_panel.poll();
+        app.rerun_session(id);
+        assert!(app.run_panel.sessions.iter().any(|s| s.id == id && s.output.iter().any(|chunk| chunk.text == "valuable output")), "repeated failed reruns preserve finished output");
+    }
+
+    #[test]
+    fn safe_mode_command_rerun_keeps_existing_session() {
+        let dir = scratch("safe-command");
+        let mut app = app_with_project(&dir.0);
+        let cfg = RunConfig::for_script(&dir.0.join("srv.py"));
+        let id = running(&mut app, &cfg);
+        app.run_panel.launcher.launched.remove(&id);
+        app.run_panel.launcher.commands.insert(cfg.name.clone(), CommandSpec { program: PathBuf::from("sleep"), args: vec!["30".into()], cwd: dir.0.clone(), env: vec![] });
+        app.safe_mode = true;
+        app.rerun_session(id);
+        let kept = is_running(&app, id) && app.run_panel.sessions.len() == 1;
+        stop_all(&mut app);
+        assert!(kept, "safe mode must not rerun bare commands");
+    }
+
+    #[test]
+    fn failed_command_rerun_preserves_session_output() {
+        let dir = scratch("command-failure");
+        let mut app = app_with_project(&dir.0);
+        let cfg = RunConfig::for_script(&dir.0.join("srv.py"));
+        let id = running(&mut app, &cfg);
+        app.run_panel.launcher.launched.remove(&id);
+        app.run_panel.launcher.commands.insert(cfg.name.clone(), CommandSpec { program: dir.0.join("missing-command"), args: vec![], cwd: dir.0.clone(), env: vec![] });
+        app.rerun_session(id);
+        let kept = app.run_panel.sessions.iter().any(|s| s.id == id);
+        let failed = app.run_panel.sessions.iter().any(|s| s.id != id && matches!(s.status, rustpy_run::SessionStatus::Failed(_)));
+        stop_all(&mut app);
+        assert!(kept && failed, "failed command spawn must retain the original session");
     }
 
     /// Rerun of a session whose permanent configuration was deleted runs it

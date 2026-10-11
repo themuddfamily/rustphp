@@ -50,9 +50,11 @@ impl Default for RunPanel {
 
 impl RunPanel {
     pub fn add_session(&mut self, s: RunSession) {
-        // Replace a finished session with the same name (rerun behavior).
-        if let Some(i) = self.sessions.iter().position(|x| x.name == s.name && !x.is_running()) {
-            self.sessions.remove(i);
+        // A failed spawn must preserve previous output, including finished sessions.
+        if !matches!(s.status, SessionStatus::Failed(_)) {
+            if let Some(i) = self.sessions.iter().position(|x| x.name == s.name && !x.is_running()) {
+                self.sessions.remove(i);
+            }
         }
         self.active = Some(s.id);
         self.sessions.push(s);
@@ -153,7 +155,7 @@ impl RunPanel {
             (s.is_running(), s.status.clone(), s.elapsed(), s.name.clone())
         };
         ui.horizontal(|ui| {
-            if ui.add_enabled(!running, egui::Button::new("↻ Rerun")).on_hover_text("Rerun (Ctrl+F5)").clicked() {
+            if ui.button("↻ Rerun").on_hover_text("Rerun (Ctrl+F5)").clicked() {
                 events.push(RunPanelEvent::Rerun(id));
             }
             if ui.add_enabled(running, egui::Button::new("■ Stop")).on_hover_text("Stop (Ctrl+F2)").clicked() {
