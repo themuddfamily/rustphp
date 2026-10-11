@@ -730,7 +730,9 @@ mod tests {
         assert_eq!(problems[0].fixes[1].title, "Optimize imports");
         assert_eq!(problems[0].fixes[1].edits, optimized);
         let output = apply(src, &optimized);
-        assert!(output.contains("import os\n") && output.contains("import sys\n") && output.contains("import json\n"), "{output}");
+        assert!(output.contains("import os  # noqa: F401\n") && output.contains("import sys  # noqa\n"), "{output}");
+        assert!(output.contains("# noinspection PyUnusedImports\nimport json\n"), "{output}");
+        assert!(output.contains("# noinspection PyUnresolvedReferences\nimport decimal\n"), "{output}");
         assert!(!output.contains("pathlib"), "{output}");
     }
 
