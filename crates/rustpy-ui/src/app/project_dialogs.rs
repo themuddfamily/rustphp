@@ -129,13 +129,7 @@ fn dirs_home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum ProjectKind {
-    Pure,
-    Flask,
-    FastApi,
-    Django,
-}
+pub(super) use rustpy_project::setup::ProjectKind;
 
 pub(super) struct NewProjectState {
     pub browser: FileBrowser,

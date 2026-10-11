@@ -6,6 +6,7 @@ pub mod interpreter;
 pub mod probe;
 pub mod project;
 pub mod scope;
+pub mod setup;
 pub mod workspace;
 
 pub use config::{RunConfig, RunConfigKind, RunConfigStore};

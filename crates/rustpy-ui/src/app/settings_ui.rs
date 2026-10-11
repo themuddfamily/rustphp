@@ -160,8 +160,8 @@ pub(super) struct SettingsUi {
     pub template_draft: Option<LiveTemplate>,
     pub interpreter_input: String,
     pub venv_status: Option<String>,
-    /// Create virtual environment (.venv): (the environment's directory, result).
-    pub venv_rx: Option<crossbeam_channel::Receiver<(PathBuf, Result<(), String>)>>,
+    /// Project-owned environment creation: target, progression and active command.
+    pub venv_rx: Option<(PathBuf, rustpy_project::setup::Setup, rustpy_project::setup::CommandTask)>,
     pub message: Option<String>,
     /// Grammars of the TextMate bundles (Editor › TextMate Bundles).
     pub textmate: super::textmate_bundles::TextMateBundles,
@@ -1840,18 +1840,12 @@ impl IdeApp {
             let running = self.settings_ui.venv_rx.is_some();
             if ui.add_enabled(!running && !venv.exists(), egui::Button::new("Create virtual environment (.venv)")).clicked() {
                 let base = current.clone().unwrap_or_else(|| PathBuf::from("python3"));
-                let (tx, rx) = crossbeam_channel::unbounded();
-                let target = venv.clone();
-                std::thread::spawn(move || {
-                    let out = std::process::Command::new(&base).args(["-m", "venv"]).arg(&target).output();
-                    let res = match out {
-                        Ok(o) if o.status.success() => Ok(()),
-                        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-                        Err(e) => Err(e.to_string()),
-                    };
-                    let _ = tx.send((target, res));
-                });
-                self.settings_ui.venv_rx = Some(rx);
+                use rustpy_project::setup::{self, CommandTask, EnvTool, ProjectKind, Setup, SetupAction};
+                let mut setup = Setup::new(root.clone(), base, setup::plan(ProjectKind::Pure, true, EnvTool::Venv, false, false, ""));
+                if let Some(SetupAction::Command { command, .. }) = setup.next_action(false, None) {
+                    let task = CommandTask::spawn(command, setup.command_token());
+                    self.settings_ui.venv_rx = Some((venv.clone(), setup, task));
+                }
                 self.settings_ui.venv_status = Some("Creating .venv…".into());
             }
             if venv.exists() {
@@ -1869,15 +1863,21 @@ impl IdeApp {
     /// notification; a new environment becomes the interpreter of the project
     /// it was created in.
     pub(super) fn poll_interpreter_venv(&mut self, ctx: &egui::Context) {
-        let Some(rx) = &self.settings_ui.venv_rx else { return };
-        let (venv, res) = match rx.try_recv() {
-            Ok(done) => done,
-            Err(crossbeam_channel::TryRecvError::Empty) => {
-                ctx.request_repaint_after(std::time::Duration::from_millis(200));
-                return;
-            }
-            Err(crossbeam_channel::TryRecvError::Disconnected) => (PathBuf::new(), Err("the venv process stopped unexpectedly".to_string())),
+        let Some((venv, setup, task)) = &mut self.settings_ui.venv_rx else { return };
+        let Some(result) = task.poll() else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            return;
         };
+        setup.complete(result.clone());
+        let interpreter = match setup.next_action(false, None) {
+            Some(rustpy_project::setup::SetupAction::SelectEnvironment { interpreter }) => {
+                setup.complete(Ok(()));
+                Some(interpreter)
+            }
+            _ => None,
+        };
+        let venv = venv.clone();
+        let res = result.map_err(|error| error.to_string());
         self.settings_ui.venv_rx = None;
         match res {
             Ok(()) => {
@@ -1886,7 +1886,7 @@ impl IdeApp {
                     self.set_status(format!("Virtual environment created in {}", venv.display()));
                     return;
                 }
-                let py = venv.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
+                let Some(py) = interpreter else { return };
                 if let Some(i) = rustpy_project::interpreter::probe(&py, "venv") {
                     if let Some(p) = &mut self.project {
                         p.interpreters.insert(0, i.clone());
