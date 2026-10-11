@@ -8597,31 +8597,21 @@ fn user_dictionary_path() -> PathBuf {
 
 /// Typos as diagnostics with "Change to …" and "Save '…' to dictionary" fixes.
 fn spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
-    let mut diags = Vec::new();
-    let mut fixes = Vec::new();
-    for t in typos {
-        diags.push(rustpy_core::Diagnostic { range: t.range, severity: rustpy_core::Severity::Typo, message: format!("Typo: In word '{}'", t.word), code: "SpellCheckingInspection".into() });
-        let mut fx: Vec<rustpy_analysis::inspections::QuickFix> = t.suggestions.iter().take(5).map(|s| rustpy_analysis::inspections::QuickFix { title: format!("Change to '{s}'"), edits: vec![(t.range, s.clone())] }).collect();
-        fx.push(rustpy_analysis::inspections::QuickFix { title: format!("Save '{}' to dictionary", t.word.to_lowercase()), edits: Vec::new() });
-        fixes.push((t.range, fx));
-    }
-    (diags, fixes)
+    use rustpy_analysis::file_analysis::{spelling_problems, DictionaryActionPolicy};
+    flatten_prose_problems(spelling_problems(typos, DictionaryActionPolicy::IncludeSaveWord))
 }
 
 /// Grammar issues as typo-style diagnostics plus "Replace with" quick fixes.
 type QuickFixes = Vec<(TextRange, Vec<rustpy_analysis::inspections::QuickFix>)>;
 
 fn grammar_diagnostics(issues: &[rustpy_grammar::Issue]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
-    let mut diags = Vec::new();
-    let mut fixes = Vec::new();
-    for i in issues {
-        let range = TextRange::new(TextSize::new(i.range.start as u32), TextSize::new(i.range.end as u32));
-        diags.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Typo, message: format!("Grammar: {}", i.message), code: "Grammar".into() });
-        if !i.replacements.is_empty() {
-            fixes.push((range, i.replacements.iter().map(|r| rustpy_analysis::inspections::QuickFix { title: format!("Replace with '{r}'"), edits: vec![(range, r.clone())] }).collect()));
-        }
-    }
-    (diags, fixes)
+    flatten_prose_problems(rustpy_analysis::file_analysis::grammar_problems(issues))
+}
+
+fn flatten_prose_problems(problems: Vec<inspections::Problem>) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
+    let fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
+    let diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
+    (diagnostics, fixes)
 }
 
 /// Builtin live templates, then those of enabled plugins, then the user's own

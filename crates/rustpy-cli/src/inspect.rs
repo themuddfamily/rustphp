@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rustpy_project::{ProjectScope, WorkspaceSnapshot};
-use rustpy_core::{Diagnostic, Severity, TextRange, TextSize};
-use rustpy_analysis::inspections::{self, InspectionOptions};
+use rustpy_core::{CancellationToken, Cancelled, Diagnostic, Severity, TextRange, TextSize};
+use rustpy_analysis::inspections::InspectionOptions;
 use rustpy_semantic::module::ModuleResolver;
 use rustpy_semantic::{Analysis, FileInfo};
 use rustpy_settings::{InspectionSettings, Settings};
@@ -154,39 +154,26 @@ fn finding(project: &Path, path: &Path, text: &str, index: &LineIndex, d: &Diagn
     })
 }
 
-fn range(start: usize, end: usize) -> TextRange {
-    TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32))
-}
-
 fn grammar(issues: Vec<rustpy_grammar::Issue>) -> impl Iterator<Item = Diagnostic> {
-    issues.into_iter().map(|i| Diagnostic::new(range(i.range.start, i.range.end), Severity::Typo, "Grammar", format!("Grammar: {}", i.message)))
+    rustpy_analysis::file_analysis::grammar_problems(&issues).into_iter().map(|p| p.diagnostic)
 }
 
 fn spelling(typos: Vec<rustpy_spell::Typo>) -> impl Iterator<Item = Diagnostic> {
-    typos.into_iter().map(|t| Diagnostic::new(t.range, Severity::Typo, "SpellCheckingInspection", format!("Typo: In word '{}'", t.word)))
+    use rustpy_analysis::file_analysis::{spelling_problems, DictionaryActionPolicy};
+    spelling_problems(&typos, DictionaryActionPolicy::ReplacementsOnly).into_iter().map(|p| p.diagnostic)
 }
 
 /// What the editor reports for a Python file (`sync_analysis` in the IDE).
-pub fn python_diagnostics(analysis: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions, groups: &InspectionSettings, dictionary: &rustpy_spell::Dictionary) -> Vec<Diagnostic> {
-    let text: &str = &file.text;
-    let mut out: Vec<Diagnostic> = inspections::inspect(analysis, file, opts).into_iter().map(|p| p.diagnostic).collect();
-    if groups.grammar {
-        out.extend(grammar(rustpy_grammar::check_python(text)));
-    }
-    if groups.spelling {
-        out.extend(spelling(rustpy_spell::check_text(text, dictionary, rustpy_spell::CheckOptions::default())));
-    }
-    for (r, message) in rustpy_semantic::docstrings::docstring_problems(analysis, file) {
-        out.push(Diagnostic::new(r, Severity::WeakWarning, "PyDocstring", message));
-    }
-    for inj in rustpy_regex::injections(text, &file.parse) {
-        for e in rustpy_regex::check(&inj.pattern, inj.verbose) {
-            let raw = text[usize::from(inj.string_range.start())..].starts_with(['r', 'R']);
-            let r = if raw { TextRange::new(inj.value_range.start() + e.range.start(), (inj.value_range.start() + e.range.end()).min(inj.value_range.end())) } else { inj.value_range };
-            out.push(Diagnostic::new(r, Severity::Error, "PyRegex", format!("Regular expression: {}", e.message)));
-        }
-    }
-    out
+pub fn python_diagnostics(analysis: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions, groups: &InspectionSettings, dictionary: &rustpy_spell::Dictionary, token: &CancellationToken) -> Result<Vec<Diagnostic>, Cancelled> {
+    use rustpy_analysis::file_analysis::{self, DictionaryActionPolicy, FileAnalysisOptions, StubSupplementPolicy};
+    let problems = file_analysis::analyze_python(analysis, file, &FileAnalysisOptions {
+        inspections: opts,
+        grammar: groups.grammar,
+        dictionary: groups.spelling.then_some(dictionary),
+        stub_supplements: StubSupplementPolicy::Include,
+        dictionary_actions: DictionaryActionPolicy::ReplacementsOnly,
+    }, token)?;
+    Ok(problems.into_iter().map(|p| p.diagnostic).collect())
 }
 
 /// What the editor reports for a Markdown file.
@@ -268,8 +255,11 @@ pub fn dictionary() -> rustpy_spell::Dictionary {
 }
 
 /// Inspects `files` (absolute paths in `project`), in parallel.
-pub fn inspect_files(analysis: &Analysis, project: &Path, files: &[PathBuf], profile: &Profile, opts: &InspectionOptions, mut progress: impl FnMut(&Path) + Send) -> Vec<Finding> {
+/// Analysis cancellation is a failure, never a partial successful report.
+pub fn inspect_files(analysis: &Analysis, project: &Path, files: &[PathBuf], profile: &Profile, opts: &InspectionOptions, mut progress: impl FnMut(&Path) + Send) -> Result<Vec<Finding>, Cancelled> {
     let dictionary = dictionary();
+    let token = CancellationToken::new();
+    let errors: Mutex<Option<Cancelled>> = Mutex::new(None);
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Finding>> = Mutex::new(Vec::new());
     let progress = Mutex::new(&mut progress);
@@ -285,7 +275,14 @@ pub fn inspect_files(analysis: &Analysis, project: &Path, files: &[PathBuf], pro
                 let (text, diags) = if is_python(path) {
                     match analysis.file_for_path(path) {
                         Some(file) => {
-                            let diags = python_diagnostics(analysis, &file, opts, &profile.groups, &dictionary);
+                            let diags = match python_diagnostics(analysis, &file, opts, &profile.groups, &dictionary, &token) {
+                                Ok(diags) => diags,
+                                Err(error) => {
+                                    *errors.lock().expect("inspection errors lock poisoned") = Some(error);
+                                    token.cancel();
+                                    break;
+                                }
+                            };
                             (file.text.to_string(), diags)
                         }
                         None => {
@@ -312,10 +309,13 @@ pub fn inspect_files(analysis: &Analysis, project: &Path, files: &[PathBuf], pro
             }).expect("cannot start an inspection worker");
         }
     });
+    if let Some(error) = errors.into_inner().expect("inspection errors lock poisoned") {
+        return Err(error);
+    }
     let mut all = results.into_inner().unwrap_or_default();
     all.sort_by(|a, b| (&a.rel, a.line, a.column, &a.inspection, &a.message).cmp(&(&b.rel, b.line, b.column, &b.inspection, &b.message)));
     all.dedup();
-    all
+    Ok(all)
 }
 
 /// The options of the semantic inspections for a profile.
@@ -418,13 +418,19 @@ pub fn run_with(args: &InspectArgs, settings: &Settings, interpreter: Option<Opt
     let analysis = project_analysis(&project, &workspace, interpreter.as_ref());
     let opts = inspection_options(&profile.groups, settings.editor.right_margin, interpreter.as_ref().map(|i| i.major_minor()).unwrap_or((3, 12)));
     let progress_out: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let findings = inspect_files(&analysis, &project, &files, &profile, &opts, |p| {
+    let findings = match inspect_files(&analysis, &project, &files, &profile, &opts, |p| {
         if verbose >= 2 {
             if let Ok(mut lines) = progress_out.lock() {
                 lines.push(format!("Inspecting {}", p.strip_prefix(&project).unwrap_or(p).display()));
             }
         }
-    });
+    }) {
+        Ok(findings) => findings,
+        Err(error) => {
+            let _ = writeln!(err, "rustpy inspect: {error}");
+            return 2;
+        }
+    };
     for line in progress_out.into_inner().unwrap_or_default() {
         let _ = writeln!(out, "{line}");
     }
@@ -475,6 +481,87 @@ pub fn run_with(args: &InspectArgs, settings: &Settings, interpreter: Option<Opt
 mod tests {
     use super::*;
 
+    // Frozen pre-service CLI composition, used only for independent output parity.
+fn legacy_python_diagnostics(analysis: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions, groups: &InspectionSettings, dictionary: &rustpy_spell::Dictionary) -> Vec<Diagnostic> {
+    let text: &str = &file.text;
+    let mut out: Vec<Diagnostic> = rustpy_analysis::inspections::inspect(analysis, file, opts).into_iter().map(|p| p.diagnostic).collect();
+    if groups.grammar {
+        out.extend(legacy_grammar(rustpy_grammar::check_python(text)));
+    }
+    if groups.spelling {
+        out.extend(legacy_spelling(rustpy_spell::check_text(text, dictionary, rustpy_spell::CheckOptions::default())));
+    }
+    for (r, message) in rustpy_semantic::docstrings::docstring_problems(analysis, file) {
+        out.push(Diagnostic::new(r, Severity::WeakWarning, "PyDocstring", message));
+    }
+    for inj in rustpy_regex::injections(text, &file.parse) {
+        for e in rustpy_regex::check(&inj.pattern, inj.verbose) {
+            let raw = text[usize::from(inj.string_range.start())..].starts_with(['r', 'R']);
+            let r = if raw { TextRange::new(inj.value_range.start() + e.range.start(), (inj.value_range.start() + e.range.end()).min(inj.value_range.end())) } else { inj.value_range };
+            out.push(Diagnostic::new(r, Severity::Error, "PyRegex", format!("Regular expression: {}", e.message)));
+        }
+    }
+    out
+}
+fn legacy_grammar(issues: Vec<rustpy_grammar::Issue>) -> impl Iterator<Item = Diagnostic> {
+    issues.into_iter().map(|i| Diagnostic::new(legacy_range(i.range.start, i.range.end), Severity::Typo, "Grammar", format!("Grammar: {}", i.message)))
+}
+fn legacy_spelling(typos: Vec<rustpy_spell::Typo>) -> impl Iterator<Item = Diagnostic> {
+    typos.into_iter().map(|t| Diagnostic::new(t.range, Severity::Typo, "SpellCheckingInspection", format!("Typo: In word '{}'", t.word)))
+}
+fn legacy_range(start: usize, end: usize) -> TextRange {
+    TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32))
+}
+
+    #[test]
+    fn shared_python_bridge_preserves_legacy_cli_stage_order_and_stub_supplements() {
+        const SOURCE: &str = "import re\n# a apple recieve\nlabel = 'é'\nre.compile(r'[')\nre.compile('[')\ndef f(x):\n    \"\"\"Args:\n        ghost: value\n    \"\"\"\n    return x\n";
+        let dictionary = rustpy_spell::Dictionary::bundled();
+        let dir = tempfile::tempdir().unwrap();
+        let analysis = Analysis::for_project(dir.path());
+        for source in [SOURCE, "# noinspection ALL\n# a apple recieve\nimport re\nre.compile(r'[')\n", "# noinspection PyDocstring\ndef f(x):\n    \"\"\"Args:\n        ghost: value\n    \"\"\"\n    return x\n"] {
+            for name in ["fixture.py", "fixture.pyi"] {
+                let id = analysis.set_file_text(&dir.path().join(name), source);
+                let file = analysis.file(id).unwrap();
+                for grammar in [false, true] {
+                    for spelling in [false, true] {
+                        for incorrect_docstrings in [false, true] {
+                            let groups = InspectionSettings { grammar, spelling, ..Default::default() };
+                            let opts = InspectionOptions { incorrect_docstrings, ..inspection_options(&groups, 120, (3, 12)) };
+                            let expected = legacy_python_diagnostics(&analysis, &file, &opts, &groups, &dictionary);
+                            let actual = python_diagnostics(&analysis, &file, &opts, &groups, &dictionary, &CancellationToken::new()).unwrap();
+                            assert_eq!(actual, expected, "{name} grammar={grammar} spelling={spelling} incorrect_docstrings={incorrect_docstrings}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_python_bridge_propagates_cancellation_without_partial_diagnostics() {
+        let analysis = Analysis::for_project(Path::new("/cli-cancel-fixture"));
+        let id = analysis.set_file_text(Path::new("/cli-cancel-fixture/main.py"), "undefined_name\n");
+        let file = analysis.file(id).unwrap();
+        let token = CancellationToken::new();
+        token.cancel();
+        assert_eq!(python_diagnostics(&analysis, &file, &InspectionOptions::default(), &InspectionSettings::default(), &rustpy_spell::Dictionary::bundled(), &token), Err(Cancelled));
+    }
+
+    #[test]
+    fn shared_markdown_converters_preserve_language_specific_scanning_and_flags() {
+        let text = "# a apple recieve\n\n```python\nundefined_name\n```\n";
+        let dictionary = rustpy_spell::Dictionary::bundled();
+        for grammar_enabled in [false, true] {
+            for spelling_enabled in [false, true] {
+                let groups = InspectionSettings { grammar: grammar_enabled, spelling: spelling_enabled, ..Default::default() };
+                let mut expected = Vec::new();
+                if grammar_enabled { expected.extend(legacy_grammar(rustpy_grammar::check_markdown(text))); }
+                if spelling_enabled { expected.extend(legacy_spelling(rustpy_spell::check_plain_text(text, &dictionary))); }
+                assert_eq!(markdown_diagnostics(text, &groups, &dictionary), expected);
+            }
+        }
+    }
     #[test]
     fn malformed_source_encoding_is_reported_instead_of_skipped() {
         let dir = project_with(&[("bad.py", "# coding: unknown-codec\nx=1\n")]);
@@ -494,7 +581,7 @@ mod tests {
         let profile = Profile::from_groups("Default", "test", groups);
         let opts = inspection_options(&profile.groups, 120, (3, 12));
         let mut visited = Vec::new();
-        inspect_files(&analysis, dir.path(), std::slice::from_ref(&path), &profile, &opts, |p| visited.push(p.to_path_buf()));
+        inspect_files(&analysis, dir.path(), std::slice::from_ref(&path), &profile, &opts, |p| visited.push(p.to_path_buf())).unwrap();
         assert_eq!(visited, [path]);
     }
     use crate::args::ReportFormat;
