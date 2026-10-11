@@ -149,10 +149,10 @@ fn project_venv_packages_are_libraries_with_short_names() {
     assert!(unresolved(&db, &main).is_empty(), "{:?}", unresolved(&db, &main));
     let src = main.text.to_string();
     let files = vec![root.join("main.py"), root.join("src/own/__init__.py")];
-    let err = rustpy_semantic::usages::rename(&db, &main, TextSize::new(src.find("fetch('u')").unwrap() as u32), "get", &files).unwrap_err();
+    let err = rustpy_refactor::rename::rename(&db, &main, TextSize::new(src.find("fetch('u')").unwrap() as u32), "get", &files).unwrap_err();
     assert!(err.contains("library"), "{err}");
     // The project's own sources stay renameable.
-    assert!(rustpy_semantic::usages::rename(&db, &main, TextSize::new(src.find("mine()").unwrap() as u32), "ours", &files).is_ok());
+    assert!(rustpy_refactor::rename::rename(&db, &main, TextSize::new(src.find("mine()").unwrap() as u32), "ours", &files).is_ok());
 }
 
 #[test]

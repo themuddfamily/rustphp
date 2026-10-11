@@ -13,6 +13,7 @@ use rustpy_semantic::db::{Analysis, FileInfo};
 use rustpy_semantic::module::ModuleResolver;
 use crate::refactor::{self, apply_edits, Edit, SafeDeleteError};
 use rustpy_semantic::usages;
+use crate::rename;
 
 fn at(src: &str, needle: &str) -> TextSize {
     TextSize::new(src.find(needle).unwrap_or_else(|| panic!("needle {needle:?}")) as u32)
@@ -103,7 +104,7 @@ impl DiskProject {
     }
 }
 
-fn rename_edits_to_changes(r: usages::RenameEdits) -> Vec<(PathBuf, Vec<Edit>)> {
+fn rename_edits_to_changes(r: rename::RenameEdits) -> Vec<(PathBuf, Vec<Edit>)> {
     r
 }
 
@@ -262,7 +263,7 @@ fn renaming_an_init_parameter_reaches_subclass_calls_in_other_files() {
     let main = "class Box:\n    def __init__(self, size):\n        self.size = size\n\n\nclass Big(Box):\n    pass\n\n\nBig(size=1)\n";
     let other = "from main import Big\n\nBig(size=2)\n";
     let p = Project::new(&[("main.py", main), ("other.py", other)]);
-    let r = usages::rename(&p.db, &p.file("main.py"), at(main, "size):"), "capacity", &p.paths()).unwrap();
+    let r = rename::rename(&p.db, &p.file("main.py"), at(main, "size):"), "capacity", &p.paths()).unwrap();
     let changes = rename_edits_to_changes(r);
     assert_eq!(p.after(&changes, "main.py"), "class Box:\n    def __init__(self, capacity):\n        self.size = capacity\n\n\nclass Big(Box):\n    pass\n\n\nBig(capacity=1)\n");
     assert_eq!(p.after(&changes, "other.py"), "from main import Big\n\nBig(capacity=2)\n");
@@ -273,17 +274,17 @@ fn renaming_a_parameter_leaves_unresolved_functions_of_the_same_name_alone() {
     let main = "def greet(name):\n    return name\n\n\nclass Host:\n    def greet(self, name):\n        return name\n";
     let other = "from missing_package import greet\n\ngreet(name='x')\n\n\ndef use(obj, thing):\n    obj.greet(name='y')\n    thing.attr.greet(name='z')\n";
     let p = Project::new(&[("main.py", main), ("other.py", other)]);
-    let r = usages::rename(&p.db, &p.file("main.py"), at(main, "name):"), "who", &p.paths()).unwrap();
+    let r = rename::rename(&p.db, &p.file("main.py"), at(main, "name):"), "who", &p.paths()).unwrap();
     let changes = rename_edits_to_changes(r);
     assert_eq!(p.after(&changes, "other.py"), other, "the function is not a method: untyped receivers are not its calls");
     // A method's keyword through an untyped receiver is still matched by the
     // method name, as a dynamic usage: the Refactoring Preview lists it and
     // renames it when chosen; the plain rename keeps to certain usages.
-    let plan = usages::rename_plan(&p.db, &p.file("main.py"), at(main, "name):\n        return"), "who", &p.paths(), usages::RenameOptions::default()).unwrap();
+    let plan = rename::rename_plan(&p.db, &p.file("main.py"), at(main, "name):\n        return"), "who", &p.paths(), rename::RenameOptions::default()).unwrap();
     assert_eq!(plan.dynamic.iter().map(|u| u.line_text.trim()).collect::<Vec<_>>(), vec!["obj.greet(name='y')", "thing.attr.greet(name='z')"]);
-    let changes = rename_edits_to_changes(usages::rename_edits(plan.code.iter().chain(&plan.dynamic), "who"));
+    let changes = rename_edits_to_changes(rename::rename_edits(plan.code.iter().chain(&plan.dynamic), "who"));
     assert_eq!(p.after(&changes, "other.py"), "from missing_package import greet\n\ngreet(name='x')\n\n\ndef use(obj, thing):\n    obj.greet(who='y')\n    thing.attr.greet(who='z')\n");
-    let r = usages::rename(&p.db, &p.file("main.py"), at(main, "name):\n        return"), "who", &p.paths()).unwrap();
+    let r = rename::rename(&p.db, &p.file("main.py"), at(main, "name):\n        return"), "who", &p.paths()).unwrap();
     assert_eq!(p.after(&rename_edits_to_changes(r), "other.py"), other);
 }
 
@@ -295,7 +296,7 @@ fn renaming_through_a_redundant_alias_renames_the_alias_too() {
     let api = "from main import helper as helper\n\nhelper()\n";
     let user = "from api import helper\n\nhelper()\n";
     let p = Project::new(&[("main.py", main), ("api.py", api), ("user.py", user)]);
-    let r = usages::rename(&p.db, &p.file("main.py"), at(main, "helper"), "assist", &p.paths()).unwrap();
+    let r = rename::rename(&p.db, &p.file("main.py"), at(main, "helper"), "assist", &p.paths()).unwrap();
     let changes = rename_edits_to_changes(r);
     assert_eq!(p.after(&changes, "main.py"), "def assist():\n    return 1\n");
     assert_eq!(p.after(&changes, "api.py"), "from main import assist as assist\n\nassist()\n");
@@ -310,7 +311,7 @@ fn renaming_an_alias_stays_with_that_alias() {
     let c = "from a import h\n\nh()\n";
     let p = Project::new(&[("main.py", main), ("a.py", a), ("b.py", b), ("c.py", c)]);
     for start in [at(a, "h\n"), at(a, "h()")] {
-        let r = usages::rename(&p.db, &p.file("a.py"), start, "hh", &p.paths()).unwrap();
+        let r = rename::rename(&p.db, &p.file("a.py"), start, "hh", &p.paths()).unwrap();
         let changes = rename_edits_to_changes(r);
         assert_eq!(p.after(&changes, "a.py"), "from main import helper as hh\n\nhh()\n");
         assert_eq!(p.after(&changes, "b.py"), b, "b.py has its own alias");
@@ -318,7 +319,7 @@ fn renaming_an_alias_stays_with_that_alias() {
         assert_eq!(p.after(&changes, "main.py"), main);
     }
     // Starting from the importer of the alias renames the alias where it is made.
-    let r = usages::rename(&p.db, &p.file("c.py"), at(c, "h()"), "hh", &p.paths()).unwrap();
+    let r = rename::rename(&p.db, &p.file("c.py"), at(c, "h()"), "hh", &p.paths()).unwrap();
     let changes = rename_edits_to_changes(r);
     assert_eq!(p.after(&changes, "a.py"), "from main import helper as hh\n\nhh()\n");
     assert_eq!(p.after(&changes, "c.py"), "from a import hh\n\nhh()\n");
@@ -326,7 +327,7 @@ fn renaming_an_alias_stays_with_that_alias() {
     // A name imported under an alias of another name is a different local name.
     let d = "from a import h as helper\n\nhelper()\n";
     let p = Project::new(&[("main.py", main), ("a.py", a), ("d.py", d)]);
-    let r = usages::rename(&p.db, &p.file("main.py"), at(main, "helper"), "assist", &p.paths()).unwrap();
+    let r = rename::rename(&p.db, &p.file("main.py"), at(main, "helper"), "assist", &p.paths()).unwrap();
     let changes = rename_edits_to_changes(r);
     assert_eq!(p.after(&changes, "a.py"), "from main import assist as h\n\nh()\n");
     assert_eq!(p.after(&changes, "d.py"), d);
@@ -349,14 +350,14 @@ fn an_in_project_virtualenv_is_a_library() {
     let files = p.py_files();
     let main = db.file_for_path(&p.path("main.py")).unwrap();
     let text = main.text.to_string();
-    let err = usages::rename(&db, &main, at(&text, "fetch()"), "get", &files).unwrap_err();
+    let err = rename::rename(&db, &main, at(&text, "fetch()"), "get", &files).unwrap_err();
     assert!(err.contains("library"), "{err}");
-    let err = usages::rename(&db, &main, at(&text, "extlib.fetch") + TextSize::new(7), "get", &files).unwrap_err();
+    let err = rename::rename(&db, &main, at(&text, "extlib.fetch") + TextSize::new(7), "get", &files).unwrap_err();
     assert!(err.contains("library"), "{err}");
     // Project code on the interpreter path (an editable install) can still be renamed.
     let use_ = db.file_for_path(&p.path("use.py")).unwrap();
     let text = use_.text.to_string();
-    assert!(usages::rename(&db, &use_, at(&text, "tool()"), "instrument", &files).is_ok());
+    assert!(rename::rename(&db, &use_, at(&text, "tool()"), "instrument", &files).is_ok());
 }
 
 // ----- Extract Variable: occurrences ----------------------------------------
