@@ -69,7 +69,53 @@ State: follow-up finished; its review did not complete.
 
 ## Proxy, certificates, passwords
 
-State: follow-up finished; its review did not complete.
+State: resumed on 2026-10-11; the listed findings are addressed and author checks
+pass. Independent review of the finished branch is pending.
+
+Resolution record (the original reports below are retained as reproduction notes):
+
+- Unknown/locked proxy passwords send no login credentials to HTTP/SOCKS proxies
+  or pip/uv; the proxy page explains the missing password. Loopback proxy regressions
+  verify both HTTP and CONNECT requests before and after loading a password.
+- Plain-HTTP bridge responses force `Connection: close`, including after interim
+  responses, so pooled clients open a newly rewritten/authenticated connection for
+  each request. Regressions cover keep-alive proxies and repeated GET/POST requests.
+- Encrypted-file mutations take an OS file lock across threads, instances and
+  processes; key creation is also serialized across databases sharing a key file.
+  Temporary names have a process ID and monotonic counter. Unsupported locking
+  refuses writes. Concurrent-process and partially written shared-key regressions pass.
+- HTTP and SOCKS bridges verify client socket ownership and refuse unverifiable
+  peers. HTTP rewriting also refuses absolute-form attacker targets. A separate-process
+  regression verifies that a refused connection leaves the listener for its IDE client.
+- Proxy host validation refuses hostname/port combinations while accepting genuine
+  IPv6 literals, with a message identifying the separate Port number field.
+- Deployment Save never writes a newly typed FTP password into deployment.json.
+  Locked reads/writes ask to unlock; dismissal keeps newly typed passwords for the
+  session and queues their eventual storage, with explicit status. Locked deployment
+  Save/transfer and unlock/dismissal regressions pass.
+- Reload/import requests the same background storage migration as Apply; failed
+  migrations restore the previous storage setting. Migration regressions retain the
+  proxy, AI and deployment secrets.
+- Windows loads eligible native ROOT certificates, preserving effective TLS EKUs
+  and excluding Disallowed entries; unverifiable store reads add no roots. macOS
+  imports unrestricted trusted keychain roots, preserving user-domain overrides.
+  Scoped trust is excluded rather than widened. Trust export files use private
+  temporary directories. Host-run native-store fixtures and Windows cross-target
+  clippy pass; Windows/macOS live stores were not exercised on this Linux host.
+- README/configuration documentation correctly scopes manual proxies and describes
+  worker-thread keyring access. The merge with current main was clean and kept
+  `netsec_tick` before `global_shortcuts`.
+
+Validation: workspace clippy (`--all-targets -D warnings`), tests for rustpy-net
+(59), rustpy-secrets (25), rustpy-ui (523 passed, 1 ignored), 2 net doc tests,
+Windows-gnu net/secrets clippy and the rebuilt IDE's Xvfb proxy/master-password
+smoke checks pass. A full macOS cargo check stops in ring's C build because this
+host lacks an Apple-capable C compiler; the actual macOS socket-ownership module
+separately passes rustc metadata checking against the installed macOS target.
+The CA stores add trust to the independent Mozilla roots, rather than replace the
+OS's complete verifier. Bridges require Linux/macOS/Windows ownership checks;
+password-file writes require a filesystem supporting advisory locks.
+
 
 - [MEDIUM, credentials] Proxy credentials with an EMPTY password are sent while the remembered password has not been loaded. crates/rustpy-net/src/proxy.rs:144 always builds user=login, password=settings.password ("" until loaded), and proxy.rs:381 gives pip/uv `https_proxy=http://login:@host:port`. Networking is configured before the safe is read (crates/rustpy-ui/src/netsec.rs:37-44). The password only arrives later from the async Load (crates/rustpy-ui/src/app/netsec_ui.rs:168-173, 289-293). With a master-password database it arrives only after unlock, never after 'Not now', and never in a se…
 - [LOW-MEDIUM, correctness] The plain-HTTP proxy bridge rewrites only the FIRST request on a connection, but ureq keeps the bridged connection in its pool. See crates/rustpy-net/src/http_bridge.rs:121-143 (forward rewrites one head, then relays raw bytes) and crates/rustpy-net/src/lib.rs:160-162. Repro: manual HTTP proxy with login, two calls to http://far.test/a and http://far.test/b on one agent (also happens on a same-host redirect in the HTTP Client). (a) A keep-alive proxy that ignores the bridge's `Connection: close` received the 2nd request as `GET /b HTTP/1.1` in origin form with no Prox…

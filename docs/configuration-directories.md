@@ -136,7 +136,12 @@ Top-level keys:
   `use_system_store`: also trust the operating system's certificate authorities, that is
   the CA bundle file (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `/etc/ssl/certs/…`), on Windows the
   Trusted Root Certification Authorities store (including roots deployed by group policy),
-  and on macOS the keychain certificates that the admin or user trust settings trust;
+  restricted to roots whose effective enhanced key usage allows TLS server authentication
+  and which are absent from the Windows Disallowed store,
+  and on macOS the keychain certificates that the admin or user trust settings
+  trust without policy, hostname, application or key-usage restrictions (user
+  settings override administrator settings). Scoped OS trust cannot be represented
+  in RustPy's TLS root store, so those certificates must be imported explicitly;
 - `passwords` (*Appearance & Behavior › System Settings › Passwords*): `storage` (`native`,
   `encrypted_file` or `memory`) and `database` (empty = `<config>/passwords.db`). Settings
   imported with another storage move the saved passwords there, as *Apply* does.
@@ -461,3 +466,17 @@ RUSTPY_SMOKE_DELAY=6 scripts/smoke.sh /tmp/proj --terminal "python3 --version" -
 CI (`.github/workflows/ci.yml`) runs a smoke test against a one-file project
 (`--open-file … --run --screenshot /tmp/smoke.png`) and uploads the screenshot as a build
 artifact.
+
+Proxy bridge connections are accepted only when the client socket belongs to the
+RustPy process. If the operating system cannot verify ownership, the bridge
+refuses the connection. Ownership checks support Linux, macOS and Windows;
+bridged HTTP authentication, IPv6 HTTP proxies and SOCKS proxies require one of
+these platforms. The encrypted password database also refuses changes on file
+systems without advisory file locking, instead of risking concurrent writes
+from separate RustPy windows.
+
+System CA support adds eligible native roots to the bundled Mozilla roots. It is
+not the operating system's complete certificate verifier: OS distrust does not
+remove an independently bundled Mozilla root or an explicitly imported IDE
+certificate. The system-trust checkbox controls native additions; the Mozilla roots remain
+available.

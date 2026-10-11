@@ -141,10 +141,9 @@ impl DatabaseLock {
                 Ok(true) => return Ok(DatabaseLock { file: Some(file) }),
                 Ok(false) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
                 Ok(false) => return Err(SafeError::Failed(format!("the password database {} is busy: another RustPy window has been changing it for {} s", database.display(), LOCK_TIMEOUT.as_secs()))),
-                // A file system without locks (some network mounts): unlocked, as before.
+                // Refuse changes rather than silently losing another window's secrets.
                 Err(e) if os_lock::unsupported(&e) => {
-                    log::warn!("cannot lock {} ({e}); changing the password database without a lock", path.display());
-                    return Ok(DatabaseLock { file: None });
+                    return Err(SafeError::Failed(format!("cannot safely change the password database: {} does not support file locking ({e})", path.display())));
                 }
                 Err(e) => return Err(io_err("lock", &path, e)),
             }
@@ -381,6 +380,10 @@ impl EncryptedFile {
     }
 
     fn key_file_key(&self, create: bool) -> Result<[u8; 32], SafeError> {
+        // Other databases can share this key. When creating a database, lock
+        // before reading too: a creator without hard-link support may have
+        // created the key file but not written its bytes yet.
+        let _key_lock = if create { Some(DatabaseLock::acquire(&self.key_file)?) } else { None };
         match std::fs::read(&self.key_file) {
             Ok(b) if b.len() == 32 => {
                 let mut k = [0u8; 32];
@@ -824,6 +827,26 @@ mod tests {
                 assert_eq!(reopened.get("k").unwrap_or_else(|e| panic!("trial {trial}, database {i}: {e}")), Some(format!("v{i}")));
             }
         }
+    }
+
+    #[test]
+    fn shared_key_read_waits_for_a_creator_to_finish_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_file = dir.path().join("passwords.key");
+        let held = DatabaseLock::acquire(&key_file).unwrap();
+        // Simulate the non-hard-link fallback, which publishes an empty file
+        // before writing it. Another database must wait instead of rejecting
+        // this temporary state as a damaged key.
+        create_private(&key_file, &[]).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = dir.path().to_path_buf();
+        let worker = std::thread::spawn(move || tx.send(db(&path).set("k", "v")).unwrap());
+        assert!(matches!(rx.recv_timeout(Duration::from_millis(100)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+        std::fs::write(&key_file, [7u8; 32]).unwrap();
+        drop(held);
+        rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        worker.join().unwrap();
+        assert_eq!(db(dir.path()).get("k").unwrap(), Some("v".into()));
     }
 
     #[test]

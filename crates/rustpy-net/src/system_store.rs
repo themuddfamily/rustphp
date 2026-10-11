@@ -17,35 +17,105 @@
 #[cfg(windows)]
 pub const DESCRIPTION: &str = "The Windows certificate store (Trusted Root Certification Authorities of the user and the machine, including those set by group policy)";
 #[cfg(target_os = "macos")]
-pub const DESCRIPTION: &str = "Certificate authorities trusted in the macOS keychains (System and login keychain trust settings) and /etc/ssl/cert.pem";
+pub const DESCRIPTION: &str = "Unrestricted certificate authorities trusted in the macOS keychains (System and login keychain trust settings) and /etc/ssl/cert.pem; policy-, host- or application-scoped trust requires an explicit import";
 #[cfg(not(any(windows, target_os = "macos")))]
 pub const DESCRIPTION: &str = "The system CA bundle (/etc/ssl/certs/ca-certificates.crt or the distribution's equivalent)";
 
 /// The platform's trusted roots (DER), besides the bundle files.
 #[cfg(windows)]
 pub(crate) fn platform_certificates() -> Vec<Vec<u8>> {
+    use windows_sys::Win32::Foundation::{GetLastError, CRYPT_E_NOT_FOUND};
     use windows_sys::Win32::Security::Cryptography::{CertCloseStore, CertEnumCertificatesInStore, CertOpenSystemStoreW};
     let mut out = Vec::new();
     let name: Vec<u16> = "ROOT\0".encode_utf16().collect();
-    // SAFETY: `name` is NUL-terminated; every context is read before the next
-    // CertEnumCertificatesInStore call frees it, and the store is closed last.
+    let denied_name: Vec<u16> = "Disallowed\0".encode_utf16().collect();
+    // SAFETY: names are NUL-terminated; every context is read before the next
+    // enumeration frees it; both stores are closed after their contexts.
     unsafe {
         let store = CertOpenSystemStoreW(0, name.as_ptr());
         if store.is_null() {
             log::warn!("cannot open the Windows certificate store: {}", std::io::Error::last_os_error());
             return out;
         }
-        let mut context = CertEnumCertificatesInStore(store, std::ptr::null());
+        let denied_store = CertOpenSystemStoreW(0, denied_name.as_ptr());
+        if denied_store.is_null() {
+            log::warn!("cannot inspect Windows distrust settings; no native roots imported");
+            CertCloseStore(store, 0);
+            return out;
+        }
+        let mut denied = std::collections::HashSet::new();
+        let mut context = CertEnumCertificatesInStore(denied_store, std::ptr::null());
         while !context.is_null() {
             let c = &*context;
             if !c.pbCertEncoded.is_null() && c.cbCertEncoded > 0 {
-                out.push(std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize).to_vec());
+                denied.insert(crate::x509::sha256(std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize)));
+            }
+            context = CertEnumCertificatesInStore(denied_store, context);
+        }
+        if GetLastError() != CRYPT_E_NOT_FOUND as u32 {
+            log::warn!("cannot enumerate Windows distrust settings; no native roots imported");
+            CertCloseStore(denied_store, 0);
+            CertCloseStore(store, 0);
+            return out;
+        }
+        context = CertEnumCertificatesInStore(store, std::ptr::null());
+        while !context.is_null() {
+            let c = &*context;
+            if !c.pbCertEncoded.is_null() && c.cbCertEncoded > 0 && windows_context_allows_tls(context) {
+                let der = std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize);
+                if !denied.contains(&crate::x509::sha256(der)) { out.push(der.to_vec()); }
             }
             context = CertEnumCertificatesInStore(store, context);
         }
+        if GetLastError() != CRYPT_E_NOT_FOUND as u32 {
+            log::warn!("cannot fully enumerate Windows roots; no native roots imported");
+            out.clear();
+        }
+        CertCloseStore(denied_store, 0);
         CertCloseStore(store, 0);
     }
     out
+}
+
+/// The effective EKU is the intersection of the extension and store property
+/// (CertGetEnhancedKeyUsage flags=0). Empty + CRYPT_E_NOT_FOUND is unrestricted;
+/// empty + success means disabled. Other uses must include TLS server auth.
+#[cfg(any(windows, test))]
+fn windows_eku_allows_tls(usages: &[&[u8]], unrestricted: bool) -> bool {
+    if usages.is_empty() { return unrestricted; }
+    usages.iter().any(|oid| *oid == b"1.3.6.1.5.5.7.3.1" || *oid == b"2.5.29.37.0")
+}
+
+#[cfg(windows)]
+fn windows_context_allows_tls(context: *const windows_sys::Win32::Security::Cryptography::CERT_CONTEXT) -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, SetLastError, CRYPT_E_NOT_FOUND};
+    use windows_sys::Win32::Security::Cryptography::{CertGetEnhancedKeyUsage, CTL_USAGE};
+    let mut bytes = 0;
+    // SAFETY: context belongs to an open store; a null buffer asks for its size.
+    if unsafe { CertGetEnhancedKeyUsage(context, 0, std::ptr::null_mut(), &mut bytes) } == 0 || bytes < std::mem::size_of::<CTL_USAGE>() as u32 || bytes > 1024 * 1024 {
+        return false;
+    }
+    // Word alignment is sufficient for CTL_USAGE and the pointers it holds.
+    let mut buffer = vec![0usize; (bytes as usize).div_ceil(std::mem::size_of::<usize>())];
+    let usage = buffer.as_mut_ptr().cast::<CTL_USAGE>();
+    // SAFETY: buffer has room for the size the API requested, and context stays
+    // alive. Read all C strings while the API-owned buffer is still alive.
+    unsafe {
+        SetLastError(0);
+        if CertGetEnhancedKeyUsage(context, 0, usage, &mut bytes) == 0 { return false; }
+        let unrestricted = GetLastError() == CRYPT_E_NOT_FOUND as u32;
+        let usage = &*usage;
+        let ids = if usage.cUsageIdentifier == 0 { &[][..] } else {
+            if usage.rgpszUsageIdentifier.is_null() { return false; }
+            std::slice::from_raw_parts(usage.rgpszUsageIdentifier, usage.cUsageIdentifier as usize)
+        };
+        let mut oids = Vec::new();
+        for &id in ids {
+            if id.is_null() { return false; }
+            oids.push(std::ffi::CStr::from_ptr(id.cast()).to_bytes());
+        }
+        windows_eku_allows_tls(&oids, unrestricted)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -59,14 +129,21 @@ pub(crate) fn platform_certificates() -> Vec<Vec<u8>> {
 /// output, None when it fails (e.g. a domain without trust settings).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn keychain_roots(security: &dyn Fn(&[&str]) -> Option<Vec<u8>>) -> Vec<Vec<u8>> {
+    // The exported trust decisions must not be replaceable by another local
+    // user between the security command and the read (or collide in tests).
+    let Ok(export_dir) = tempfile::tempdir() else { return Vec::new() };
     let mut trusted = std::collections::HashSet::new();
     for (i, admin) in [true, false].into_iter().enumerate() {
-        let file = std::env::temp_dir().join(format!("rustpy-trust-{}-{i}.plist", std::process::id()));
+        let file = export_dir.path().join(format!("trust-{i}.plist"));
         let path = file.to_string_lossy().into_owned();
         let args: &[&str] = if admin { &["trust-settings-export", "-d", &path] } else { &["trust-settings-export", &path] };
         if security(args).is_some() {
             if let Ok(xml) = std::fs::read_to_string(&file) {
-                trusted.extend(trust_settings::trusted_roots(&xml));
+                // User-domain settings override the admin domain, including
+                // explicit deny and scoped trust we cannot safely import.
+                for (fingerprint, trust) in trust_settings::root_decisions(&xml) {
+                    if trust { trusted.insert(fingerprint); } else { trusted.remove(&fingerprint); }
+                }
             }
         }
         let _ = std::fs::remove_file(&file);
@@ -229,19 +306,31 @@ mod trust_settings {
                     Some(Plist::Integer(n)) => *n,
                     _ => 1,
                 },
-                _ => 1,
+                _ => 4,
             })
             .collect();
         // 1 = trust root, 2 = trust as root, 3 = deny, 4 = unspecified.
-        !results.contains(&3) && results.iter().any(|r| *r == 1 || *r == 2)
+        !results.contains(&3) && settings.iter().zip(results).any(|(setting, result)| {
+            let Plist::Dict(fields) = setting else { return false };
+            // rustls root stores cannot express OS policy, host, application
+            // or key-usage restrictions. Never widen such trust to all TLS.
+            (result == 1 || result == 2) && fields.iter().all(|(key, _)| matches!(key.as_str(), "kSecTrustSettingsResult" | "kSecTrustSettingsAllowedError"))
+        })
     }
 
     /// SHA-1 fingerprints (upper-case hex) of the certificates that the trust
     /// settings exported by `security trust-settings-export` mark as trusted roots.
+    #[cfg(test)]
     pub(super) fn trusted_roots(xml: &str) -> Vec<String> {
+        root_decisions(xml).into_iter().filter_map(|(key, trusted)| trusted.then_some(key)).collect()
+    }
+
+    /// Includes rejected entries so a higher-priority domain can remove trust
+    /// granted by a lower-priority domain.
+    pub(super) fn root_decisions(xml: &str) -> Vec<(String, bool)> {
         let Some(Plist::Dict(root)) = parse_plist(xml) else { return Vec::new() };
         let Some(Plist::Dict(list)) = get(&root, "trustList") else { return Vec::new() };
-        list.iter().filter(|(k, v)| k.len() == 40 && k.bytes().all(|b| b.is_ascii_hexdigit()) && trusts_as_root(v)).map(|(k, _)| k.to_ascii_uppercase()).collect()
+        list.iter().filter(|(k, _)| k.len() == 40 && k.bytes().all(|b| b.is_ascii_hexdigit())).map(|(k, v)| (k.to_ascii_uppercase(), trusts_as_root(v))).collect()
     }
 }
 
@@ -316,11 +405,25 @@ mod tests {
 "#;
 
     #[test]
+    fn windows_usage_restrictions_are_preserved() {
+        assert!(super::windows_eku_allows_tls(&[], true), "no EKU property or extension");
+        assert!(!super::windows_eku_allows_tls(&[], false), "explicitly disabled or disjoint EKUs");
+        assert!(!super::windows_eku_allows_tls(&[b"1.3.6.1.5.5.7.3.4"], false), "email-only root");
+        assert!(super::windows_eku_allows_tls(&[b"1.3.6.1.5.5.7.3.1"], false), "TLS server auth");
+        assert!(super::windows_eku_allows_tls(&[b"2.5.29.37.0"], false), "any key usage");
+    }
+
+    #[test]
     fn trust_settings_select_trusted_roots() {
         // Always trusted (empty list) and trusted root; not denied or unspecified ones.
         assert_eq!(trusted_roots(EXPORT), vec!["0A1B2C3D4E5F60718293A4B5C6D7E8F901234567".to_string(), "2222222222222222222222222222222222222222".to_string()]);
         assert!(trusted_roots("not a plist").is_empty());
         assert!(trusted_roots("<plist><dict><key>trustVersion</key><integer>1</integer></dict></plist>").is_empty());
+        // Policy/host/application-scoped trust is not an unrestricted TLS root.
+        for key in ["kSecTrustSettingsPolicy", "kSecTrustSettingsPolicyName", "kSecTrustSettingsPolicyString", "kSecTrustSettingsApplication", "kSecTrustSettingsKeyUsage"] {
+            let scoped = EXPORT.replace("<key>kSecTrustSettingsAllowedError</key>", &format!("<key>{key}</key>"));
+            assert_eq!(trusted_roots(&scoped), vec!["0A1B2C3D4E5F60718293A4B5C6D7E8F901234567".to_string()], "{key}");
+        }
         // Truncated output does not panic.
         for end in (0..EXPORT.len()).step_by(97) {
             let _ = trusted_roots(&EXPORT[..end]);
@@ -374,6 +477,17 @@ mod tests {
         assert!(!roots.contains(&other));
         let calls = calls.lock().unwrap().clone();
         assert!(calls.len() == 3 && calls[0].starts_with("trust-settings-export -d ") && calls[1].starts_with("trust-settings-export ") && calls[2] == "find-certificate -a -p", "{calls:?}");
+        // The user's explicit distrust must override the admin's trust.
+        let user_deny = export(&[(&sha1_hex(&ca), Some(3))]);
+        let override_security = |args: &[&str]| -> Option<Vec<u8>> {
+            match args {
+                ["trust-settings-export", "-d", path] => { std::fs::write(path, &admin).unwrap(); Some(Vec::new()) },
+                ["trust-settings-export", path] => { std::fs::write(path, &user_deny).unwrap(); Some(Vec::new()) },
+                ["find-certificate", "-a", "-p"] => Some(keychains.clone().into_bytes()),
+                _ => None,
+            }
+        };
+        assert!(keychain_roots(&override_security).is_empty());
         // Without any trust settings the keychains are not even read.
         let none = |args: &[&str]| -> Option<Vec<u8>> { (args[0] == "find-certificate").then(|| keychains.clone().into_bytes()) };
         assert!(keychain_roots(&none).is_empty());

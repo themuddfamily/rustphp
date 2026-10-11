@@ -12,12 +12,13 @@
 //!
 //! Each check first looks for the bridge's own end of the connection: when it
 //! cannot find it, its view of the system is incomplete, and the connection is
-//! served, as on other systems, where it cannot be told.
+//! refused. Platforms without an ownership check also refuse bridge connections:
+//! a failure to verify the peer must never expose stored proxy credentials.
 
 use std::net::{SocketAddr, TcpStream};
 
 /// Whether the connection `accepted` (accepted on `local` from `peer`) was
-/// made by another process. False when that cannot be told.
+/// made by another process, or its ownership cannot be verified.
 pub(crate) fn made_elsewhere(accepted: &TcpStream, local: SocketAddr, peer: SocketAddr) -> bool {
     platform::made_elsewhere(accepted, canonical(local), canonical(peer))
 }
@@ -105,10 +106,10 @@ mod platform {
     }
 
     pub(super) fn made_elsewhere(accepted: &TcpStream, local: SocketAddr, peer: SocketAddr) -> bool {
-        let Some(fds) = descriptors() else { return false };
+        let Some(fds) = descriptors() else { return true };
         let own_end = accepted.as_raw_fd();
         if !fds.contains(&own_end) || addresses(own_end) != Some((local, peer)) {
-            return false;
+            return true;
         }
         // The client end goes from the peer's address to the listener's.
         !fds.iter().any(|&fd| fd != own_end && addresses(fd) == Some((peer, local)))
@@ -174,10 +175,10 @@ mod platform {
     }
 
     pub(super) fn made_elsewhere(_accepted: &TcpStream, local: SocketAddr, peer: SocketAddr) -> bool {
-        let Some(connections) = connections() else { return false };
+        let Some(connections) = connections() else { return true };
         let me = std::process::id();
         if !connections.iter().any(|&(l, r, pid)| l == local && r == peer && pid == me) {
-            return false;
+            return true;
         }
         // The client end goes from the peer's address to the listener's.
         !connections.iter().any(|&(l, r, pid)| l == peer && r == local && pid == me)
@@ -189,7 +190,7 @@ mod platform {
     use std::net::{SocketAddr, TcpStream};
 
     pub(super) fn made_elsewhere(_accepted: &TcpStream, _local: SocketAddr, _peer: SocketAddr) -> bool {
-        false
+        true
     }
 }
 
@@ -198,6 +199,7 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
 
     #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn connections_made_in_this_process_are_its_own() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let local = listener.local_addr().unwrap();
@@ -216,7 +218,41 @@ mod tests {
             let other = TcpListener::bind("127.0.0.1:0").unwrap();
             let _second = TcpStream::connect(other.local_addr().unwrap()).unwrap();
             let (unrelated, _) = other.accept().unwrap();
-            assert!(!super::made_elsewhere(&unrelated, local, peer));
+            assert!(super::made_elsewhere(&unrelated, local, peer));
         }
+    }
+
+    /// Invoked in a separate test process so its TCP descriptor never belongs
+    /// to the IDE process, even when both processes have the same OS user.
+    #[test]
+    fn child_connect() {
+        let Ok(address) = std::env::var("RUSTPY_PROXY_TEST_ADDRESS") else { return };
+        use std::io::Read as _;
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        let mut reply = [0];
+        match stream.read(&mut reply) {
+            Ok(0) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => panic!("outsider connection was not closed: {other:?}"),
+        }
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn other_processes_are_refused_and_do_not_claim_the_bridge() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || crate::socks::accept_one(listener).unwrap());
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["own_sockets::tests::child_connect", "--exact", "--test-threads=1"])
+            .env("RUSTPY_PROXY_TEST_ADDRESS", address.to_string())
+            .stdout(std::process::Stdio::null())
+            .spawn().unwrap();
+        assert!(child.wait().unwrap().success());
+        // Refusing the outsider leaves the one-shot listener for its real client.
+        let client = TcpStream::connect(address).unwrap();
+        let accepted = worker.join().unwrap();
+        assert_eq!(accepted.peer_addr().unwrap(), client.local_addr().unwrap());
     }
 }
