@@ -1326,6 +1326,9 @@ impl IdeApp {
     fn page_reader_mode(&mut self, ui: &mut egui::Ui) {
         let r = &mut self.settings.editor.reader_mode;
         ui.heading("Reader Mode");
+        ui.checkbox(&mut r.protect_library_sources, "Protect library source files from editing");
+        ui.label(egui::RichText::new("Turn this off to edit standard-library and installed-package sources across projects. Bundled stubs remain read-only. Reader mode controls their presentation separately.").color(self.theme.text_dim).small());
+        ui.add_space(6.0);
         ui.checkbox(&mut r.enabled, "Use reader mode for library and read-only files");
         ui.label(egui::RichText::new("Files in the interpreter's site-packages and standard library, bundled stubs and read-only files open in reader mode. The Reader Mode switch in the editor's top-right corner turns it off or on for one file.").color(self.theme.text_dim).small());
         ui.add_space(6.0);
@@ -1861,6 +1864,15 @@ mod tests {
 
     fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
         egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn library_protection_change_marks_reader_mode_settings_dirty() {
+        let old = Settings::default();
+        let mut new = old.clone();
+        new.editor.reader_mode.protect_library_sources = false;
+        assert!(page_modified(SettingsPage::ReaderMode, &old, &new));
+        assert!(!page_modified(SettingsPage::EditorGeneral, &old, &new));
     }
 
     #[test]
