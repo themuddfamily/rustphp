@@ -42,7 +42,7 @@ impl ProjectIndex {
     /// Notes the paths of a file-system event; true when `.rustpy/project.json`
     /// is among them (the caller schedules the debounced refresh).
     pub(super) fn note_project_file(&mut self, paths: &[PathBuf]) -> bool {
-        let hit = paths.iter().any(|p| p.file_name().is_some_and(|n| n == rustpy_settings::project::PROJECT_FILE) && p.parent().and_then(Path::file_name).is_some_and(|d| d == rustpy_settings::PROJECT_DIR_NAME));
+        let hit = paths.iter().any(|p| p.file_name().is_some_and(|n| n == rustpy_project::project::PROJECT_FILE) && p.parent().and_then(Path::file_name).is_some_and(|d| d == rustpy_settings::PROJECT_DIR_NAME));
         self.project_file_changed |= hit;
         hit
     }
@@ -451,7 +451,7 @@ mod tests {
 
     #[test]
     fn a_conflicted_project_json_is_not_overwritten_by_structure_changes() {
-        use rustpy_settings::project::{ProjectModel, RootKind};
+        use rustpy_project::project::{ProjectModel, RootKind};
         let dir = Scratch::new();
         let root = dir.path().to_path_buf();
         for d in ["src", "tests", "lib", ".rustpy"] {

@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use rustpy_core::{TextRange, TextSize};
-use rustpy_run::{Interpreter, RunConfig, RunConfigKind, RunConfigStore, RunSession};
+use rustpy_project::{Interpreter, RunConfig, RunConfigKind, RunConfigStore};
+use rustpy_run::RunSession;
 use rustpy_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo, SignatureHelp};
 use rustpy_semantic::inspections::{self, InspectionOptions, QuickFix};
 use rustpy_semantic::refactor::{self, Refactoring};
@@ -620,7 +621,7 @@ impl IdeApp {
         let (tx, rx) = crossbeam_channel::unbounded();
         let root_for_thread = root.clone();
         std::thread::spawn(move || {
-            let found = rustpy_run::discover_interpreters_with(Some(&root_for_thread), trusted);
+            let found = rustpy_project::discover_interpreters_with(Some(&root_for_thread), trusted);
             let _ = tx.send(found);
         });
         let git = GitRepo::discover(&root);
@@ -3685,7 +3686,7 @@ impl IdeApp {
     fn save_workspace(&self) {
         let Some(p) = &self.project else { return };
         let on_disk = Workspace::load(&p.root);
-        let legacy_roots = !rustpy_settings::project::ProjectModel::exists(&p.root);
+        let legacy_roots = !rustpy_project::project::ProjectModel::exists(&p.root);
         let mut ws = Workspace {
             open_files: self
                 .tabs
@@ -4185,7 +4186,7 @@ impl IdeApp {
                     Some(d) => {
                         let rel = d.strip_prefix(&root).map(|p| p.display().to_string()).unwrap_or_else(|_| d.display().to_string());
                         let rel = if rel.is_empty() { ".".to_string() } else { rel };
-                        let cfg = RunConfig { name: "Sphinx docs".into(), kind: rustpy_run::RunConfigKind::PythonModule { module: "sphinx".into() }, parameters: format!("-M html {rel} {rel}/_build"), working_dir: Some(root.clone()), temporary: true, ..Default::default() };
+                        let cfg = RunConfig { name: "Sphinx docs".into(), kind: rustpy_project::RunConfigKind::PythonModule { module: "sphinx".into() }, parameters: format!("-M html {rel} {rel}/_build"), working_dir: Some(root.clone()), temporary: true, ..Default::default() };
                         self.run_config(cfg);
                     }
                     None => self.set_status("No Sphinx project found (docs/conf.py). Install sphinx and run sphinx-quickstart."),
@@ -7503,7 +7504,7 @@ impl IdeApp {
                         use std::os::unix::fs::PermissionsExt;
                         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
                     }
-                    match rustpy_run::interpreter::probe(&path, &kind) {
+                    match rustpy_project::interpreter::probe(&path, &kind) {
                         Some(i) => {
                             if let Some(p) = &mut self.project {
                                 p.interpreters.retain(|x| x.path != i.path);
@@ -7575,7 +7576,7 @@ impl IdeApp {
                 });
                 if go && !task.trim().is_empty() {
                     let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                    let cfg = RunConfig { name: format!("manage.py {}", task.trim()), kind: rustpy_run::RunConfigKind::Python { script: root.join("manage.py") }, parameters: task.trim().to_string(), working_dir: Some(root), temporary: true, ..Default::default() };
+                    let cfg = RunConfig { name: format!("manage.py {}", task.trim()), kind: rustpy_project::RunConfigKind::Python { script: root.join("manage.py") }, parameters: task.trim().to_string(), working_dir: Some(root), temporary: true, ..Default::default() };
                     self.run_config(cfg);
                     self.focus_editor = true;
                 } else if open && !cancel {
