@@ -165,34 +165,48 @@ that list. This file tells the next agent where the work stands and how to conti
   `12bc8e4` passed source review and workspace Clippy, 759 tests (zero failures,
   one ignored), build and actual attached-root Go to File navigation. Session
   `46786` closed successfully; native evidence `/tmp/rustpy-project-scopes-ui-smoke/`.
-  The branch is ready after the live main gate closes. Encoding follow-up `41204bd` corrects
-  CR-only physical line boundaries: 32 tests/text Clippy and 125 independent
-  Python oracle fixtures passed and merged as `ac8db84`. Combined workspace Clippy
-  passed; full tests/build/stdio are running in root session `29579`, using the
-  original VFS target. Logs `/tmp/rustpy-owners-combined-*.log`; do not mutate main
-  source until that gate closes. Rename candidate `260994e` integrates this main,
-  retains the dataclass fix, and adds its one UI bridge; independent integration
-  source review passed. Its workspace Clippy passed; remaining gates session
-  `62559` use main target, native rename acceptance pending.
-  Two new isolated batches implement project-owned setup/environment lifecycle
-  (`/tmp/rustpy-project-setup`) and consistent fallible encoding readers/writers
-  (`/tmp/rustpy-encoding-errors`). These exclude each other's components.
-  Unsupported codecs, malformed-byte
-  errors and BOM-cookie conflicts remain for a later fallible decoding API.
-  Both retain further roadmap gaps rather than claim full subsystem completion.
-  Root owns excluded crate-import bridges in
-  `app.rs`, `refactor_ui.rs`, `index_ui.rs` after those authors freeze. Full
-  workspace-layout ownership remains partial. Agents explicitly use `gpt-6.1-sol`,
-  no nested delegation. Further gaps include project crate ownership, session
-  scroll/untitled restore, navigation bar, encoding, marker consumers and undo tree.
+  Scope merged as `14ade44`; attached-root navigation and stdio passed.
+  Encoding follow-up `41204bd` corrects CR-only physical line boundaries:
+  32 tests/text Clippy and 125 independent Python oracle fixtures passed and
+  merged as `ac8db84`. Combined gate `29579` closed successfully: workspace
+  Clippy, 2,459 tests (zero failures, 17 ignored), build and stdio passed.
+  Logs: `/tmp/rustpy-owners-combined-*.log`.
+  Rename candidate `260994e` passed independent integration review, 1,073 tests
+  (zero failures, 2 ignored), workspace Clippy/build, stdio and actual Xvfb
+  Shift+F6 save of declaration and reference. Merged as `19a5bd9`; native
+  evidence: `/tmp/rustpy-rename-owner-native/`.
+  Project environment/setup `e726ac3` passed author 614 tests (one ignored),
+  Clippy/build and independent backend plus actual wizard/Settings virtualenv
+  creation, including completion after closing Settings. Merged as `ced1326`.
+  Evidence: `/tmp/rustpy-project-setup-qa/` and `/tmp/project-setup-review-native/`.
+  Current integrated source `ced1326` passed workspace all-target Clippy with
+  denied warnings, full tests (2,476 passed, zero failed, 17 ignored; 116 targets),
+  desktop build and real-stdio regression; session `12345` closed successfully.
+  Logs: `/tmp/rustpy-foundation-services-integrated-{clippy,tests,build,stdio}.log`.
+  Consistent fallible encoding readers/writers remain under independent review
+  at `/tmp/rustpy-encoding-errors`; a same-metadata LSP symbol-cache blocker
+  must be repaired before acceptance. Generic undeclared-invalid-UTF8 Latin-1
+  fallback remains deliberate; do not claim CPython parity for that policy.
+  Full workspace-layout ownership remains partial: the next isolated batch
+  moves the actual structural-search engine and retained tests to the search
+  owner, with a connected UI bridge. Further concrete gaps include import
+  optimization, Local History ownership, session scroll/untitled restore,
+  navigation bar, encoding, marker consumers and undo tree/nested transactions.
+  All foundation agents were explicitly created using `gpt-6.1-sol`; the user
+  reaffirmed that model and superseded every historical Opus/Claude instruction.
+  No nested delegation.
   Independent templates audit resolved all six original findings (source/process
   probes and existing regressions); no fresh template GUI check is claimed.
+- Independent text-history audit found grouped edits and typing merging, but no
+  nested transaction begin/commit/rollback API. The edit-transactions row is
+  corrected to partial until a connected implementation and review pass. Alternate
+  redo branches are discarded; the undo-tree row remains partial.
 - CI formatting was incorrectly marked complete: its `|| true` masks failures,
   and the read-only formatting audit fails across 411 files. The CI row is partial
   until a reviewed mechanical formatting batch and strict gate are integrated;
   defer that broad edit until active source branches are integrated to avoid overlap.
   Audit log: `/tmp/rustpy-format-audit.log`.
-- Roadmap: **75 items done `[x]`, 214 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
+- Roadmap: **74 items done `[x]`, 215 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.
 - All historical feature branches are merged; the new roadmap branches listed

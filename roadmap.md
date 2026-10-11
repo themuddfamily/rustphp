@@ -63,7 +63,7 @@ equivalent and are listed only for completeness.
 - [~] UTF-8 storage with code-point and UTF-16 column conversions (for LSP/DAP)
 - [x] Line-ending detection and normalization (LF / CRLF / CR), mixed endings warning
 - [~] Encoding detection (UTF-8 w/ and w/o BOM, UTF-16, Latin-1, PEP 263 `# -*- coding` cookie), transcode on load/save
-- [x] Edit transactions (grouped edits, nested), command merging for typing
+- [~] Edit transactions (grouped edits, nested), command merging for typing
 - [~] Undo/redo tree with caret and selection restore, undo grouping per command
 - [x] Document versioning + change events (ranges, old/new text) for incremental consumers
 - [~] Marker/anchor ranges that survive edits (for breakpoints, highlights, bookmarks, folds)
@@ -449,6 +449,18 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-11 — User reaffirmed `gpt-6.1-sol` for every agent; historical Opus/Claude
+  instructions are superseded. Independent audit corrected edit transactions to
+  partial: grouping/typing merge exist, but nested begin/commit/rollback is absent.
+  Alternate redo branches are also missing; undo-tree remains partial.
+  Independently reviewed rename ownership, shared project scopes and environment
+  setup merged sequentially as `19a5bd9`, `14ade44` and `ced1326`. Author/root native
+  acceptance covered saved rename references, attached-root navigation, and real
+  wizard/Settings virtualenv creation. Combined `ced1326` passed workspace Clippy,
+  2,476 tests (zero failed, 17 ignored), desktop build and real-stdio regression.
+  Logs: `/tmp/rustpy-foundation-services-integrated-*.log`. Actual workspace-owner
+  relocation and fallible encoding remain active; full subsystem rows stay partial.
 
 - 2026-10-11 — Actual analysis/refactor ownership `c764b43` merged as `033f0af`
   after independent review, combined workspace Clippy, 1,043 tests (2 ignored),
