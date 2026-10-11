@@ -11,9 +11,9 @@ use crossbeam_channel::{unbounded, Receiver, Sender};
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-use crate::config::{RunConfig, RunConfigKind};
+use rustpy_project::config::{RunConfig, RunConfigKind};
 use crate::console_buffer::ConsoleBuffer;
-use crate::interpreter::Interpreter;
+use rustpy_project::interpreter::Interpreter;
 
 /// Bytes of raw output a session keeps; older chunks are dropped. The console
 /// view has its own line-based cycle buffer ([`ConsoleBuffer`]).
@@ -105,7 +105,7 @@ impl RunSession {
             RunConfigKind::Unittest { target } => {
                 args.extend(interp_opts);
                 args.extend(["-m".to_string(), "unittest".to_string()]);
-                args.extend(crate::config::unittest_cli_args(target, project_root));
+                args.extend(rustpy_project::config::unittest_cli_args(target, project_root));
             }
             RunConfigKind::ShellScript { script } => {
                 program = PathBuf::from(if cfg!(windows) { "cmd" } else { "sh" });

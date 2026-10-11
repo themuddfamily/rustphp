@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::config::RunConfig;
-use crate::interpreter::Interpreter;
+use rustpy_project::config::RunConfig;
+use rustpy_project::interpreter::Interpreter;
 use crate::streamed::{PythonCommand, Streamed};
 
 /// The embedded runner (`python profile_runner.py [-m] target args…`).

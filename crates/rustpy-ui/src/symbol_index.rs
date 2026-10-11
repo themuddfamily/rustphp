@@ -17,7 +17,7 @@ use crossbeam_channel::{Receiver, TryRecvError};
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
 use rustpy_index::{refresh, walk_library_roots, BuildOptions, IndexError, IndexKind, IndexMeta, IndexStore, Progress, RefreshStats, RootKind, RootSpec, SearchOptions, SourceFile, StoredIndex, SymbolHit, SymbolIndex, SymbolKind};
-use rustpy_run::Interpreter;
+use rustpy_project::Interpreter;
 use rustpy_semantic::completion2::ImportableName;
 use rustpy_semantic::features::CompletionKind;
 

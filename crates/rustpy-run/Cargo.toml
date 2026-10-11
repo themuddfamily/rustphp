@@ -4,16 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "RustPy IDE: interpreters, run configurations, process execution"
+description = "RustPy IDE: process execution, consoles, coverage and profiling"
 
 [dependencies]
+rustpy-project.workspace = true
 rustpy-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 crossbeam-channel.workspace = true
 log.workspace = true
 which.workspace = true
-dirs.workspace = true
 anyhow.workspace = true
 regex.workspace = true
 once_cell.workspace = true

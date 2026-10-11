@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use egui::{Color32, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
-use rustpy_settings::project::{ProjectModel, RootKind};
+use rustpy_project::project::{ProjectModel, RootKind};
 
 use crate::actions::{Action, Keymap};
 use crate::theme::UiTheme;

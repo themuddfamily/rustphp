@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use egui::{Sense, Vec2};
-use rustpy_run::{RunConfig, RunConfigKind, SessionStatus};
+use rustpy_project::{RunConfig, RunConfigKind};
+use rustpy_run::SessionStatus;
 
 use crate::theme::UiTheme;
 

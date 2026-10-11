@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Workspace, PROJECT_DIR_NAME};
+use rustpy_settings::{Workspace, PROJECT_DIR_NAME};
 
 pub const PROJECT_FILE: &str = "project.json";
 

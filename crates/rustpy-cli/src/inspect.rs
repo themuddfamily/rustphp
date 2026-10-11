@@ -233,9 +233,9 @@ pub fn collect_files(project: &Path, scope: &Path, excluded: &[PathBuf], changes
 /// The interpreter the IDE would pick for the project (the one recorded in
 /// `.rustpy/workspace.json`, else a virtual environment, else the first found).
 /// The project's own environments are only run when the project is trusted.
-pub fn pick_interpreter(project: &Path, settings: &Settings, recorded: Option<&Path>) -> Option<rustpy_run::Interpreter> {
+pub fn pick_interpreter(project: &Path, settings: &Settings, recorded: Option<&Path>) -> Option<rustpy_project::Interpreter> {
     let trusted = rustpy_settings::trust_all_from_env() || settings.is_project_trusted(project);
-    let found = rustpy_run::discover_interpreters_with(Some(project), trusted);
+    let found = rustpy_project::discover_interpreters_with(Some(project), trusted);
     recorded
         .and_then(|r| found.iter().find(|i| i.path == r).cloned())
         .or_else(|| found.iter().find(|i| i.kind.contains("venv")).cloned())
@@ -243,7 +243,7 @@ pub fn pick_interpreter(project: &Path, settings: &Settings, recorded: Option<&P
 }
 
 /// The analysis database for the project, set up like the IDE's.
-pub fn project_analysis(project: &Path, workspace: &Workspace, interpreter: Option<&rustpy_run::Interpreter>) -> Analysis {
+pub fn project_analysis(project: &Path, workspace: &Workspace, interpreter: Option<&rustpy_project::Interpreter>) -> Analysis {
     let mut roots = vec![project.to_path_buf()];
     roots.extend(workspace.source_roots.iter().cloned());
     let analysis = match interpreter {
@@ -334,7 +334,7 @@ pub fn run(args: &InspectArgs, settings: &Settings, out: &mut dyn Write, err: &m
 }
 
 /// [`run`] with the interpreter given instead of discovered (tests).
-pub fn run_with(args: &InspectArgs, settings: &Settings, interpreter: Option<Option<rustpy_run::Interpreter>>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+pub fn run_with(args: &InspectArgs, settings: &Settings, interpreter: Option<Option<rustpy_project::Interpreter>>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let project = match args.project.canonicalize() {
         Ok(p) if p.is_dir() => p,
         Ok(p) => {

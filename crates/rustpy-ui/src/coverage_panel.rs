@@ -584,7 +584,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rustpy-coverage-stop-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("loop.py"), "import time\nprint('tick', flush=True)\nwhile True:\n    time.sleep(0.05)\n").unwrap();
-        let mut cfg = rustpy_run::RunConfig::for_script(&dir.join("loop.py"));
+        let mut cfg = rustpy_project::RunConfig::for_script(&dir.join("loop.py"));
         cfg.interpreter = Some(python.to_path_buf());
         let mut panel = CoveragePanel::default();
         panel.start(rustpy_run::coverage::run_with_coverage_opts(1, &cfg, None, &dir, &panel.options()).expect("coverage starts"));

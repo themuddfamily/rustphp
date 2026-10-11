@@ -1819,7 +1819,7 @@ impl IdeApp {
             ui.add(egui::TextEdit::singleline(&mut self.settings_ui.interpreter_input).hint_text("/path/to/python").desired_width(320.0));
             if ui.button("Add").clicked() {
                 let path = PathBuf::from(self.settings_ui.interpreter_input.trim());
-                match rustpy_run::interpreter::probe(&path, "custom") {
+                match rustpy_project::interpreter::probe(&path, "custom") {
                     Some(i) => {
                         if let Some(p) = &mut self.project {
                             p.interpreters.retain(|x| x.path != i.path);
@@ -1887,7 +1887,7 @@ impl IdeApp {
                     return;
                 }
                 let py = venv.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
-                if let Some(i) = rustpy_run::interpreter::probe(&py, "venv") {
+                if let Some(i) = rustpy_project::interpreter::probe(&py, "venv") {
                     if let Some(p) = &mut self.project {
                         p.interpreters.insert(0, i.clone());
                     }
