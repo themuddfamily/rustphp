@@ -182,6 +182,46 @@ mod tests {
         assert!(!app.tabs[0].state.doc.is_modified());
     }
     #[test]
+    fn ordinary_save_after_undo_encoding_conversion_decodes_actual_disk_baseline() {
+        let (_directory, mut app, path) = fixture("m.py", "#!/usr/bin/python3\r\nx='é'\r\n".as_bytes());
+        assert_eq!(app.settings.editor.strip_trailing_spaces_on_save, rustpy_settings::StripTrailing::ModifiedLines);
+        let end = app.tabs[0].state.doc.len();
+        app.tabs[0].state.apply_text_edits(vec![(TextRange::empty(end), "# dirty é\n".into())], "Unsaved current text");
+        let before_conversion = app.tabs[0].state.doc.text();
+        app.convert_encoding(0, Encoding::Latin1);
+        assert_eq!(app.tabs[0].state.doc.encoding(), Encoding::Latin1);
+        assert!(std::fs::read(&path).unwrap().windows(b"coding: latin-1".len()).any(|window| window == b"coding: latin-1"));
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), before_conversion);
+        assert_eq!(app.tabs[0].state.doc.encoding(), Encoding::Utf8);
+        assert!(!app.tabs[0].state.doc.text().contains("coding:"));
+        assert!(app.tabs[0].state.doc.is_modified());
+        assert!(app.save_tab(0), "ordinary Save after Undo: {:?}", app.status);
+        let expected = "#!/usr/bin/python3\r\nx='é'\r\n# dirty é\r\n".as_bytes();
+        assert_eq!(std::fs::read(&path).unwrap(), expected);
+        assert_eq!(app.tabs[0].state.doc.encoding(), Encoding::Utf8);
+        assert_eq!(app.encoding_override(&path).unwrap(), Some(Encoding::Utf8));
+        assert!(!app.tabs[0].state.doc.is_modified());
+        assert_eq!(app.disk_revisions[&path], Some(rustpy_core::vfs::ContentRevision::of(expected)));
+    }
+    #[test]
+    fn generic_save_after_conversion_undo_keeps_unchanged_latin1_trailing_spaces() {
+        let (_directory, mut app, path) = fixture("m.txt", b"caf\xe9=1  \r\nx=1  \r\n# end\r\n");
+        let end = app.tabs[0].state.doc.len();
+        app.tabs[0].state.apply_text_edits(vec![(TextRange::empty(end), "# dirty é\n".into())], "Unsaved current text");
+        let before_conversion = app.tabs[0].state.doc.text();
+        app.convert_encoding(0, Encoding::Utf8);
+        assert_eq!(app.encoding_override(&path).unwrap(), Some(Encoding::Utf8));
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.encoding(), Encoding::Latin1);
+        assert_eq!(app.tabs[0].state.doc.text(), before_conversion);
+        assert!(app.save_tab(0), "generic Save after Undo: {:?}", app.status);
+        assert_eq!(std::fs::read(&path).unwrap(), b"caf\xe9=1  \r\nx=1  \r\n# end\r\n# dirty \xe9\r\n");
+        assert_eq!(app.tabs[0].state.doc.text(), before_conversion);
+        assert_eq!(app.encoding_override(&path).unwrap(), Some(Encoding::Latin1));
+        assert!(!app.tabs[0].state.doc.is_modified());
+    }
+    #[test]
     fn conversion_encode_and_revision_failures_preserve_all_editor_state() {
         let (_directory, mut app, path) = fixture("m.txt", "x=😀\n".as_bytes());
         let text = app.tabs[0].state.doc.text(); let version = app.tabs[0].state.doc.version();
