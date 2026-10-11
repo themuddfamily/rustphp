@@ -8,65 +8,30 @@ use crate::editor::save_actions::{self, SavePolicy};
 use rustpy_settings::StripTrailing;
 use rustpy_text::LineEnding;
 
+/// Plan only: the candidate and live editor remain unchanged.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare_save_cleanup(doc: &Document, path: &Path, language: Language, carets: &[crate::editor::Caret], settings: &rustpy_settings::EditorSettings, ec: &rustpy_settings::editorconfig::EditorConfigProps, baseline_bytes: Option<&[u8]>, baseline_encoding: Option<rustpy_text::Encoding>) -> anyhow::Result<(Vec<rustpy_text::Edit>, rustpy_text::Encoding, LineEnding)> {
+    let policy = SavePolicy::resolve(settings.strip_trailing_spaces_on_save, settings.ensure_newline_at_eof, ec);
+    let disk = if policy.strip == StripTrailing::ModifiedLines { baseline_bytes.map(|bytes| Document::from_bytes_with_policy(bytes, rustpy_text::SourcePolicy::for_path(path), baseline_encoding).map(|doc| doc.text())).transpose()? } else { None };
+    let mut keep: HashSet<usize> = if settings.keep_trailing_spaces_on_caret_line { carets.iter().map(|caret| doc.line_of(caret.head())).collect() } else { HashSet::new() };
+    if language == Language::Markdown { keep.extend((0..doc.line_count()).filter(|&line| doc.line_text(line).ends_with("  "))); }
+    let strings = if policy.strip != StripTrailing::None && language.is_pythonic() { save_actions::python_string_ranges(&doc.text()) } else { Vec::new() };
+    Ok((save_actions::save_edits(doc, &policy, disk.as_deref(), &keep, &strings), policy.encoding.unwrap_or(doc.encoding()), policy.line_ending.unwrap_or(doc.line_ending())))
+}
+
 impl IdeApp {
-    /// Runs before tab `i` is written: strips trailing spaces (Settings › Editor ›
-    /// General › On Save, or EditorConfig `trim_trailing_whitespace`) and adds
-    /// the final line break as one undo step, then applies EditorConfig
-    /// `end_of_line` and `charset`.
+    // Retained direct helper for the existing readonly/nested regression tests.
+    // Production saves stage cleanup through `save_pipeline` before writing.
+    #[cfg(test)]
     pub(super) fn apply_save_actions(&mut self, i: usize, baseline_bytes: Option<&[u8]>) -> anyhow::Result<()> {
         let Some(tab) = self.tabs.get(i) else { return Ok(()) };
         let Some(path) = tab.state.path.clone() else { return Ok(()) };
-        if tab.state.doc.is_read_only() || tab.image.is_some() {
-            return Ok(());
-        }
-        if path.file_name().is_some_and(|n| n == ".editorconfig") {
-            rustpy_settings::editorconfig::invalidate_cache();
-        }
+        if tab.state.doc.is_read_only() || tab.image.is_some() { return Ok(()); }
         let ec = rustpy_settings::editorconfig::resolve_cached(&path);
-        let policy = SavePolicy::resolve(self.settings.editor.strip_trailing_spaces_on_save, self.settings.editor.ensure_newline_at_eof, &ec);
-        // Undo can restore a different editor codec after conversion. The
-        // verified disk baseline still uses the last successfully written or
-        // explicitly reloaded codec; do not reinterpret it as the live format.
-        let baseline_encoding = if policy.strip == StripTrailing::ModifiedLines && baseline_bytes.is_some() {
-            self.encoding_override(&path).map_err(anyhow::Error::msg)?
-        } else { None };
-        let tab = &mut self.tabs[i];
-        let doc = &tab.state.doc;
-        // "Modified lines" are the lines that differ from the file on disk.
-        let disk = if policy.strip == StripTrailing::ModifiedLines { baseline_bytes.map(|b| Document::from_bytes_with_policy(b, rustpy_text::SourcePolicy::for_path(&path), baseline_encoding).map(|doc| doc.text())).transpose()? } else { None };
-        // Trailing spaces on caret lines stay (the user may be typing there).
-        let mut keep: HashSet<usize> = tab.state.carets.iter().map(|c| doc.line_of(c.head())).collect();
-        // In Markdown two trailing spaces are a hard line break: keep them.
-        if tab.state.language == Language::Markdown {
-            keep.extend((0..doc.line_count()).filter(|&l| doc.line_text(l).ends_with("  ")));
-        }
-        let strings = if policy.strip != StripTrailing::None && tab.state.language.is_pythonic() { save_actions::python_string_ranges(&doc.text()) } else { Vec::new() };
-        let edits = save_actions::save_edits(doc, &policy, disk.as_deref(), &keep, &strings);
-        // Validate the exact proposed disk representation before touching the
-        // live document, its carets, undo history, or format metadata.
-        let mut proposed = doc.text();
-        for edit in edits.iter().rev() {
-            proposed.replace_range(usize::from(edit.range.start())..usize::from(edit.range.end()), &edit.text);
-        }
-        let ending = policy.line_ending.unwrap_or(doc.line_ending());
-        let encoding = policy.encoding.unwrap_or(doc.encoding());
-        let bytes = encoding.encode_with_policy(&ending.apply(&proposed), rustpy_text::SourcePolicy::for_path(&path))?;
-        if rustpy_text::is_python_source_path(&path) {
-            rustpy_text::Encoding::decode_python_source(&bytes)?;
-        }
-        if !edits.is_empty() {
-            tab.state.apply_text_edits(edits.into_iter().map(|e| (e.range, e.text)).collect(), "Save Actions");
-        }
-        if let Some(le) = policy.line_ending {
-            if tab.state.doc.line_ending() != le || tab.state.doc.has_mixed_line_endings() {
-                tab.state.doc.set_line_ending(le);
-            }
-        }
-        if let Some(enc) = policy.encoding {
-            if enc != tab.state.doc.encoding() {
-                tab.state.doc.set_encoding(enc);
-            }
-        }
+        let baseline_encoding = self.encoding_override(&path).map_err(anyhow::Error::msg)?;
+        let (edits, encoding, ending) = prepare_save_cleanup(&tab.state.doc, &path, tab.state.language, &tab.state.carets, &self.settings.editor, &ec, baseline_bytes, baseline_encoding)?;
+        let plan = tab.state.doc.prepare_save(vec![edits], encoding, ending, rustpy_text::SourcePolicy::for_path(&path))?;
+        self.tabs[i].state.commit_prepared_save(plan)?;
         Ok(())
     }
 
