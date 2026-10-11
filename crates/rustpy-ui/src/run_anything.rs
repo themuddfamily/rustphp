@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use egui::{Align2, Color32, Sense, Vec2};
-use rustpy_run::RunConfig;
+use rustpy_project::RunConfig;
 
 use crate::run_context::RunMode;
 use crate::theme::UiTheme;

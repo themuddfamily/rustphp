@@ -3485,8 +3485,8 @@ dependencies = [
  "rustpy-core",
  "rustpy-format",
  "rustpy-grammar",
+ "rustpy-project",
  "rustpy-regex",
- "rustpy-run",
  "rustpy-search",
  "rustpy-semantic",
  "rustpy-settings",
@@ -3549,6 +3549,7 @@ dependencies = [
  "anyhow",
  "crossbeam-channel",
  "log",
+ "rustpy-project",
  "rustpy-run",
  "serde",
  "serde_json",
@@ -3678,8 +3679,8 @@ dependencies = [
  "rustpy-format",
  "rustpy-grammar",
  "rustpy-highlight",
+ "rustpy-project",
  "rustpy-regex",
- "rustpy-run",
  "rustpy-search",
  "rustpy-semantic",
  "rustpy-settings",
@@ -3752,6 +3753,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-project"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "log",
+ "rustpy-settings",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "which",
+]
+
+[[package]]
 name = "rustpy-regex"
 version = "0.1.0"
 dependencies = [
@@ -3769,11 +3784,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
- "dirs",
  "log",
  "once_cell",
  "regex",
  "rustpy-core",
+ "rustpy-project",
  "serde",
  "serde_json",
  "tempfile",
@@ -3976,6 +3991,7 @@ dependencies = [
  "rustpy-notebook",
  "rustpy-packages",
  "rustpy-plugins",
+ "rustpy-project",
  "rustpy-regex",
  "rustpy-run",
  "rustpy-search",

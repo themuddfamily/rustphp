@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use rustpy_run::{OutputKind, RunConfig, RunConfigStore, RunSession, SessionStatus};
+use rustpy_project::{RunConfig, RunConfigStore};
+use rustpy_run::{OutputKind, RunSession, SessionStatus};
 
 use crate::console_view::{ConsoleAction, ConsoleView};
 use crate::run_anything::CommandSpec;
@@ -303,7 +304,7 @@ mod tests {
         store.configs.retain(|c| c.name != "srv");
         let plan_srv = panel.rerun_plan(2, &store);
         // Edits of a permanent configuration apply, to its script too.
-        let moved = RunConfig { kind: rustpy_run::RunConfigKind::Python { script: PathBuf::from("/proj/v2/srv.py") }, ..srv.clone() };
+        let moved = RunConfig { kind: rustpy_project::RunConfigKind::Python { script: PathBuf::from("/proj/v2/srv.py") }, ..srv.clone() };
         store.upsert(moved.clone());
         let plan_moved = panel.rerun_plan(2, &store);
         for s in &mut panel.sessions {

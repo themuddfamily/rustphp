@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 
-use crate::config::{RunConfig, RunConfigKind};
-use crate::interpreter::Interpreter;
+use rustpy_project::config::{RunConfig, RunConfigKind};
+use rustpy_project::interpreter::Interpreter;
 use crate::streamed::{run_quiet, PythonCommand, Streamed};
 
 /// True when `import coverage` works for the interpreter.

@@ -43,7 +43,7 @@ print(json.dumps({"version": "%d.%d.%d" % sys.version_info[:3], "prefix": sys.pr
 
 /// Runs the interpreter at `path` to read its version and `sys.path`.
 pub fn probe(path: &Path, kind: &str) -> Option<Interpreter> {
-    let output = run_with_timeout(path, &["-I", "-c", PROBE], Duration::from_secs(8))?;
+    let output = crate::probe::probe_output(path, &["-I", "-c", PROBE], Duration::from_secs(8))?;
     let json: serde_json::Value = serde_json::from_slice(&output).ok()?;
     let version = json["version"].as_str()?.to_string();
     let prefix = PathBuf::from(json["prefix"].as_str()?);
@@ -54,31 +54,6 @@ pub fn probe(path: &Path, kind: &str) -> Option<Interpreter> {
     Some(Interpreter { path: path.to_path_buf(), version, prefix, sys_path, is_venv, platform, kind: kind.to_string() })
 }
 
-pub(crate) fn run_with_timeout(path: &Path, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
-    let mut child = Command::new(path).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return None;
-                }
-                let mut out = Vec::new();
-                use std::io::Read;
-                child.stdout.take()?.read_to_end(&mut out).ok()?;
-                return Some(out);
-            }
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(_) => return None,
-        }
-    }
-}
 
 /// Candidate interpreter paths with their origin kind, without probing.
 pub fn candidate_paths(project_root: Option<&Path>) -> Vec<(PathBuf, String)> {

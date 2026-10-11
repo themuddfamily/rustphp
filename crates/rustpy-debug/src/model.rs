@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use rustpy_run::{Interpreter, PythonCommand, RunConfig};
+use rustpy_project::{Interpreter, RunConfig};
+use rustpy_run::PythonCommand;
 use serde_json::{json, Value};
 
 /// A line breakpoint as the debugger sees it.
@@ -430,12 +431,12 @@ mod tests {
         assert_eq!(args, expected);
         assert!(!env.contains_key("GEVENT_SUPPORT"));
         // Modules keep `-m module` after debugpy's switches.
-        cfg.kind = rustpy_run::RunConfigKind::PythonModule { module: "pkg.main".into() };
+        cfg.kind = rustpy_project::RunConfigKind::PythonModule { module: "pkg.main".into() };
         let (_, args, _, env) = debug_command(&cfg, None, &dir, 1, &DebugOptions { gevent: true, ..Default::default() }).unwrap();
         let tail: Vec<&str> = args.iter().map(String::as_str).skip_while(|a| *a != "--wait-for-client").collect();
         assert_eq!(tail, vec!["--wait-for-client", "-m", "pkg.main", "--flag", "value"]);
         assert_eq!(env.get("GEVENT_SUPPORT").map(String::as_str), Some("True"));
-        cfg.kind = rustpy_run::RunConfigKind::ShellScript { script: dir.join("run.sh") };
+        cfg.kind = rustpy_project::RunConfigKind::ShellScript { script: dir.join("run.sh") };
         let err = debug_command(&cfg, None, &dir, 1, &DebugOptions::default()).unwrap_err().to_string();
         assert!(err.contains("Debugging is only available for Python run configurations"), "{err}");
     }

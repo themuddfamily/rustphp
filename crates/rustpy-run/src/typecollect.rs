@@ -4,8 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::config::{RunConfig, RunConfigKind};
-use crate::interpreter::Interpreter;
+use rustpy_project::config::{RunConfig, RunConfigKind};
+use rustpy_project::interpreter::Interpreter;
 use crate::process::RunSession;
 
 pub const COLLECTOR_SOURCE: &str = include_str!("typecollect.py");

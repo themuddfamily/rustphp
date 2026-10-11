@@ -188,7 +188,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rustpy-profiler-stop-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("loop.py"), "import time\nprint('tick', flush=True)\nwhile True:\n    time.sleep(0.05)\n").unwrap();
-        let mut cfg = rustpy_run::RunConfig::for_script(&dir.join("loop.py"));
+        let mut cfg = rustpy_project::RunConfig::for_script(&dir.join("loop.py"));
         cfg.interpreter = Some("python3".into());
         let mut panel = ProfilerPanel::default();
         let Ok(run) = rustpy_run::run_with_profiler(1, &cfg, None, &dir) else {

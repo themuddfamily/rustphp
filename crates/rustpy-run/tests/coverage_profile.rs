@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use rustpy_run::coverage::{coverage_available, html_report, import_report, kept_data_file, load_json, run_with_coverage, run_with_coverage_opts, CoverageOptions, LineCoverage};
 use rustpy_run::profile::{load_json_lines, run_with_profiler, PROFILE_PREFIX};
-use rustpy_run::{Interpreter, RunConfig, RunConfigKind};
+use rustpy_project::{Interpreter, RunConfig, RunConfigKind};
 
 fn python() -> Option<PathBuf> {
     which::which("python3").or_else(|_| which::which("python")).ok()

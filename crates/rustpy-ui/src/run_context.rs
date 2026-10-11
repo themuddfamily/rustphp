@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rustpy_run::{RunConfig, RunConfigKind};
+use rustpy_project::{RunConfig, RunConfigKind};
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::Parse;
 use rustpy_test::{discover_parsed_in, is_test_file, TestItem, TestKind};

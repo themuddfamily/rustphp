@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::interpreter::Interpreter;
+use rustpy_project::interpreter::Interpreter;
 
 pub const DUMP_SOURCE: &str = include_str!("docs_dump.py");
 
@@ -64,7 +64,7 @@ pub fn load_or_dump(interpreter: &Interpreter, cache_dir: &Path) -> Option<Strin
 /// `out`: isolated mode (nothing from the project is imported), at most a minute.
 pub fn dump_to(python: &Path, out: &Path) -> bool {
     let out = out.to_string_lossy();
-    crate::interpreter::run_with_timeout(python, &["-I", "-c", DUMP_SOURCE, &out], Duration::from_secs(60)).is_some()
+    rustpy_project::probe::probe_output(python, &["-I", "-c", DUMP_SOURCE, &out], Duration::from_secs(60)).is_some()
 }
 
 /// A complete dump of the current format (a truncated or older file is redone).
@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn dumps_with_a_real_interpreter() {
         let Ok(python) = which::which("python3") else { return };
-        let Some(i) = crate::interpreter::probe(&python, "system") else { return };
+        let Some(i) = rustpy_project::interpreter::probe(&python, "system") else { return };
         let dir = tempfile::tempdir().unwrap();
         let text = load_or_dump(&i, dir.path()).expect("dump");
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
