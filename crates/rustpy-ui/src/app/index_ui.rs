@@ -209,7 +209,7 @@ impl IdeApp {
         let theme = self.theme.clone();
         let now = rustpy_index::build::now_unix();
         let dim = |t: &str| egui::RichText::new(t).color(theme.text_dim);
-        ui.label(dim("Go to Class and Go to Symbol with \"Include non-project items\", Search Everywhere and auto-import find the names of the interpreter's libraries in these indexes. They are kept on disk, so a restart only re-reads files that changed, and refreshed in the background when files change or packages are installed."));
+        ui.label(dim("Go to Class and Go to Symbol with \"Include non-project items\", Search Everywhere and auto-import find the names of the interpreter's libraries in these indexes. They are kept on disk and validated against current file content on restart. Background refreshes reuse matching content when files change or packages are installed."));
         ui.add_space(8.0);
         let mut action: Option<IndexAction> = None;
         let library = self.symbol_indexes.library_view();
