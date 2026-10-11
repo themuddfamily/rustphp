@@ -60,7 +60,7 @@ equivalent and are listed only for completeness.
 
 ### 0.2 Text buffer (`rustpy-text`)
 - [x] Rope-backed document with O(log n) edits and line/column ⇄ offset mapping
-- [~] UTF-8 storage with code-point and UTF-16 column conversions (for LSP/DAP)
+- [x] UTF-8 storage with code-point and UTF-16 column conversions (for LSP/DAP)
 - [x] Line-ending detection and normalization (LF / CRLF / CR), mixed endings warning
 - [~] Encoding detection (UTF-8 w/ and w/o BOM, UTF-16, Latin-1, PEP 263 `# -*- coding` cookie), transcode on load/save
 - [x] Edit transactions (grouped edits, nested), command merging for typing
@@ -449,6 +449,8 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-11 — Shared Document UTF-16 positions and actual LSP/DAP consumers merged as `781e907` after independent source and protocol acceptance. Rope-indexed Document conversion avoids flattening; immutable raw snapshots preserve CR/CRLF/LF bytes, negotiated UTF-8/16/32 ranges and invalid-unit clamping. Debugpy remains explicitly scalar-based. Reviewed cache-event repair `8b0978c` fixes the full-suite LSP failure without weakening stale-request guards: configured generated-cache writes preserve pending responses, while project/user-stub edits still invalidate. Marker/cache main `c4f9000` passed full 2,656 tests (zero failed, 17 ignored), Clippy/build/stdio. Shared union `3a355c6` passed 833 affected tests (zero failed, one ignored), Clippy/build/stdio and actual three-encoding protocol probes; independent fresh probes and 41 actual debug tests passed. Root fresh Xvfb captured exact joined-marker restoration and Unicode exception navigation at scalar column25 (byte29/UTF-16unit26). Two earlier native setups are explicitly excluded. UTF-16 row complete; counts 77/212/2. Final exact-HEAD full gates precede publication.
 
 - 2026-10-11 — Independently reviewed Document-owned markers and actual breakpoint/bookmark/highlight/fold clients merged as `1ae0c2e`. Eager original-line spans repair the actual joined-line regressions; hidden collision owners restore distinct properties on Undo/rollback, while explicit model deletion retires them. All old marker/history assertions remain unchanged. Candidate `c63ca84` passed workspace all-target Clippy, 725 affected tests (zero failed, one ignored), build and four stdio checks. Root and independent fresh Xvfb checks covered join/Undo properties, formatting/Unicode/sticky highlights, raw docstrings, split isolation/Escape and fold edit/Undo. Marker row is complete; counts 76/213/2. Full combined main gates precede publication. Shared Document UTF-16/LSP/DAP source is isolated for next integration and remains partial.
 
