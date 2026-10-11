@@ -456,6 +456,7 @@ mod tests {
                     .state
                     .doc
                     .begin_transaction(&[], Some("Join rows"))
+                    .unwrap()
             });
             edit(
                 &mut app,
@@ -500,6 +501,7 @@ mod tests {
                     .state
                     .doc
                     .begin_transaction(&[], Some("Explicit joined deletion"))
+                    .unwrap()
             });
             edit(
                 &mut app,
