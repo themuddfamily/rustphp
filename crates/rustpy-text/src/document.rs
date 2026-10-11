@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ropey::{Rope, RopeSlice};
 use rustpy_core::{Position, TextRange, TextSize};
 
-use crate::encoding::{Encoding, EncodingError, LineEnding};
+use crate::encoding::{Encoding, EncodingError, LineEnding, SourcePolicy};
 use crate::marker::{Affinity, DocumentId, JournalCursor, MarkerError, MarkerId, MarkerPosition, MarkerStore, PointDeletion, RangeDeletion};
 use crate::undo::{HistoryEntry, HistoryError, HistoryId, Step, TransactionToken, UndoHistory};
 
@@ -92,6 +92,40 @@ pub struct ContentCheckpoint {
     incarnation: Arc<()>,
 }
 
+/// A fully validated conversion prepared without changing the document.
+/// Bytes are the exact disk representation; edits use normalized document
+/// coordinates. Publication consumes the plan and rejects stale revisions.
+#[derive(Debug)]
+pub struct EncodingConversionPlan {
+    incarnation: Arc<()>,
+    version: u64,
+    format: (LineEnding, Encoding, bool),
+    read_only: bool,
+    bytes: Vec<u8>,
+    edits: Vec<Edit>,
+    encoding: Encoding,
+    affects_shebang: bool,
+}
+
+impl EncodingConversionPlan {
+    pub fn bytes(&self) -> &[u8] { &self.bytes }
+    pub fn edits(&self) -> &[Edit] { &self.edits }
+    pub fn encoding(&self) -> Encoding { self.encoding }
+    pub fn affects_shebang(&self) -> bool { self.affects_shebang }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EncodingConversionError {
+    #[error(transparent)]
+    Encoding(#[from] EncodingError),
+    #[error(transparent)]
+    Edit(#[from] EditError),
+    #[error("the document changed after the encoding conversion was prepared")]
+    StalePlan,
+    #[error("the document is read-only")]
+    ReadOnly,
+}
+
 /// Rope-backed text document. Text is always LF-normalized UTF-8 internally.
 #[derive(Debug)]
 pub struct Document {
@@ -161,6 +195,16 @@ impl Document {
         Ok(doc)
     }
 
+    /// Load using the explicit source policy and optional selected codec.
+    /// Selected encoding metadata is retained rather than autodetected again.
+    pub fn from_bytes_with_policy(bytes: &[u8], policy: SourcePolicy, selected: Option<Encoding>) -> Result<Self, EncodingError> {
+        let (text, encoding) = Encoding::decode_with_policy(bytes, policy, selected)?;
+        let mut document = Self::new(&text);
+        document.encoding = encoding;
+        document.saved_format.1 = encoding;
+        Ok(document)
+    }
+
     /// Replaces the content with a file's bytes (reload from disk): encoding and
     /// line endings are detected again (so a CRLF file stays CRLF), the undo
     /// history is cleared and the document is unmodified. The version keeps
@@ -198,6 +242,51 @@ impl Document {
     }
 
     // ----- metadata -------------------------------------------------------
+
+    /// Serialize under the same explicit Python/generic policy used for load.
+    pub fn to_bytes_with_policy(&self, policy: SourcePolicy) -> Result<Vec<u8>, EncodingError> {
+        self.encoding.encode_with_policy(&self.line_ending.apply(&self.text()), policy)
+    }
+
+    /// Plan a conversion without mutating text, format, markers or history.
+    pub fn prepare_encoding_conversion(&self, destination: Encoding, policy: SourcePolicy) -> Result<EncodingConversionPlan, EncodingConversionError> {
+        if self.read_only { return Err(EncodingConversionError::ReadOnly); }
+        let original = self.text();
+        let raw = self.line_ending.apply(&original);
+        let conversion = destination.plan_conversion(&raw, policy)?;
+        let proposed = LineEnding::normalize_to_lf(&conversion.text);
+        let edits = minimal_conversion_edit(&original, &proposed);
+        Ok(EncodingConversionPlan {
+            incarnation: Arc::clone(&self.incarnation), version: self.version,
+            format: self.format(), read_only: self.read_only,
+            bytes: conversion.bytes, edits, encoding: conversion.encoding,
+            affects_shebang: conversion.affects_shebang,
+        })
+    }
+
+    /// Publish a validated plan after the caller's disk write succeeds. This
+    /// records one text-and-encoding undo unit (or joins an active transaction),
+    /// but does not mark saved. Failed/stale publication changes nothing.
+    pub fn commit_encoding_conversion(&mut self, plan: EncodingConversionPlan, before: &[Selection], after: &[Selection]) -> Result<(), EncodingConversionError> {
+        if self.read_only { return Err(EncodingConversionError::ReadOnly); }
+        if !Arc::ptr_eq(&self.incarnation, &plan.incarnation) || self.version != plan.version || self.format() != plan.format || self.read_only != plan.read_only {
+            return Err(EncodingConversionError::StalePlan);
+        }
+        if plan.edits.is_empty() && self.encoding == plan.encoding { return Ok(()); }
+        let encoding_before = self.encoding;
+        let mut step = self.apply_step(plan.edits)?;
+        let content_before = self.content_id;
+        if step.edits.is_empty() {
+            self.apply_raw(&[]); // Format-only steps still have version/change-log identity.
+        } else {
+            self.content_id = self.next_content_id;
+            self.next_content_id += 1;
+        }
+        self.encoding = plan.encoding;
+        step.encoding = Some((encoding_before, plan.encoding));
+        self.undo.push(step, before.to_vec(), after.to_vec(), false, false, Some("Convert encoding".into()), content_before, self.content_id);
+        Ok(())
+    }
 
     pub fn version(&self) -> u64 {
         self.version
@@ -510,7 +599,7 @@ impl Document {
     pub fn undo(&mut self) -> Option<Vec<Selection>> {
         let t = self.undo.undo()?;
         for step in t.steps.iter().rev() {
-            self.apply_raw(&step.inverse);
+            self.apply_history_step(step, false);
         }
         self.content_id = t.content_before;
         let sel = t.before.clone();
@@ -521,7 +610,7 @@ impl Document {
     pub fn redo(&mut self) -> Option<Vec<Selection>> {
         let t = self.undo.redo()?;
         for step in &t.steps {
-            self.apply_raw(&step.edits);
+            self.apply_history_step(step, true);
         }
         self.content_id = t.content_after;
         let sel = t.after.clone();
@@ -541,11 +630,11 @@ impl Document {
         let (backward, forward) = self.undo.route(target)?;
         for &id in &backward {
             let t = self.undo.transaction(id);
-            for step in t.steps.iter().rev() { self.apply_raw(&step.inverse); }
+            for step in t.steps.iter().rev() { self.apply_history_step(step, false); }
         }
         for &id in &forward {
             let t = self.undo.transaction(id);
-            for step in &t.steps { self.apply_raw(&step.edits); }
+            for step in &t.steps { self.apply_history_step(step, true); }
         }
         let (content, selections) = self.undo.finish_selection(target, &backward, &forward);
         self.content_id = content;
@@ -570,10 +659,11 @@ impl Document {
     }
 
     /// Reverts the innermost scope and restores its initial selections. Save state and
-    /// file format remain unchanged. Rollback is available even if read-only was enabled.
+    /// legacy format setters remain unchanged; explicit conversion steps restore encoding.
+    /// Rollback is available even if read-only was enabled.
     pub fn rollback_transaction(&mut self, token: TransactionToken) -> Result<Vec<Selection>, HistoryError> {
         let (t, checkpoint) = self.undo.rollback(token)?;
-        for step in t.steps.iter().rev() { self.apply_raw(&step.inverse); }
+        for step in t.steps.iter().rev() { self.apply_history_step(step, false); }
         self.content_id = t.content_before;
         self.recognize_restored_content(&checkpoint);
         let (frame_token, markers) = self.marker_frames.pop().expect("marker scope matches undo scope");
@@ -677,7 +767,7 @@ impl Document {
             }
         }
         if edits.is_empty() {
-            return Ok(Step { edits, inverse: Vec::new() });
+            return Ok(Step { edits, inverse: Vec::new(), encoding: None });
         }
         // Build inverse edits in post-edit coordinates.
         let mut inverse = Vec::with_capacity(edits.len());
@@ -690,7 +780,14 @@ impl Document {
             delta += e.text.len() as i64 - u32::from(e.range.len()) as i64;
         }
         self.apply_raw(&edits);
-        Ok(Step { edits, inverse })
+        Ok(Step { edits, inverse, encoding: None })
+    }
+
+    fn apply_history_step(&mut self, step: &Step, forward: bool) {
+        self.apply_raw(if forward { &step.edits } else { &step.inverse });
+        if let Some((before, after)) = step.encoding {
+            self.encoding = if forward { after } else { before };
+        }
     }
 
     /// Applies sorted, non-overlapping edits from last to first.
@@ -722,6 +819,22 @@ impl Document {
             self.change_log.pop_front();
         }
     }
+}
+
+/// Preserve untouched owners around the one contiguous cookie/shebang change.
+/// Prefix and suffix boundaries never split UTF-8 code points.
+fn minimal_conversion_edit(original: &str, proposed: &str) -> Vec<Edit> {
+    if original == proposed { return Vec::new(); }
+    let common = original.bytes().zip(proposed.bytes()).take_while(|(a, b)| a == b).count();
+    let start = rustpy_core::floor_char_boundary(original, common);
+    let suffix = original[start..].bytes().rev().zip(proposed[start..].bytes().rev()).take_while(|(a, b)| a == b).count();
+    let mut old_end = original.len() - suffix;
+    let mut new_end = proposed.len() - suffix;
+    while !original.is_char_boundary(old_end) || !proposed.is_char_boundary(new_end) {
+        old_end += 1;
+        new_end += 1;
+    }
+    vec![Edit::replace(TextRange::new(TextSize::new(start as u32), TextSize::new(old_end as u32)), &proposed[start..new_end])]
 }
 
 #[cfg(test)]
