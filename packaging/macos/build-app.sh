@@ -74,8 +74,9 @@ if [[ -n ${NOTARY_PROFILE:-} && -z ${CODESIGN_IDENTITY:-} ]]; then
 fi
 VERSION="$(awk -F'"' '/^\[/ { section = $0 } section == "[workspace.package]" && $1 ~ /^version *= *$/ { print $2; exit }' Cargo.toml)"
 [[ -n $VERSION ]] || die "cannot read the [workspace.package] version from Cargo.toml"
-# CFBundleVersion allows at most three dot-separated integers: drop "-beta.1" / "+build".
+# Both Apple version fields use the numeric SemVer core, never "-beta.1" / "+build".
 BUNDLE_VERSION="${VERSION%%[-+]*}"
+[[ $BUNDLE_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "bundle version must have three numeric components: $VERSION"
 SVG="$ROOT/packaging/linux/rustpy.svg"
 APP="$OUT/RustPy.app"
 mkdir -p -- "$OUT"
@@ -185,7 +186,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>${VERSION}</string>
+	<string>${BUNDLE_VERSION}</string>
 	<key>CFBundleVersion</key>
 	<string>${BUNDLE_VERSION}</string>
 	<key>LSApplicationCategoryType</key>

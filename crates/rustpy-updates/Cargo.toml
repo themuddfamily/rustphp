@@ -10,5 +10,7 @@ description = "RustPy IDE: update checks against GitHub Releases (versions, rele
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rustpy-net.workspace = true
+url = "2"
 # Declared like rustpy-packages / rustpy-ai do (ureq is not in [workspace.dependencies]).
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }

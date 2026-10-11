@@ -34,6 +34,8 @@ pub(super) struct UpdatesUi {
 
 struct RunningCheck {
     rx: crossbeam_channel::Receiver<Result<Vec<Release>, FetchError>>,
+    /// The canonical API URL (or invalid setting) this worker was started for.
+    repository: Result<String, FetchError>,
     /// Help › Check for Updates or the Settings button: the result is shown in a window.
     manual: bool,
 }
@@ -211,20 +213,21 @@ impl IdeApp {
     }
 
     fn start_update_check(&mut self, manual: bool) {
-        let repository = self.settings.updates.repository.clone();
+        let repository = rustpy_updates::releases_api_url(&self.settings.updates.repository);
+        let worker_repository = repository.clone();
         let feed = if self.updates_headless() { std::env::var("RUSTPY_UPDATE_FEED").ok().filter(|f| !f.trim().is_empty()) } else { None };
         let (tx, rx) = crossbeam_channel::bounded(1);
         let spawned = std::thread::Builder::new().name("update-check".into()).spawn(move || {
             let result = match feed {
                 Some(spec) => rustpy_updates::fetch_from_test_feed(&spec),
-                None => rustpy_updates::releases_api_url(&repository).and_then(|url| rustpy_updates::fetch_releases(&url)),
+                None => worker_repository.and_then(|url| rustpy_updates::fetch_releases(&url)),
             };
             let _ = tx.send(result);
         });
         match spawned {
             Ok(_) => {
                 self.updates.scheduler.started();
-                self.updates.check = Some(RunningCheck { rx, manual });
+                self.updates.check = Some(RunningCheck { rx, repository, manual });
             }
             Err(e) => {
                 log::warn!("cannot start the update check: {e}");
@@ -237,6 +240,18 @@ impl IdeApp {
 
     fn poll_update_check(&mut self, now: i64) {
         let Some(check) = &self.updates.check else { return };
+        if check.repository != rustpy_updates::releases_api_url(&self.settings.updates.repository) {
+            // The old worker may still be on the network. Dropping its receiver
+            // prevents its result or timestamp from being attributed to the new
+            // repository; a waiting manual window checks the new setting instead.
+            let retry = check.manual && matches!(self.updates.window, Some(UpdateWindow::Checking));
+            self.updates.check = None;
+            self.updates.scheduler = rustpy_updates::Scheduler::default();
+            self.updates.last_outcome = None;
+            self.updates.notification = None;
+            if retry { self.start_update_check(true); }
+            return;
+        }
         let result = match check.rx.try_recv() {
             Ok(r) => r,
             Err(crossbeam_channel::TryRecvError::Empty) => return,
@@ -630,5 +645,39 @@ mod tests {
         assert!(!page_modified(&old, &new));
         new.updates.channel = "eap".into();
         assert!(page_modified(&old, &new));
+    }
+
+    #[test]
+    fn repository_changes_discard_old_results_without_recording_a_check() {
+        let mut app = IdeApp::new(Settings { reopen_last_project: false, ..Settings::default() }, None);
+        app.settings.updates.repository = "new/repository".into();
+        app.settings.updates.last_check = 42;
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let release = rustpy_updates::parse_releases(r#"[{"tag_name":"v999.0.0","html_url":"https://old.example/release"}]"#).unwrap();
+        tx.send(Ok(release.clone())).unwrap();
+        app.updates.check = Some(RunningCheck { rx, repository: rustpy_updates::releases_api_url("old/repository"), manual: false });
+        app.updates.scheduler.started();
+        app.updates.last_outcome = Some("old repository result".into());
+        app.updates.notification = Some(Box::new(release[0].clone()));
+        app.poll_update_check(100);
+        assert!(app.updates.check.is_none());
+        assert!(!app.updates.scheduler.is_running());
+        assert!(app.updates.last_outcome.is_none());
+        assert!(app.updates.notification.is_none());
+        assert_eq!(app.settings.updates.last_check, 42);
+
+        // Even an empty old receiver must be dropped immediately. A waiting
+        // manual check is restarted for the new setting, not promoted from the
+        // stale automatic request. An invalid setting avoids network in tests.
+        app.settings.updates.repository = "invalid".into();
+        let (_tx, rx) = crossbeam_channel::bounded(1);
+        app.updates.check = Some(RunningCheck { rx, repository: rustpy_updates::releases_api_url("old/repository"), manual: true });
+        app.updates.window = Some(UpdateWindow::Checking);
+        app.poll_update_check(101);
+        let current = app.updates.check.as_ref().unwrap();
+        assert_eq!(current.repository, rustpy_updates::releases_api_url("invalid"));
+        assert!(current.manual);
+        assert!(matches!(app.updates.window, Some(UpdateWindow::Checking)));
+        assert_eq!(app.settings.updates.last_check, 42);
     }
 }

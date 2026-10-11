@@ -31,12 +31,15 @@ die() { echo "build-flatpak: $*" >&2; exit 1; }
 SOURCES_ONLY=0
 INSTALL=1
 BUNDLE=0
+ARCH=""
 EXTRA=()
 while (($#)); do
   case "$1" in
     --sources-only) SOURCES_ONLY=1 ;;
     --no-install) INSTALL=0 ;;
     --bundle) BUNDLE=1 ;;
+    --arch) (($# >= 2)) || die "--arch needs an architecture"; ARCH="$2"; [[ -n $ARCH ]] || die "--arch needs an architecture"; shift ;;
+    --arch=*) ARCH="${1#--arch=}"; [[ -n $ARCH ]] || die "--arch needs an architecture" ;;
     -h|--help) usage; exit 0 ;;
     *) EXTRA+=("$1") ;;
   esac
@@ -87,15 +90,17 @@ echo "Cargo sources: $SOURCES"
 
 # --- 2. flatpak-builder ---------------------------------------------------------
 command -v flatpak-builder >/dev/null 2>&1 || die "flatpak-builder not found (e.g. 'sudo apt install flatpak-builder' or 'sudo dnf install flatpak-builder')"
+ARCH="${ARCH:-$(flatpak --default-arch)}"
+[[ $ARCH =~ ^[A-Za-z0-9_]+$ ]] || die "invalid Flatpak architecture: $ARCH"
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-ARGS=(--user --force-clean --install-deps-from=flathub --state-dir="$WORK/state" --repo="$WORK/repo")
+ARGS=(--arch="$ARCH" --user --force-clean --install-deps-from=flathub --state-dir="$WORK/state" --repo="$WORK/repo")
 if ((INSTALL)); then
   ARGS+=(--install)
 fi
 flatpak-builder "${ARGS[@]}" ${EXTRA[@]+"${EXTRA[@]}"} "$WORK/build-dir" "$MANIFEST"
 if ((BUNDLE)); then
-  BUNDLE_FILE="$WORK/RustPy-$VERSION-$(uname -m).flatpak"
-  flatpak build-bundle "$WORK/repo" "$BUNDLE_FILE" "$APP_ID"
+  BUNDLE_FILE="$WORK/RustPy-$VERSION-$ARCH.flatpak"
+  flatpak build-bundle --arch="$ARCH" "$WORK/repo" "$BUNDLE_FILE" "$APP_ID"
   echo "Flatpak bundle: $BUNDLE_FILE"
 fi
 if ((INSTALL)); then
