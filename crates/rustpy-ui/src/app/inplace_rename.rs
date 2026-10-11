@@ -14,7 +14,7 @@
 use super::*;
 use crate::editor::state::{map_offset, LastOp};
 use crate::editor::Caret;
-use rustpy_semantic::usages::RenameCheck;
+use rustpy_refactor::rename::RenameCheck;
 use rustpy_text::{ContentCheckpoint, Edit, EditGroup};
 
 /// What an in-place session renames.
@@ -612,7 +612,7 @@ mod tests {
         db.set_file_text(Path::new("/proj/rn4.py"), src);
         let file = db.file_for_path(Path::new("/proj/rn4.py")).unwrap();
         let at = TextSize::new(src.find("excited").unwrap() as u32);
-        let check = usages::rename_check(&db, &file, at).unwrap();
+        let check = rustpy_refactor::rename::rename_check(&db, &file, at).unwrap();
         let ranges: Vec<TextRange> = usages::find_usages(&db, &file, at, &[PathBuf::from("/proj/rn4.py")]).iter().map(|u| u.range).collect();
         assert_eq!(ranges.len(), 3);
         let (mut state, mut sess) = session_on(src, ranges.clone(), at, check.clone());

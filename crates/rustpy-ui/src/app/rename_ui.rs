@@ -12,7 +12,7 @@
 use super::*;
 use crate::refactor_preview::{GroupKind, PreviewItem, RefactorPreview};
 use rustpy_refactor::refactor2::FileOp;
-use rustpy_semantic::usages::{RenameConflict, RenameOptions, RenamePlan};
+use rustpy_refactor::rename::{self, RenameConflict, RenameOptions, RenamePlan};
 
 /// Where Rename started: the symbol at `offset` in `path`, at document `version`.
 #[derive(Clone, Debug)]
@@ -125,7 +125,7 @@ fn file_label(path: &Path) -> String {
 fn check_closed_file(path: &Path, edits: &[(TextRange, String)], old_name: &str) -> Result<(), String> {
     let name = file_label(path);
     let text = std::fs::read_to_string(path).map_err(|e| format!("{name} cannot be read ({e}): nothing was renamed"))?;
-    usages::apply_rename_edits(&text, edits, old_name).map_err(|_| format!("{name} changed since the usages were found: nothing was renamed. Run Rename again"))?;
+    rename::apply_rename_edits(&text, edits, old_name).map_err(|_| format!("{name} changed since the usages were found: nothing was renamed. Run Rename again"))?;
     std::fs::OpenOptions::new().append(true).open(path).map_err(|e| format!("{name} cannot be written ({e}): nothing was renamed"))?;
     Ok(())
 }
@@ -167,7 +167,7 @@ impl IdeApp {
             self.set_status("Place the caret on a symbol to rename");
             return;
         };
-        if let Err(e) = usages::check_rename_target(&analysis, &sym) {
+        if let Err(e) = rename::check_rename_target(&analysis, &sym) {
             self.set_status(e);
             return;
         }
@@ -175,7 +175,7 @@ impl IdeApp {
         let search_in_comments = self.settings.refactoring.search_in_comments;
         if self.settings.refactoring.rename_in_place && !force_dialog {
             let files = self.project_files();
-            if let (Some(r), Ok(check)) = (usages::inplace_rename(&analysis, &file, caret, &files, search_in_comments), usages::rename_check(&analysis, &file, caret)) {
+            if let (Some(r), Ok(check)) = (rename::inplace_rename(&analysis, &file, caret, &files, search_in_comments), rename::rename_check(&analysis, &file, caret)) {
                 self.start_inplace_rename(i, r.ranges, caret, super::inplace_rename::InplaceKind::Rename, check);
                 if r.strings_left_out > 0 {
                     self.set_status(format!("Rename '{old_name}' in place: {} string literal(s) with the same text are left as they are (Shift+F6 again for the dialog)", r.strings_left_out));
@@ -197,7 +197,7 @@ impl IdeApp {
         }
         let (analysis, file) = self.analysis_file(i).ok_or("The file is not part of the project's analysis")?;
         let files = self.project_files();
-        usages::rename_plan(&analysis, &file, st.origin.offset, st.name.trim(), &files, RenameOptions { search_in_comments: st.search_in_comments })
+        rename::rename_plan(&analysis, &file, st.origin.offset, st.name.trim(), &files, RenameOptions { search_in_comments: st.search_in_comments })
     }
 
     /// Renames `old_name` to `new_name` at `places`, all or nothing: if any

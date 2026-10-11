@@ -107,7 +107,7 @@ fn ui_searches_do_not_wait_for_background_scans() {
     let (d, f, p) = (db.clone(), file.clone(), paths.clone());
     assert_eq!(finishes("Show Usages", move || usages::find_usages(&d, &f, at, &p).len()), expected);
     let (d, f, p) = (db.clone(), file.clone(), paths.clone());
-    let edits = finishes("Rename", move || usages::rename(&d, &f, at, "assist", &p).unwrap());
+    let edits = finishes("Rename", move || rustpy_refactor::rename::rename(&d, &f, at, "assist", &p).unwrap());
     assert_eq!(edits.len(), 25);
     let (d, f, p) = (db.clone(), file.clone(), paths.clone());
     let callers = finishes("Call Hierarchy", move || rustpy_semantic::hierarchy::callers(&d, &f, at, &p).len());
@@ -124,7 +124,7 @@ fn background_scans_do_not_wait_for_the_global_pool() {
     let found = finishes("Find Usages in the background", move || usages::find_usages_with_progress(&d, &f, at, &p, &ProgressReporter::new()).unwrap().len());
     assert_eq!(found, 1 + 24 * 2);
     let (d, f, p) = (db.clone(), file.clone(), paths.clone());
-    let edits = finishes("Rename in the background", move || usages::rename_with_progress(&d, &f, at, "assist", &p, &ProgressReporter::new()).unwrap());
+    let edits = finishes("Rename in the background", move || rustpy_refactor::rename::rename_with_progress(&d, &f, at, "assist", &p, &ProgressReporter::new()).unwrap());
     assert_eq!(edits.len(), 25);
     let (d, p) = (db.clone(), paths.clone());
     let opts = InspectionOptions { pep8: false, ..InspectionOptions::default() };

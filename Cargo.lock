@@ -3729,6 +3729,7 @@ dependencies = [
  "rustpy-grammar",
  "rustpy-highlight",
  "rustpy-project",
+ "rustpy-refactor",
  "rustpy-regex",
  "rustpy-search",
  "rustpy-semantic",

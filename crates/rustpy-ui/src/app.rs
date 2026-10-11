@@ -1942,7 +1942,7 @@ impl IdeApp {
                     match r.rename_ranges.first() {
                         Some(first) => {
                             let name = self.tabs[i].state.doc.slice(*first);
-                            self.start_inplace_rename(i, r.rename_ranges.clone(), first.start(), inplace_rename::InplaceKind::Introduced(title), usages::RenameCheck::identifier_only(&name));
+                            self.start_inplace_rename(i, r.rename_ranges.clone(), first.start(), inplace_rename::InplaceKind::Introduced(title), rustpy_refactor::rename::RenameCheck::identifier_only(&name));
                         }
                         None => self.set_status(title),
                     }

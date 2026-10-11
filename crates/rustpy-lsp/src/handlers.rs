@@ -10,6 +10,7 @@ use lsp_types::{
 use rustpy_core::{TextRange, TextSize};
 use rustpy_semantic::features::{self, HoverInfo};
 use rustpy_semantic::{hierarchy, usages};
+use rustpy_refactor::rename;
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::SyntaxKind;
 
@@ -186,7 +187,7 @@ pub fn prepare_rename(snap: &Snapshot, params: TextDocumentPositionParams) -> HR
     let doc = snap.doc(&params.text_document.uri)?;
     let offset = doc.offset(params.position, snap.enc);
     let Some(tok) = features::ident_at(&doc.file, offset).filter(|t| t.kind() == SyntaxKind::IDENT) else { return Ok(None) };
-    usages::check_rename_at(&snap.analysis, &doc.file, tok.text_range().start()).map_err(LspError::failed)?;
+    rename::check_rename_at(&snap.analysis, &doc.file, tok.text_range().start()).map_err(LspError::failed)?;
     Ok(Some(PrepareRenameResponse::RangeWithPlaceholder { range: doc.index.range(tok.text_range(), snap.enc), placeholder: tok.text().to_string() }))
 }
 
@@ -200,7 +201,7 @@ pub fn rename(snap: &Snapshot, params: RenameParams) -> HResult<Option<Workspace
     let offset = features::ident_at(&doc.file, offset).map(|t| t.text_range().start()).unwrap_or(offset);
     let files = snap.project_files();
     snap.check_cancelled()?;
-    let edits = usages::rename(&snap.analysis, &doc.file, offset, &params.new_name, &files).map_err(LspError::failed)?;
+    let edits = rename::rename(&snap.analysis, &doc.file, offset, &params.new_name, &files).map_err(LspError::failed)?;
     snap.check_cancelled()?;
     Ok(Some(workspace_edit(snap, edits)?))
 }
