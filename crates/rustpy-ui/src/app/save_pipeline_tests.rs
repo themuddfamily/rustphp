@@ -145,6 +145,7 @@ fn caret_whitespace_toggle_preserves_markdown_and_python_strings_independently()
     assert!(bytes.starts_with(b"text='''a  \nb  '''\n")); assert!(bytes.ends_with(b"x=1\ny=2\n"));
     let (_directory, mut app, path) = fixture("m.md", b"hard break  \ntrim me   ", "root=true\n[*]\ntrim_trailing_whitespace=true\n");
     app.settings.editor.keep_trailing_spaces_on_caret_line = false;
+    app.settings.editor.ensure_newline_at_eof = false;
     assert!(app.save_tab(0)); assert_eq!(std::fs::read(&path).unwrap(), b"hard break  \ntrim me   ");
 }
 
@@ -250,9 +251,11 @@ fn save_action_strip_caret_editorconfig_matrix_uses_only_caret_heads() {
                 app.settings.editor.ensure_newline_at_eof = false;
                 let change = baseline.find("changed=2").unwrap() + "changed=".len();
                 app.tabs[0].state.apply_text_edits(vec![(TextRange::new(TextSize::new(change as u32), TextSize::new(change as u32 + 1)), "4".into())], "Genuinely changed line");
-                let head = baseline.find("changed=").unwrap() as u32;
+                let head = (baseline.find("\nchanged=").unwrap() + 1) as u32;
                 // The anchor on unchanged line zero must never protect it.
                 app.tabs[0].state.set_carets(vec![Caret::new(TextSize::new(0), TextSize::new(head))]);
+                assert_eq!(app.tabs[0].state.doc.line_of(app.tabs[0].state.primary().head()), 1);
+                assert_eq!(app.tabs[0].state.doc.line_of(app.tabs[0].state.primary().sel.anchor), 0);
                 let effective = match ec_trim { Some(true) => StripTrailing::All, Some(false) => StripTrailing::None, None => strip };
                 let unchanged = if effective == StripTrailing::All { "" } else { "  " };
                 let dirty = if !protect_head && effective != StripTrailing::None { "" } else { "  " };
