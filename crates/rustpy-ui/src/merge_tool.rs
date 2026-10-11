@@ -198,7 +198,7 @@ fn read_text(path: &Path) -> anyhow::Result<Option<(String, LineEnding, rustpy_t
     if !utf16 && bytes[..bytes.len().min(8192)].contains(&0) {
         return Ok(None);
     }
-    let (text, encoding) = rustpy_text::Encoding::decode(&bytes).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let (text, encoding) = rustpy_text::Encoding::decode_with_policy(&bytes, rustpy_text::SourcePolicy::Generic, None).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let (ending, _) = LineEnding::detect(&text);
     Ok(Some((LineEnding::normalize_to_lf(&text).into_owned(), ending, encoding)))
 }
@@ -446,7 +446,7 @@ struct MergeApp {
 }
 
 fn write_merge_result(path: &Path, result: &str, ending: LineEnding, encoding: rustpy_text::Encoding) -> anyhow::Result<()> {
-    let bytes = encoding.encode(&ending.apply(result))?;
+    let bytes = encoding.encode_with_policy(&ending.apply(result), rustpy_text::SourcePolicy::Generic)?;
     crate::editor::save_actions::safe_write(path, &bytes)?;
     Ok(())
 }
@@ -668,6 +668,19 @@ mod tests {
             }
         }
         std::fs::write(&path, b"\xff\xfea").unwrap(); assert!(read_text(&path).is_err());
+    }
+
+    #[test]
+    fn generic_diff_and_merge_ignore_python_cookie_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        let source = "# coding: latin-1\r\ntext = é😀\r\n";
+        std::fs::write(&path, source.as_bytes()).unwrap();
+        let (text, ending, encoding) = read_text(&path).unwrap().unwrap();
+        assert_eq!(encoding, rustpy_text::Encoding::Utf8);
+        assert_eq!(text, "# coding: latin-1\ntext = é😀\n");
+        write_merge_result(&path, &text.replace("é", "à"), ending, encoding).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), source.replace("é", "à").as_bytes());
     }
 
     #[test]
