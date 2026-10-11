@@ -37,7 +37,7 @@ impl IdeApp {
                     for (number, entry) in entries.iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.add_space(16.0 * entry.depth.min(20) as f32);
-                            let label = entry.label.as_deref().unwrap_or("Initial state");
+                            let label = entry.label.as_deref().unwrap_or(if entry.parent.is_none() { "Initial state" } else { "Edit" });
                             let current = if entry.is_current { " (current)" } else { "" };
                             if ui.selectable_label(state.selected == entry.id, format!("{number}. {label}{current}")).clicked() {
                                 state.selected = entry.id;
