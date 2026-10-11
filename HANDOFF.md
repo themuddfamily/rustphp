@@ -76,8 +76,16 @@ that list. This file tells the next agent where the work stands and how to conti
   `/tmp/rustpy-debugconsole-qa/outcomes.json`. Refreshed combined main also passed
   native prefix replacement (`/tmp/rustpy-reviewed-final-smoke/`). The only new
   QA repair awaiting integration is the refused-rename modified badge. Roadmap
-  diagnostic/crash-hook and custom JSON UI theme batches are starting in separate
-  worktrees; they merge after that repair. Read-only roadmap gap analyses
+  diagnostic/crash-hook and custom JSON UI theme batches are active in separate
+  worktrees (`/tmp/rustpy-diagnostics-fixes`, `/tmp/rustpy-custom-ui-themes`);
+  they merge after that repair. Root wired the diagnostic Help/Find Action export
+  in the diagnostics worktree; source is unmerged and its gates are pending.
+  Independent font review found 🙂/🫠 missing in all four editor faces despite
+  existing font tests; an installed bitmap-color font rendered empty glyphs.
+  An outline emoji repair is active at `/tmp/rustpy-modern-emoji`; its one-line
+  startup-theme integration waits for the custom-theme author to freeze, avoiding
+  overlapping edits. Actual-glyph probes pass the proposed outline fallback;
+  final gates, native checks and independent review are still required. Read-only roadmap gap analyses
   identified missing VFS, diagnostics/crash hooks, session scroll/untitled restore,
   navigation bar, custom UI themes, encoding correctness, marker consumers and
   an undo tree. No partial requirement has been marked complete from this audit.
