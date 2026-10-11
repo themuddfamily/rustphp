@@ -7,6 +7,6 @@ mod undo;
 pub mod util;
 
 pub use document::{ContentCheckpoint, Document, Edit, EditError, EditGroup, Selection};
-pub use encoding::{Encoding, LineEnding};
+pub use encoding::{Encoding, EncodingError, LineEnding};
 pub use rustpy_core::{Position, TextRange, TextSize};
 pub use undo::Transaction;

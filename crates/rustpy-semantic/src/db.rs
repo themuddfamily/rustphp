@@ -488,8 +488,16 @@ impl Analysis {
         let path = normalized.as_path();
         match self.cached(path) {
             Some(f) => self.fresh(f, true).map(|f| f.text.clone()),
-            None => self.vfs.read(path, self.read_limits()).ok().and_then(|s| std::str::from_utf8(&s.bytes).ok().map(Arc::from)),
+            None => self.vfs.read(path, self.read_limits()).ok().and_then(|s| rustpy_text::Encoding::decode_python_source(&s.bytes).ok().map(Arc::from)),
         }
+    }
+
+    /// Explains a failed disk-source decode for callers whose lookup returned
+    /// `None`. Open editor text is authoritative and has no disk decode error.
+    pub fn file_encoding_error(&self, path: &Path) -> Option<rustpy_text::EncodingError> {
+        if self.cached(&normalize_path(path)).is_some_and(|file| file.disk_stamp.is_none()) { return None; }
+        let snapshot = self.vfs.read(path, self.read_limits()).ok()?;
+        rustpy_text::Encoding::decode_python_source(&snapshot.bytes).err()
     }
 
     /// `f`, or its current contents when the disk copy changed since it was
@@ -535,7 +543,10 @@ impl Analysis {
             Ok(snapshot) => snapshot,
             Err(_) => { if reuse.is_some() { self.invalidate_path(path); } return None; }
         };
-        let text = std::str::from_utf8(&snapshot.bytes).ok()?.to_owned();
+        let text = match rustpy_text::Encoding::decode_python_source(&snapshot.bytes) {
+            Ok(text) => text,
+            Err(error) => { log::warn!("Cannot decode {}: {error}", path.display()); self.invalidate_path(path); return None; }
+        };
         let stamp = DiskStamp::of(path);
         let id = snapshot.id;
         let module_name = self.resolver.module_name_of(path);
@@ -706,6 +717,32 @@ mod tests {
         let second = db.file(id).unwrap(); assert_eq!(first.id, second.id); assert_ne!(first.disk_revision, second.disk_revision); assert_eq!(&*second.text, "x=2\n");
         assert_eq!(db.set_file_text(&dir.path().join("./m.py"), "editor=2\n"), id);
         assert_eq!(db.current_text(&path).as_deref(), Some("editor=2\n"));
+    }
+
+    #[test]
+    fn closed_and_open_sources_share_decoding_and_report_errors() {
+        let dir = tempdir::TempDir::new("rustpy-encoding-db").unwrap(); let path = dir.path().join("m.py");
+        let db = Analysis::for_project(dir.path());
+        for bytes in [b"# coding: latin-1\n\xe9 = 1\n".as_slice(), b"# coding: latin-1\n\xc2\xaa = 1\n", b"\xef\xbb\xbf\xc3\xa9 = 1\n"] {
+            std::fs::write(&path, bytes).unwrap();
+            let expected = rustpy_text::Encoding::decode_python_source(bytes).unwrap();
+            let closed = db.file_for_path(&path).unwrap();
+            assert_eq!(&*closed.text, expected);
+            assert_eq!(db.current_text(&path).as_deref(), Some(expected.as_str()));
+            let id = db.set_file_text(&path, &expected);
+            assert_eq!(id, closed.id);
+            let open = db.file(id).unwrap();
+            assert_eq!(open.scopes.scope(open.scopes.module_scope()).bindings.keys().collect::<Vec<_>>(), closed.scopes.scope(closed.scopes.module_scope()).bindings.keys().collect::<Vec<_>>());
+            db.close_file(&path);
+            assert_eq!(&*db.file(id).unwrap().text, expected);
+        }
+        std::fs::write(&path, b"# coding: utf-8\n\xff").unwrap();
+        assert!(db.file_for_path(&path).is_none());
+        assert!(db.current_text(&path).is_none());
+        assert!(db.file_encoding_error(&path).is_some());
+        db.set_file_text(&path, "editor = 1\n");
+        assert_eq!(db.current_text(&path).as_deref(), Some("editor = 1\n"));
+        assert!(db.file_encoding_error(&path).is_none());
     }
 
     #[test]

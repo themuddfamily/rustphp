@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ropey::{Rope, RopeSlice};
 use rustpy_core::{Position, TextRange, TextSize};
 
-use crate::encoding::{Encoding, LineEnding};
+use crate::encoding::{Encoding, EncodingError, LineEnding};
 use crate::undo::{Step, UndoHistory};
 
 /// A caret with an anchor; `anchor == head` means no selection.
@@ -148,20 +148,22 @@ impl Document {
     }
 
     /// Creates a document from raw file bytes, detecting encoding and line endings.
-    pub fn from_bytes(bytes: &[u8]) -> Self {
-        let (text, encoding) = Encoding::decode(bytes);
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, EncodingError> {
+        let (text, encoding) = Encoding::decode(bytes)?;
         let mut doc = Self::new(&text);
         doc.encoding = encoding;
         doc.saved_format.1 = encoding;
-        doc
+        Ok(doc)
     }
 
     /// Replaces the content with a file's bytes (reload from disk): encoding and
     /// line endings are detected again (so a CRLF file stays CRLF), the undo
     /// history is cleared and the document is unmodified. The version keeps
     /// increasing so caches keyed on it are refreshed.
-    pub fn reload_from_bytes(&mut self, bytes: &[u8]) {
-        self.reload_from(Self::from_bytes(bytes));
+    pub fn reload_from_bytes(&mut self, bytes: &[u8]) -> Result<(), EncodingError> {
+        let loaded = Self::from_bytes(bytes)?;
+        self.reload_from(loaded);
+        Ok(())
     }
 
     /// [`Document::reload_from_bytes`] with a document decoded elsewhere (a
@@ -175,7 +177,7 @@ impl Document {
     }
 
     /// Serializes the document using its encoding and line-ending convention.
-    pub fn to_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Result<Vec<u8>, EncodingError> {
         let text = self.text();
         self.encoding.encode(&self.line_ending.apply(&text))
     }
@@ -730,7 +732,7 @@ mod tests {
     #[test]
     fn ascii_latin1_cookie_controls_later_edit_and_save() {
         let original = b"#!/usr/bin/python\r\n# coding: latin-1\r\ns = \"ascii\"\r\n";
-        let mut d = Document::from_bytes(original);
+        let mut d = Document::from_bytes(original).unwrap();
         assert_eq!(d.encoding(), Encoding::Latin1);
         assert_eq!(d.line_ending(), LineEnding::CrLf);
         assert!(!d.is_modified());
@@ -738,24 +740,24 @@ mod tests {
         d.edit(vec![Edit::replace(TextRange::new(ts(at), ts(at + 5)), "é")], &[], &[], EditGroup::Separate, None).unwrap();
         assert!(d.is_modified());
         let saved = b"#!/usr/bin/python\r\n# coding: latin-1\r\ns = \"\xe9\"\r\n";
-        assert_eq!(d.to_bytes(), saved);
+        assert_eq!(d.to_bytes().unwrap(), saved);
         d.mark_saved();
-        d.reload_from_bytes(saved);
+        d.reload_from_bytes(saved).unwrap();
         assert_eq!(d.encoding(), Encoding::Latin1);
         assert!(d.text().contains("é"));
         assert!(!d.is_modified());
-        assert_eq!(d.to_bytes(), saved);
+        assert_eq!(d.to_bytes().unwrap(), saved);
     }
 
     #[test]
     fn latin1_cookie_preserves_utf8_shaped_bytes_on_load_and_reload() {
         let bytes = b"# coding: latin-1\r\ns = \"\xc3\xa9\"\r\n";
-        let mut d = Document::from_bytes(bytes);
+        let mut d = Document::from_bytes(bytes).unwrap();
         assert!(d.text().contains("Ã©"));
-        assert_eq!(d.to_bytes(), bytes);
-        d.reload_from_bytes(bytes);
+        assert_eq!(d.to_bytes().unwrap(), bytes);
+        d.reload_from_bytes(bytes).unwrap();
         assert_eq!(d.encoding(), Encoding::Latin1);
-        assert_eq!(d.to_bytes(), bytes);
+        assert_eq!(d.to_bytes().unwrap(), bytes);
     }
 
     #[test]
@@ -774,15 +776,15 @@ mod tests {
                 ] {
                     let source = format!("{}{}{}{}{}s = \"é\"\r", lines[0], first_end, lines[1], second_end,
                         if lines.len() > 2 { format!("{}\r", lines[2]) } else { String::new() });
-                    let mut d = Document::from_bytes(source.as_bytes());
+                    let mut d = Document::from_bytes(source.as_bytes()).unwrap();
                     assert_eq!(d.encoding(), encoding, "{source:?}");
                     assert!(d.text().contains(&format!("s = \"{value}\"")), "{source:?}: {}", d.text());
                     assert!(!d.is_modified());
-                    d.reload_from_bytes(source.as_bytes());
+                    d.reload_from_bytes(source.as_bytes()).unwrap();
                     assert_eq!(d.encoding(), encoding);
                     // Saves can normalize mixed separators, but retain each byte
                     // representing the Python string's declared encoding.
-                    let reloaded = Document::from_bytes(&d.to_bytes());
+                    let reloaded = Document::from_bytes(&d.to_bytes().unwrap()).unwrap();
                     assert_eq!(reloaded.text(), d.text());
                     assert_eq!(reloaded.encoding(), encoding);
                 }
@@ -791,13 +793,37 @@ mod tests {
     }
 
     #[test]
+    fn failed_reload_preserves_document_and_history() {
+        let mut d = Document::from_bytes(b"# coding: latin-1\r\nx=1\r\n").unwrap();
+        d.edit(vec![Edit::insert(d.len(), "é")], &[Selection::caret(ts(0))], &[Selection::caret(ts(1))], EditGroup::Separate, Some("Local")).unwrap();
+        d.set_read_only(true);
+        let (text, version, format) = (d.text(), d.version(), d.format());
+        assert!(d.reload_from_bytes(b"\xff\xfea").is_err());
+        assert_eq!((d.text(), d.version(), d.format()), (text, version, format));
+        assert!(d.is_read_only() && d.is_modified() && d.can_undo());
+        assert_eq!(d.undo_label(), Some("Local"));
+        assert_eq!(d.undo(), Some(vec![Selection::caret(ts(0))]));
+        assert!(!d.is_modified());
+    }
+
+    #[test]
+    fn failed_latin1_serialization_preserves_dirty_buffer() {
+        let mut d = Document::from_bytes(b"# coding: latin-1\nx=1\n").unwrap();
+        d.edit(vec![Edit::insert(d.len(), "😀")], &[], &[], EditGroup::Separate, None).unwrap();
+        let (text, version) = (d.text(), d.version());
+        assert!(d.to_bytes().is_err());
+        assert_eq!((d.text(), d.version()), (text, version));
+        assert!(d.is_modified() && d.can_undo());
+    }
+
+    #[test]
     fn crlf_roundtrip() {
-        let mut d = Document::from_bytes(b"a\r\nb\r\n");
+        let mut d = Document::from_bytes(b"a\r\nb\r\n").unwrap();
         assert_eq!(d.line_ending(), LineEnding::CrLf);
         assert_eq!(d.text(), "a\nb\n");
         d.edit(vec![Edit::insert(ts(1), "\r\nX")], &[], &[], EditGroup::Separate, None).unwrap();
         assert_eq!(d.text(), "a\nX\nb\n");
-        assert_eq!(d.to_bytes(), b"a\r\nX\r\nb\r\n");
+        assert_eq!(d.to_bytes().unwrap(), b"a\r\nX\r\nb\r\n");
     }
 
     #[test]
@@ -820,7 +846,7 @@ mod tests {
 
     #[test]
     fn changing_line_separator_or_encoding_modifies_the_document() {
-        let mut d = Document::from_bytes(b"a\nb\n");
+        let mut d = Document::from_bytes(b"a\nb\n").unwrap();
         assert!(!d.is_modified());
         d.set_line_ending(LineEnding::CrLf);
         assert!(d.is_modified(), "Save All and the close prompt must see the conversion");
@@ -835,18 +861,18 @@ mod tests {
         d.undo();
         assert_eq!(d.text(), "a\nb\n");
         assert!(d.is_modified());
-        let mut e = Document::from_bytes(b"x\n");
+        let mut e = Document::from_bytes(b"x\n").unwrap();
         e.set_encoding(Encoding::Utf8Bom);
         assert!(e.is_modified());
         // Normalizing a mixed file to its dominant separator is a change too.
-        let mut m = Document::from_bytes(b"a\r\nb\r\nc\n");
+        let mut m = Document::from_bytes(b"a\r\nb\r\nc\n").unwrap();
         assert!(m.has_mixed_line_endings() && !m.is_modified());
         m.set_line_ending(LineEnding::CrLf);
         assert!(!m.has_mixed_line_endings() && m.is_modified());
-        assert_eq!(m.to_bytes(), b"a\r\nb\r\nc\r\n");
+        assert_eq!(m.to_bytes().unwrap(), b"a\r\nb\r\nc\r\n");
         // Saving a mixed file writes one separator: no stale "mixed" warning afterwards.
-        let mut saved = Document::from_bytes(b"a\r\nb\r\nc\n");
-        assert_eq!(saved.to_bytes(), b"a\r\nb\r\nc\r\n");
+        let mut saved = Document::from_bytes(b"a\r\nb\r\nc\n").unwrap();
+        assert_eq!(saved.to_bytes().unwrap(), b"a\r\nb\r\nc\r\n");
         saved.mark_saved();
         assert!(!saved.has_mixed_line_endings() && !saved.is_modified());
         saved.set_line_ending(LineEnding::CrLf);
@@ -855,9 +881,9 @@ mod tests {
 
     #[test]
     fn reload_keeps_separators_and_advances_the_version() {
-        let mut d = Document::from_bytes(b"a\r\nb\r\n");
+        let mut d = Document::from_bytes(b"a\r\nb\r\n").unwrap();
         let v = d.version();
-        d.reload_from_bytes(b"x\r\ny\r\nz\r\n");
+        d.reload_from_bytes(b"x\r\ny\r\nz\r\n").unwrap();
         assert_eq!(d.text(), "x\ny\nz\n");
         assert_eq!(d.line_ending(), LineEnding::CrLf);
         assert!(!d.is_modified() && !d.can_undo());
@@ -871,7 +897,7 @@ mod tests {
         assert_eq!(r.text(), "new");
         // A document decoded elsewhere: same rules.
         let v = r.version();
-        r.reload_from(Document::from_bytes(b"p\r\nq\r\n"));
+        r.reload_from(Document::from_bytes(b"p\r\nq\r\n").unwrap());
         assert!(r.version() > v && r.is_read_only() && !r.is_modified());
         assert_eq!((r.text().as_str(), r.line_ending()), ("p\nq\n", LineEnding::CrLf));
     }

@@ -284,7 +284,12 @@ pub fn inspect_files(analysis: &Analysis, project: &Path, files: &[PathBuf], pro
                             let diags = python_diagnostics(analysis, &file, opts, &profile.groups, &dictionary);
                             (file.text.to_string(), diags)
                         }
-                        None => continue,
+                        None => {
+                            let Some(error) = analysis.file_encoding_error(path) else { continue };
+                            // Report a source failure without pretending a decoded
+                            // empty file was successfully analyzed.
+                            (String::new(), vec![Diagnostic::new(TextRange::empty(TextSize::new(0)), Severity::Error, "PySyntaxError", format!("Cannot decode source: {error}"))])
+                        },
                     }
                 } else {
                     match std::fs::read_to_string(path) {
@@ -459,6 +464,15 @@ pub fn run_with(args: &InspectArgs, settings: &Settings, interpreter: Option<Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_source_encoding_is_reported_instead_of_skipped() {
+        let dir = project_with(&[("bad.py", "# coding: unknown-codec\nx=1\n")]);
+        let out = dir.path().join("report"); let a = args(dir.path(), &out, ReportFormat::Json);
+        run_inspect(&a, &quiet_settings());
+        let report = std::fs::read_to_string(out.join("PySyntaxError.json")).unwrap();
+        assert!(report.contains("Cannot decode source") && report.contains("unknown-codec"), "{report}");
+    }
 
     #[test]
     fn large_left_associative_expression_has_enough_worker_stack() {

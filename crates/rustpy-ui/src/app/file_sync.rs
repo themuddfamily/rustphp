@@ -255,7 +255,10 @@ impl IdeApp {
                     self.external_changes.push(path);
                 }
             } else if let Ok(snapshot) = snapshot {
-                self.tabs[i].state.reload_from_bytes(&snapshot.bytes);
+                if let Err(error) = self.tabs[i].state.reload_from_bytes(&snapshot.bytes) {
+                    self.set_status(format!("Cannot reload {}: {error}", path.display()));
+                    continue;
+                }
                 self.refresh_notebook_from_document(i);
                 self.disk_revisions.insert(path.clone(), revision);
                 self.set_status(format!("Reloaded {} (changed on disk)", path.display()));
@@ -274,7 +277,10 @@ impl IdeApp {
             .read(&path, self.normal_editor_read_limits())
         {
             Ok(snapshot) => {
-                self.tabs[i].state.reload_from_bytes(&snapshot.bytes);
+                if let Err(error) = self.tabs[i].state.reload_from_bytes(&snapshot.bytes) {
+                    self.set_status(format!("Cannot reload {}: {error}", path.display()));
+                    return;
+                }
                 self.refresh_notebook_from_document(i);
                 self.disk_revisions
                     .insert(path.clone(), Some(snapshot.revision));
@@ -319,6 +325,60 @@ mod tests {
             "test edit",
         );
     }
+    #[test]
+    fn ordinary_open_edit_save_preserves_supported_format_and_raw_revision() {
+        let dir = Scratch::new();
+        for encoding in [rustpy_text::Encoding::Latin1, rustpy_text::Encoding::Utf8Bom, rustpy_text::Encoding::Utf16Le, rustpy_text::Encoding::Utf16Be] {
+            let python = matches!(encoding, rustpy_text::Encoding::Latin1 | rustpy_text::Encoding::Utf8Bom);
+            let path = dir.0.join(if python { "m.py" } else { "m.txt" });
+            let text = if encoding == rustpy_text::Encoding::Latin1 { "# coding: latin-1\r\nx='é'\r\n" } else { "x='é'\r\n" };
+            std::fs::write(&path, encoding.encode(text).unwrap()).unwrap();
+            let mut app = IdeApp::new(Settings::default(), None); app.open_file(&path);
+            assert_eq!(app.tabs.len(), 1); assert_eq!(app.tabs[0].state.doc.encoding(), encoding);
+            let at = app.tabs[0].state.doc.text().find('é').unwrap() as u32;
+            app.tabs[0].state.apply_text_edits(vec![(TextRange::new(TextSize::new(at), TextSize::new(at+2)), "à".into())], "Unicode edit");
+            assert!(app.save_tab(0), "{:?}", app.status);
+            let saved = encoding.encode(&text.replace('é', "à")).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), saved);
+            assert_eq!(app.disk_revisions[&path], Some(rustpy_core::vfs::ContentRevision::of(&saved)));
+            assert!(!app.tabs[0].state.doc.is_modified());
+        }
+    }
+
+    #[test]
+    fn encoding_failures_preserve_tab_baseline_history_and_disk() {
+        let dir = Scratch::new(); let path = dir.0.join("m.py");
+        let original = b"# coding: latin-1\r\nx=1\r\n";
+        std::fs::write(&path, original).unwrap();
+        let mut app = IdeApp::new(Settings::default(), None); app.open_file(&path);
+        let baseline = app.disk_revisions[&path];
+        let end = app.tabs[0].state.doc.len();
+        app.tabs[0].state.apply_text_edits(vec![(TextRange::empty(end), "# 😀\n".into())], "Unrepresentable edit");
+        let text = app.tabs[0].state.doc.text(); let version = app.tabs[0].state.doc.version();
+        let carets = app.tabs[0].state.carets.clone();
+        assert!(!app.save_all());
+        let cfg = RunConfig { kind: RunConfigKind::Program { program: "sh".into(), args: vec!["-c".into(), format!("touch {}", dir.0.join("ran").display())] }, ..Default::default() };
+        app.launch_config(cfg, crate::run_context::RunMode::Run);
+        assert!(app.run_panel.sessions.is_empty() && !dir.0.join("ran").exists());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(app.tabs[0].state.doc.text(), text);
+        assert!(app.tabs[0].state.doc.is_modified());
+        assert_eq!(app.disk_revisions[&path], baseline);
+        app.tabs[0].state.doc.set_read_only(true);
+        std::fs::write(&path, b"# coding: utf-8\n\xff").unwrap();
+        app.reload_tab_from_disk(0);
+        assert_eq!(app.tabs[0].state.doc.text(), text);
+        assert_eq!(app.tabs[0].state.doc.version(), version);
+        assert_eq!(app.tabs[0].state.carets, carets);
+        assert!(app.tabs[0].state.doc.is_read_only() && app.tabs[0].state.doc.can_undo());
+        assert_eq!(app.disk_revisions[&path], baseline);
+        assert!(app.status.as_ref().is_some_and(|(message, _)| message.contains("UTF-8")));
+        let rejected = dir.0.join("bad.py"); std::fs::write(&rejected, b"\xff\xfea").unwrap();
+        app.open_file(&rejected);
+        assert_eq!(app.tabs.len(), 1);
+        assert!(!app.disk_revisions.contains_key(&rejected));
+    }
+
     #[test]
     fn same_metadata_edits_and_raw_format_changes_reload() {
         let dir = Scratch::new();

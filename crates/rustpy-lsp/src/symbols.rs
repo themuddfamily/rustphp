@@ -121,9 +121,13 @@ impl SymbolIndex {
             }
             let text: Arc<str> = match open_text {
                 Some(t) => t,
-                None => match std::fs::read_to_string(path) {
-                    Ok(t) if t.len() <= 4 * 1024 * 1024 => Arc::from(t),
-                    _ => continue,
+                None => {
+                    let limits = rustpy_core::vfs::ReadLimits { max_file_bytes: 4 * 1024 * 1024, ..Default::default() };
+                    let decoded = rustpy_core::vfs::Vfs::new().read(path, limits).map_err(|e| e.to_string()).and_then(|snapshot| rustpy_text::Encoding::decode_python_source(&snapshot.bytes).map_err(|e| e.to_string()));
+                    match decoded {
+                        Ok(text) => Arc::from(text),
+                        Err(error) => { log::warn!("Cannot index {}: {error}", path.display()); self.entries.lock().remove(path); continue; }
+                    }
                 },
             };
             let symbols = Arc::new(index_text(&text, self.enc));
@@ -212,6 +216,22 @@ pub fn index_text(text: &str, enc: Encoding) -> Vec<IndexedSymbol> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_symbols_decode_cookie_and_drop_malformed_sources() {
+        let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("m.py");
+        std::fs::write(&path, b"# coding: latin-1\ndef caf\xe9():\n    pass\n").unwrap();
+        let idx = SymbolIndex::new(Encoding::Utf16);
+        let files = vec![path.clone()]; let module = |_: &Path| Some("m".to_owned());
+        idx.refresh(&files, &|_| None, &module, &|| false).unwrap();
+        assert_eq!(idx.search("café", 10)[0].1.name, "café");
+        std::fs::write(&path, b"# coding: utf-8\n\xff").unwrap();
+        idx.refresh(&files, &|_| None, &module, &|| false).unwrap();
+        assert!(idx.search("café", 10).is_empty());
+        let open: Arc<str> = Arc::from("def editor():\n    pass\n");
+        idx.refresh(&files, &|_| Some(open.clone()), &module, &|| false).unwrap();
+        assert_eq!(idx.search("editor", 10)[0].1.name, "editor");
+    }
 
     #[test]
     fn index_finds_definitions_and_refreshes() {

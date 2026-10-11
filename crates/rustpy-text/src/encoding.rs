@@ -109,6 +109,25 @@ pub enum Encoding {
     Latin1,
 }
 
+/// A decoding or serialization failure; no partial text or bytes are returned.
+#[derive(Debug, thiserror::Error)]
+pub enum EncodingError {
+    #[error("invalid UTF-8: {0}")]
+    Utf8(#[from] std::str::Utf8Error),
+    #[error("invalid UTF-16: {0}")]
+    Utf16(#[from] std::string::FromUtf16Error),
+    #[error("invalid UTF-16: odd byte length")]
+    OddUtf16Length,
+    #[error("unsupported Python encoding cookie: {0}")]
+    UnsupportedCookie(String),
+    #[error("Python encoding cookie conflicts with the file encoding")]
+    CookieConflict,
+    #[error("UTF-16 is supported for text editing but is not a Python source encoding")]
+    Utf16PythonSource,
+    #[error("character {character:?} at UTF-8 byte {offset} cannot be encoded as Latin-1; select UTF-8 and update the encoding cookie")]
+    Unrepresentable { character: char, offset: usize },
+}
+
 impl Encoding {
     pub fn label(self) -> &'static str {
         match self {
@@ -120,64 +139,72 @@ impl Encoding {
         }
     }
 
-    /// Decodes raw bytes, detecting BOMs and falling back to Latin-1 for
-    /// invalid UTF-8. Supported UTF-8 and Latin-1 Python encoding cookies take
-    /// precedence over that fallback. Unknown codecs and BOM/cookie conflicts
-    /// still need a fallible decoding API. Returns the text and encoding.
-    pub fn decode(bytes: &[u8]) -> (String, Encoding) {
+    /// Decodes without replacing malformed declared Unicode. Undeclared
+    /// invalid UTF-8 retains the editor's explicit, lossless Latin-1 fallback.
+    pub fn decode(bytes: &[u8]) -> Result<(String, Encoding), EncodingError> {
         if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-            return (String::from_utf8_lossy(rest).into_owned(), Encoding::Utf8Bom);
+            if python_cookie(rest)?.is_some_and(|encoding| encoding != Encoding::Utf8) {
+                return Err(EncodingError::CookieConflict);
+            }
+            return Ok((std::str::from_utf8(rest)?.to_owned(), Encoding::Utf8Bom));
         }
-        if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-            let units: Vec<u16> = rest.chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
-            return (String::from_utf16_lossy(&units), Encoding::Utf16Le);
+        for (bom, encoding) in [([0xFF, 0xFE], Encoding::Utf16Le), ([0xFE, 0xFF], Encoding::Utf16Be)] {
+            if let Some(rest) = bytes.strip_prefix(&bom) {
+                if rest.len() % 2 != 0 { return Err(EncodingError::OddUtf16Length); }
+                let units: Vec<u16> = rest.chunks_exact(2).map(|c| if encoding == Encoding::Utf16Le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
+                return Ok((String::from_utf16(&units)?, encoding));
+            }
         }
-        if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-            let units: Vec<u16> = rest.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
-            return (String::from_utf16_lossy(&units), Encoding::Utf16Be);
-        }
-        match python_cookie(bytes) {
-            Some(Encoding::Latin1) => return (bytes.iter().map(|&b| b as char).collect(), Encoding::Latin1),
-            Some(Encoding::Utf8) => return (String::from_utf8_lossy(bytes).into_owned(), Encoding::Utf8),
+        match python_cookie(bytes)? {
+            Some(Encoding::Latin1) => return Ok((bytes.iter().map(|&b| b as char).collect(), Encoding::Latin1)),
+            Some(Encoding::Utf8) => return Ok((std::str::from_utf8(bytes)?.to_owned(), Encoding::Utf8)),
             _ => {}
         }
-        match std::str::from_utf8(bytes) {
+        Ok(match std::str::from_utf8(bytes) {
             Ok(s) => (s.to_owned(), Encoding::Utf8),
             Err(_) => (bytes.iter().map(|&b| b as char).collect(), Encoding::Latin1),
-        }
+        })
     }
 
-    /// Encodes UTF-8 text into this encoding's byte representation.
-    pub fn encode(self, text: &str) -> Vec<u8> {
-        match self {
+    /// Python source cannot use UTF-16; generic text documents can.
+    pub fn decode_python_source(bytes: &[u8]) -> Result<String, EncodingError> {
+        let (text, encoding) = Self::decode(bytes)?;
+        if matches!(encoding, Encoding::Utf16Le | Encoding::Utf16Be) { return Err(EncodingError::Utf16PythonSource); }
+        Ok(text)
+    }
+
+    /// Encodes without replacing characters or contradicting a Python cookie.
+    pub fn encode(self, text: &str) -> Result<Vec<u8>, EncodingError> {
+        if !matches!(self, Encoding::Utf16Le | Encoding::Utf16Be) {
+            let actual = if self == Encoding::Utf8Bom { Encoding::Utf8 } else { self };
+            if python_cookie(text.as_bytes())?.is_some_and(|declared| declared != actual) { return Err(EncodingError::CookieConflict); }
+        }
+        Ok(match self {
             Encoding::Utf8 => text.as_bytes().to_vec(),
             Encoding::Utf8Bom => {
-                let mut v = vec![0xEF, 0xBB, 0xBF];
-                v.extend_from_slice(text.as_bytes());
+                let mut v = vec![0xEF, 0xBB, 0xBF]; v.extend_from_slice(text.as_bytes()); v
+            }
+            Encoding::Utf16Le | Encoding::Utf16Be => {
+                let mut v = if self == Encoding::Utf16Le { vec![0xFF, 0xFE] } else { vec![0xFE, 0xFF] };
+                for u in text.encode_utf16() { v.extend_from_slice(&if self == Encoding::Utf16Le { u.to_le_bytes() } else { u.to_be_bytes() }); }
                 v
             }
-            Encoding::Utf16Le => {
-                let mut v = vec![0xFF, 0xFE];
-                for u in text.encode_utf16() {
-                    v.extend_from_slice(&u.to_le_bytes());
+            Encoding::Latin1 => {
+                let mut bytes = Vec::with_capacity(text.len());
+                for (offset, c) in text.char_indices() {
+                    if c as u32 > 255 { return Err(EncodingError::Unrepresentable { character: c, offset }); }
+                    bytes.push(c as u8);
                 }
-                v
+                bytes
             }
-            Encoding::Utf16Be => {
-                let mut v = vec![0xFE, 0xFF];
-                for u in text.encode_utf16() {
-                    v.extend_from_slice(&u.to_be_bytes());
-                }
-                v
-            }
-            Encoding::Latin1 => text.chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }).collect(),
-        }
+        })
     }
+
 }
 
 // Match PEP 263's comment grammar without scanning beyond the first two lines.
 // An unsupported first cookie must not make a second cookie authoritative.
-fn python_cookie(bytes: &[u8]) -> Option<Encoding> {
+fn python_cookie(bytes: &[u8]) -> Result<Option<Encoding>, EncodingError> {
     fn line_cookie(line: &[u8]) -> Option<&[u8]> {
         let start = line.iter().position(|b| !matches!(b, b' ' | b'\t' | 0x0c))?;
         if line[start] != b'#' { return None; }
@@ -208,11 +235,14 @@ fn python_cookie(bytes: &[u8]) -> Option<Encoding> {
         (&bytes[..end], &bytes[end + separator..])
     }
     let (first, rest) = physical_line(bytes);
-    if let Some(name) = line_cookie(first) { return supported(name); }
+    if let Some(name) = line_cookie(first) { return supported(name).map(Some).ok_or_else(|| EncodingError::UnsupportedCookie(String::from_utf8_lossy(name).into_owned())); }
     // Python only consults line two after a comment or blank first line.
     let first = first.iter().copied().find(|b| !matches!(b, b' ' | b'\t' | 0x0c));
-    if !matches!(first, None | Some(b'#')) { return None; }
-    supported(line_cookie(physical_line(rest).0)?)
+    if !matches!(first, None | Some(b'#')) { return Ok(None); }
+    match line_cookie(physical_line(rest).0) {
+        Some(name) => supported(name).map(Some).ok_or_else(|| EncodingError::UnsupportedCookie(String::from_utf8_lossy(name).into_owned())),
+        None => Ok(None),
+    }
 }
 
 impl fmt::Display for Encoding {
@@ -244,14 +274,14 @@ mod tests {
     fn python_cookies_precede_utf8_detection() {
         for alias in ["latin-1", "LATIN_1", "iso-8859-1", "iso_latin_1", "latin1", "l1", "cp819", "latin-1-extra"] {
             let bytes = format!("# coding: {alias}\ns = \"é\"\n").into_bytes();
-            let (text, encoding) = Encoding::decode(&bytes);
+            let (text, encoding) = Encoding::decode(&bytes).unwrap();
             assert_eq!(encoding, Encoding::Latin1, "{alias}");
             assert!(text.contains("Ã©"), "{alias}: {text}");
-            assert_eq!(encoding.encode(&text), bytes);
+            assert_eq!(encoding.encode(&text).unwrap(), bytes);
         }
         for alias in ["utf-8", "UTF_8", "utf8", "utf-8-extra"] {
             let bytes = format!("# coding={alias}\ns = \"é\"\n");
-            assert_eq!(Encoding::decode(bytes.as_bytes()), (bytes, Encoding::Utf8));
+            assert_eq!(Encoding::decode(bytes.as_bytes()).unwrap(), (bytes, Encoding::Utf8));
         }
     }
 
@@ -259,15 +289,15 @@ mod tests {
     fn cookie_lines_follow_python_comment_boundaries() {
         for prefix in ["", "#!/usr/bin/python\n", "# comment\n", " \t\x0c\n", "\r\n"] {
             let bytes = format!("{prefix} \t\x0c# -*- coding: latin-1 -*-\r\ns = \"é\"\r\n");
-            assert_eq!(Encoding::decode(bytes.as_bytes()).1, Encoding::Latin1, "{prefix:?}");
+            assert_eq!(Encoding::decode(bytes.as_bytes()).unwrap().1, Encoding::Latin1, "{prefix:?}");
         }
-        for prefix in ["x = 1\n", "# comment\n# another\n", "# coding: utf-8\n", "# coding: unknown-codec\n"] {
+        for prefix in ["x = 1\n", "# comment\n# another\n", "# coding: utf-8\n"] {
             let bytes = format!("{prefix}# coding: latin-1\ns = \"é\"\n");
-            assert_eq!(Encoding::decode(bytes.as_bytes()).1, Encoding::Utf8, "{prefix:?}");
+            assert_eq!(Encoding::decode(bytes.as_bytes()).unwrap().1, Encoding::Utf8, "{prefix:?}");
         }
-        for comment in ["# Coding: latin-1", "# coding : latin-1", "x = '# coding: latin-1'", "# coding: ", "# coding: latin-1.extra"] {
+        for comment in ["# Coding: latin-1", "# coding : latin-1", "x = '# coding: latin-1'", "# coding: "] {
             let bytes = format!("{comment}\ns = \"é\"\n");
-            assert_eq!(Encoding::decode(bytes.as_bytes()).1, Encoding::Utf8, "{comment}");
+            assert_eq!(Encoding::decode(bytes.as_bytes()).unwrap().1, Encoding::Utf8, "{comment}");
         }
     }
 
@@ -275,16 +305,29 @@ mod tests {
     fn cookies_do_not_change_bom_decoding() {
         let text = "# coding: utf-8\ns = \"😀é\"\r\n";
         for encoding in [Encoding::Utf8Bom, Encoding::Utf16Le, Encoding::Utf16Be] {
-            let bytes = encoding.encode(text);
-            assert_eq!(Encoding::decode(&bytes), (text.into(), encoding));
+            let bytes = encoding.encode(text).unwrap();
+            assert_eq!(Encoding::decode(&bytes).unwrap(), (text.into(), encoding));
         }
     }
 
     #[test]
+    fn malformed_declared_unicode_and_cookie_errors_are_not_replaced() {
+        for bytes in [b"\xef\xbb\xbf\xff".as_slice(), b"# coding: utf-8\n\xff", b"\xff\xfea", b"\xff\xfe\x00\xd8", b"\xfe\xff\xdc\x00", b"# coding: unknown-codec\n", b"# coding: latin-1.extra\n", b"\xef\xbb\xbf# coding: latin-1\nx=1"] {
+            assert!(Encoding::decode(bytes).is_err(), "{bytes:?}");
+        }
+        assert!(matches!(Encoding::Latin1.encode("é😀"), Err(EncodingError::Unrepresentable { character: '😀', .. })));
+        assert!(Encoding::Utf8.encode("# coding: latin-1\nx=1").is_err());
+        assert_eq!(Encoding::decode(b"\xff").unwrap(), ("ÿ".into(), Encoding::Latin1));
+        let bytes = Encoding::Utf16Le.encode("x=1").unwrap();
+        assert!(Encoding::decode(&bytes).is_ok());
+        assert!(matches!(Encoding::decode_python_source(&bytes), Err(EncodingError::Utf16PythonSource)));
+    }
+
+    #[test]
     fn decodes_boms() {
-        assert_eq!(Encoding::decode(&[0xEF, 0xBB, 0xBF, b'h', b'i']), ("hi".into(), Encoding::Utf8Bom));
-        assert_eq!(Encoding::decode(&[0xFF, 0xFE, b'h', 0, b'i', 0]), ("hi".into(), Encoding::Utf16Le));
-        assert_eq!(Encoding::decode(&[0xE9]), ("é".into(), Encoding::Latin1));
-        assert_eq!(Encoding::Latin1.encode("é"), vec![0xE9]);
+        assert_eq!(Encoding::decode(&[0xEF, 0xBB, 0xBF, b'h', b'i']).unwrap(), ("hi".into(), Encoding::Utf8Bom));
+        assert_eq!(Encoding::decode(&[0xFF, 0xFE, b'h', 0, b'i', 0]).unwrap(), ("hi".into(), Encoding::Utf16Le));
+        assert_eq!(Encoding::decode(&[0xE9]).unwrap(), ("é".into(), Encoding::Latin1));
+        assert_eq!(Encoding::Latin1.encode("é").unwrap(), vec![0xE9]);
     }
 }

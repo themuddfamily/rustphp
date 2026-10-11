@@ -35,7 +35,7 @@ impl Charset {
             "utf16le" => Self::Utf16Le,
             "utf16be" => Self::Utf16Be,
             "utf16" => Self::Utf16,
-            "iso88591" | "latin1" | "l1" | "cp819" | "iso885915" => Self::Latin1,
+            "iso88591" | "latin1" | "l1" | "cp819" => Self::Latin1,
             "usascii" | "ascii" => Self::Ascii,
             _ => return None,
         })
@@ -53,6 +53,9 @@ enum Encoded {
 }
 
 fn decode(bytes: &[u8], charset: Option<Charset>) -> Result<(String, Encoded), String> {
+    // An explicit charset does not authorize replacing malformed declared
+    // Unicode or ignoring an unsupported/conflicting source cookie.
+    if charset.is_some() { rustpy_text::Encoding::decode(bytes).map_err(|e| e.to_string())?; }
     let utf16 = |rest: &[u8], little: bool, bom: bool| -> Result<(String, Encoded), String> {
         if rest.len() % 2 != 0 {
             return Err("not valid UTF-16 (odd length)".into());
@@ -62,7 +65,7 @@ fn decode(bytes: &[u8], charset: Option<Charset>) -> Result<(String, Encoded), S
     };
     match charset {
         None => {
-            let (text, enc) = rustpy_text::Encoding::decode(bytes);
+            let (text, enc) = rustpy_text::Encoding::decode(bytes).map_err(|e| e.to_string())?;
             Ok((text, Encoded::Detected(enc)))
         }
         Some(Charset::Utf8) => {
@@ -101,12 +104,10 @@ fn encode(text: &str, how: Encoded) -> Result<Vec<u8>, String> {
             if enc == rustpy_text::Encoding::Latin1 && text.chars().any(|c| c as u32 > 0xFF) {
                 return Err("the formatted text does not fit ISO-8859-1".into());
             }
-            enc.encode(text)
+            enc.encode(text).map_err(|e| e.to_string())?
         }
         Encoded::Utf8 { bom } => {
-            let mut v = if bom { vec![0xEF, 0xBB, 0xBF] } else { Vec::new() };
-            v.extend_from_slice(text.as_bytes());
-            v
+            (if bom { rustpy_text::Encoding::Utf8Bom } else { rustpy_text::Encoding::Utf8 }).encode(text).map_err(|e| e.to_string())?
         }
         Encoded::Utf16 { little, bom } => {
             let mut v = Vec::with_capacity(text.len() * 2 + 2);
@@ -118,12 +119,7 @@ fn encode(text: &str, how: Encoded) -> Result<Vec<u8>, String> {
             }
             v
         }
-        Encoded::Latin1 => {
-            if text.chars().any(|c| c as u32 > 0xFF) {
-                return Err("the formatted text does not fit ISO-8859-1".into());
-            }
-            text.chars().map(|c| c as u8).collect()
-        }
+        Encoded::Latin1 => rustpy_text::Encoding::Latin1.encode(text).map_err(|e| e.to_string())?,
     })
 }
 
@@ -530,6 +526,34 @@ mod tests {
         let (code, _, err) = run_format(FormatArgs { charset: Some("EBCDIC".into()), paths: vec![u16], ..Default::default() });
         assert_eq!(code, 2);
         assert!(err.contains("unsupported charset"), "{err}");
+    }
+
+    #[test]
+    fn formatting_real_files_preserves_supported_bytes_or_returns_error() {
+        let dir = project(); let path = dir.path().join("m.py");
+        for encoding in [rustpy_text::Encoding::Latin1, rustpy_text::Encoding::Utf8Bom, rustpy_text::Encoding::Utf16Le, rustpy_text::Encoding::Utf16Be] {
+            let text = if encoding == rustpy_text::Encoding::Latin1 { "# coding: latin-1\r\ns='é'\r\n" } else { "s='é'\r\n" };
+            std::fs::write(&path, encoding.encode(text).unwrap()).unwrap();
+            let (code, output, _) = run_format(FormatArgs { paths: vec![path.clone()], ..Default::default() });
+            assert_eq!(code, 0, "{output}");
+            assert_eq!(std::fs::read(&path).unwrap(), encoding.encode(&text.replace("s=", "s = ")).unwrap());
+        }
+        for bytes in [b"# coding: unknown-codec\nx=1\n".as_slice(), b"\xef\xbb\xbf\xff", b"\xff\xfea"] {
+            std::fs::write(&path, bytes).unwrap();
+            let (code, output, _) = run_format(FormatArgs { paths: vec![path.clone()], ..Default::default() });
+            assert_eq!(code, 2, "{output}"); assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn detected_formats_are_strict_and_round_trip() {
+        for encoding in [rustpy_text::Encoding::Latin1, rustpy_text::Encoding::Utf8Bom, rustpy_text::Encoding::Utf16Le, rustpy_text::Encoding::Utf16Be] {
+            let text = if encoding == rustpy_text::Encoding::Latin1 { "# coding: latin-1\r\nx = 'é'\r\n" } else { "x = 'é'\r\n" };
+            let bytes = encoding.encode(text).unwrap(); let (decoded, how) = decode(&bytes, None).unwrap();
+            assert_eq!(encode(&decoded, how).unwrap(), bytes);
+            if encoding == rustpy_text::Encoding::Latin1 { assert!(encode(&(decoded + "😀"), how).is_err()); }
+        }
+        for bytes in [b"\xef\xbb\xbf\xff".as_slice(), b"\xff\xfea", b"# coding: unknown\n"] { assert!(decode(bytes, None).is_err()); }
     }
 
     #[test]
