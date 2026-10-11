@@ -22,11 +22,11 @@ struct EditorProof {
     carets: Vec<Caret>, closers: Vec<TextSize>, revision: Option<rustpy_core::vfs::ContentRevision>,
     override_key: Option<String>, generation: u64,
     notebook: Option<(String, bool, Option<u64>)>,
-    bookmarks: Vec<(PathBuf, usize, Option<char>, String)>, highlights: Vec<TextRange>,
+    bookmarks: Vec<(PathBuf, usize, Option<char>, String)>, breakpoints: Vec<(usize, crate::breakpoints::LineBp)>, highlights: Vec<TextRange>,
 }
 fn proof(app: &IdeApp, path: &Path) -> EditorProof {
     let state = &app.tabs[0].state; let doc = &state.doc;
-    EditorProof { text: doc.text(), version: doc.version(), document: doc.identity(), readonly: doc.is_read_only(), synced: state.synced_version, last_op: format!("{:?}", state.last_op), indent: format!("{:?}", state.detected_indent), history: format!("{:?}", doc.undo_history()), current: format!("{:?}", doc.current_history()), encoding: doc.encoding(), ending: doc.line_ending(), mixed: doc.has_mixed_line_endings(), modified: doc.is_modified(), carets: state.carets.clone(), closers: state.auto_closers.clone(), revision: app.disk_revisions.get(path).copied().flatten(), override_key: app.encoding_overrides.get(path).cloned(), generation: app.encoding_generation, notebook: app.tabs[0].notebook.as_ref().map(|nb| (nb.nb.to_string(), nb.dirty, nb.synced_version)), bookmarks: app.bookmarks.iter().map(|b| (b.path.clone(), b.line, b.mnemonic, b.description.clone())).collect(), highlights: app.sticky_highlights_for(0) }
+    EditorProof { text: doc.text(), version: doc.version(), document: doc.identity(), readonly: doc.is_read_only(), synced: state.synced_version, last_op: format!("{:?}", state.last_op), indent: format!("{:?}", state.detected_indent), history: format!("{:?}", doc.undo_history()), current: format!("{:?}", doc.current_history()), encoding: doc.encoding(), ending: doc.line_ending(), mixed: doc.has_mixed_line_endings(), modified: doc.is_modified(), carets: state.carets.clone(), closers: state.auto_closers.clone(), revision: app.disk_revisions.get(path).copied().flatten(), override_key: app.encoding_overrides.get(path).cloned(), generation: app.encoding_generation, notebook: app.tabs[0].notebook.as_ref().map(|nb| (nb.nb.to_string(), nb.dirty, nb.synced_version)), bookmarks: app.bookmarks.iter().map(|b| (b.path.clone(), b.line, b.mnemonic, b.description.clone())).collect(), breakpoints: app.breakpoints.lines(path).into_iter().map(|line| (line, app.breakpoints.get(path, line).unwrap().clone())).collect(), highlights: app.sticky_highlights_for(0) }
 }
 
 fn dirty_astral(app: &mut IdeApp) {
@@ -63,6 +63,8 @@ fn combined_save_publishes_one_full_format_history_unit_and_mapped_markers() {
     app.settings.editor.ensure_newline_at_eof = true; app.settings.editor.keep_trailing_spaces_on_caret_line = false;
     let at = original.find("x=1").unwrap() as u32;
     app.tabs[0].state.set_carets(vec![Caret::at(TextSize::new(at))]);
+    let breakpoint = crate::breakpoints::LineBp { condition: "x > 0".into(), log_message: "μ {x}".into(), hit_condition: ">= 5".into(), enabled: false, temporary: true, ..Default::default() };
+    app.breakpoints.set(&path, 3, breakpoint.clone());
     app.bookmarks.push(Bookmark { path: path.clone(), line: 3, mnemonic: Some('x'), description: "x body".into() });
     app.reconcile_document_markers();
     app.set_sticky_highlights(0, vec![TextRange::new(TextSize::new(at), TextSize::new(at + 1))]);
@@ -71,12 +73,15 @@ fn combined_save_publishes_one_full_format_history_unit_and_mapped_markers() {
     let final_text = app.tabs[0].state.doc.text(); assert!(!final_text.contains("import ")); assert!(final_text.contains("x = 1")); assert!(final_text.ends_with('\n'));
     let bytes = std::fs::read(&path).unwrap(); assert_eq!(bytes, Encoding::Utf8Bom.encode(&LineEnding::CrLf.apply(&final_text)).unwrap());
     let x = TextSize::new(final_text.find("x = 1").unwrap() as u32);
-    assert_eq!(app.bookmarks[0].line, app.tabs[0].state.doc.line_of(x) + 1); assert_eq!(app.sticky_highlights_for(0), vec![TextRange::new(x, x + TextSize::new(1))]);
+    let saved_line = app.tabs[0].state.doc.line_of(x) + 1;
+    assert_eq!(app.breakpoints.get(&path, saved_line), Some(&breakpoint));
+    assert_eq!(app.bookmarks[0].line, saved_line); assert_eq!(app.sticky_highlights_for(0), vec![TextRange::new(x, x + TextSize::new(1))]);
     assert_eq!(app.tabs[0].state.doc.undo_history().iter().filter(|entry| entry.parent.is_some()).count(), 1);
     assert!(app.tabs[0].state.undo());
     assert_eq!(app.tabs[0].state.doc.text(), original); assert_eq!(app.tabs[0].state.doc.encoding(), Encoding::Utf8); assert_eq!(app.tabs[0].state.doc.line_ending(), LineEnding::Lf);
+    app.reconcile_document_markers(); assert_eq!(app.breakpoints.get(&path, 3), Some(&breakpoint));
     assert_eq!(app.tabs[0].state.carets, before); assert!(app.tabs[0].state.doc.is_modified()); assert!(!app.tabs[0].state.doc.can_undo());
-    assert!(app.tabs[0].state.redo()); assert_eq!(app.tabs[0].state.doc.text(), final_text); assert!(!app.tabs[0].state.doc.is_modified());
+    assert!(app.tabs[0].state.redo()); app.reconcile_document_markers(); assert_eq!(app.breakpoints.get(&path, saved_line), Some(&breakpoint)); assert_eq!(app.tabs[0].state.doc.text(), final_text); assert!(!app.tabs[0].state.doc.is_modified());
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
 #[test]
@@ -119,10 +124,14 @@ fn dirty_notebook_conflict_preserves_model_document_and_sync_state() {
 fn dirty_notebook_save_publishes_json_only_after_success_and_save_all_sees_it() {
     let notebook = rustpy_notebook::new_notebook();
     let (_directory, mut app, path) = fixture("m.ipynb", notebook.to_string().as_bytes(), "");
-    let nb = app.tabs[0].notebook.as_mut().unwrap(); nb.nb.cells[0].source = "print('pending cell')".into(); nb.dirty = true;
+    let source = "print('pending cell')  \n# literal trailing spaces   \n\n";
+    let nb = app.tabs[0].notebook.as_mut().unwrap(); nb.nb.cells[0].source = source.into(); nb.dirty = true;
+    app.settings.editor.strip_trailing_spaces_on_save = rustpy_settings::StripTrailing::All;
+    app.settings.editor.keep_trailing_spaces_on_caret_line = false;
+    app.settings.editor.ensure_newline_at_eof = true;
     assert!(!app.tabs[0].state.doc.is_modified()); assert!(app.save_all());
     let saved: rustpy_notebook::Notebook = std::str::from_utf8(&std::fs::read(&path).unwrap()).unwrap().parse().unwrap();
-    assert_eq!(saved.cells[0].source, "print('pending cell')");
+    assert_eq!(saved.cells[0].source, source);
     let nb = app.tabs[0].notebook.as_ref().unwrap(); assert!(!nb.dirty); assert_eq!(nb.synced_version, Some(app.tabs[0].state.doc.version()));
     assert!(!app.tabs[0].state.doc.is_modified()); assert!(app.tabs[0].state.undo());
     assert_eq!(app.tabs[0].state.doc.text(), notebook.to_string());
@@ -158,6 +167,7 @@ fn late_os_write_failure_after_external_format_and_cleanup_preserves_everything(
     app.settings.editor.strip_trailing_spaces_on_save = rustpy_settings::StripTrailing::All;
     app.settings.editor.keep_trailing_spaces_on_caret_line = false; app.settings.editor.ensure_newline_at_eof = true;
     app.tabs[0].state.set_carets(vec![Caret::at(TextSize::new(0)), Caret::at(TextSize::new(7))]);
+    app.breakpoints.set(&path, 2, crate::breakpoints::LineBp { condition: "y > 0".into(), log_message: "μ {y}".into(), hit_condition: "% 3".into(), enabled: false, ..Default::default() });
     app.bookmarks.push(Bookmark { path: path.clone(), line: 2, mnemonic: Some('y'), description: "owned body".into() }); app.reconcile_document_markers();
     app.set_sticky_highlights(0, vec![TextRange::new(TextSize::new(0), TextSize::new(1))]);
     let before = proof(&app, &path); let bytes = std::fs::read(&path).unwrap(); let permissions = std::fs::metadata(&path).unwrap().permissions();
@@ -224,4 +234,49 @@ fn checked_write_conflict_after_formatter_does_not_reload_clean_editor() {
     assert!(!app.save_tab(0)); assert_eq!(proof(&app, &path), before);
     assert_eq!(std::fs::read(&path).unwrap(), b"external=2\n");
     assert!(matches!(app.dialog, Dialog::ExternalChange(_)));
+}
+
+#[test]
+fn save_action_strip_caret_editorconfig_matrix_uses_only_caret_heads() {
+    use rustpy_settings::StripTrailing;
+    for strip in [StripTrailing::None, StripTrailing::All, StripTrailing::ModifiedLines] {
+        for protect_head in [false, true] {
+            for ec_trim in [None, Some(false), Some(true)] {
+                let ec = format!("root=true\n[*]\n{}", ec_trim.map(|value| format!("trim_trailing_whitespace={value}\n")).unwrap_or_default());
+                let baseline = "unchanged=1  \nchanged=2  \noutside=3  ";
+                let (_directory, mut app, path) = fixture("matrix.txt", baseline.as_bytes(), &ec);
+                app.settings.editor.strip_trailing_spaces_on_save = strip;
+                app.settings.editor.keep_trailing_spaces_on_caret_line = protect_head;
+                app.settings.editor.ensure_newline_at_eof = false;
+                let change = baseline.find("changed=2").unwrap() + "changed=".len();
+                app.tabs[0].state.apply_text_edits(vec![(TextRange::new(TextSize::new(change as u32), TextSize::new(change as u32 + 1)), "4".into())], "Genuinely changed line");
+                let head = baseline.find("changed=").unwrap() as u32;
+                // The anchor on unchanged line zero must never protect it.
+                app.tabs[0].state.set_carets(vec![Caret::new(TextSize::new(0), TextSize::new(head))]);
+                let effective = match ec_trim { Some(true) => StripTrailing::All, Some(false) => StripTrailing::None, None => strip };
+                let unchanged = if effective == StripTrailing::All { "" } else { "  " };
+                let dirty = if !protect_head && effective != StripTrailing::None { "" } else { "  " };
+                let expected = format!("unchanged=1{unchanged}\nchanged=4{dirty}\noutside=3{unchanged}");
+                assert!(app.save_tab(0), "strip={strip:?} head={protect_head} EC={ec_trim:?}: {:?}", app.status);
+                assert_eq!(std::fs::read(&path).unwrap(), expected.as_bytes(), "strip={strip:?} head={protect_head} EC={ec_trim:?}");
+                assert!(!app.tabs[0].state.doc.is_modified());
+            }
+        }
+    }
+}
+#[test]
+fn final_newline_precedence_is_independent_and_false_keeps_existing_newlines() {
+    for setting in [false, true] {
+        for ec_final in [None, Some(false), Some(true)] {
+            let ec = format!("root=true\n[*]\n{}", ec_final.map(|value| format!("insert_final_newline={value}\n")).unwrap_or_default());
+            let (_directory, mut app, path) = fixture("final.txt", b"nonempty", &ec);
+            app.settings.editor.ensure_newline_at_eof = setting;
+            app.settings.editor.keep_trailing_spaces_on_caret_line = false;
+            let expected = if ec_final.unwrap_or(setting) { b"nonempty\n".as_slice() } else { b"nonempty".as_slice() };
+            assert!(app.save_tab(0)); assert_eq!(std::fs::read(&path).unwrap(), expected);
+        }
+    }
+    let (_directory, mut app, path) = fixture("existing.txt", b"nonempty\n\n\n", "root=true\n[*]\ninsert_final_newline=false\n");
+    app.settings.editor.ensure_newline_at_eof = true;
+    assert!(app.save_tab(0)); assert_eq!(std::fs::read(&path).unwrap(), b"nonempty\n\n\n");
 }
