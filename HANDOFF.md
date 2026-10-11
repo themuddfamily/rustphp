@@ -232,12 +232,20 @@ that list. This file tells the next agent where the work stands and how to conti
   frame-picker and Show Execution Point probes plus a fresh independent repetition
   returned to the actual slash at 1:15; persisted caret column 14 confirms it.
   Evidence: `/tmp/rustpy-dap-column-native/` and `/tmp/rustpy-dap-column-review/`.
-  Merged as `ddcd759`; combined final-main gates remain pending. No whole
+  Merged as `ddcd759`. Current combined source `d8cc617` passed workspace
+  all-target Clippy with denied warnings, full tests (2,500 passed, zero failures,
+  17 ignored; 116 targets), desktop build and all four tracked stdio cases;
+  root gate `43135` closed successfully. Logs:
+  `/tmp/rustpy-foundation-final-{clippy,tests,build,stdio}.log`. No whole
   column-conversion row mark is inferred.
   Next independent source work covers text undo tree/nested transactions and
   session scroll capture/restore in non-overlapping text and editor-view areas.
-  Undo author tests preserve all prior regressions; independent source review is
-  in progress, connected UI history picker remains root work. Session focused
+  Undo core `d4cb733` passed 50 tests, Clippy and independent 5,000-operation
+  branch/prune/nested rollback stress. Root connected Undo History picker and
+  actual nested Code Cleanup commands are frozen at `55c93e2` in
+  `/tmp/rustpy-undo-owner`; independent source review passed. Workspace Clippy,
+  text/UI tests and build run in root `90104`; native picker acceptance remains
+  pending. Source remains isolated from main until acceptance. Session focused
   tests found a real deferred-layout scroll bug (three passed, one failed); author
   is repairing retry/cancellation/loaded-empty handling before freezing source.
   Further audited workspace-owner gaps are project environment generation, shared
