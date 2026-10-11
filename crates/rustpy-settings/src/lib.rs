@@ -721,6 +721,10 @@ pub fn plugins_disabled() -> bool {
 #[serde(default)]
 pub struct Workspace {
     pub open_files: Vec<OpenFileState>,
+    /// Per-file codec overrides, retained independently of whether a tab is open.
+    /// Codec keys are opaque here; readers validate them against supported encodings.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub file_encodings: Vec<FileEncodingOverride>,
     pub active_file: Option<PathBuf>,
     pub expanded_dirs: Vec<PathBuf>,
     pub tool_windows: ToolWindowLayout,
@@ -850,6 +854,14 @@ pub struct BookmarkState {
     pub description: String,
 }
 
+/// A persisted per-file encoding choice. Unknown codec keys are retained so
+/// consumers can report unsupported values instead of silently choosing a codec.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEncodingOverride {
+    pub path: PathBuf,
+    pub encoding: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OpenFileState {
@@ -930,6 +942,10 @@ impl Workspace {
         self.open_files = std::mem::take(&mut self.open_files).into_iter().filter_map(|mut o| f(&o.path).map(|p| {
             o.path = p;
             o
+        })).collect();
+        self.file_encodings = std::mem::take(&mut self.file_encodings).into_iter().filter_map(|mut entry| f(&entry.path).map(|path| {
+            entry.path = path;
+            entry
         })).collect();
         self.active_file = self.active_file.as_deref().and_then(&f);
         self.expanded_dirs = self.expanded_dirs.iter().filter_map(|p| f(p)).collect();
