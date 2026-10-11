@@ -44,7 +44,7 @@ const DISCOVERY_GRACE: Duration = Duration::from_secs(4);
 
 enum Task {
     Response(Response),
-    Diagnostics { path: PathBuf, version: i32, epoch: u64, result: Option<(Vec<lsp_types::Diagnostic>, Arc<FileProblems>)> },
+    Diagnostics { path: PathBuf, version: i32, epoch: u64, result: Option<crate::snapshot::HResult<(Vec<lsp_types::Diagnostic>, Arc<FileProblems>)>> },
     Interpreter { generation: u64, info: Option<InterpreterInfo> },
     /// Changes seen by the server's own file watcher.
     FilesChanged(Vec<(PathBuf, lsp_types::FileChangeType)>),
@@ -448,7 +448,7 @@ impl Server {
                 if doc.version != version || epoch != self.diag_epoch {
                     return;
                 }
-                let Some((diagnostics, problems)) = result else { return };
+                let Some(Ok((diagnostics, problems))) = result else { return };
                 let uri = doc.uri.clone();
                 Arc::make_mut(&mut self.problems).insert(path, (version, problems));
                 let version = self.caps.diagnostic_versions.then_some(version);
@@ -797,6 +797,67 @@ mod snapshot_tests {
     use super::*;
     use lsp_types::{DidOpenTextDocumentParams, Position, RenameParams, TextDocumentItem, TextDocumentPositionParams};
     use serde_json::json;
+
+    #[test]
+    fn cancelled_diagnostic_computation_and_code_actions_do_not_publish_or_replace_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.py");
+        let uri = paths::uri_from_path(&path).unwrap();
+        let init: InitializeParams = serde_json::from_value(json!({"rootUri": paths::uri_from_path(dir.path()).unwrap(), "capabilities": {}, "initializationOptions": {"interpreter": "none"}})).unwrap();
+        let (server_conn, client) = Connection::memory();
+        let (mut server, _) = Server::new(server_conn.sender, &init, Encoding::Utf16, ServerOptions { settings: Some(Settings::default()), stub_dir: Some(dir.path().join("stubs")) });
+        server.did_open(DidOpenTextDocumentParams { text_document: TextDocumentItem { uri: uri.clone(), language_id: "python".into(), version: 1, text: "# a apple recieve\nmissing_name\n".into() } });
+        let token = CancellationToken::new();
+        let mut snap = server.snapshot(token.clone());
+        snap.prepare();
+        let doc = snap.doc(&uri).unwrap();
+        let previous = Arc::new(crate::diagnostics::problems(&snap, &doc).unwrap());
+        assert!(!previous.is_empty());
+        Arc::make_mut(&mut server.problems).insert(path.clone(), (1, previous.clone()));
+        token.cancel();
+        let error = crate::diagnostics::compute(&snap, &doc).unwrap_err();
+        assert_eq!(error.code, ErrorCode::RequestCanceled as i32);
+        let params = || serde_json::from_value(json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 0}}, "context": {"diagnostics": [], "only": ["quickfix"]}})).unwrap();
+        // Both the uncached fallback and a current cached result reject cancellation.
+        assert_eq!(crate::code_actions::code_action(&snap, params()).unwrap_err().code, ErrorCode::RequestCanceled as i32);
+        Arc::make_mut(&mut snap.problems).insert(path.clone(), (1, previous.clone()));
+        assert_eq!(crate::code_actions::code_action(&snap, params()).unwrap_err().code, ErrorCode::RequestCanceled as i32);
+        while client.receiver.try_recv().is_ok() {}
+        server.diag_running.insert(path.clone(), 1);
+        server.on_task(Task::Diagnostics { path: path.clone(), version: 1, epoch: server.diag_epoch, result: Some(Err(error)) });
+        assert!(!server.diag_running.contains_key(&path));
+        assert!(Arc::ptr_eq(&server.problems[&path].1, &previous));
+        assert!(client.receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn shared_diagnostics_keep_lsp_text_order_and_stub_supplement_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let init: InitializeParams = serde_json::from_value(json!({"rootUri": paths::uri_from_path(dir.path()).unwrap(), "capabilities": {}, "initializationOptions": {"interpreter": "none"}})).unwrap();
+        let (server_conn, _client) = Connection::memory();
+        let (mut server, _) = Server::new(server_conn.sender, &init, Encoding::Utf16, ServerOptions { settings: Some(Settings::default()), stub_dir: Some(dir.path().join("stubs")) });
+        let source = "import re\n# a apple recieve\nlabel = 'é'\nre.compile(r'[')\nmissing_name\n";
+        for name in ["main.py", "stub.pyi"] {
+            let uri = paths::uri_from_path(&dir.path().join(name)).unwrap();
+            server.did_open(DidOpenTextDocumentParams { text_document: TextDocumentItem { uri: uri.clone(), language_id: "python".into(), version: 1, text: source.into() } });
+            let mut snap = server.snapshot(CancellationToken::new());
+            snap.prepare();
+            let doc = snap.doc(&uri).unwrap();
+            let (diagnostics, problems) = crate::diagnostics::compute(&snap, &doc).unwrap();
+            assert_eq!(diagnostics.len(), problems.len());
+            if name.ends_with(".pyi") {
+                assert!(problems.iter().all(|p| !matches!(p.diagnostic.code.as_str(), "Grammar" | "SpellCheckingInspection" | "PyDocstring" | "PyRegex")));
+            } else {
+                assert!(problems.windows(2).all(|p| p[0].diagnostic.range.start() <= p[1].diagnostic.range.start()));
+                assert!(problems.iter().any(|p| p.diagnostic.code == "PyRegex"));
+                assert!(problems.iter().flat_map(|p| &p.fixes).all(|f| !f.title.starts_with("Save '")));
+                for (diagnostic, problem) in diagnostics.iter().zip(problems.iter()) {
+                    assert_eq!(diagnostic.range, doc.index.range(problem.diagnostic.range, snap.enc));
+                    assert_eq!(diagnostic.source.as_deref(), Some("RustPy"));
+                }
+            }
+        }
+    }
 
     #[test]
     fn rename_snapshot_is_coherent_and_stale_results_are_rejected_for_both_edit_capabilities() {

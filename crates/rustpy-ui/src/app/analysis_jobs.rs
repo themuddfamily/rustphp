@@ -98,36 +98,17 @@ impl<T> Hash for SharedId<T> {
 /// Runs every per-file check on `file`, stopping with `Err(Cancelled)` at
 /// the next check of `token` once it is cancelled.
 pub(super) fn analyze_file(analysis: &Analysis, file: &Arc<FileInfo>, inputs: &AnalysisInputs, token: &CancellationToken) -> Result<FileAnalysis, Cancelled> {
-    let mut problems = inspections::inspect_cancellable(analysis, file, &inputs.inspections, token)?;
+    use rustpy_analysis::file_analysis::{self, DictionaryActionPolicy, FileAnalysisOptions, StubSupplementPolicy};
+    let mut problems = file_analysis::analyze_python(analysis, file, &FileAnalysisOptions {
+        inspections: &inputs.inspections,
+        grammar: inputs.grammar,
+        dictionary: inputs.dictionary.as_deref(),
+        stub_supplements: StubSupplementPolicy::Include,
+        dictionary_actions: DictionaryActionPolicy::IncludeSaveWord,
+    }, token)?;
     super::index_ui::add_library_import_fixes(&mut problems, file, &inputs.index);
-    let mut quick_fixes: QuickFixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
-    let mut diagnostics: Vec<rustpy_core::Diagnostic> = problems.into_iter().map(|p| p.diagnostic).collect();
-    let text: &str = &file.text;
-    if inputs.grammar {
-        token.check()?;
-        let (d, f) = grammar_diagnostics(&rustpy_grammar::check_python(text));
-        diagnostics.extend(d);
-        quick_fixes.extend(f);
-    }
-    if let Some(dictionary) = &inputs.dictionary {
-        token.check()?;
-        let typos = rustpy_spell::check_text(text, dictionary, rustpy_spell::CheckOptions::default());
-        let (d, f) = spelling_diagnostics(&typos);
-        diagnostics.extend(d);
-        quick_fixes.extend(f);
-    }
-    token.check()?;
-    // Docstring / signature mismatches (weak warnings).
-    for (range, message) in rustpy_semantic::docstrings::docstring_problems(analysis, file) {
-        diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::WeakWarning, message, code: "PyDocstring".into() });
-    }
-    // Regex injection errors.
-    for inj in rustpy_regex::injections(text, &file.parse) {
-        for e in rustpy_regex::check(&inj.pattern, inj.verbose) {
-            let range = if text[usize::from(inj.string_range.start())..].starts_with(['r', 'R']) { TextRange::new(inj.value_range.start() + e.range.start(), (inj.value_range.start() + e.range.end()).min(inj.value_range.end())) } else { inj.value_range };
-            diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Error, message: format!("Regular expression: {}", e.message), code: "PyRegex".into() });
-        }
-    }
+    let quick_fixes: QuickFixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
+    let diagnostics: Vec<rustpy_core::Diagnostic> = problems.into_iter().map(|p| p.diagnostic).collect();
     token.check()?;
     let (ph, th) = (inputs.parameter_hints, inputs.type_hints);
     let inlay_hints = if ph || th { features::inlay_hints(analysis, file, ph, th) } else { Vec::new() };
@@ -494,6 +475,107 @@ mod tests {
     /// Alt+Enter offers the old "Remove unused import" fix, whose range now
     /// covers part of the new line ("value = compute_total(1)" became
     /// "mpute_total(1)" and the import stayed).
+    // Frozen pre-service UI composition, used only for independent output parity.
+fn legacy_analyze_file(analysis: &Analysis, file: &Arc<FileInfo>, inputs: &AnalysisInputs, token: &CancellationToken) -> Result<FileAnalysis, Cancelled> {
+    let mut problems = inspections::inspect_cancellable(analysis, file, &inputs.inspections, token)?;
+    super::super::index_ui::add_library_import_fixes(&mut problems, file, &inputs.index);
+    let mut quick_fixes: QuickFixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
+    let mut diagnostics: Vec<rustpy_core::Diagnostic> = problems.into_iter().map(|p| p.diagnostic).collect();
+    let text: &str = &file.text;
+    if inputs.grammar {
+        token.check()?;
+        let (d, f) = legacy_grammar_diagnostics(&rustpy_grammar::check_python(text));
+        diagnostics.extend(d);
+        quick_fixes.extend(f);
+    }
+    if let Some(dictionary) = &inputs.dictionary {
+        token.check()?;
+        let typos = rustpy_spell::check_text(text, dictionary, rustpy_spell::CheckOptions::default());
+        let (d, f) = legacy_spelling_diagnostics(&typos);
+        diagnostics.extend(d);
+        quick_fixes.extend(f);
+    }
+    token.check()?;
+    // Docstring / signature mismatches (weak warnings).
+    for (range, message) in rustpy_semantic::docstrings::docstring_problems(analysis, file) {
+        diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::WeakWarning, message, code: "PyDocstring".into() });
+    }
+    // Regex injection errors.
+    for inj in rustpy_regex::injections(text, &file.parse) {
+        for e in rustpy_regex::check(&inj.pattern, inj.verbose) {
+            let range = if text[usize::from(inj.string_range.start())..].starts_with(['r', 'R']) { TextRange::new(inj.value_range.start() + e.range.start(), (inj.value_range.start() + e.range.end()).min(inj.value_range.end())) } else { inj.value_range };
+            diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Error, message: format!("Regular expression: {}", e.message), code: "PyRegex".into() });
+        }
+    }
+    token.check()?;
+    let (ph, th) = (inputs.parameter_hints, inputs.type_hints);
+    let inlay_hints = if ph || th { features::inlay_hints(analysis, file, ph, th) } else { Vec::new() };
+    Ok(FileAnalysis { diagnostics, quick_fixes, inlay_hints })
+}
+fn legacy_grammar_diagnostics(issues: &[rustpy_grammar::Issue]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
+    let mut diags = Vec::new();
+    let mut fixes = Vec::new();
+    for i in issues {
+        let range = TextRange::new(TextSize::new(i.range.start as u32), TextSize::new(i.range.end as u32));
+        diags.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Typo, message: format!("Grammar: {}", i.message), code: "Grammar".into() });
+        if !i.replacements.is_empty() {
+            fixes.push((range, i.replacements.iter().map(|r| rustpy_analysis::inspections::QuickFix { title: format!("Replace with '{r}'"), edits: vec![(range, r.clone())] }).collect()));
+        }
+    }
+    (diags, fixes)
+}
+fn legacy_spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
+    let mut diags = Vec::new();
+    let mut fixes = Vec::new();
+    for t in typos {
+        diags.push(rustpy_core::Diagnostic { range: t.range, severity: rustpy_core::Severity::Typo, message: format!("Typo: In word '{}'", t.word), code: "SpellCheckingInspection".into() });
+        let mut fx: Vec<rustpy_analysis::inspections::QuickFix> = t.suggestions.iter().take(5).map(|s| rustpy_analysis::inspections::QuickFix { title: format!("Change to '{s}'"), edits: vec![(t.range, s.clone())] }).collect();
+        fx.push(rustpy_analysis::inspections::QuickFix { title: format!("Save '{}' to dictionary", t.word.to_lowercase()), edits: Vec::new() });
+        fixes.push((t.range, fx));
+    }
+    (diags, fixes)
+}
+
+    #[test]
+    fn shared_analysis_bridge_preserves_complete_legacy_ui_results() {
+        const SOURCE: &str = "import re\n# a apple recieve\nlabel = 'é'\nre.compile(r'[')\nre.compile('[')\ndef f(x):\n    \"\"\"Args:\n        ghost: value\n    \"\"\"\n    return x\n";
+        let dictionary = Arc::new(rustpy_spell::Dictionary::bundled());
+        for source in [SOURCE, "# noinspection PyDocstring\ndef f(x):\n    \"\"\"Args:\n        ghost: value\n    \"\"\"\n    return x\n", "# noinspection ALL\n# a apple recieve\nimport re\nre.compile(r'[')\n"] {
+            let (db, files) = db_with(&[("fixture.py", source), ("fixture.pyi", source)]);
+            for file in files {
+                for grammar in [false, true] {
+                    for spelling in [false, true] {
+                        for incorrect_docstrings in [false, true] {
+                            let mut options = inputs();
+                            options.inspections.incorrect_docstrings = incorrect_docstrings;
+                            options.grammar = grammar;
+                            options.dictionary = spelling.then(|| Arc::clone(&dictionary));
+                            let expected = legacy_analyze_file(&db, &file, &options, &CancellationToken::new()).unwrap();
+                            let actual = analyze_file(&db, &file, &options, &CancellationToken::new()).unwrap();
+                            assert_eq!(actual, expected, "{} grammar={grammar} spelling={spelling} incorrect_docstrings={incorrect_docstrings}", file.path.display());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_prose_converters_preserve_empty_replacements_and_save_word_actions() {
+        let issues = vec![
+            rustpy_grammar::Issue { range: 2..5, rule: "empty", message: "No replacement".into(), replacements: vec![] },
+            rustpy_grammar::Issue { range: 6..10, rule: "replace", message: "Replace".into(), replacements: vec!["first".into(), "second".into()] },
+        ];
+        assert_eq!(grammar_diagnostics(&issues), legacy_grammar_diagnostics(&issues));
+        let (diagnostics, fixes) = grammar_diagnostics(&issues);
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(fixes.len(), 1);
+        let dictionary = rustpy_spell::Dictionary::bundled();
+        let typos = rustpy_spell::check_plain_text("Recieve", &dictionary);
+        assert!(!typos.is_empty());
+        assert_eq!(spelling_diagnostics(&typos), legacy_spelling_diagnostics(&typos));
+        assert!(spelling_diagnostics(&typos).1.iter().all(|(_, f)| f.last().is_some_and(|q| q.title.starts_with("Save '") && q.edits.is_empty())));
+    }
     #[test]
     fn quick_fixes_apply_only_to_the_text_they_were_computed_for() {
         use crate::editor::{Caret, EditOptions, EditorState, Language};
