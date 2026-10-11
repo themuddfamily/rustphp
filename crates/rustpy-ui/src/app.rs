@@ -6054,8 +6054,8 @@ impl IdeApp {
                                         self.close_tab(i);
                                     }
                                     self.open_file(&path);
-                                    let last = self.active.map(|i| self.tabs[i].state.doc.line_count().saturating_sub(1)).unwrap_or(0);
-                                    if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                    if let Some(tab) = self.opened_editor_index(&path).and_then(|i| self.tabs.get_mut(i)) {
+                                        let last = tab.state.doc.line_count().saturating_sub(1);
                                         tab.view.cancel_session_restore();
                                         tab.state.move_primary_to(rustpy_core::Position::new(last as u32, 0));
                                     }
