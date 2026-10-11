@@ -88,6 +88,43 @@ impl ProjectData {
     }
 }
 
+/// Indexes and derived data that were replaced or dropped, freed on a
+/// background thread once nothing else holds them (snapshots and analysis
+/// inputs share them): freeing a large project's takes tens of milliseconds
+/// (hundreds of thousands of allocations), which the UI thread would
+/// otherwise spend after every refresh.
+#[derive(Default)]
+struct Retired(Vec<Arc<dyn std::any::Any + Send + Sync>>);
+
+impl Retired {
+    fn index(&mut self, index: Option<Arc<SymbolIndex>>) {
+        if let Some(i) = index {
+            self.0.push(i);
+        }
+    }
+
+    /// The parts of `data` (snapshots share them, not `data` itself).
+    fn data(&mut self, data: Option<Arc<ProjectData>>) {
+        if let Some(d) = data {
+            self.0.push(d.files.clone());
+            self.0.push(d.symbols.clone());
+        }
+    }
+
+    /// Frees, on a background thread, what nothing else holds any more.
+    fn collect(&mut self) {
+        if self.0.is_empty() {
+            return;
+        }
+        let (free, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.0).into_iter().partition(|a| Arc::strong_count(a) == 1);
+        self.0 = keep;
+        if !free.is_empty() {
+            // Should no thread start, they are freed here.
+            let _ = std::thread::Builder::new().name("rustpy-index-free".into()).spawn(move || drop(free));
+        }
+    }
+}
+
 /// An index and what is derived from it.
 struct Loaded {
     index: Arc<SymbolIndex>,
@@ -136,33 +173,42 @@ impl<T> Slot<T> {
     fn cancel(&mut self) {
         if let Some(job) = self.job.take() {
             job.progress.cancel();
+            // A completed result may already be queued and exclusively own
+            // large tables. Disconnect/free the queue off the UI thread.
+            let _ = std::thread::Builder::new().name("rustpy-index-cancel".into()).spawn(move || drop(job));
         }
         self.queued = None;
     }
 
-    fn reset(&mut self, target: Option<T>) {
+    fn reset(&mut self, target: Option<T>, retired: &mut Retired) {
         self.cancel();
+        retired.index(self.index.take());
+        retired.data(self.data.take());
         *self = Slot { target, ..Slot::default() };
     }
 
     /// Collects messages from the running job; true when `index` changed.
-    fn poll(&mut self) -> bool {
+    /// What it replaces goes to `retired`.
+    fn poll(&mut self, retired: &mut Retired) -> bool {
         let mut changed = false;
         while let Some(job) = &self.job {
             match job.rx.try_recv() {
                 Ok(JobMsg::Loaded(loaded)) => {
                     if self.index.is_none() {
                         self.index = Some(loaded.index);
-                        self.data = loaded.data;
+                        retired.data(std::mem::replace(&mut self.data, loaded.data));
                         changed = true;
+                    } else {
+                        retired.index(Some(loaded.index));
+                        retired.data(loaded.data);
                     }
                 }
                 Ok(JobMsg::Done(result)) => {
                     match result {
                         Ok((Some(loaded), stats)) => {
                             log::info!("index: {} — {}", loaded.index.meta().label, stats.summary());
-                            self.index = Some(loaded.index);
-                            self.data = loaded.data;
+                            retired.index(self.index.replace(loaded.index));
+                            retired.data(std::mem::replace(&mut self.data, loaded.data));
                             self.stats = Some(stats);
                             self.error = None;
                             changed = true;
@@ -327,9 +373,16 @@ struct BundleCache {
 
 impl BundleCache {
     fn invalidate(cache: &Mutex<BundleCache>) {
-        let mut c = cache.lock();
-        c.epoch += 1;
-        c.loaded = None;
+        let retired = {
+            let mut c = cache.lock();
+            c.epoch += 1;
+            c.loaded.take()
+        };
+        // The cache may own the last references to large bundle tables.
+        // Invalidating from Settings must not free them on the UI thread.
+        if let Some(retired) = retired {
+            let _ = std::thread::Builder::new().name("rustpy-bundle-free".into()).spawn(move || drop(retired));
+        }
     }
 
     /// The bundles of `store`, loaded on first use (outside the lock).
@@ -373,6 +426,8 @@ pub struct SymbolIndexes {
     listing: Option<(Instant, Vec<StoredIndex>)>,
     /// Exports and imports started from Settings: their result messages.
     tasks: Vec<Receiver<Result<String, String>>>,
+    /// Replaced and dropped indexes, freed off the UI thread.
+    retired: Retired,
     /// Messages for the status bar (drained by the IDE).
     pub messages: Vec<String>,
     /// The last export/import result, shown on the Settings page.
@@ -406,6 +461,7 @@ impl SymbolIndexes {
             generation: 0,
             listing: None,
             tasks: Vec::new(),
+            retired: Retired::default(),
             messages: Vec::new(),
             last_message: None,
             project_changed_at: None,
@@ -499,7 +555,7 @@ impl SymbolIndexes {
         if same {
             return;
         }
-        self.library.reset(interpreter.map(LibraryTarget::of));
+        self.library.reset(interpreter.map(LibraryTarget::of), &mut self.retired);
         self.library_roots.clear();
         self.generation += 1;
         if self.library.target.is_some() {
@@ -512,7 +568,7 @@ impl SymbolIndexes {
         if self.project.target.as_deref() == root {
             return;
         }
-        self.project.reset(root.map(Path::to_path_buf));
+        self.project.reset(root.map(Path::to_path_buf), &mut self.retired);
         self.project_changed_at = None;
         self.project_excluded_changed = false;
         self.generation += 1;
@@ -625,13 +681,13 @@ impl SymbolIndexes {
             self.store.delete(path)?;
         }
         if library {
-            self.library.index = None;
+            self.retired.index(self.library.index.take());
             self.library.suppressed = true;
             self.generation += 1;
         }
         if project {
-            self.project.index = None;
-            self.project.data = None;
+            self.retired.index(self.project.index.take());
+            self.retired.data(self.project.data.take());
             self.project.suppressed = true;
             self.generation += 1;
         }
@@ -686,9 +742,11 @@ impl SymbolIndexes {
     }
 
     /// Collects finished jobs; true when an index changed (consumers should
-    /// re-run their queries). Starts queued refreshes.
+    /// re-run their queries). Starts queued refreshes, and frees replaced
+    /// indexes nothing holds any more (in the background).
     pub fn poll(&mut self) -> bool {
-        let mut changed = self.library.poll() | self.project.poll();
+        self.retired.collect();
+        let mut changed = self.library.poll(&mut self.retired) | self.project.poll(&mut self.retired);
         if self.library.job.is_none() {
             if let Some(rebuild) = self.library.queued.take() {
                 self.start_library(rebuild);
@@ -1328,6 +1386,70 @@ mod tests {
             again.project().is_some()
         }));
         assert_eq!(again.snapshot().project_symbols.map(|s| s.len()), Some(2));
+    }
+
+    /// Records the thread that drops it.
+    struct DropProbe(Arc<Mutex<Option<String>>>);
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            *self.0.lock() = Some(std::thread::current().name().unwrap_or("?").to_string());
+        }
+    }
+
+    #[test]
+    fn retired_data_is_freed_off_the_calling_thread_once_nothing_holds_it() {
+        let dropped_on = Arc::new(Mutex::new(None));
+        let mut retired = Retired::default();
+        let probe = Arc::new(DropProbe(dropped_on.clone()));
+        // A snapshot elsewhere still holds it: kept.
+        let held = probe.clone();
+        retired.0.push(probe);
+        retired.collect();
+        assert_eq!(retired.0.len(), 1);
+        drop(held);
+        assert!(dropped_on.lock().is_none(), "releasing the last other holder does not free it there");
+        retired.collect();
+        assert!(retired.0.is_empty());
+        assert!(wait_until(|| dropped_on.lock().is_some()));
+        assert_eq!(dropped_on.lock().as_deref(), Some("rustpy-index-free"));
+    }
+
+    #[test]
+    fn a_refreshed_project_index_frees_the_old_one_in_the_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("main.py"), "def main():\n    pass\n").unwrap();
+        let mut idx = SymbolIndexes::new(IndexStore::new(dir.path().join("index")));
+        idx.sync(Some(&proj), None);
+        wait(&mut idx);
+        // Search Everywhere and the analysis inputs hold snapshots.
+        let held = idx.snapshot();
+        let old_index = Arc::downgrade(held.project.as_ref().unwrap());
+        let old_files = Arc::downgrade(held.project_files.as_ref().unwrap());
+        std::fs::write(proj.join("other.py"), "class Other:\n    pass\n").unwrap();
+        idx.refresh_project(Duration::ZERO);
+        wait(&mut idx);
+        assert!(idx.project().unwrap().symbols_of(&proj.join("other.py")).len() == 1, "refreshed");
+        let fresh = idx.snapshot();
+        assert!(!Arc::ptr_eq(fresh.project.as_ref().unwrap(), held.project.as_ref().unwrap()));
+        // The UI thread lets go of the last snapshot with the old index: it
+        // is not freed there, but by a later poll in the background.
+        drop(held);
+        assert!(old_index.upgrade().is_some() && old_files.upgrade().is_some());
+        idx.poll();
+        assert!(wait_until(|| old_index.upgrade().is_none() && old_files.upgrade().is_none()), "freed");
+        assert!(idx.retired.0.is_empty());
+        // Closing the project: the same (each frame polls, then takes a snapshot).
+        let current = Arc::downgrade(&idx.project().unwrap());
+        idx.sync(None, None);
+        idx.poll();
+        assert!(idx.snapshot().project.is_none());
+        drop(fresh);
+        assert!(current.upgrade().is_some());
+        idx.poll();
+        assert!(wait_until(|| current.upgrade().is_none()));
     }
 
     #[test]

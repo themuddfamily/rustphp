@@ -401,6 +401,7 @@ pub struct IdeApp {
     bottom: Option<BottomTool>,
     left_tool: LeftTool,
     completion: CompletionPopup,
+    import_completion: Option<index_ui::ImportCompletionJob>,
     hover: HoverState,
     quick_doc: Option<HoverInfo>,
     run_panel: RunPanel,
@@ -575,7 +576,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), import_completion: None, hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -1730,6 +1731,7 @@ impl IdeApp {
     }
 
     fn open_completion(&mut self, explicit: bool) {
+        self.import_completion = None;
         let Some(i) = self.active else { return };
         let Some((analysis, file)) = self.analysis_file(i) else { return };
         let tab = &self.tabs[i];
@@ -1760,24 +1762,17 @@ impl IdeApp {
         let items = if prefix.is_empty() { items } else { rustpy_semantic::completion2::filter_items(items, prefix, &cs) };
         let items = rank_by_usage(items, prefix, &self.completion_stats);
         // Second press of Ctrl+Space: add importable names from the project and the libraries.
-        let mut imports: Vec<Option<(String, String)>> = vec![None; items.len()];
-        let mut items = items;
+        let imports: Vec<Option<(String, String)>> = vec![None; items.len()];
         // (Also when the first press found nothing and the lookup stayed closed.)
         let second_press = self.completion.explicit && (self.completion.visible || (self.completion.doc_version == tab.state.doc.version() && self.completion.caret == caret));
-        if let Some(with_project) = index_ui::import_completion_scope(explicit, second_press, items.is_empty(), prefix) {
-            let files = if with_project { self.project_files() } else { Vec::new() };
-            // Installed packages and the rest of the stdlib, from the library index.
-            let library = self.everywhere.index.import_names(prefix, 200);
-            for ic in rustpy_semantic::completion2::second_press_complete_with(&analysis, &file, caret, &files, &library) {
-                items.push(ic.item);
-                imports.push(Some((ic.module, ic.name)));
-            }
-        }
+        let import_scope = index_ui::import_completion_scope(explicit, second_press, items.is_empty(), prefix);
         if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
             log::info!("debug-completion: open explicit={explicit} prefix={prefix:?} prefix_start={prefix_start} caret={caret:?} first={:?}", items.iter().take(3).map(|i| (i.label.to_string(), i.insert.clone())).collect::<Vec<_>>());
         }
         self.completion = CompletionPopup { visible: !items.is_empty(), items, imports, selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), caret: tab.state.primary().head(), rect: None, explicit };
-        if explicit && !self.completion.visible {
+        if let Some(with_project) = import_scope {
+            self.start_import_completion(analysis, file, caret, with_project);
+        } else if explicit && !self.completion.visible {
             self.set_status("No suggestions");
         }
     }
@@ -1830,6 +1825,7 @@ impl IdeApp {
         if let Some(Some((module, name))) = self.completion.imports.get(self.completion.selected).cloned().filter(|_| !naming) {
             // Auto-import: insert the symbol and the import statement together.
             self.completion.visible = false;
+            self.import_completion = None;
             if let Some(i) = self.active {
                 if let Some((_, file)) = self.analysis_file(i) {
                     let (irange, itext) = rustpy_semantic::completion2::import_edit_for(&file, &module, &name);
@@ -1846,6 +1842,7 @@ impl IdeApp {
         }
         if item.kind == CompletionKind::Template && !naming {
             self.completion.visible = false;
+            self.import_completion = None;
             if let Some(t) = self.templates.iter().find(|t| t.abbreviation == item.label.as_str()).cloned() {
                 self.expand_template(&t, range, None);
             }
@@ -1853,6 +1850,7 @@ impl IdeApp {
         }
         if item.kind == CompletionKind::Postfix && !naming {
             self.completion.visible = false;
+            self.import_completion = None;
             self.apply_postfix(&item.insert, usize::from(start).saturating_sub(1));
             return;
         }
@@ -1868,6 +1866,7 @@ impl IdeApp {
         tab.state.apply(edits, carets, rustpy_text::EditGroup::Separate, Some("Complete"));
         tab.state.last_op = crate::editor::state::LastOp::Other;
         self.completion.visible = false;
+        self.import_completion = None;
     }
 
     /// Statement context when only whitespace precedes the word at the caret on its line.
@@ -4711,6 +4710,7 @@ impl IdeApp {
                 // A typed live-template abbreviation (iter, super, main…) expands on
                 // Tab even with the lookup open, as in PyCharm.
                 self.completion.visible = false;
+                self.import_completion = None;
                 if !self.try_expand_abbreviation() {
                     self.completion.visible = true;
                     self.accept_completion(true);
@@ -4718,7 +4718,12 @@ impl IdeApp {
             }
             if consume(ui, egui::Key::Escape) {
                 self.completion.visible = false;
+                self.import_completion = None;
             }
+        }
+        if self.import_completion.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.import_completion = None;
+            self.set_status("Import search cancelled");
         }
         if self.quick_doc.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.quick_doc = None;
@@ -5508,6 +5513,7 @@ impl IdeApp {
                 }
             } else {
                 self.completion.visible = false;
+                self.import_completion = None;
             }
         } else if self.completion.visible && self.completion.doc_version != version {
             // Backspace or other edits: refresh or close.
@@ -5516,6 +5522,7 @@ impl IdeApp {
                 self.open_completion(explicit);
             } else {
                 self.completion.visible = false;
+                self.import_completion = None;
             }
         }
         // The caret moved without typing (click, End, arrows), or what lies between
@@ -5523,12 +5530,17 @@ impl IdeApp {
         // Enter cannot replace that text.
         if self.completion.visible && self.completion.doc_version == version && caret != self.completion.caret {
             self.completion.visible = false;
+            self.import_completion = None;
         }
         // Pressing the mouse on the lookup takes focus from the editor: keep the
         // lookup until the click on an item lands.
         let on_lookup = self.completion.rect.is_some_and(|r| ui.input(|inp| inp.pointer.interact_pos().is_some_and(|p| r.contains(p))));
         if self.completion.visible && ((!focused && !on_lookup) || caret < self.completion.prefix_start || !self.tabs[i].state.doc.slice(TextRange::new(self.completion.prefix_start, caret)).chars().all(rustpy_core::is_ident_continue)) {
+            if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
+                log::info!("debug-completion: lookup closed focused={focused} on_lookup={on_lookup} caret={caret:?} prefix_start={:?}", self.completion.prefix_start);
+            }
             self.completion.visible = false;
+            self.import_completion = None;
         }
         if self.completion.visible {
             if let Some(rect) = caret_rect {

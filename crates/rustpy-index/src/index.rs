@@ -2,6 +2,7 @@
 //! arena, fixed-size records), plus the lookup tables built over them when an
 //! index is created or loaded.
 
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -223,6 +224,20 @@ fn is_dunder(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
 
+/// Whether the file at `rel` (relative to its root) is an import hook that a
+/// build backend writes into site-packages for an editable install, named
+/// after the user's project: setuptools' `__editable___<project>_<version>_finder.py`,
+/// editables' (hatchling, pdm) `_editable_impl_<project>.py`, meson-python's
+/// `_<project>_editable_loader.py` and scikit-build-core's `_<project>_editable.py`.
+/// Bundles leave them out (a file left out is parsed where the bundle is used).
+pub(crate) fn is_editable_install_hook(rel: &str) -> bool {
+    if rel.starts_with("__editable__") {
+        return true;
+    }
+    let Some(stem) = rel.strip_suffix(".py").filter(|s| !s.contains('/')) else { return false };
+    stem.starts_with("_editable_impl_") || (stem.starts_with('_') && (stem.ends_with("_editable_loader") || stem.ends_with("_editable")))
+}
+
 /// Whether any component of a dotted module name is private (`_core`, `pkg._impl`).
 fn is_private_module(module: &str) -> bool {
     module.split('.').any(|c| c.starts_with('_') && !is_dunder(c))
@@ -328,6 +343,13 @@ const STAR_DEPTH: u32 = 3;
 /// searched): candidates are computed on the UI thread, and star imports can
 /// form dense graphs. Real environments need a small fraction of it.
 const STAR_BUDGET: usize = 1_000_000;
+/// Other top-level packages one definition is offered from at most through
+/// star imports (`from numpy import *` in `pylab`). Within its own package
+/// re-exports are always followed; across packages, a tree of modules
+/// star-importing each other would otherwise turn every import followed
+/// into an offer, about a million per query (PyCharm offers a definition
+/// from its canonical module, not from every module that re-exports it).
+const MAX_STAR_OFFERS: usize = 8;
 
 /// The bookkeeping of one candidate query.
 struct Offers {
@@ -980,28 +1002,55 @@ impl SymbolIndex {
     }
 
     /// Orders the offers (prefix matches, then [`Rank`], then name) and drops
-    /// private modules for names that a public module offers too.
+    /// private modules for names that a public module offers too. Names are
+    /// lower-cased once per name rather than per comparison, and only the
+    /// best `limit` offers are sorted (a broad query has tens of thousands).
     fn finish_offers(&self, best: FxHashMap<(u32, u32), Offer>, limit: usize) -> Vec<ImportCandidate> {
         let public: FxHashSet<u32> = best.iter().filter(|(_, o)| !o.rank.0).map(|((r, _), _)| *r).collect();
         let mut out: Vec<(Offer, u32)> = best.into_iter().filter(|((r, _), o)| !o.rank.0 || !public.contains(r)).map(|((r, _), o)| (o, r)).collect();
         let name_of = |r: u32| self.strings.get(self.names[r as usize].name);
-        out.sort_by(|(a, ra), (b, rb)| b.prefix.cmp(&a.prefix).then(a.rank.cmp(&b.rank)).then_with(|| name_of(*ra).to_lowercase().cmp(&name_of(*rb).to_lowercase())).then_with(|| self.strings.get(self.files[a.file as usize].module).cmp(self.strings.get(self.files[b.file as usize].module))));
-        out.truncate(limit);
-        out.into_iter().map(|(o, r)| ImportCandidate { module: self.strings.get(self.files[o.file as usize].module).to_string(), name: name_of(r).to_string(), kind: o.kind }).collect()
+        let module_of = |o: &Offer| self.strings.get(self.files[o.file as usize].module);
+        let mut lower: FxHashMap<u32, String> = FxHashMap::default();
+        for (_, r) in &out {
+            lower.entry(*r).or_insert_with(|| name_of(*r).to_lowercase());
+        }
+        // `Foo` before `foo` in one module, then the row: the order is total.
+        let order = |(a, ra): &(Offer, u32), (b, rb): &(Offer, u32)| b.prefix.cmp(&a.prefix).then(a.rank.cmp(&b.rank)).then_with(|| lower[ra].cmp(&lower[rb])).then_with(|| module_of(a).cmp(module_of(b))).then_with(|| name_of(*ra).cmp(name_of(*rb))).then(ra.cmp(rb));
+        if out.len() > limit {
+            out.select_nth_unstable_by(limit, order);
+            out.truncate(limit);
+        }
+        out.sort_unstable_by(order);
+        out.into_iter().map(|(o, r)| ImportCandidate { module: module_of(&o).to_string(), name: name_of(r).to_string(), kind: o.kind }).collect()
     }
 
     /// Records name row `row` as importable from the module of `file`, and
     /// from the modules that star-import it (breadth first, each module
-    /// once, at most [`STAR_DEPTH`] imports away and within the query's
-    /// budget: dense star-import graphs cost no more than their size).
+    /// once, at most [`STAR_DEPTH`] imports away, from at most
+    /// [`MAX_STAR_OFFERS`] other packages and within the query's budget:
+    /// dense star-import graphs cost no more than their size).
     fn offer(&self, file: u32, row: u32, kind: SymbolKind, resolved: bool, prefix: bool, offers: &mut Offers) {
         let name = self.names[row as usize].name;
         let mut level = vec![file];
         let mut visited: FxHashSet<u32> = FxHashSet::default();
+        // Packages the definition was newly offered from through star imports.
+        let mut spread = 0;
         for depth in 0..=STAR_DEPTH {
             let mut next = Vec::new();
             for &f in &level {
-                if !self.offer_one(f, row, kind, resolved, prefix, &mut offers.best) || depth == STAR_DEPTH {
+                let external = self.file_top[f as usize] != self.file_top[file as usize];
+                // The external offer cap must not stop traversal: a better
+                // public re-export in the defining package may still be queued.
+                let added = if external && spread >= MAX_STAR_OFFERS && !offers.best.contains_key(&(row, self.file_top[f as usize])) {
+                    false
+                } else {
+                    let Some(added) = self.offer_one(f, row, kind, resolved, prefix, &mut offers.best) else { continue };
+                    added
+                };
+                if depth > 0 && external && added {
+                    spread += 1;
+                }
+                if depth == STAR_DEPTH {
                     continue;
                 }
                 let Some(importers) = self.star_importers.get(&f) else { continue };
@@ -1027,18 +1076,29 @@ impl SymbolIndex {
         }
     }
 
-    /// Records name row `row` as importable from the module of `file`; false
-    /// when that module cannot be imported from.
-    fn offer_one(&self, file: u32, row: u32, kind: SymbolKind, resolved: bool, prefix: bool, best: &mut FxHashMap<(u32, u32), Offer>) -> bool {
+    /// Records name row `row` as importable from the module of `file`:
+    /// `Some(true)` when no module of that top-level package offered it
+    /// before, `None` when that module cannot be imported from.
+    fn offer_one(&self, file: u32, row: u32, kind: SymbolKind, resolved: bool, prefix: bool, best: &mut FxHashMap<(u32, u32), Offer>) -> Option<bool> {
         let f = &self.files[file as usize];
         let module = self.strings.get(f.module);
         if module.is_empty() || module == "__main__" || module.ends_with(".__main__") {
-            return false;
+            return None;
         }
         let rank: Rank = (is_private_module(module), module.matches('.').count(), !resolved, self.roots.get(f.root as usize).map_or(RootKind::Other, |r| r.kind), module.len());
         let offer = Offer { rank, file, kind, prefix };
-        best.entry((row, self.file_top[file as usize])).and_modify(|o| if rank < o.rank { *o = offer }).or_insert(offer);
-        true
+        match best.entry((row, self.file_top[file as usize])) {
+            Entry::Occupied(mut e) => {
+                if rank < e.get().rank {
+                    e.insert(offer);
+                }
+                Some(false)
+            }
+            Entry::Vacant(e) => {
+                e.insert(offer);
+                Some(true)
+            }
+        }
     }
 
     /// Content hash -> file, for files with recorded symbols (reuse when building).
@@ -1054,9 +1114,9 @@ impl SymbolIndex {
 
     /// A copy restricted to files below roots of the given kinds, as a shared
     /// bundle: roots are renamed (`<stdlib>`, `<site-packages>`) so that no
-    /// local path leaves the machine, and pip's editable-install hooks
-    /// (`__editable___<project>_<version>_finder.py` in site-packages), which
-    /// name the user's own projects, are left out.
+    /// local path leaves the machine, and the editable-install hooks in
+    /// site-packages, which name the user's own projects, are left out (see
+    /// [`is_editable_install_hook`]).
     pub fn to_bundle(&self, kinds: &[RootKind], meta: IndexMeta) -> SymbolIndex {
         let mut roots: Vec<Root> = Vec::new();
         let mut map: Vec<Option<u32>> = vec![None; self.roots.len()];
@@ -1069,7 +1129,7 @@ impl SymbolIndex {
         let mut b = IndexBuilder::new(roots);
         for (i, f) in self.files.iter().enumerate() {
             let Some(root) = map.get(f.root as usize).copied().flatten() else { continue };
-            if f.hash.is_none() || f.flags & FILE_EXTENSION != 0 || self.strings.get(f.rel).starts_with("__editable__") {
+            if f.hash.is_none() || f.flags & FILE_EXTENSION != 0 || is_editable_install_hook(self.strings.get(f.rel)) {
                 continue;
             }
             let st = FileStamp { root, rel: self.strings.get(f.rel), module: self.strings.get(f.module), size: f.size, mtime_ns: 0, hash: f.hash };
@@ -1304,6 +1364,70 @@ pub(crate) mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
     }
 
+    /// Module `root` defining `count` functions `alpha_<n>`, star-imported by
+    /// a tree of plain modules (each a top-level module of its own), `fan`
+    /// importers per module, three levels deep.
+    fn star_tree(count: usize, fan: usize) -> SymbolIndex {
+        let mut sources: Vec<(String, String)> = vec![("root.py".to_string(), (0..count).map(|n| format!("def alpha_{n}(): pass\n")).collect())];
+        let mut level = vec!["root".to_string()];
+        for depth in 1..=3 {
+            let mut next = Vec::new();
+            for parent in &level {
+                for _ in 0..fan {
+                    let module = format!("t{depth}_{}", next.len());
+                    sources.push((format!("{module}.py"), format!("from {parent} import *\n")));
+                    next.push(module);
+                }
+            }
+            level = next;
+        }
+        let files: Vec<(u32, &str, &str)> = sources.iter().map(|(rel, src)| (0, rel.as_str(), src.as_str())).collect();
+        index_of(&[RootKind::Site], &files)
+    }
+
+    #[test]
+    fn capped_star_fanout_keeps_public_reexport_rank_improvements() {
+        let mut sources = vec![("pkg/_impl.py".to_string(), "class Alpha: pass\n".to_string())];
+        for i in 0..8 {
+            sources.push((format!("a{i}.py"), "from pkg._impl import *\n".into()));
+        }
+        // A public defining-package export queued after all external offers.
+        sources.push(("pkg/__init__.py".into(), "from ._impl import *\n".into()));
+        let files: Vec<_> = sources.iter().map(|(path, text)| (0, path.as_str(), text.as_str())).collect();
+        let index = index_of(&[RootKind::Site], &files);
+        assert!(index.exact_import_candidates("Alpha", 100).iter().any(|c| c.module == "pkg"));
+        // Rank improvements in an already offered external package must
+        // survive the cap as well (the private bridge itself is filtered).
+        sources[1] = ("x/_bridge.py".into(), "from pkg._impl import *\n".into());
+        sources.push(("x/__init__.py".into(), "from ._bridge import *\n".into()));
+        let files: Vec<_> = sources.iter().map(|(path, text)| (0, path.as_str(), text.as_str())).collect();
+        let index = index_of(&[RootKind::Site], &files);
+        let modules: Vec<_> = index.exact_import_candidates("Alpha", 100).into_iter().map(|c| c.module).collect();
+        assert!(modules.contains(&"pkg".to_string()) && modules.contains(&"x".to_string()), "{modules:?}");
+        assert!(modules.len() <= 1 + MAX_STAR_OFFERS);
+    }
+
+    #[test]
+    fn star_import_trees_offer_a_name_from_a_few_modules() {
+        // 1,110 modules re-export one module's names through star imports,
+        // each a new offer: a query collected about a million offers and
+        // took seconds (on the UI thread, for one Ctrl+Space).
+        let idx = star_tree(1000, 10);
+        let started = std::time::Instant::now();
+        let found = idx.import_candidates("alpha", &|n: &str| n.starts_with("alpha"), 200);
+        assert_eq!(found.len(), 200);
+        let exact = idx.exact_import_candidates("alpha_7", 5000);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        // The defining module first, then a few of the modules re-exporting it.
+        assert_eq!(exact.iter().map(|c| c.module.as_str()).collect::<Vec<_>>(), ["root", "t1_0", "t1_1", "t1_2", "t1_3", "t1_4", "t1_5", "t1_6", "t1_7"]);
+        assert!(exact.iter().all(|c| c.name == "alpha_7" && c.kind == SymbolKind::Function));
+        // Re-exports within one package do not count: a package `__init__`
+        // star-importing its modules still offers their names.
+        let idx = index_of(&[RootKind::Site], &[(0, "pkg/__init__.py", "from ._a import *\nfrom ._b import *\n"), (0, "pkg/_a.py", "from ._b import *\ndef alpha_one(): pass\n"), (0, "pkg/_b.py", "def alpha_two(): pass\n")]);
+        let modules = |name: &str| idx.exact_import_candidates(name, 10).into_iter().map(|c| c.module).collect::<Vec<_>>();
+        assert_eq!((modules("alpha_one"), modules("alpha_two")), (vec!["pkg".to_string()], vec!["pkg".to_string()]));
+    }
+
     #[test]
     fn top_level_declarations_leave_out_members_and_other_kinds() {
         let idx = index_of(&[RootKind::Project], &[(0, "app/models.py", "import os\nLIMIT = 3\nvalue = 1\nclass Order(Base):\n    TOTAL = 1\n    def total(self): pass\ndef helper(): pass\n"), (0, "main.py", "def main(): pass\n")]);
@@ -1360,21 +1484,26 @@ pub(crate) mod tests {
 
     #[test]
     fn bundles_carry_no_trace_of_the_users_own_projects() {
-        // sys.path of an interpreter with an editable install: the project's
-        // `src` (another root) and pip's finder hook in site-packages.
+        // sys.path of an interpreter with editable installs: the project's
+        // `src` (another root) and the build backends' import hooks in
+        // site-packages (setuptools, editables for hatchling and pdm,
+        // meson-python, scikit-build-core), named after the projects.
         let idx = index_of(
             &[RootKind::Stdlib, RootKind::Site, RootKind::Other],
             &[
                 (0, "os.py", "def getcwd(): pass\n"),
                 (1, "pkg/__init__.py", "def helper(): pass\n"),
                 (1, "__editable___acme_billing_0_1_finder.py", "MAPPING: dict[str, str] = {'acme_billing': '/home/me/acme/src/acme_billing'}\nclass _EditableFinder:\n    pass\ndef install():\n    pass\n"),
+                (1, "_editable_impl_acme_ledger.py", "from editables.redirector import RedirectingFinder as F\nF.install()\nF.map_module('acme_ledger', '/home/me/acme/ledger/__init__.py')\n"),
+                (1, "_acme_native_editable_loader.py", "class MesonpyMetaFinder:\n    pass\ndef install(names, path): pass\ninstall({'acme_native'}, '/home/me/acme/build/cp312')\n"),
+                (1, "_acme_fast_editable.py", "class ScikitBuildRedirectingFinder:\n    pass\ndef install(known_source_files): pass\ninstall({'acme_fast': '/home/me/acme/fast/__init__.py'})\n"),
                 (2, "acme_billing/__init__.py", "def connect(host='db.internal.acme.example', password='hunter2'):\n    pass\n"),
             ],
         );
         assert_eq!(idx.exact_import_candidates("connect", 5).len(), 1, "the library index itself has the project");
         let bundle = idx.to_bundle(&[RootKind::Stdlib, RootKind::Site], IndexMeta { label: "Python 3.12 libraries".into(), ..Default::default() });
         assert_eq!(bundle.files().map(|(_, m, _)| m.to_string()).collect::<Vec<_>>(), vec!["os", "pkg"]);
-        for name in ["connect", "install", "MAPPING", "_EditableFinder"] {
+        for name in ["connect", "install", "MAPPING", "_EditableFinder", "F", "MesonpyMetaFinder", "ScikitBuildRedirectingFinder"] {
             assert!(bundle.search(name, &SearchOptions::default(), &score).is_empty(), "{name}");
         }
         // Not in the bytes written either (header and decompressed body).
@@ -1387,6 +1516,16 @@ pub(crate) mod tests {
             assert!(!text.contains(secret), "{secret:?} in the bundle");
         }
         assert!(text.contains("getcwd") && text.contains("helper"));
+    }
+
+    #[test]
+    fn editable_install_hooks_are_recognized() {
+        for hook in ["__editable___acme_0_1_finder.py", "_editable_impl_acme.py", "_acme_editable_loader.py", "_acme_editable.py"] {
+            assert!(is_editable_install_hook(hook), "{hook}");
+        }
+        for module in ["acme_editable.py", "_acme_editor.py", "pkg/_acme_editable.py", "_editable_impl_acme.pyi", "editables/redirector.py", "_distutils_hack/__init__.py"] {
+            assert!(!is_editable_install_hook(module), "{module}");
+        }
     }
 
     #[test]

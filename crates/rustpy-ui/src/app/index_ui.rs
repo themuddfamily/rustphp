@@ -23,9 +23,8 @@ fn status_widget_parts(room: f32, text_width: f32, spacing: f32) -> (bool, bool)
 /// Which names to import an explicit Ctrl+Space adds to the lookup: `None`
 /// none, `Some(false)` those of the library index and the standard library,
 /// `Some(true)` also those of the other project modules. A deliberate second
-/// press adds all of them. A first press that found nothing adds the indexed
-/// names at once (as PyCharm does), but not the project modules: their files
-/// would be parsed on the UI thread, which takes seconds in a large project.
+/// press adds all of them. A first press that found nothing adds library names.
+/// Import searches run in the background, including the project fallback.
 pub(super) fn import_completion_scope(explicit: bool, second_press: bool, found_nothing: bool, prefix: &str) -> Option<bool> {
     if !explicit || prefix.is_empty() {
         return None;
@@ -37,6 +36,51 @@ pub(super) fn import_completion_scope(explicit: bool, second_press: bool, found_
     } else {
         None
     }
+}
+
+/// An explicit import search, accepted only while its editor snapshots match.
+pub(super) struct ImportCompletionJob {
+    path: PathBuf,
+    version: u64,
+    caret: TextSize,
+    buffers: Vec<(PathBuf, u64)>,
+    rx: crossbeam_channel::Receiver<Vec<rustpy_semantic::completion2::ImportCompletion>>,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ImportCompletionJob {
+    fn matches_editor(&self, path: Option<&Path>, version: u64, caret: TextSize, buffers: &[(PathBuf, u64)]) -> bool {
+        path == Some(self.path.as_path()) && version == self.version && caret == self.caret && buffers == self.buffers
+    }
+}
+
+impl Drop for ImportCompletionJob {
+    fn drop(&mut self) {
+        self.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+// Explicit completion requests share one scan lane. Superseded queued work
+// checks cancellation before touching the filesystem.
+static IMPORT_SCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Builds the project fallback on a worker. Unsaved text replaces disk text;
+/// excluded folders and attached content roots follow the project scope.
+fn project_import_inputs(analysis: &Analysis, scope: Option<&rustpy_search::ProjectScope>, buffers: Vec<(PathBuf, u64, String)>) -> (Analysis, Vec<PathBuf>) {
+    let resolver = rustpy_semantic::module::ModuleResolver::new(analysis.resolver.roots.clone(), analysis.resolver.search_paths.clone(), analysis.resolver.python_version).with_platform(&analysis.resolver.platform);
+    let snapshot = Analysis::new(resolver);
+    snapshot.set_runtime_types((*analysis.runtime_types()).clone());
+    let mut files = scope.map(rustpy_search::project_files_in).unwrap_or_default();
+    for (path, _, text) in buffers {
+        if scope.is_none_or(|s| !s.contains(&path)) {
+            continue;
+        }
+        snapshot.set_file_text(&path, &text);
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    (snapshot, files)
 }
 
 /// A button pressed on the Shared Indexes page (applied after drawing).
@@ -51,9 +95,70 @@ enum IndexAction {
 }
 
 impl IdeApp {
+    /// Disk walks, parsing, and the lazy stdlib table all run off the UI thread.
+    pub(super) fn start_import_completion(&mut self, analysis: Arc<Analysis>, file: Arc<rustpy_semantic::FileInfo>, caret: TextSize, with_project: bool) {
+        let scope = with_project.then(|| self.project_scope()).flatten();
+        let snapshot = self.everywhere.index.clone();
+        let start = usize::from(self.completion.prefix_start);
+        let prefix = file.text[start..usize::from(caret)].to_string();
+        let buffers: Vec<_> = self.tabs.iter().filter(|t| t.state.doc.is_modified() && t.state.language == Language::Python).filter_map(|t| t.state.path.clone().filter(|p| scope.as_ref().is_some_and(|s| s.contains(p))).map(|p| (p, t.state.doc.version(), t.state.doc.text().to_string()))).collect();
+        let versions = self.tabs.iter().filter(|t| t.state.language == Language::Python).filter_map(|t| t.state.path.clone().map(|p| (p, t.state.doc.version()))).collect();
+        let path = file.path.clone();
+        let version = self.completion.doc_version;
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancelled = cancelled.clone();
+        let _ = std::thread::Builder::new().name("rustpy-import-completion".into()).stack_size(16 << 20).spawn(move || {
+            let _scan = IMPORT_SCAN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if worker_cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let names = snapshot.import_names(&prefix, 200);
+            let (analysis, files) = project_import_inputs(&analysis, scope.as_ref(), buffers);
+            let id = analysis.set_file_text(&file.path, &file.text);
+            let Some(file) = analysis.file(id) else { return };
+            let result = rustpy_semantic::completion2::second_press_complete_with(&analysis, &file, caret, &files, &names);
+            let _ = tx.send(result);
+        });
+        self.import_completion = Some(ImportCompletionJob { path, version, caret, buffers: versions, rx, cancelled });
+        self.set_status("Searching import suggestions…");
+    }
+
+    fn poll_import_completion(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.import_completion.as_ref() else { return };
+        let result = match job.rx.try_recv() {
+            Ok(result) => result,
+            Err(crossbeam_channel::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                return;
+            }
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                self.import_completion = None;
+                return;
+            }
+        };
+        let job = self.import_completion.take().unwrap();
+        let versions: Vec<_> = self.tabs.iter().filter(|t| t.state.language == Language::Python).filter_map(|t| t.state.path.clone().map(|p| (p, t.state.doc.version()))).collect();
+        let valid = self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| job.matches_editor(t.state.path.as_deref(), t.state.doc.version(), t.state.primary().head(), &versions))
+            && self.completion.explicit && self.completion.doc_version == job.version && self.completion.caret == job.caret;
+        if !valid {
+            return;
+        }
+        for ic in result {
+            self.completion.items.push(ic.item);
+            self.completion.imports.push(Some((ic.module, ic.name)));
+        }
+        self.completion.visible = !self.completion.items.is_empty();
+        if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
+            log::info!("debug-completion: imports received valid={valid} items={} visible={}", self.completion.items.len(), self.completion.visible);
+        }
+        self.set_status(if self.completion.visible { "Import suggestions ready" } else { "No suggestions" });
+    }
+
     /// Every frame: follows the project and its interpreter, starts due
     /// refreshes, collects finished jobs and hands new indexes to consumers.
     pub(super) fn index_tick(&mut self, ctx: &egui::Context) {
+        self.poll_import_completion(ctx);
         if let Some(p) = &self.project {
             self.symbol_indexes.set_project_excluded(p.tree.excluded.iter());
         }
@@ -350,6 +455,59 @@ mod tests {
         assert_eq!(import_completion_scope(true, false, false, "Fanc"), None);
         assert_eq!(import_completion_scope(false, false, true, "Fanc"), None);
         assert_eq!(import_completion_scope(true, true, true, ""), None);
+    }
+
+    #[test]
+    fn import_results_require_the_same_editor_snapshots_and_cancel_on_drop() {
+        let (_tx, rx) = crossbeam_channel::bounded(1);
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let buffers = vec![(PathBuf::from("main.py"), 2), (PathBuf::from("models.py"), 4)];
+        let job = ImportCompletionJob { path: PathBuf::from("main.py"), version: 2, caret: TextSize::new(5), buffers: buffers.clone(), rx, cancelled: cancelled.clone() };
+        assert!(job.matches_editor(Some(Path::new("main.py")), 2, TextSize::new(5), &buffers));
+        assert!(!job.matches_editor(Some(Path::new("other.py")), 2, TextSize::new(5), &buffers));
+        assert!(!job.matches_editor(Some(Path::new("main.py")), 3, TextSize::new(5), &buffers));
+        assert!(!job.matches_editor(Some(Path::new("main.py")), 2, TextSize::new(6), &buffers));
+        let mut changed = buffers.clone();
+        changed[1].1 += 1;
+        assert!(!job.matches_editor(Some(Path::new("main.py")), 2, TextSize::new(5), &changed));
+        assert!(!job.matches_editor(Some(Path::new("main.py")), 2, TextSize::new(5), &buffers[..1]));
+        drop(job);
+        assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn background_import_fallback_keeps_unsaved_definitions_and_exclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let changed = root.join("models.py");
+        std::fs::write(&changed, "class OldModel:\n    pass\n").unwrap();
+        std::fs::write(root.join("helpers.py"), "class FancyHelper:\n    pass\n").unwrap();
+        let exported = root.join("public.py");
+        std::fs::write(&exported, "from helpers import FancyHelper\n").unwrap();
+        let excluded = root.join("generated");
+        std::fs::create_dir(&excluded).unwrap();
+        std::fs::write(excluded.join("model.py"), "class FancyExcluded:\n    pass\n").unwrap();
+        let attached = tempfile::tempdir().unwrap();
+        std::fs::write(attached.path().join("extra.py"), "class FancyAttached:\n    pass\n").unwrap();
+        let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(vec![root.to_path_buf(), attached.path().to_path_buf()], Vec::new(), (3, 12)));
+        let path = root.join("main.py");
+        let id = db.set_file_text(&path, "Fancy");
+        let file = db.file(id).unwrap();
+        let scope = rustpy_search::ProjectScope::new(root).with_excluded([excluded.clone()]).with_content_roots([attached.path().to_path_buf()]);
+        let buffers = vec![(exported, 1, "from helpers import FancyHelper\n# unsaved comment\n".into()), (changed.clone(), 1, "class FancyUnsaved:\n    pass\n".into()), (excluded.join("model.py"), 1, "class FancySecret:\n    pass\n".into())];
+        let (snapshot, files) = project_import_inputs(&db, Some(&scope), buffers);
+        assert!(files.contains(&changed));
+        let id = snapshot.set_file_text(&path, &file.text);
+        let file = snapshot.file(id).unwrap();
+        let found = rustpy_semantic::completion2::second_press_complete_with(&snapshot, &file, TextSize::new(5), &files, &[]);
+        let project_names: Vec<_> = found.iter().filter(|c| c.module == "models" || c.module == "helpers" || c.module.starts_with("generated")).map(|c| c.name.as_str()).collect();
+        assert_eq!(project_names, vec!["FancyHelper", "FancyUnsaved"]);
+        assert!(found.iter().any(|c| c.module == "public" && c.name == "FancyHelper"), "unsaved imported classes remain importable");
+        assert!(found.iter().any(|c| c.module == "extra" && c.name == "FancyAttached"), "attached content roots remain searchable");
+        assert_eq!(db.current_text(&changed).as_deref(), Some("class OldModel:\n    pass\n"), "worker snapshots never overwrite the shared analysis");
+        let (snapshot, files) = project_import_inputs(&db, None, vec![(changed.clone(), 1, "class FancyUnsaved:\n    pass\n".into())]);
+        assert!(files.is_empty() && snapshot.cached_disk_files() == (0, 0), "first press searches libraries only");
+        assert_eq!(snapshot.current_text(&changed).as_deref(), Some("class OldModel:\n    pass\n"), "project overlay was not loaded");
     }
 
     #[test]
