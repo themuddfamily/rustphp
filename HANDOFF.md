@@ -5,7 +5,17 @@ RustPy is a clone of rustphp PyCharm written in Rust (egui/eframe 0.36). The goa
 PyCharm feature, then work through each feature."** `roadmap.md` (added in `c0c3182`) is
 that list. This file tells the next agent where the work stands and how to continue it.
 
-## Where things stand (2026-10-10)
+## Where things stand (2026-10-11)
+
+- Work resumed with **gpt-6.1-sol** subagents, as corrected by the user; the older
+  Opus instruction is superseded. Four agents are finishing the paused netsec,
+  index, plugins and run/test branches in their existing isolated worktrees.
+  An independent reviewer is checking plugins first. None of these branches has
+  been merged into `main` yet.
+- Baseline `main` (`dfb900e`): workspace clippy with all targets and denied warnings
+  and `cargo test --workspace --no-fail-fast` passed on 2026-10-11;
+  logs are `/tmp/rustpy-main-baseline-clippy.log` and
+  `/tmp/rustpy-main-baseline-tests.log`.
 
 - `main` is green: `cargo clippy --workspace --all-targets -- -D warnings` is clean and
   `cargo test --workspace` passes. It is pushed to `origin` (`git@github.com:themuddfamily/rustpy.git`).
@@ -31,7 +41,7 @@ that list. This file tells the next agent where the work stands and how to conti
    spaces. Command-line modes that never open a window (`rustpy format`, `rustpy inspect`,
    `rustpy lsp`, `--version`) may run directly.
 2. **Keep parallel agents few: about 6 at most across all workflows.** Queue the rest.
-   Sub-agents should run on the strongest model. Parallel branches that reimplement the same
+   Sub-agents use **gpt-6.1-sol** (user correction on 2026-10-11). Parallel branches that reimplement the same
    subsystem were the most expensive part of this project to merge, so give each branch an
    area nobody else is changing.
 3. Never pass work off as finished when it isn't: build, clippy and the relevant tests must
