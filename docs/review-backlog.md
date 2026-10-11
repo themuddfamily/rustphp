@@ -1,5 +1,7 @@
 # Review backlog
 
+- OPEN (bounded repair isolated; exact main full gate failed) — Application-owned generated stub events invalidate LSP requests: root gate `98667` on `8115a50` passed workspace Clippy but full tests had 2,651 passed, one failed, 17 ignored across 120 targets. The unchanged `definition_crosses_files_and_reaches_stdlib_stubs` request received ContentModified for TypeDefinition. Configured bundled StubDir was inside the watched workspace; lazy materialization generates relevant `.pyi` events that advance the server epoch. This source path explains a possible race; forty-three standalone compiled repetitions passed, so deterministic replay of the original failure is not claimed. Required repair filters only the configured application-owned generated cache, preserving project and editable user-stub invalidation plus mixed-event batches. Add deterministic actual Server cache-only/pending-response and project-change regressions with a causal failing baseline, independent review, then fresh full main gates. Preserve `/tmp/rustpy-marker-main-tests.log`; do not hide this failure by serializing tests or weakening request assertions.
+
 Findings of the adversarial reviews that were still open when the parallel work was stopped
 (2026-10-10). Some were fixed by follow-up work that was merged without a completed review;
 check each before relying on it. The newest finding lists come first.
