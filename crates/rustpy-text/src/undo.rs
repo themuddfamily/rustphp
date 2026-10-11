@@ -95,6 +95,19 @@ impl UndoHistory {
         self.undo.push(t);
     }
 
+    /// Content identities may alias when a session restores identical text.
+    /// Update both history directions without changing edits or selections.
+    pub fn restore_content_identity(&mut self, current: u64, restored: u64) {
+        for t in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            if t.content_before == current {
+                t.content_before = restored;
+            }
+            if t.content_after == current {
+                t.content_after = restored;
+            }
+        }
+    }
+
     /// Closes the current merge group so the next edit starts a new transaction.
     pub fn break_merge(&mut self) {
         if let Some(last) = self.undo.last_mut() {
