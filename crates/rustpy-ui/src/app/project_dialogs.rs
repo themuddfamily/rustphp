@@ -482,9 +482,9 @@ impl IdeApp {
             return Err(format!("{} already exists and is not empty", root.display()));
         }
         // The new project replaces this one: its editors are saved first.
-        if self.tabs.iter().any(|t| t.state.doc.is_modified()) {
+        if self.tabs.iter().any(|t| t.has_unsaved_changes()) {
             self.save_all();
-            let unsaved: Vec<String> = self.tabs.iter().filter(|t| t.state.doc.is_modified()).map(|t| t.state.title()).collect();
+            let unsaved: Vec<String> = self.tabs.iter().filter(|t| t.has_unsaved_changes()).map(|t| t.state.title()).collect();
             if !unsaved.is_empty() {
                 return Err(format!("Save or close these files first: {}", unsaved.join(", ")));
             }
@@ -693,6 +693,53 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creation_refuses_unsynced_notebook_when_save_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("current");
+        std::fs::create_dir_all(&current).unwrap();
+        let path = current.join("pending.ipynb");
+        let original = rustpy_notebook::new_notebook().to_string();
+        std::fs::write(&path, &original).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(&current);
+        let mut app = IdeApp::new(settings, Some(current.clone()));
+        assert!(app.tabs.is_empty());
+        app.open_file(&path);
+        assert_eq!(app.tabs.len(), 1);
+        let doc_version = app.tabs[0].state.doc.version();
+        let history = app.tabs[0].state.doc.current_history();
+        let nb = app.tabs[0].notebook.as_mut().unwrap();
+        nb.nb.cells[0].source = "print('pending unsynced cell')".into();
+        nb.dirty = true;
+        let synced = nb.synced_version;
+        assert!(!app.tabs[0].state.doc.is_modified());
+        let external = rustpy_notebook::new_notebook().to_string() + "\n";
+        std::fs::write(&path, &external).unwrap();
+        let next = dir.path().join("new-project");
+        let st = NewProjectState {
+            browser: FileBrowser::new(dir.path().to_path_buf()), name: "new-project".into(),
+            kind: ProjectKind::Pure, create_venv: false, use_uv: false, uv: None,
+            inherit_site_packages: false, base_interpreter: None, interpreters: vec![],
+            interp_rx: None, create_main: false, git_init: false, error: None,
+        };
+        let error = app.create_project(&next, &st).unwrap_err();
+        assert!(error.starts_with("Save or close these files first:"));
+        assert!(error.contains("pending.ipynb"));
+        assert!(!next.exists(), "failed save cannot create or switch projects");
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].state.doc.text(), original);
+        assert_eq!(app.tabs[0].state.doc.version(), doc_version);
+        assert_eq!(app.tabs[0].state.doc.current_history(), history);
+        let nb = app.tabs[0].notebook.as_ref().unwrap();
+        assert!(nb.dirty);
+        assert_eq!(nb.synced_version, synced);
+        assert_eq!(nb.nb.cells[0].source, "print('pending unsynced cell')");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+        assert_eq!(app.project.as_ref().unwrap().root, current);
+    }
+
 
     #[test]
     fn new_project_gitignore_keeps_the_project_structure_shareable() {

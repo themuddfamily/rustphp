@@ -225,7 +225,6 @@ impl IdeApp {
             let Some(i) = self.tab_of(&path) else {
                 continue;
             };
-            Self::sync_notebook_doc(&mut self.tabs[i]);
             if self.is_large_file_placeholder(i) || self.tabs[i].image.is_some() {
                 continue;
             }
@@ -247,7 +246,7 @@ impl IdeApp {
                 continue;
             }
             // Missing files require an explicit choice even for clean buffers.
-            if revision.is_none() || self.tabs[i].state.doc.is_modified() {
+            if revision.is_none() || self.tabs[i].has_unsaved_changes() {
                 if matches!(self.dialog, Dialog::None) {
                     self.observed_revisions.insert(path.clone(), revision);
                     self.dialog = Dialog::ExternalChange(path);
@@ -309,6 +308,47 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_change_prompts_without_publishing_pending_notebook_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("current");
+        std::fs::create_dir_all(&current).unwrap();
+        let path = current.join("pending.ipynb");
+        let original = rustpy_notebook::new_notebook().to_string();
+        std::fs::write(&path, &original).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(&current);
+        let mut app = IdeApp::new(settings, Some(current.clone()));
+        assert!(app.tabs.is_empty());
+        app.open_file(&path);
+        assert_eq!(app.tabs.len(), 1);
+        let doc_version = app.tabs[0].state.doc.version();
+        let history = app.tabs[0].state.doc.current_history();
+        let nb = app.tabs[0].notebook.as_mut().unwrap();
+        nb.nb.cells[0].source = "print('pending unsynced cell')".into();
+        nb.dirty = true;
+        let synced = nb.synced_version;
+        assert!(!app.tabs[0].state.doc.is_modified());
+        let external = rustpy_notebook::new_notebook().to_string() + "\n";
+        std::fs::write(&path, &external).unwrap();
+        let baseline = app.disk_revisions[&path];
+        app.external_changes.push(path.clone());
+        app.reconcile_external_changes();
+        assert!(matches!(&app.dialog, Dialog::ExternalChange(p) if p == &path));
+        assert_eq!(app.disk_revisions[&path], baseline);
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].state.doc.text(), original);
+        assert_eq!(app.tabs[0].state.doc.version(), doc_version);
+        assert_eq!(app.tabs[0].state.doc.current_history(), history);
+        let nb = app.tabs[0].notebook.as_ref().unwrap();
+        assert!(nb.dirty);
+        assert_eq!(nb.synced_version, synced);
+        assert_eq!(nb.nb.cells[0].source, "print('pending unsynced cell')");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+        assert_eq!(app.project.as_ref().unwrap().root, current);
+    }
+
     struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {

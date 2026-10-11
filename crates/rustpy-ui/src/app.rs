@@ -59,6 +59,11 @@ mod refactor_ui;
 mod remotes_dialog;
 mod rename_ui;
 mod save_ui;
+mod save_pipeline;
+#[cfg(test)]
+mod save_pipeline_tests;
+#[cfg(test)]
+mod tab_state_tests;
 mod scratches_ui;
 mod settings_ui;
 mod signature_ui;
@@ -116,6 +121,13 @@ pub struct Tab {
     pub image: Option<ImageTab>,
     /// Jupyter notebook editor (the document holds the `.ipynb` JSON).
     pub notebook: Option<Box<crate::notebook_view::NotebookTab>>,
+}
+
+impl Tab {
+    /// A notebook can have pending model edits before its JSON document syncs.
+    fn has_unsaved_changes(&self) -> bool {
+        self.state.doc.is_modified() || self.notebook.as_ref().is_some_and(|notebook| notebook.dirty)
+    }
 }
 
 pub struct ImageTab {
@@ -713,7 +725,7 @@ impl IdeApp {
             self.open_file(path);
             return;
         }
-        if let Some(i) = self.tabs.iter().position(|t| t.preview && !t.state.doc.is_modified()) {
+        if let Some(i) = self.tabs.iter().position(|t| t.preview && !t.has_unsaved_changes()) {
             self.close_tab(i);
         }
         self.open_file(path);
@@ -2428,77 +2440,20 @@ impl IdeApp {
     /// Ctrl+Alt+L: PEP 8 / Black-style reformat of the selection or the whole file.
     fn reformat_code(&mut self) {
         self.reconcile_document_markers();
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let Some(index) = self.active.filter(|&i| i < self.tabs.len()) else { return };
+        let tab = &self.tabs[index];
         if tab.state.language != Language::Python {
             self.set_status("Reformat Code is available for Python files only");
             return;
         }
-        let text = tab.state.doc.text();
-        let cs = self.settings.code_style.clone();
-        if cs.formatter != "builtin" {
-            let interp = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
-            let mut args: Vec<String> = vec!["-m".into(), cs.formatter.clone()];
-            match cs.formatter.as_str() {
-                "black" => args.extend(["-q".into(), "-".into()]),
-                "ruff" => args.extend(["format".into(), "-".into()]),
-                "autopep8" => args.push("-".into()),
-                "yapf" => {}
-                _ => {}
-            }
-            args.extend(cs.formatter_args.split_whitespace().map(|s| s.to_string()));
-            use std::io::Write;
-            let mut child = match std::process::Command::new(&interp).args(&args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
-                Ok(c) => c,
-                Err(e) => {
-                    self.set_status(format!("Cannot run {}: {e}", cs.formatter));
-                    return;
-                }
-            };
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
-            }
-            match child.wait_with_output() {
-                Ok(out) if out.status.success() => {
-                    let formatted = String::from_utf8_lossy(&out.stdout).to_string();
-                    if formatted != text && !formatted.is_empty() {
-                        let whole = TextRange::new(TextSize::new(0), tab.state.doc.len());
-                        let carets = tab.state.carets.clone();
-                        let edits = document_markers::refine_formatter_edits(&tab.state.doc, &[(whole, formatted)]);
-                        tab.state.apply(edits, carets, rustpy_text::EditGroup::Separate, Some("Reformat Code"));
-                        self.set_status(format!("Reformatted with {}", cs.formatter));
-                    } else {
-                        self.set_status("Already formatted");
-                    }
-                }
-                Ok(out) => self.set_status(format!("{} failed: {}", cs.formatter, String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("error"))),
-                Err(e) => self.set_status(format!("{} failed: {e}", cs.formatter)),
-            }
-            return;
-        }
-        // The file's indentation (detected / EditorConfig) and EditorConfig max_line_length.
-        let file_opts = crate::editor::indent_options::file_edit_options(&self.settings.editor, &tab.state).0;
-        let mut opts = rustpy_format::FormatOptions::pep8();
-        opts.max_line_length = file_opts.right_margin.max(40);
-        opts.indent = file_opts.indent_size.max(1);
-        opts.quote = match cs.quote_style.as_str() {
-            "double" => rustpy_format::QuoteStyle::Double,
-            "single" => rustpy_format::QuoteStyle::Single,
-            _ => rustpy_format::QuoteStyle::Preserve,
-        };
-        opts.magic_trailing_comma = cs.magic_trailing_comma;
-        opts.blank_lines_top_level = cs.blank_lines_top_level;
-        opts.blank_lines_in_class = cs.blank_lines_in_class;
-        let k = tab.state.primary();
-        let range = if k.has_selection() { k.range() } else { TextRange::new(TextSize::new(0), tab.state.doc.len()) };
-        match rustpy_format::format_range(&text, range, &opts) {
+        match self.prepare_format_edits(index, &tab.state.doc, &tab.state.carets) {
             Ok(edits) if edits.is_empty() => self.set_status("Already formatted"),
             Ok(edits) => {
-                let n = edits.len();
-                let edits = document_markers::refine_formatter_edits(&tab.state.doc, &edits).into_iter().map(|edit| (edit.range, edit.text)).collect();
-                tab.state.apply_text_edits(edits, "Reformat Code");
-                self.set_status(format!("Reformatted: {n} change(s)"));
+                let count = edits.len();
+                self.tabs[index].state.apply_text_edits(edits.into_iter().map(|edit| (edit.range, edit.text)).collect(), "Reformat Code");
+                self.set_status(format!("Reformatted: {count} change(s)"));
             }
-            Err(e) => self.set_status(format!("Cannot reformat: {e}")),
+            Err(error) => self.set_status(format!("Cannot reformat: {error}")),
         }
     }
 
@@ -3364,7 +3319,7 @@ impl IdeApp {
                 }
                 // Open editors' current text wins: unsaved functions are found too.
                 let root = p.root.clone();
-                let unsaved = self.tabs.iter().filter(|t| t.state.doc.is_modified()).filter_map(|t| t.state.path.as_ref().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py") && p.starts_with(&root)).map(|p| (p.clone(), t.state.doc.text())));
+                let unsaved = self.tabs.iter().filter(|t| t.has_unsaved_changes()).filter_map(|t| t.state.path.as_ref().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py") && p.starts_with(&root)).map(|p| (p.clone(), t.state.doc.text())));
                 self.everywhere.set_unsaved(unsaved);
             }
         }
@@ -3437,7 +3392,7 @@ impl IdeApp {
         let limit = self.settings.editor.tab_limit.max(1);
         let group = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.group).unwrap_or(0);
         while self.tabs.iter().filter(|t| !t.pinned).count() >= limit {
-            if let Some(i) = self.tabs.iter().position(|t| !t.pinned && !t.state.doc.is_modified()) {
+            if let Some(i) = self.tabs.iter().position(|t| !t.pinned && !t.has_unsaved_changes()) {
                 // Closed like any other tab: Reopen Closed Tab brings it back.
                 self.close_tab(i);
             } else {
@@ -3519,97 +3474,31 @@ impl IdeApp {
     }
 
     fn save_tab(&mut self, i: usize) -> bool {
-        if let Some(tab) = self.tabs.get_mut(i) {
-            Self::sync_notebook_doc(tab);
+        self.save_tab_prepared(i)
+    }
+
+    /// Publish save side effects only after the checked write and prepared
+    /// document commit succeeded. Local History retains the pre-save editor.
+    fn finish_saved_tab(&mut self, i: usize, path: PathBuf, revision: rustpy_core::vfs::ContentRevision, pre_save_text: &str) {
+        self.snapshot_text(&path, pre_save_text, "Before Save");
+        self.disk_revisions.insert(path.clone(), Some(revision));
+        let written_encoding = self.tabs[i].state.doc.encoding();
+        self.publish_encoding_override(&path, written_encoding);
+        self.persist_encoding_overrides();
+        self.reconcile_document_markers();
+        self.run_file_watchers(&path);
+        if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+            self.deploy.on_saved(&root, &path, true);
         }
-        let Some(tab) = self.tabs.get_mut(i) else { return false };
-        let Some(path) = tab.state.path.clone() else { return false };
-        // Read-only views (image tabs, the hex view of binary files, large-file
-        // mode, library sources) are never written: saving them would replace
-        // the file with their display text (or nothing).
-        if tab.image.is_some() || tab.state.doc.is_read_only() {
-            let modified = tab.state.doc.is_modified();
-            self.set_status(format!("{} is read-only{}", path.display(), if modified { ": changes could not be saved" } else { ": nothing to save" }));
-            return !modified;
-        }
-        let expected = self.disk_revisions.get(&path).copied().flatten();
-        let baseline_snapshot = match self.file_vfs().read(&path, self.editor_read_limits()) {
-            Ok(snapshot) => Some(snapshot),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
-        };
-        let observed = baseline_snapshot.as_ref().map(|s| s.revision);
-        if expected != observed {
-            if matches!(self.dialog, Dialog::None) { self.observed_revisions.insert(path.clone(), observed); self.dialog = Dialog::ExternalChange(path.clone()); }
-            self.set_status(format!("Not saved: {} changed on disk; choose Reload or Keep first", path.display()));
-            return false;
-        }
-        let _operation = match rustpy_vcs::RepositoryOperation::enter(&path, "Saving file") {
-            Ok(operation) => operation,
-            Err(e) => { self.set_status(format!("Not saved: {e}")); return false; }
-        };
-        if self.settings.code_style.format_on_save && self.tabs[i].state.language == Language::Python && self.active == Some(i) {
-            self.reformat_code();
-        }
-        if self.settings.code_style.optimize_imports_on_save && self.tabs[i].state.language == Language::Python {
-            self.sync_analysis_now();
-            if let Some((_, file)) = self.analysis_file(i) {
-                let edits = rustpy_format::imports::optimize_imports(&file, &inspections::unused_import_ranges(&file));
-                if !edits.is_empty() {
-                    self.tabs[i].state.apply_text_edits(edits, "Optimize imports");
-                }
-            }
-        }
-        if let Err(error) = self.apply_save_actions(i, baseline_snapshot.as_ref().map(|s| s.bytes.as_ref())) { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
-        let tab = &mut self.tabs[i];
-        let bytes = match tab.state.doc.to_bytes_with_policy(rustpy_text::SourcePolicy::for_path(&path)) {
-            Ok(bytes) => bytes,
-            Err(error) => { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
-        };
-        if rustpy_text::is_python_source_path(&path) {
-            if let Err(error) = rustpy_text::Encoding::decode_python_source(&bytes) {
-                self.set_status(format!("Cannot save {}: {error}", path.display())); return false;
-            }
-        }
-        self.snapshot(i, "Save");
-        let baseline = self.disk_revisions.get(&path).copied().flatten();
-        match crate::editor::save_actions::checked_write(&self.file_vfs(), &path, &bytes, baseline, self.editor_read_limits()) {
-            Ok(revision) => {
-                self.tabs[i].state.doc.mark_saved();
-                self.disk_revisions.insert(path.clone(), Some(revision));
-                // EditorConfig may select a different save format. Persist the
-                // format actually written, after success, so reload agrees.
-                let written_encoding = self.tabs[i].state.doc.encoding();
-                if self.encoding_overrides.get(&path).map(String::as_str) != Some(written_encoding.key()) {
-                    self.publish_encoding_override(&path, written_encoding);
-                }
-                self.persist_encoding_overrides();
-                self.run_file_watchers(&path);
-                self.set_status(format!("Saved {}", path.display()));
-                if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
-                    self.deploy.on_saved(&root, &path, true);
-                }
-                if let Some(p) = &mut self.project {
-                    p.git_refreshed = -100.0;
-                }
-                true
-            }
-            Err(e) => {
-                self.set_status(format!("Cannot save {}: {e}", path.display()));
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    if !self.external_changes.contains(&path) { self.external_changes.push(path.clone()); }
-                    self.reconcile_external_changes();
-                }
-                false
-            }
-        }
+        if let Some(project) = &mut self.project { project.git_refreshed = -100.0; }
+        self.set_status(format!("Saved {}", path.display()));
     }
 
     fn save_all(&mut self) -> bool {
         let mut success = true;
         let mut failure_status = None;
         for i in 0..self.tabs.len() {
-            if (self.tabs[i].state.doc.is_modified() || self.tabs[i].state.path.as_ref().is_some_and(|p| self.disk_revisions.get(p) == Some(&None))) && !self.save_tab(i) {
+            if (self.tabs[i].has_unsaved_changes() || self.tabs[i].state.path.as_ref().is_some_and(|p| self.disk_revisions.get(p) == Some(&None))) && !self.save_tab(i) {
                 success = false;
                 if failure_status.is_none() { failure_status = self.status.clone(); }
             }
@@ -3622,7 +3511,7 @@ impl IdeApp {
         if i >= self.tabs.len() {
             return;
         }
-        if self.tabs[i].state.doc.is_modified() {
+        if self.tabs[i].has_unsaved_changes() {
             self.dialog = Dialog::ConfirmClose { tab: i, then_exit: false };
         } else {
             self.close_tab(i);
@@ -3732,7 +3621,7 @@ impl IdeApp {
                 }
             }
             CloseAllEditors => {
-                while let Some(i) = self.tabs.iter().position(|t| !t.state.doc.is_modified()) {
+                while let Some(i) = self.tabs.iter().position(|t| !t.has_unsaved_changes()) {
                     self.close_tab(i);
                 }
                 if !self.tabs.is_empty() {
@@ -7806,7 +7695,7 @@ impl eframe::App for IdeApp {
             self.restore_settings_snapshot(&ctx);
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.intercept_close(&ctx) {
-            if let Some(i) = self.tabs.iter().position(|t| t.state.doc.is_modified()) {
+            if let Some(i) = self.tabs.iter().position(|t| t.has_unsaved_changes()) {
                 if !self.exit_requested {
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     self.dialog = Dialog::ConfirmClose { tab: i, then_exit: true };
@@ -7985,7 +7874,7 @@ impl eframe::App for IdeApp {
                     self.last_line_counts.insert(path, new_lines);
                 }
                 self.last_seen_version = v;
-                if tab.state.doc.is_modified() {
+                if tab.has_unsaved_changes() {
                     if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                         t.preview = false;
                     }

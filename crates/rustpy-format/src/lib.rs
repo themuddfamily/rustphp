@@ -36,6 +36,7 @@ use rustpy_syntax::SyntaxKind::{self, *};
 use rustpy_syntax::SyntaxNode;
 
 pub mod imports;
+pub mod candidate;
 
 mod black;
 mod equiv;

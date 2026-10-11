@@ -1,0 +1,157 @@
+//! Prepared save: all transformations operate on an isolated candidate. Only
+//! a successful checked disk write permits publication into the live editor.
+use super::*;
+use crate::editor::{Caret, state::map_offset};
+use rustpy_core::vfs::{ContentRevision, Snapshot};
+use rustpy_text::{DocumentId, Edit, PreparedSavePlan, SourcePolicy};
+
+struct TabSavePlan {
+    path: PathBuf,
+    tab_id: egui::Id,
+    document: DocumentId,
+    version: u64,
+    session: u64,
+    carets: Vec<Caret>,
+    notebook_text: Option<String>,
+    original_text: String,
+    baseline: Option<ContentRevision>,
+    plan: PreparedSavePlan,
+}
+
+fn stage(candidate: &mut Document, carets: &mut Vec<Caret>, stages: &mut Vec<Vec<Edit>>, mut edits: Vec<Edit>) -> anyhow::Result<()> {
+    if edits.is_empty() { return Ok(()); }
+    edits.sort_by_key(|edit| edit.range.start());
+    let next: Vec<_> = carets.iter().map(|caret| Caret::new(map_offset(&edits, caret.sel.anchor, false), map_offset(&edits, caret.sel.head, false))).collect();
+    candidate.edit(edits.clone(), &[], &[], rustpy_text::EditGroup::Separate, None)?;
+    *carets = next; stages.push(edits); Ok(())
+}
+
+impl IdeApp {
+    pub(super) fn prepare_format_edits(&self, index: usize, candidate: &Document, carets: &[Caret]) -> anyhow::Result<Vec<Edit>> {
+        let tab = &self.tabs[index];
+        let path = tab.state.path.as_deref().unwrap_or_else(|| Path::new("."));
+        let settings = self.settings.editor.clone();
+        let style = self.settings.code_style.clone();
+        use rustpy_format::candidate::{ExternalFormatter, Formatter, FormatterLimits, format_candidate};
+        let text = candidate.text();
+        let token = rustpy_core::CancellationToken::new();
+        let formatted = if style.formatter == "builtin" {
+            let file_options = crate::editor::indent_options::file_edit_options(&settings, &tab.state).0;
+            let mut options = rustpy_format::FormatOptions::pep8();
+            options.max_line_length = file_options.right_margin.max(40);
+            options.indent = file_options.indent_size.max(1);
+            options.quote = match style.quote_style.as_str() { "double" => rustpy_format::QuoteStyle::Double, "single" => rustpy_format::QuoteStyle::Single, _ => rustpy_format::QuoteStyle::Preserve };
+            options.magic_trailing_comma = style.magic_trailing_comma;
+            options.blank_lines_top_level = style.blank_lines_top_level;
+            options.blank_lines_in_class = style.blank_lines_in_class;
+            let primary = carets[0];
+            let range = if primary.has_selection() { primary.range() } else { TextRange::new(TextSize::new(0), candidate.len()) };
+            format_candidate(&text, Formatter::Builtin { range, options: &options }, &token)?
+        } else {
+            if self.safe_mode { anyhow::bail!("trust the project before running an external formatter"); }
+            let interpreter = self.project.as_ref().and_then(|project| project.interpreter.as_ref());
+            let python = interpreter.map(|interpreter| interpreter.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
+            let cwd = self.project.as_ref().map(|project| project.root.as_path()).or_else(|| path.parent());
+            let inherited_path = std::env::var("PATH").unwrap_or_default();
+            let mut env: std::collections::HashMap<String, String> = rustpy_project::env::venv_env(interpreter, &inherited_path).into_iter().collect();
+            if let Some(project) = &self.project {
+                let inherited = std::env::var("PYTHONPATH").ok();
+                if let Some(value) = rustpy_project::env::pythonpath_for(&project.root, &project.tree.model(), true, true, inherited.as_deref()) { env.insert("PYTHONPATH".into(), value); }
+            }
+            format_candidate(&text, Formatter::External(ExternalFormatter { python: &python, formatter: &style.formatter, extra_args: &style.formatter_args, cwd, env: &env, limits: FormatterLimits::default() }), &token)?
+        };
+        Ok(document_markers::refine_formatter_edits(candidate, &formatted.edits))
+    }
+    fn prepare_tab_save(&self, index: usize, baseline: Option<&Snapshot>) -> anyhow::Result<TabSavePlan> {
+        let tab = &self.tabs[index];
+        let path = tab.state.path.clone().ok_or_else(|| anyhow::anyhow!("the editor has no file path"))?;
+        let settings = self.settings.editor.clone();
+        let style = self.settings.code_style.clone();
+        let ec = rustpy_settings::editorconfig::resolve_cached(&path);
+        let original_text = tab.state.doc.text();
+        let mut candidate = Document::new(&original_text);
+        candidate.set_encoding(tab.state.doc.encoding());
+        candidate.set_line_ending(tab.state.doc.line_ending());
+        let mut carets = tab.state.carets.clone();
+        let mut stages = Vec::new();
+        let notebook_text = tab.notebook.as_ref().filter(|notebook| notebook.dirty).map(|notebook| notebook.nb.to_string());
+        if let Some(text) = &notebook_text {
+            let whole = TextRange::new(TextSize::new(0), candidate.len());
+            let edits = document_markers::refine_formatter_edits(&candidate, &[(whole, text.clone())]);
+            stage(&mut candidate, &mut carets, &mut stages, edits)?;
+        }
+        if style.format_on_save && tab.state.language == Language::Python && self.active == Some(index) {
+            let edits = self.prepare_format_edits(index, &candidate, &carets)?;
+            stage(&mut candidate, &mut carets, &mut stages, edits)?;
+        }
+        if style.optimize_imports_on_save && tab.state.language == Language::Python {
+            // Reparse the formatted candidate without publishing speculative
+            // editor text into the shared analysis database.
+            if let Some(file) = self.project.as_ref().and_then(|project| project.analysis.file_for_path(&path)) {
+                let file = Arc::new(file.with_candidate_text(candidate.text()));
+                let edits = rustpy_format::imports::optimize_imports(&file, &inspections::unused_import_ranges(&file));
+                stage(&mut candidate, &mut carets, &mut stages, edits.into_iter().map(|(range, text)| Edit::replace(range, text)).collect())?;
+            }
+        }
+        let policy = crate::editor::save_actions::SavePolicy::resolve(settings.strip_trailing_spaces_on_save, settings.ensure_newline_at_eof, &ec);
+        let baseline_encoding = if policy.strip == rustpy_settings::StripTrailing::ModifiedLines && baseline.is_some() { self.encoding_override(&path).map_err(anyhow::Error::msg)? } else { None };
+        let (cleanup, encoding, ending) = super::save_ui::prepare_save_cleanup(&candidate, &path, tab.state.language, &carets, &settings, &ec, baseline.map(|snapshot| snapshot.bytes.as_ref()), baseline_encoding)?;
+        stages.push(cleanup);
+        let plan = tab.state.doc.prepare_save(stages, encoding, ending, SourcePolicy::for_path(&path))?;
+        Ok(TabSavePlan { path, tab_id: tab.view.id, document: tab.state.doc.identity(), version: tab.state.doc.version(), session: self.file_session, carets: tab.state.carets.clone(), notebook_text, original_text, baseline: baseline.map(|snapshot| snapshot.revision), plan })
+    }
+    fn save_plan_is_current(&self, index: usize, prepared: &TabSavePlan) -> bool {
+        self.tabs.get(index).is_some_and(|tab| tab.view.id == prepared.tab_id && tab.state.path.as_deref() == Some(prepared.path.as_path()) && tab.state.doc.identity() == prepared.document && tab.state.doc.version() == prepared.version && tab.state.carets == prepared.carets && self.file_session == prepared.session && tab.notebook.as_ref().filter(|notebook| notebook.dirty).map(|notebook| notebook.nb.to_string()) == prepared.notebook_text)
+    }
+    pub(super) fn save_tab_prepared(&mut self, index: usize) -> bool {
+        let Some(tab) = self.tabs.get(index) else { return false };
+        let Some(path) = tab.state.path.clone() else { return false };
+        if tab.image.is_some() || tab.state.doc.is_read_only() {
+            let modified = tab.state.doc.is_modified() || tab.notebook.as_ref().is_some_and(|notebook| notebook.dirty);
+            self.set_status(format!("{} is read-only{}", path.display(), if modified { ": changes could not be saved" } else { ": nothing to save" }));
+            return !modified;
+        }
+        let expected = self.disk_revisions.get(&path).copied().flatten();
+        let baseline = match self.file_vfs().read(&path, self.editor_read_limits()) {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
+        };
+        let observed = baseline.as_ref().map(|snapshot| snapshot.revision);
+        if expected != observed {
+            if matches!(self.dialog, Dialog::None) { self.observed_revisions.insert(path.clone(), observed); self.dialog = Dialog::ExternalChange(path.clone()); }
+            self.set_status(format!("Not saved: {} changed on disk; choose Reload or Keep first", path.display())); return false;
+        }
+        let _operation = match rustpy_vcs::RepositoryOperation::enter(&path, "Saving file") {
+            Ok(operation) => operation,
+            Err(error) => { self.set_status(format!("Not saved: {error}")); return false; }
+        };
+        let prepared = match self.prepare_tab_save(index, baseline.as_ref()) {
+            Ok(plan) => plan,
+            Err(error) => { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
+        };
+        if !self.save_plan_is_current(index, &prepared) { self.set_status("Not saved: the editor changed while preparing the save"); return false; }
+        if let Err(error) = self.tabs[index].state.doc.check_prepared_save(&prepared.plan) { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
+        let revision = match crate::editor::save_actions::checked_write(&self.file_vfs(), &path, prepared.plan.bytes(), prepared.baseline, self.editor_read_limits()) {
+            Ok(revision) => revision,
+            Err(error) => {
+                self.set_status(format!("Cannot save {}: {error}", path.display()));
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    let observed = match self.file_vfs().read(&path, self.editor_read_limits()) { Ok(snapshot) => Some(Some(snapshot.revision)), Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None), Err(_) => None };
+                    if let Some(observed) = observed { self.observed_revisions.insert(path.clone(), observed); }
+                    if matches!(self.dialog, Dialog::None) { self.dialog = Dialog::ExternalChange(path.clone()); }
+                }
+                return false;
+            }
+        };
+        let tab = &mut self.tabs[index];
+        if let Err(error) = tab.state.commit_prepared_save(prepared.plan) { self.set_status(format!("Cannot publish saved {}: {error}", path.display())); return false; }
+        tab.state.doc.mark_saved();
+        if prepared.notebook_text.is_some() {
+            if let Some(notebook) = &mut tab.notebook { notebook.dirty = false; notebook.synced_version = Some(tab.state.doc.version()); }
+        }
+        if path.file_name().is_some_and(|name| name == ".editorconfig") { rustpy_settings::editorconfig::invalidate_cache(); }
+        self.finish_saved_tab(index, path, revision, &prepared.original_text);
+        true
+    }
+}

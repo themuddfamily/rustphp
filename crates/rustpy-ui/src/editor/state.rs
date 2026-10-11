@@ -1057,6 +1057,25 @@ impl EditorState {
         merged
     }
 
+    /// Publish a validated, successfully written save as one staged history
+    /// unit. Carets follow each intermediate edit coordinate space.
+    pub fn commit_prepared_save(&mut self, plan: rustpy_text::PreparedSavePlan) -> Result<(), rustpy_text::PreparedSaveError> {
+        let before = self.selections();
+        let mut carets = self.carets.clone();
+        let mut closers = self.auto_closers.clone();
+        for edits in plan.stages() {
+            carets = carets.into_iter().map(|caret| Caret::new(map_offset(edits, caret.sel.anchor, false), map_offset(edits, caret.sel.head, false))).collect();
+            closers = closers.into_iter().filter(|&offset| !edits.iter().any(|edit| edit.range.start() <= offset && offset < edit.range.end())).map(|offset| map_offset(edits, offset, true)).collect();
+        }
+        let after: Vec<_> = carets.iter().map(|caret| caret.sel).collect();
+        self.doc.commit_prepared_save(plan, &before, &after)?;
+        self.set_carets(carets);
+        self.auto_closers = closers;
+        self.last_op = LastOp::Other;
+        self.redetect_indent();
+        Ok(())
+    }
+
     /// Applies quick-fix style edits `(range, text)` as one undo step.
     pub fn apply_text_edits(&mut self, edits: Vec<(TextRange, String)>, label: &str) -> bool {
         if edits.is_empty() {

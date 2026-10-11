@@ -79,11 +79,11 @@ impl IdeApp {
     /// close). Returns false, and asks whether to discard them, when some could not
     /// be saved (untitled scratch editors, write errors).
     pub(super) fn save_before_switching(&mut self, root: &Path) -> bool {
-        if !self.tabs.iter().any(|t| t.state.doc.is_modified()) {
+        if !self.tabs.iter().any(|t| t.has_unsaved_changes()) {
             return true;
         }
         self.save_all();
-        let unsaved: Vec<String> = self.tabs.iter().filter(|t| t.state.doc.is_modified()).map(|t| t.state.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| t.state.title())).collect();
+        let unsaved: Vec<String> = self.tabs.iter().filter(|t| t.has_unsaved_changes()).map(|t| t.state.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| t.state.title())).collect();
         if unsaved.is_empty() {
             return true;
         }
@@ -148,7 +148,7 @@ impl IdeApp {
             Some(Choice::NewWindow) => self.open_in_new_window(&st.root),
             Some(Choice::Discard) => {
                 // Only the editors the user saw listed are dropped; open_project closes the rest.
-                self.tabs.retain(|t| !t.state.doc.is_modified());
+                self.tabs.retain(|t| !t.has_unsaved_changes());
                 self.active = None;
                 self.open_project(&st.root);
             }
@@ -203,6 +203,48 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_prompts_for_unsynced_notebook_after_save_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("current");
+        std::fs::create_dir_all(&current).unwrap();
+        let path = current.join("pending.ipynb");
+        let original = rustpy_notebook::new_notebook().to_string();
+        std::fs::write(&path, &original).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(&current);
+        let mut app = IdeApp::new(settings, Some(current.clone()));
+        assert!(app.tabs.is_empty());
+        app.open_file(&path);
+        assert_eq!(app.tabs.len(), 1);
+        let doc_version = app.tabs[0].state.doc.version();
+        let history = app.tabs[0].state.doc.current_history();
+        let nb = app.tabs[0].notebook.as_mut().unwrap();
+        nb.nb.cells[0].source = "print('pending unsynced cell')".into();
+        nb.dirty = true;
+        let synced = nb.synced_version;
+        assert!(!app.tabs[0].state.doc.is_modified());
+        let external = rustpy_notebook::new_notebook().to_string() + "\n";
+        std::fs::write(&path, &external).unwrap();
+        let next = dir.path().join("next");
+        std::fs::create_dir_all(&next).unwrap();
+        assert!(!app.save_before_switching(&next));
+        let Dialog::OpenProject(st) = &app.dialog else { panic!("unsaved changes must prompt") };
+        assert_eq!(st.root, next);
+        assert_eq!(st.unsaved, vec![path.display().to_string()]);
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].state.doc.text(), original);
+        assert_eq!(app.tabs[0].state.doc.version(), doc_version);
+        assert_eq!(app.tabs[0].state.doc.current_history(), history);
+        let nb = app.tabs[0].notebook.as_ref().unwrap();
+        assert!(nb.dirty);
+        assert_eq!(nb.synced_version, synced);
+        assert_eq!(nb.nb.cells[0].source, "print('pending unsynced cell')");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+        assert_eq!(app.project.as_ref().unwrap().root, current);
+    }
+
 
     #[test]
     fn open_decision_follows_the_setting() {
