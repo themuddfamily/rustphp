@@ -174,6 +174,7 @@ impl IdeApp {
         if let Some((path, line, col)) = open {
             self.open_file(&path);
             if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                tab.view.cancel_session_restore();
                 tab.state.go_to_line(line + 1, Some(col + 1));
                 tab.state.scroll_to_caret = true;
             }

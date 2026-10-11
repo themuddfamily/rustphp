@@ -1454,6 +1454,7 @@ impl IdeApp {
         self.mark_nav_jump();
         self.open_file(path);
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            tab.view.cancel_session_restore();
             tab.state.move_primary_to(rustpy_core::Position::new(line as u32, 0));
             tab.state.scroll_to_caret = true;
         }
@@ -2684,6 +2685,7 @@ impl IdeApp {
                     self.mark_nav_jump();
                     self.open_file(&b.path);
                     if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                        tab.view.cancel_session_restore();
                         tab.state.go_to_line(b.line, None);
                     }
                 }
@@ -2809,6 +2811,7 @@ impl IdeApp {
         self.mark_nav_jump();
         self.open_file(&b.path);
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            tab.view.cancel_session_restore();
             tab.state.go_to_line(b.line, None);
         }
     }
@@ -2853,6 +2856,7 @@ impl IdeApp {
             self.mark_nav_jump();
             self.open_file(&p);
             if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                tab.view.cancel_session_restore();
                 tab.state.go_to_line(l, None);
             }
             self.focus_editor = true;
@@ -5013,6 +5017,7 @@ impl IdeApp {
         }
         self.open_file(&path);
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            tab.view.cancel_session_restore();
             tab.state.move_primary_to(rustpy_core::Position::new(caret.0, caret.1));
         }
         self.learn.active = Some(crate::learn_panel::ActiveLesson { index, step: 0, path });
@@ -5822,6 +5827,7 @@ impl IdeApp {
             self.mark_nav_jump();
             self.open_file(&p);
             if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                tab.view.cancel_session_restore();
                 tab.state.go_to_line(line + 1, None);
             }
         }
@@ -5879,6 +5885,7 @@ impl IdeApp {
                                 self.mark_nav_jump();
                                 self.open_file(&full);
                                 if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                    tab.view.cancel_session_restore();
                                     tab.state.go_to_line(line, None);
                                 }
                             }
@@ -6004,6 +6011,7 @@ impl IdeApp {
                             self.mark_nav_jump();
                             self.open_file(&p);
                             if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                tab.view.cancel_session_restore();
                                 tab.state.go_to_line(line, None);
                             }
                         }
@@ -6031,6 +6039,7 @@ impl IdeApp {
                                 let sep = if doc_text.is_empty() || doc_text.ends_with("\n\n") { "" } else if doc_text.ends_with('\n') { "\n" } else { "\n\n" };
                                 tab.state.apply_text_edits(vec![(TextRange::empty(end), format!("{sep}{req}"))], "Generate HTTP Request");
                                 let last = tab.state.doc.line_count().saturating_sub(1);
+                                tab.view.cancel_session_restore();
                                 tab.state.move_primary_to(rustpy_core::Position::new(last as u32, 0));
                                 continue;
                             }
@@ -6047,6 +6056,7 @@ impl IdeApp {
                                     self.open_file(&path);
                                     let last = self.active.map(|i| self.tabs[i].state.doc.line_count().saturating_sub(1)).unwrap_or(0);
                                     if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                        tab.view.cancel_session_restore();
                                         tab.state.move_primary_to(rustpy_core::Position::new(last as u32, 0));
                                     }
                                 }
@@ -6110,6 +6120,7 @@ impl IdeApp {
                                 self.mark_nav_jump();
                                 self.open_file(&path);
                                 if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                    tab.view.cancel_session_restore();
                                     tab.state.go_to_line(line, None);
                                 }
                                 self.focus_editor = true;
@@ -6224,6 +6235,7 @@ impl IdeApp {
                                 self.mark_nav_jump();
                                 self.open_file(&path);
                                 if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                    tab.view.cancel_session_restore();
                                     tab.state.go_to_line(line, None);
                                 }
                                 self.focus_editor = true;
@@ -6293,6 +6305,7 @@ impl IdeApp {
                     let line = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
                     let col = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
                     if let (Some(line), Some(tab)) = (line, self.active.and_then(|i| self.tabs.get_mut(i))) {
+                        tab.view.cancel_session_restore();
                         tab.state.go_to_line(line, col);
                     }
                     self.focus_editor = true;
@@ -6442,6 +6455,7 @@ impl IdeApp {
                 if go {
                     self.open_file(&path);
                     if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                        tab.view.cancel_session_restore();
                         tab.state.go_to_line(line, None);
                     }
                     self.focus_editor = true;
@@ -8185,6 +8199,7 @@ impl eframe::App for IdeApp {
         }
         if let Some((line, col)) = self.goto_on_start.take() {
             if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                tab.view.cancel_session_restore();
                 tab.state.go_to_line(line, Some(col));
             }
         }

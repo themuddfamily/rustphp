@@ -55,4 +55,25 @@ mod tests {
         assert_eq!(app.tabs.len(), 1);
         assert_eq!(app.current_context().open_files, vec![saved]);
     }
+
+    #[test]
+    fn go_to_line_on_empty_placeholder_cancels_saved_positions_before_completion() {
+        let (_dir, mut app, saved) = fixture(false);
+        let tab = &mut app.tabs[0];
+        tab.state = EditorState::from_text("", Language::Python);
+        tab.state.path = Some(saved.path.clone());
+        tab.view.restore_session_position(&mut tab.state, SessionPosition::from(&saved), false);
+        app.dialog = Dialog::GoToLine("10".into());
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { events: vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }], ..Default::default() };
+        let _ = ctx.run(input, |ctx| app.dialogs(ctx));
+        assert!(matches!(app.dialog, Dialog::None));
+        let tab = &mut app.tabs[0];
+        tab.state = EditorState::from_text(&(0..100).map(|n| format!("value_{n} = {n}\n")).collect::<String>(), Language::Python);
+        tab.state.path = Some(saved.path);
+        tab.view.complete_session_load(&mut tab.state);
+        assert_eq!(tab.state.primary_position(), rustpy_core::Position::new(0, 0));
+        assert_eq!(tab.view.session_position(&tab.state).scroll_line, 0);
+    }
+
 }
