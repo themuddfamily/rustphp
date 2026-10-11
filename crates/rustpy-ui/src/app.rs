@@ -2310,7 +2310,7 @@ impl IdeApp {
             self.sync_analysis_now();
         }
         if let Some((_, file)) = self.analysis_file(i) {
-            let edits = inspections::optimize_imports(&file);
+            let edits = rustpy_format::imports::optimize_imports(&file, &inspections::unused_import_ranges(&file));
             if !edits.is_empty() {
                 applied += edits.len();
                 self.tabs[i].state.apply_text_edits(edits, "Optimize imports");
@@ -3204,7 +3204,7 @@ impl IdeApp {
                     fixes.push(QuickFix { title: it.title, edits: it.edits });
                 }
             }
-            let edits = inspections::optimize_imports(&file);
+            let edits = rustpy_format::imports::optimize_imports(&file, &inspections::unused_import_ranges(&file));
             if !edits.is_empty() && !fixes.iter().any(|f| f.title == "Optimize imports") {
                 fixes.push(QuickFix { title: "Optimize imports".into(), edits });
             }
@@ -3497,7 +3497,7 @@ impl IdeApp {
         if self.settings.code_style.optimize_imports_on_save && self.tabs[i].state.language == Language::Python {
             self.sync_analysis_now();
             if let Some((_, file)) = self.analysis_file(i) {
-                let edits = inspections::optimize_imports(&file);
+                let edits = rustpy_format::imports::optimize_imports(&file, &inspections::unused_import_ranges(&file));
                 if !edits.is_empty() {
                     self.tabs[i].state.apply_text_edits(edits, "Optimize imports");
                 }
@@ -3744,7 +3744,7 @@ impl IdeApp {
             OptimizeImports => {
                 if let Some(i) = self.active {
                     if let Some((_, file)) = self.analysis_file(i) {
-                        let edits = inspections::optimize_imports(&file);
+                        let edits = rustpy_format::imports::optimize_imports(&file, &inspections::unused_import_ranges(&file));
                         if edits.is_empty() {
                             self.set_status("Imports are already optimized");
                         } else {
