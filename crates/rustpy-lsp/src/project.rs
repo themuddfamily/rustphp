@@ -178,6 +178,9 @@ pub struct ProjectFiles {
 const FILES_TTL: Duration = Duration::from_secs(10);
 
 impl ProjectFiles {
+    pub fn contains(&self, path: &Path) -> bool {
+        self.folders.iter().any(|root| path.starts_with(root)) && !self.excluded.iter().any(|root| path.starts_with(root))
+    }
     pub fn new(model: &ProjectModel) -> Self {
         Self { folders: model.folders.clone(), excluded: model.excluded.clone(), cache: Mutex::new(None) }
     }

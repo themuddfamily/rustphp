@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
@@ -25,7 +25,7 @@ use crate::docs::Doc;
 use crate::line_index::Encoding;
 use crate::paths::{self, StubDir};
 use crate::project::{self, InterpreterInfo, ProjectFiles, ProjectModel};
-use crate::snapshot::{HResult, LspError, Snapshot};
+use crate::snapshot::{Generation, HResult, LspError, Snapshot};
 use crate::symbols::SymbolIndex;
 use crate::{code_actions, completion, handlers};
 
@@ -94,6 +94,8 @@ struct Server {
     config: Arc<Config>,
     model: ProjectModel,
     analysis: Arc<Analysis>,
+    prepared: Arc<Generation>,
+    state_epoch: u64,
     interpreter: Option<InterpreterInfo>,
     interpreter_ready: bool,
     discovery_generation: u64,
@@ -105,7 +107,7 @@ struct Server {
     problems: Arc<HashMap<PathBuf, (i32, Arc<FileProblems>)>>,
     pool: Pool,
     task_tx: Sender<Task>,
-    pending: HashMap<RequestId, CancellationToken>,
+    pending: HashMap<RequestId, (CancellationToken, u64)>,
     diag_due: HashMap<PathBuf, Instant>,
     diag_running: HashMap<PathBuf, i32>,
     /// Bumped when the configuration or the analysis is replaced: diagnostics
@@ -187,6 +189,8 @@ impl Server {
             files: Arc::new(ProjectFiles::new(&model)),
             model,
             analysis,
+            prepared: Arc::new(OnceLock::new()),
+            state_epoch: 0,
             interpreter: None,
             interpreter_ready: false,
             discovery_generation: 0,
@@ -308,6 +312,7 @@ impl Server {
     fn snapshot(&self, cancel: CancellationToken) -> Snapshot {
         Snapshot {
             analysis: self.analysis.clone(),
+            prepared: self.prepared.clone(),
             config: self.config.clone(),
             caps: self.caps.clone(),
             enc: self.enc,
@@ -380,16 +385,16 @@ impl Server {
                 return;
             }
         };
-        // Handlers see the analysis of exactly the text the client has.
-        self.sync_docs();
         let token = CancellationToken::new();
-        self.pending.insert(id.clone(), token.clone());
-        let snap = self.snapshot(token);
+        self.pending.insert(id.clone(), (token.clone(), self.state_epoch));
+        let mut snap = self.snapshot(token);
         let tx = self.task_tx.clone();
         let method = req.method;
         self.pool.spawn(move || {
             let started = Instant::now();
             let result = catch_unwind(AssertUnwindSafe(|| {
+                snap.check_cancelled()?;
+                snap.prepare();
                 snap.check_cancelled()?;
                 let value = handler(&snap, params)?;
                 snap.check_cancelled()?;
@@ -413,8 +418,18 @@ impl Server {
         match task {
             Task::Response(resp) => {
                 // Answered already when the request was cancelled.
-                if self.pending.remove(&resp.id).is_some() {
+                if let Some((_, epoch)) = self.pending.remove(&resp.id) {
+                    // Also protect clients using unversioned WorkspaceEdit.changes.
+                    let resp = if epoch != self.state_epoch {
+                        let id = resp.id.clone();
+                        self.pool.spawn(move || drop(resp));
+                        Response::new_err(id, ErrorCode::ContentModified as i32, "the workspace changed while the request was running".into())
+                    } else {
+                        resp
+                    };
                     self.respond(resp);
+                } else {
+                    self.pool.spawn(move || drop(resp));
                 }
             }
             Task::Diagnostics { path, version, epoch, result } => {
@@ -437,14 +452,20 @@ impl Server {
                     Some(i) => self.log_message(format!("using {} for module resolution ({} search paths)", i.label, i.search_paths.len())),
                     None => self.log_message("no Python interpreter: resolving against the bundled stdlib stubs only".into()),
                 }
+                let changed = self.interpreter != info;
                 self.interpreter = info;
                 self.interpreter_ready = true;
-                self.rebuild_analysis();
+                if changed {
+                    self.rebuild_analysis();
+                }
             }
             Task::IndexRefreshed { changed } => {
                 self.index_refreshing = false;
                 // New project names can be imported: recompute the quick fixes.
                 if changed {
+                    self.diag_epoch += 1;
+                    self.reset_prepared();
+                    self.clear_problems();
                     self.schedule_all(Duration::ZERO);
                 }
                 if self.index_stale {
@@ -511,7 +532,7 @@ impl Server {
                         lsp_types::NumberOrString::Number(n) => RequestId::from(n),
                         lsp_types::NumberOrString::String(s) => RequestId::from(s),
                     };
-                    if let Some(token) = self.pending.remove(&id) {
+                    if let Some((token, _)) = self.pending.remove(&id) {
                         token.cancel();
                         let e = LspError::cancelled();
                         self.respond(Response::new_err(id, e.code, e.message));
@@ -538,6 +559,7 @@ impl Server {
         let doc = Doc::new(td.uri, path.clone(), td.version, &td.language_id, td.text);
         let python = doc.is_python;
         Arc::make_mut(&mut self.docs).insert(path.clone(), doc);
+        self.documents_changed();
         if python {
             self.diag_due.insert(path, Instant::now());
         }
@@ -553,6 +575,7 @@ impl Server {
         };
         doc.apply_changes(p.text_document.version, p.content_changes, enc);
         let python = doc.is_python;
+        self.documents_changed();
         if python {
             self.diag_due.insert(path, Instant::now() + self.config.diagnostics_delay);
         }
@@ -561,10 +584,7 @@ impl Server {
     fn did_close(&mut self, uri: Uri) {
         let Some(path) = paths::path_from_uri(&uri).map(|r| self.stubs.virtual_path(&r).unwrap_or(r)) else { return };
         let Some(doc) = Arc::make_mut(&mut self.docs).remove(&path) else { return };
-        if doc.is_python && !paths::is_virtual_stub(&path) {
-            // The analysis falls back to the file on disk.
-            self.analysis.close_file(&path);
-        }
+        self.documents_changed();
         self.diag_due.remove(&path);
         Arc::make_mut(&mut self.problems).remove(&path);
         self.notify::<lsp_types::notification::PublishDiagnostics>(lsp_types::PublishDiagnosticsParams { uri: doc.uri, diagnostics: Vec::new(), version: None });
@@ -583,7 +603,7 @@ impl Server {
                 return;
             }
         }
-        self.analysis.invalidate_paths(&paths);
+        self.documents_changed();
         if changes.iter().any(|(_, typ)| *typ != lsp_types::FileChangeType::CHANGED) {
             self.files.invalidate();
         }
@@ -599,6 +619,7 @@ impl Server {
         let new = Config::new(&self.base_settings, Some(&options));
         let rediscover = new.interpreter != self.config.interpreter;
         self.config = Arc::new(new);
+        self.documents_changed();
         self.diag_epoch += 1;
         self.trusted = self.model.primary().is_some_and(|r| project::is_trusted(&self.config.settings, r));
         if rediscover {
@@ -621,14 +642,12 @@ impl Server {
         self.warm_index();
     }
 
-    /// A fresh analysis for the current model and interpreter; open documents
-    /// are synced again and re-checked.
+    /// A fresh resolver for the current model and interpreter; workers
+    /// prepare the open documents again and re-check them.
     fn rebuild_analysis(&mut self) {
         self.analysis = Arc::new(project::build_analysis(&self.model, self.interpreter.as_ref()));
+        self.documents_changed();
         self.diag_epoch += 1;
-        for doc in Arc::make_mut(&mut self.docs).values_mut() {
-            doc.file = None;
-        }
         Arc::make_mut(&mut self.problems).clear();
         self.schedule_all(Duration::ZERO);
     }
@@ -663,30 +682,33 @@ impl Server {
         let snap = self.snapshot(CancellationToken::new());
         let tx = self.task_tx.clone();
         self.pool.spawn(move || {
-            let changed = catch_unwind(AssertUnwindSafe(|| handlers::refresh_index(&snap))).ok().flatten().unwrap_or(false);
+            let changed = catch_unwind(AssertUnwindSafe(|| handlers::refresh_index(&snap, false))).ok().flatten().unwrap_or(false);
             let _ = tx.send(Task::IndexRefreshed { changed });
         });
     }
 
     // ----- documents and diagnostics --------------------------------------------------
 
-    /// Pushes changed documents into the analysis.
-    fn sync_docs(&mut self) {
-        if self.docs.values().all(|d| d.file.is_some() || !d.is_python) {
-            return;
-        }
-        let analysis = self.analysis.clone();
-        for doc in Arc::make_mut(&mut self.docs).values_mut() {
-            if doc.file.is_some() || !doc.is_python {
-                continue;
-            }
-            if paths::is_virtual_stub(&doc.path) {
-                // Bundled stubs are read-only: only their own text is analysed.
-                doc.file = crate::snapshot::analysis_file(&analysis, &doc.path).filter(|f| *f.text == *doc.text());
-                continue;
-            }
-            analysis.set_file_text(&doc.path, doc.text());
-            doc.file = analysis.file_for_path(&doc.path).filter(|f| *f.text == *doc.text());
+    /// A new generation is prepared lazily by workers; old requests keep
+    /// their own buffers and caches until they finish.
+    fn documents_changed(&mut self) {
+        self.state_epoch += 1;
+        self.diag_epoch += 1;
+        self.reset_prepared();
+        self.clear_problems();
+        self.schedule_all(self.config.diagnostics_delay);
+    }
+
+    fn clear_problems(&mut self) {
+        let old = std::mem::replace(&mut self.problems, Arc::new(HashMap::new()));
+        self.pool.spawn(move || drop(old));
+    }
+
+    fn reset_prepared(&mut self) {
+        let old = std::mem::replace(&mut self.prepared, Arc::new(OnceLock::new()));
+        if old.get().is_some() {
+            // Large cached analyses must also be freed off the protocol thread.
+            self.pool.spawn(move || drop(old));
         }
     }
 
@@ -708,7 +730,6 @@ impl Server {
         if due.is_empty() {
             return;
         }
-        self.sync_docs();
         for path in due {
             self.diag_due.remove(&path);
             let Some(doc) = self.docs.get(&path) else { continue };
@@ -717,10 +738,13 @@ impl Server {
             }
             let (uri, version, epoch) = (doc.uri.clone(), doc.version, self.diag_epoch);
             self.diag_running.insert(path.clone(), version);
-            let snap = self.snapshot(CancellationToken::new());
+            let mut snap = self.snapshot(CancellationToken::new());
             let tx = self.task_tx.clone();
             self.pool.spawn(move || {
-                let result = catch_unwind(AssertUnwindSafe(|| snap.doc(&uri).ok().map(|view| crate::diagnostics::compute(&snap, &view))));
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    snap.prepare();
+                    snap.doc(&uri).ok().map(|view| crate::diagnostics::compute(&snap, &view))
+                }));
                 let result = match result {
                     Ok(r) => r,
                     Err(_) => {
@@ -743,6 +767,60 @@ where
         Err(e) => {
             log::warn!("lsp: invalid {} parameters: {e}", N::METHOD);
             None
+        }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    use lsp_types::{DidOpenTextDocumentParams, Position, RenameParams, TextDocumentItem, TextDocumentPositionParams};
+    use serde_json::json;
+
+    #[test]
+    fn rename_snapshot_is_coherent_and_stale_results_are_rejected_for_both_edit_capabilities() {
+        for document_changes in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let main = dir.path().join("main.py");
+            let helper = dir.path().join("helper.py");
+            let main_text = "class Target: pass\n";
+            let helper_text = "from main import Target\nx=Target()\n";
+            std::fs::write(&main, main_text).unwrap();
+            std::fs::write(&helper, helper_text).unwrap();
+            let uri = |p: &std::path::Path| paths::uri_from_path(p).unwrap();
+            let init: InitializeParams = serde_json::from_value(json!({"rootUri": uri(dir.path()), "capabilities": {"workspace": {"workspaceEdit": {"documentChanges": document_changes}}}, "initializationOptions": {"interpreter": "none"}})).unwrap();
+            let (server_conn, client) = Connection::memory();
+            let (mut server, _) = Server::new(server_conn.sender, &init, Encoding::Utf16, ServerOptions { settings: Some(Settings::default()), stub_dir: Some(dir.path().join("stubs")) });
+            for (path, text) in [(&main, main_text), (&helper, helper_text)] {
+                server.did_open(DidOpenTextDocumentParams { text_document: TextDocumentItem { uri: uri(path), language_id: "python".into(), version: 1, text: text.into() } });
+            }
+            let mut old = server.snapshot(CancellationToken::new());
+            old.prepare();
+            let epoch = server.state_epoch;
+            server.did_change(serde_json::from_value(json!({"textDocument": {"uri": uri(&helper), "version": 2}, "contentChanges": [{"text": format!("{}{}", "\n".repeat(10), helper_text)}]})).unwrap());
+            let mut current = server.snapshot(CancellationToken::new());
+            current.prepare();
+            assert_eq!(old.analysis.file_for_path(&helper).unwrap().text.as_ref(), helper_text);
+            assert!(current.analysis.file_for_path(&helper).unwrap().text.starts_with("\n\n"));
+            assert!(!Arc::ptr_eq(&old.analysis, &current.analysis));
+            let params = RenameParams { text_document_position: TextDocumentPositionParams { text_document: lsp_types::TextDocumentIdentifier { uri: uri(&main) }, position: Position::new(0, 8) }, new_name: "Changed".into(), work_done_progress_params: Default::default() };
+            let edit = handlers::rename(&old, params).unwrap().unwrap();
+            let ranges: Vec<_> = if document_changes {
+                let Some(lsp_types::DocumentChanges::Edits(edits)) = &edit.document_changes else { panic!("versioned edits") };
+                let helper_edits = edits.iter().find(|d| d.text_document.uri == uri(&helper)).unwrap();
+                assert_eq!(helper_edits.text_document.version, Some(1));
+                helper_edits.edits.iter().map(|e| match e { lsp_types::OneOf::Left(e) => e.range, _ => panic!("plain edit") }).collect()
+            } else {
+                edit.changes.as_ref().unwrap()[&uri(&helper)].iter().map(|e| e.range).collect()
+            };
+            assert_eq!(ranges.len(), 2);
+            assert!(ranges.contains(&lsp_types::Range::new(Position::new(0, 17), Position::new(0, 23))));
+            assert!(ranges.contains(&lsp_types::Range::new(Position::new(1, 2), Position::new(1, 8))));
+            let id = RequestId::from(1);
+            server.pending.insert(id.clone(), (CancellationToken::new(), epoch));
+            server.on_task(Task::Response(Response::new_ok(id, edit)));
+            let Message::Response(response) = client.receiver.recv_timeout(Duration::from_secs(2)).unwrap() else { panic!("response") };
+            assert_eq!(response.response_result.unwrap_err().code, ErrorCode::ContentModified as i32);
         }
     }
 }

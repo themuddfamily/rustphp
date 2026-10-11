@@ -23,6 +23,8 @@ const MAX_ITEMS: usize = 400;
 #[derive(Serialize, Deserialize, Debug, Clone)]
 struct ResolveData {
     uri: lsp_types::Uri,
+    version: Option<i32>,
+    text_hash: u64,
     /// Byte offsets of the typed prefix in the document.
     start: u32,
     end: u32,
@@ -91,7 +93,8 @@ pub fn completion(snap: &Snapshot, params: CompletionParams) -> HResult<Option<C
     }
     let next_char = text[offset..].chars().next();
     let insert_parens = snap.config.settings.completion.insert_parentheses;
-    let data = |import: Option<(String, String)>| serde_json::to_value(ResolveData { uri: doc.uri.clone(), start: start as u32, end: offset as u32, import }).ok();
+    let text_hash = hash(text);
+    let data = |import: Option<(String, String)>| serde_json::to_value(ResolveData { uri: doc.uri.clone(), version: doc.version, text_hash, start: start as u32, end: offset as u32, import }).ok();
     let mut out: Vec<CompletionItem> = Vec::new();
     for item in &items {
         let (insert, caret_off) = features::insert_text_for(item, insert_parens, next_char);
@@ -325,14 +328,17 @@ static SCRATCH: AtomicU64 = AtomicU64::new(0);
 /// Documentation of a completion item: Quick Documentation for the name as
 /// if it were inserted.
 pub fn resolve(snap: &Snapshot, mut item: CompletionItem) -> HResult<CompletionItem> {
+    let Some(data) = item.data.clone().and_then(|d| serde_json::from_value::<ResolveData>(d).ok()) else { return Ok(item) };
+    let doc = snap.doc(&data.uri)?;
+    if data.version != doc.version || data.text_hash != hash(doc.text()) {
+        return Err(LspError::content_modified());
+    }
     if item.documentation.is_some() {
         return Ok(item);
     }
-    let Some(data) = item.data.clone().and_then(|d| serde_json::from_value::<ResolveData>(d).ok()) else { return Ok(item) };
     if matches!(item.kind, Some(CompletionItemKind::KEYWORD | CompletionItemKind::SNIPPET)) {
         return Ok(item);
     }
-    let doc = snap.doc(&data.uri)?;
     let text = doc.text();
     let (start, end) = (data.start as usize, data.end as usize);
     if end > text.len() || start > end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
@@ -353,6 +359,13 @@ pub fn resolve(snap: &Snapshot, mut item: CompletionItem) -> HResult<CompletionI
         item.documentation = Some(Documentation::MarkupContent(MarkupContent { kind: if markdown { MarkupKind::Markdown } else { MarkupKind::PlainText }, value }));
     }
     Ok(item)
+}
+
+fn hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Hover at `offset` of `text` analysed as a sibling of `path` (so relative

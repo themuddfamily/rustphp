@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use lsp_types::{Location, Position, Uri};
 use rustpy_core::{CancellationToken, TextRange, TextSize};
@@ -66,8 +66,11 @@ impl DocView {
     }
 }
 
+pub type Generation = OnceLock<(Arc<Analysis>, Arc<SymbolIndex>)>;
+
 #[derive(Clone)]
 pub struct Snapshot {
+    pub prepared: Arc<Generation>,
     pub analysis: Arc<Analysis>,
     pub config: Arc<Config>,
     pub caps: Arc<ClientCaps>,
@@ -98,6 +101,35 @@ pub fn analysis_file(analysis: &Analysis, path: &Path) -> Option<Arc<FileInfo>> 
 }
 
 impl Snapshot {
+    pub fn project_files(&self) -> Arc<Vec<PathBuf>> {
+        let files = self.files.get();
+        let extra: Vec<_> = self.docs.values().filter(|d| d.is_python && self.files.contains(&d.path) && files.binary_search(&d.path).is_err()).map(|d| d.path.clone()).collect();
+        if extra.is_empty() {
+            return files;
+        }
+        let mut files = (*files).clone();
+        files.extend(extra);
+        files.sort();
+        Arc::new(files)
+    }
+    /// Prepare a document generation once, on a worker. Requests may share
+    /// analysis caches, but later notifications never modify this database.
+    pub fn prepare(&mut self) {
+        let (analysis, index) = self.prepared.get_or_init(|| {
+            let r = &self.analysis.resolver;
+            let analysis = Analysis::new(rustpy_semantic::module::ModuleResolver::new(r.roots.clone(), r.search_paths.clone(), r.python_version).with_platform(&r.platform));
+            analysis.set_cache_limits(self.analysis.cache_limits());
+            analysis.set_runtime_types((*self.analysis.runtime_types()).clone());
+            analysis.set_runtime_docs(self.analysis.runtime_docs());
+            for doc in self.docs.values().filter(|d| d.is_python && !paths::is_virtual_stub(&d.path)) {
+                analysis.set_file_text(&doc.path, doc.text());
+            }
+            let index = self.index.with_open(&self.docs, &self.files, &analysis);
+            (Arc::new(analysis), Arc::new(index))
+        });
+        self.analysis = analysis.clone();
+        self.index = index.clone();
+    }
     pub fn check_cancelled(&self) -> HResult<()> {
         if self.cancel.is_cancelled() {
             Err(LspError::cancelled())
@@ -125,10 +157,7 @@ impl Snapshot {
             if !doc.is_python {
                 return Err(LspError::failed("not a Python file"));
             }
-            let file = match &doc.file {
-                Some(f) => f.clone(),
-                None => self.file_for_path(&path).filter(|f| *f.text == *doc.text()).ok_or_else(LspError::content_modified)?,
-            };
+            let file = self.file_for_path(&path).filter(|f| *f.text == *doc.text()).ok_or_else(LspError::content_modified)?;
             return Ok(DocView { uri: doc.uri.clone(), path, version: Some(doc.version), index: doc.index.clone(), file });
         }
         if !matches!(path.extension().and_then(|e| e.to_str()), Some("py" | "pyi" | "pyw")) {
@@ -155,9 +184,7 @@ impl Snapshot {
     /// Line starts of `path` as the analysis sees it (open text or disk copy).
     pub fn line_index(&self, path: &Path) -> Option<Arc<LineIndex>> {
         if let Some(d) = self.docs.get(path) {
-            if d.file.as_ref().is_none_or(|f| *f.text == *d.text()) {
-                return Some(d.index.clone());
-            }
+            return Some(d.index.clone());
         }
         let file = self.file_for_path(path)?;
         Some(Arc::new(LineIndex::new(file.text.clone())))

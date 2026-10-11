@@ -80,11 +80,11 @@ pub fn opens_window(command: &Command) -> bool {
     matches!(command, Command::Open(_) | Command::Diff(_) | Command::Merge(_))
 }
 
-/// Runs a command that needs no window and returns its exit status; `None`
-/// for the commands that open windows.
+/// Runs a printing/headless command and returns its exit status; `None`
+/// for windows and the stdio server, which the launcher runs directly.
 pub fn run_headless(command: &Command, global: &GlobalOptions, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
     let code = match command {
-        Command::Open(_) | Command::Diff(_) | Command::Merge(_) => return None,
+        Command::Open(_) | Command::Diff(_) | Command::Merge(_) | Command::Lsp => return None,
         Command::Help(topic) => {
             let _ = out.write_all(help::usage(topic.as_deref()).as_bytes());
             0
