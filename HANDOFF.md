@@ -7,6 +7,8 @@ that list. This file tells the next agent where the work stands and how to conti
 
 ## Where things stand (2026-10-11)
 
+- Latest verified integrated source: `2dd3c9c`, clean before this documentation update. Root gate `19650` closed successfully: workspace all-target Clippy with denied warnings, full workspace tests (2,555 passed, zero failed, 17 ignored; 118 targets), desktop build and all four tracked stdio regressions. Logs: `/tmp/rustpy-foundation-batch-repaired-{clippy,tests,build,stdio}.log`. The prior missing-input EOF failure is repaired; its failed gate remains recorded below. Combined binary SHA256 `ce6cf01bdc0a448fc507db687fd1be2c1e93b074077953ef0bd9e83fc1bb2832` passed fresh byte-identical-harness Xvfb checks: an older retained Unicode branch restored exactly, and one Undo after actual Code Cleanup restored exact original bytes. Root inspected both screenshots and compiled both saved Python files. Evidence: `/tmp/rustpy-foundation-batch-main-native/{branch-restored,cleanup-restored}.png`. Edit transactions and Undo/redo tree are now `[x]`, supported by independent source/native review and 5,000-operation stress. Full session and workspace-layout rows remain partial.
+- Isolated shared diagnostic clients `b3688c8` passed root gate `91627` (closed exit zero): workspace all-target Clippy, 875 affected tests, zero failures, two ignored, build and four stdio checks. Logs: `/tmp/rustpy-analysis-service-ui-{clippy,tests,build,stdio}.log`; binary SHA256 `ffb5a3333590885f1edb5e471b166474440691822fe7db59f6dcb51bc58afcd2`. Independent connected-source approval is complete; fresh actual CLI/LSP/UI acceptance is assigned to foundation_indexes. This branch still needs current-main union and renewed gates before sequential merge. Startup interpreter/first-terminal repairs are isolated in `/tmp/rustpy-project-startup-fix`; foundation_project owns author validation and foundation_vfs_review independent review. No acceptance is inferred while their gates are live.
 - Work resumed with **gpt-6.1-sol** subagents, as corrected by the user; the older
   Opus instruction is superseded. Plugins backlog fixes were independently
   reviewed and merged as `6f39a3a` (author commit `0ba08d2`); all six findings
@@ -274,24 +276,75 @@ that list. This file tells the next agent where the work stands and how to conti
   into the isolated candidate `7f5fbc7`; workspace Clippy passed and affected tests,
   build, tracked stdio and the unchanged actual LSP probe run in `19896`. Native
   directive-policy acceptance remains pending before integrating the import owner.
-  Further audited workspace-owner gaps are project environment generation, shared
-  UI/LSP diagnostic composition and project-wide usage scan orchestration; a
+  Import owner `7f5fbc7` passed workspace Clippy, 915 affected tests (zero failures,
+  two ignored), build, all four tracked stdio cases and the unchanged three-case
+  actual LSP organize-imports probe. Root and independent Xvfb retained encoding
+  headers, original suppression targets and Unicode; a root disabled-region check
+  preserved alias order while removing the selected unused alias. Import merged
+  as `4094a38`, with independent byte-for-byte integration review preserving both
+  accepted undo/session bridges. Evidence: `/tmp/rustpy-imports-directives-native/`
+  and `/tmp/import-review-final-native/`.
+  Combined main gate `99250` passed workspace Clippy but full tests ended with
+  2,545 passed, one failed, 17 ignored (117 targets). The sole failure is the
+  existing missing-input-file fallback assertion in rustpy-run/process.rs:558;
+  the child read pip output through the container's regular-file `/dev/null`,
+  which was empty by the later test assertion. Root verified its regular-file
+  mode without changing it. Build/stdio did not run after this failed test gate.
+  A bounded independent run-stdin repair is active before retry/push.
+  Project environment owner `2890b7c` passed independent seven tests and 185-line
+  original-body/runtime parity. Its actual UI run/terminal consumers are connected
+  at isolated `d3b0dd8`, source-approved. First gate `14518` failed Clippy on a
+  now-test-only PathBuf import; final `37116` passed workspace Clippy, project/UI
+  tests and build after scoping that import correctly. Actual native run/terminal
+  acceptance remains pending. Shared diagnostic composition owner `7456e907`
+  passed 119 analysis tests (one ignored), owner Clippy and independent seven
+  focused cases/source review; client UI/LSP/CLI bridges remain pending.
+  A read-only marker gap audit found active-tab/global-version remapping misses
+  equal-version/background/net-zero edits, deleted bookmarks retained, sticky
+  highlights lacking document identity, and exact-start fold affinity loss. The
+  marker row stays partial; ordered per-document consumer regressions are needed.
+  The independently authored stdin repair `204bf0e` uses a closed fallback pipe
+  across ordinary run, debug and runtime type collection. It preserves real-file
+  redirects and interactive unset/empty paths. Author run tests passed five repeats
+  (150 executions); root independently passed all 30 run tests and the actual
+  debug redirect/disappearance test. It merged sequentially after source review;
+  `/dev/null` was not modified. The first root debug selector matched zero tests;
+  corrected exact selector passed one real case, recorded separately.
+  Project environment `d3b0dd8` passed 656 affected tests (one ignored), Clippy,
+  build and independent actual run/new-terminal checks; it is now merged. Actual
+  runs verify all root kinds and explicit PYTHONPATH precedence. Login-shell PATH
+  adjustments and early terminal creation before interpreter discovery are legacy
+  behavior, not fixed by this ownership relocation. An external saved interpreter
+  outside discovery candidates also falls back to a discovered interpreter; retain
+  that session-restoration gap for a dedicated follow-up. Root first native fixture
+  used an invalid inside-project content root, then corrected it to supported external
+  roots and verified the run. Failed early/reused terminal captures are retained;
+  independent new-terminal acceptance after discovery verifies selected venv
+  variables, executable and persisted choice. Evidence:
+  `/tmp/rustpy-project-env-native/` and `/tmp/project-env-independent-native/`.
+  Shared analysis client bridges are frozen at isolated `b3688c8` after UI/CLI
+  and LSP agents edited disjoint files. They preserve stage order/stub/dictionary
+  policies, client scheduling/cache/library enrich/inlays, and propagate cancellation
+  without publishing partial/empty results. Root `91627` passed workspace Clippy,
+  875 affected tests (two ignored), build and stdio; independent connected-source
+  review approved the source, with fresh runtime acceptance pending.
+  Further audited workspace-owner gaps are shared diagnostic integration and
+  project-wide usage scan orchestration; a
   project duplicate-fragment detector was not found. Full workspace-layout ownership and these foundation rows remain partial.
   All foundation agents were explicitly created using `gpt-6.1-sol`; the user
   reaffirmed that model and superseded every historical Opus/Claude instruction.
   No nested delegation.
   Independent templates audit resolved all six original findings (source/process
   probes and existing regressions); no fresh template GUI check is claimed.
-- Independent text-history audit found grouped edits and typing merging, but no
-  nested transaction begin/commit/rollback API. The edit-transactions row is
-  corrected to partial until a connected implementation and review pass. Alternate
-  redo branches are discarded; the undo-tree row remains partial.
+- The text-history audit originally found missing nested transactions and discarded
+  redo branches. Both gaps are now fixed in the independently reviewed, connected
+  implementation and verified on combined main; both roadmap rows are complete.
 - CI formatting was incorrectly marked complete: its `|| true` masks failures,
   and the read-only formatting audit fails across 411 files. The CI row is partial
   until a reviewed mechanical formatting batch and strict gate are integrated;
   defer that broad edit until active source branches are integrated to avoid overlap.
   Audit log: `/tmp/rustpy-format-audit.log`.
-- Roadmap: **74 items done `[x]`, 215 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
+- Roadmap: **76 items done `[x]`, 213 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.
 - All historical feature branches are merged; the new roadmap branches listed

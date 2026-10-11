@@ -146,6 +146,7 @@ impl RunSession {
     pub fn spawn(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path) -> RunSession {
         let (program, args, cwd, env) = Self::command_for(cfg, interpreter, project_root);
         let mut session = Self::spawn_command_with_stdin(id, &cfg.name, &program, &args, &cwd, &env, config_stdin(cfg, project_root));
+        session.close_redirected_stdin(cfg, project_root);
         session.config = Some(cfg.clone());
         session
     }
@@ -295,6 +296,14 @@ impl RunSession {
         }
     }
 
+    /// A redirected input file never accepts console input. If opening it
+    /// failed, closing the fallback pipe delivers EOF without depending on NUL.
+    pub(crate) fn close_redirected_stdin(&mut self, cfg: &RunConfig, project_root: &Path) {
+        if cfg.input_file(project_root).is_some() {
+            self.stdin.take();
+        }
+    }
+
     /// Writes to the process's stdin.
     pub fn write_stdin(&mut self, text: &str) {
         if let Some(stdin) = &self.stdin {
@@ -318,15 +327,16 @@ impl RunSession {
 
 /// The standard input of a configuration's process (run, debug, coverage,
 /// profile): its "Redirect input from" file, or `None` for the default. A
-/// file that cannot be opened gives an empty input; launchers report
-/// [`RunConfig::input_problem`] instead of starting.
+/// file that cannot be opened gives a pipe whose parent writer the launcher
+/// must close immediately after spawning, delivering EOF. Launchers report
+/// [`RunConfig::input_problem`] instead of starting when possible.
 pub fn config_stdin(cfg: &RunConfig, project_root: &Path) -> Option<Stdio> {
     let path = cfg.input_file(project_root)?;
     Some(match std::fs::File::open(&path) {
         Ok(f) => Stdio::from(f),
         Err(e) => {
             log::warn!("{}: cannot redirect input from {}: {e}", cfg.name, path.display());
-            Stdio::null()
+            Stdio::piped()
         }
     })
 }
@@ -553,9 +563,42 @@ mod tests {
         let mut s = RunSession::spawn(4, &cfg, None, dir.path());
         wait_for_exit(&mut s);
         assert_eq!(s.status, SessionStatus::Exited(0), "{}", s.text());
-        // (Some sandboxes have a regular file as /dev/null; its content is the input then.)
-        if std::fs::read("/dev/null").is_ok_and(|b| b.is_empty()) {
-            assert!(s.text().contains("got:\n"), "{}", s.text());
+        assert!(s.stdin.is_none(), "missing redirected input must close its writer");
+        assert!(s.text().contains("got:\n"), "{}", s.text());
+    }
+
+    #[test]
+    fn disappearing_redirect_delivers_eof_and_default_input_stays_interactive() {
+        let py = which::which("python3").expect("Python fixture interpreter");
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("input.py");
+        std::fs::write(&script, "import sys\nprint('got:' + sys.stdin.readline().strip())\n").unwrap();
+        // An owned regular 'null' file is deliberately nonempty. A redirect
+        // reads these exact bytes; its disappearance must instead deliver EOF.
+        let input = dir.path().join("null");
+        std::fs::write(&input, "pip fixture output\n").unwrap();
+        let mut cfg = RunConfig::for_script(&script);
+        cfg.interpreter = Some(py);
+        cfg.redirect_input = Some(input.clone());
+        let stdout = |session: &RunSession| session.output.iter().filter(|chunk| chunk.kind == OutputKind::Stdout).map(|chunk| chunk.text.as_str()).collect::<String>();
+        let mut session = RunSession::spawn(5, &cfg, None, dir.path());
+        wait_for_exit(&mut session);
+        assert_eq!(session.status, SessionStatus::Exited(0));
+        assert_eq!(stdout(&session), "got:pip fixture output\n");
+        std::fs::remove_file(input).unwrap();
+        let mut session = RunSession::spawn(6, &cfg, None, dir.path());
+        assert!(session.stdin.is_none());
+        wait_for_exit(&mut session);
+        assert_eq!(session.status, SessionStatus::Exited(0));
+        assert_eq!(stdout(&session), "got:\n");
+        for redirect in [None, Some(PathBuf::new())] {
+            cfg.redirect_input = redirect;
+            let mut session = RunSession::spawn(7, &cfg, None, dir.path());
+            assert!(session.stdin.is_some(), "default input must stay interactive");
+            session.write_stdin("interactive answer\n");
+            wait_for_exit(&mut session);
+            assert_eq!(session.status, SessionStatus::Exited(0));
+            assert_eq!(stdout(&session), "got:interactive answer\n");
         }
     }
 

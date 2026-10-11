@@ -1,7 +1,7 @@
 //! Terminal tool window: renders vt100 screens, forwards keyboard input,
 //! manages multiple shell tabs (roadmap §6 "Terminal").
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use egui::{Align2, Color32, EventFilter, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 use rustpy_terminal::{vt100, BufferPos, Key, Mods, Terminal, SCROLLBACK_LINES};
@@ -633,30 +633,18 @@ impl TerminalPanel {
 /// Environment for new terminal tabs: the interpreter's virtualenv is
 /// activated only while Settings → Tools → Terminal → "Activate virtualenv" is on.
 pub fn terminal_env(activate_virtualenv: bool, interpreter: Option<&rustpy_project::Interpreter>) -> Vec<(String, String)> {
-    if activate_virtualenv {
-        venv_env(interpreter)
-    } else {
-        Vec::new()
-    }
+    rustpy_project::env::terminal_env(activate_virtualenv, interpreter, &std::env::var("PATH").unwrap_or_default())
 }
 
 /// Environment that activates the selected interpreter's virtualenv in new shells.
 pub fn venv_env(interpreter: Option<&rustpy_project::Interpreter>) -> Vec<(String, String)> {
-    let mut env = Vec::new();
-    if let Some(i) = interpreter {
-        if i.is_venv {
-            let bin = i.path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
-            let path = std::env::var("PATH").unwrap_or_default();
-            env.push(("VIRTUAL_ENV".into(), i.prefix.to_string_lossy().into_owned()));
-            env.push(("PATH".into(), format!("{}{}{}", bin.display(), if cfg!(windows) { ";" } else { ":" }, path)));
-            env.push(("VIRTUAL_ENV_PROMPT".into(), i.prefix.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-        }
-    }
-    env
+    rustpy_project::env::venv_env(interpreter, &std::env::var("PATH").unwrap_or_default())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use rustpy_terminal::key_to_bytes;
 

@@ -63,8 +63,8 @@ equivalent and are listed only for completeness.
 - [~] UTF-8 storage with code-point and UTF-16 column conversions (for LSP/DAP)
 - [x] Line-ending detection and normalization (LF / CRLF / CR), mixed endings warning
 - [~] Encoding detection (UTF-8 w/ and w/o BOM, UTF-16, Latin-1, PEP 263 `# -*- coding` cookie), transcode on load/save
-- [~] Edit transactions (grouped edits, nested), command merging for typing
-- [~] Undo/redo tree with caret and selection restore, undo grouping per command
+- [x] Edit transactions (grouped edits, nested), command merging for typing
+- [x] Undo/redo tree with caret and selection restore, undo grouping per command
 - [x] Document versioning + change events (ranges, old/new text) for incremental consumers
 - [~] Marker/anchor ranges that survive edits (for breakpoints, highlights, bookmarks, folds)
 - [x] Read-only documents, modification flag, "file changed on disk" states
@@ -449,6 +449,8 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-11 — Reviewed nested edit transactions and retained Undo branches are merged and complete. Independent 5,000-operation history stress and fresh Xvfb checks covered branch restoration, caret/selection and actual Code Cleanup followed by one Undo. Combined source `2dd3c9c` passed workspace all-target Clippy, full tests (2,555 passed, zero failed, 17 ignored; 118 targets), desktop build and all four stdio checks (`19650`). Root rechecked the rebuilt combined binary under Xvfb: restored Unicode branch and exact original bytes after one Cleanup Undo. Reviewed import directives, session scrolling, closed-pipe EOF and project environment ownership are also integrated. Roadmap now has 76 complete, 213 partial and two cross-reference placeholders. Shared diagnostic clients passed isolated Clippy, 875 affected tests (two ignored), build and stdio; final runtime acceptance and integration remain pending. Startup interpreter/terminal fixes remain isolated.
 
 - 2026-10-11 — Isolated final undo bridge `1eb7edf` passed workspace Clippy, 643 text/UI tests and build. Root final-binary Xvfb restored an older Unicode branch and proved one Undo restores both parts of Code Cleanup; independent native review is pending. Session bridge `cbbf440` passed independent source review after guarding every rejected cross-file navigation, with final gates/native checks pending. Import directive review found a remaining alias-sort defect inside isort/fmt-off regions; repair remains isolated. Feature marks are unchanged until acceptance and integrated verification.
 

@@ -1,6 +1,7 @@
 //! RustPy project structure, interpreter discovery and run configuration persistence.
 
 pub mod config;
+pub mod env;
 pub mod files;
 pub mod interpreter;
 pub mod probe;
