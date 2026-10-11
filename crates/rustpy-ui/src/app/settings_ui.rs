@@ -154,6 +154,8 @@ pub(super) struct SettingsUi {
     pub recording: Option<Action>,
     pub scheme_tag: Option<HighlightTag>,
     pub scheme_save_name: String,
+    pub ui_theme_file: String,
+    pub ui_theme_entries: Option<Vec<(String, Result<rustpy_settings::ui_themes::Theme, String>)>>,
     pub template_selected: Option<String>,
     pub template_draft: Option<LiveTemplate>,
     pub interpreter_input: String,
@@ -524,7 +526,7 @@ impl IdeApp {
     /// for the other one (a light scheme in the dark theme). Does not save.
     fn set_editor_scheme(&mut self, name: &str, ctx: &egui::Context) {
         let Some(s) = scheme_by_name(name) else { return };
-        if s.dark != self.theme.dark {
+        if s.dark != self.theme.dark && !self.settings.appearance.theme.starts_with(rustpy_settings::ui_themes::PREFIX) {
             self.switch_theme(s.dark, ctx);
         }
         if s.dark {
@@ -638,6 +640,7 @@ impl IdeApp {
         // Opening: the search field takes the keyboard (PyCharm), nothing is being recorded.
         let opened = self.settings_ui.snapshot.is_none();
         if opened {
+            self.settings_ui.ui_theme_entries = None;
             self.take_settings_snapshot();
             self.settings_ui.message = None;
             self.end_shortcut_capture();
@@ -972,6 +975,7 @@ impl IdeApp {
             if let Some(old) = self.settings_ui.snapshot.as_ref().map(|s| s.settings.clone()) {
                 self.apply_netsec_settings(&old);
             }
+            self.settings_ui.ui_theme_entries = None;
             self.take_settings_snapshot();
         }
         if let Some(d) = self.pending_dialog.take() {
@@ -1047,10 +1051,93 @@ impl IdeApp {
         }
     }
 
+    fn custom_ui_themes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use rustpy_settings::ui_themes;
+        let config = Settings::config_dir();
+        if self.settings_ui.ui_theme_entries.is_none() {
+            self.settings_ui.ui_theme_entries = Some(ui_themes::list(&config));
+            if self.settings.appearance.theme.starts_with(ui_themes::PREFIX) {
+                if self.settings_ui.ui_theme_file.is_empty() {
+                    if let Ok(path) = ui_themes::path(&config, &self.settings.appearance.theme) { self.settings_ui.ui_theme_file = path.display().to_string(); }
+                }
+                if let Err(e) = ui_themes::load(&config, &self.settings.appearance.theme) {
+                    self.settings_ui.message = Some(format!("Selected UI theme unavailable: {e}"));
+                }
+            }
+        }
+        ui.add_space(8.0);
+        ui.label("Custom JSON UI themes (menus, tabs and tool windows; editor schemes are separate)");
+        let mut select = None;
+        let mut refresh = false;
+        let mut reload_selected = false;
+        for (id, entry) in self.settings_ui.ui_theme_entries.as_ref().unwrap() {
+            match entry {
+                Ok(theme) => {
+                    if ui.selectable_label(self.settings.appearance.theme == *id, format!("{} ({})", theme.name, id.trim_start_matches(ui_themes::PREFIX))).clicked() { select = Some(id.clone()); }
+                }
+                Err(e) => { ui.colored_label(self.theme.error, e); }
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Reload themes").clicked() { refresh = true; reload_selected = true; }
+            if ui.button("Create example JSON").clicked() {
+                let base = if self.theme.high_contrast { ui_themes::Base::HighContrast } else if self.theme.dark { ui_themes::Base::Dark } else { ui_themes::Base::Light };
+                let color = self.theme.accent;
+                let sample = ui_themes::Theme { name: "My UI theme".into(), base, colors: [("accent".into(), format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b()))].into() };
+                match ui_themes::install(&config, &sample) {
+                    Ok(id) => {
+                        self.settings_ui.ui_theme_file = ui_themes::path(&config, &id).unwrap().display().to_string();
+                        self.settings_ui.message = Some("Example created. Edit the JSON file, then Reload themes and select it.".into());
+                        refresh = true;
+                    }
+                    Err(e) => self.settings_ui.message = Some(e),
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("JSON file");
+            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.ui_theme_file).desired_width(280.0).hint_text("Path to a UI theme JSON file"));
+            if ui.button("Import UI theme").clicked() {
+                match ui_themes::import(&config, Path::new(self.settings_ui.ui_theme_file.trim())) {
+                    Ok(id) => { select = Some(id); refresh = true; }
+                    Err(e) => self.settings_ui.message = Some(format!("Cannot import UI theme: {e}")),
+                }
+            }
+        });
+        if ui.button("Open JSON in editor").on_hover_text("Open an editor tab, close Settings to edit and save, then return here and Reload themes").clicked() {
+            let path = PathBuf::from(self.settings_ui.ui_theme_file.trim());
+            if path.is_file() {
+                self.open_file(&path);
+                self.settings_ui.message = Some("JSON opened in an editor tab. Close Settings to edit and save; then return and Reload themes.".into());
+            } else {
+                self.settings_ui.message = Some("Enter an existing JSON file path, or Create example JSON first".into());
+            }
+        }
+        if let Ok(path) = ui_themes::path(&config, &self.settings.appearance.theme) {
+            ui.label(format!("Selected theme file: {}", path.display()));
+        }
+        ui.collapsing("JSON format and color keys", |ui| {
+            ui.monospace(r##"{"name":"My theme","base":"Dark","colors":{"accent":"#8ab4f8"}}"##);
+            ui.label("Base: Dark, Light or High Contrast. Colors inherit the base; use #RRGGBB.");
+            ui.label(ui_themes::COLOR_KEYS.join(", "));
+        });
+        if refresh {
+            self.settings_ui.ui_theme_entries = Some(ui_themes::list(&config));
+            if reload_selected && select.is_none() && self.settings.appearance.theme.starts_with(ui_themes::PREFIX) {
+                // Reload keeps the last valid colors if an edited file is broken.
+                select = Some(self.settings.appearance.theme.clone());
+            }
+        }
+        if let Some(id) = select {
+            if let Ok(path) = ui_themes::path(&config, &id) { self.settings_ui.ui_theme_file = path.display().to_string(); }
+            self.set_ui_theme(&id, ctx);
+        }
+    }
+
     fn page_appearance(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.heading(tr_static("Theme"));
         ui.horizontal(|ui| {
-            let current = self.theme.name();
+            let current = self.settings.appearance.theme.clone();
             for (name, label) in THEMES {
                 let hint = if *name == "High Contrast" { "White on black with strong borders and focus rings; uses the High Contrast editor scheme" } else { label };
                 if ui.selectable_label(current == *name, *label).on_hover_text(hint).clicked() && current != *name {
@@ -1058,6 +1145,7 @@ impl IdeApp {
                 }
             }
         });
+        self.custom_ui_themes(ui, ctx);
         ui.add_space(8.0);
         crate::i18n::language_section(ui, &mut self.settings.appearance.language);
         ui.add_space(8.0);
@@ -2006,6 +2094,38 @@ mod tests {
         // Every page is in the tree.
         for page in [SettingsPage::HttpProxy, SettingsPage::Passwords, SettingsPage::ServerCertificates] {
             assert!(TREE.iter().any(|(_, pages)| pages.iter().any(|(_, p)| *p == page)), "{page:?}");
+        }
+    }
+
+    #[test]
+    fn custom_chrome_and_opposite_editor_scheme_remain_independent_after_persistence() {
+        use rustpy_settings::ui_themes::{self, Base, Theme};
+        for base in [Base::Light, Base::Dark] {
+            let config = tempfile::tempdir().unwrap();
+            let definition = Theme { name: "Custom chrome".into(), base, colors: [("accent".into(), "#123456".into())].into() };
+            let id = ui_themes::install(config.path(), &definition).unwrap();
+            let mut app = IdeApp::new(Settings { reopen_last_project: false, ..Settings::default() }, None);
+            let ctx = egui::Context::default();
+            let editor_before = app.scheme.name.clone();
+            app.apply_custom_ui_theme(&id, crate::theme::custom::load(config.path(), &id).unwrap(), &ctx);
+            assert_eq!(app.scheme.name, editor_before, "custom selection never changes editor scheme");
+            let matching = if base == Base::Light { "IntelliJ Light" } else { "Darcula" };
+            let opposite = if base == Base::Light { "Darcula" } else { "IntelliJ Light" };
+            app.set_editor_scheme(matching, &ctx);
+            app.set_editor_scheme(opposite, &ctx);
+            assert_eq!(app.settings.appearance.theme, id);
+            assert_eq!(app.theme.name(), id);
+            assert_eq!(app.theme.accent, egui::Color32::from_rgb(18, 52, 86));
+            assert_ne!(app.scheme.dark, app.theme.dark);
+            let file = config.path().join("settings.json");
+            std::fs::write(&file, serde_json::to_vec(&app.settings).unwrap()).unwrap();
+            let restored: Settings = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            let chrome = crate::theme::custom::load(config.path(), &restored.appearance.theme).unwrap();
+            let editor = scheme_by_name(&restored.editor.color_scheme).unwrap();
+            assert_eq!(chrome.name(), id);
+            assert_eq!(chrome.accent, app.theme.accent);
+            assert_eq!(editor.name, opposite);
+            assert_ne!(chrome.dark, editor.dark);
         }
     }
 

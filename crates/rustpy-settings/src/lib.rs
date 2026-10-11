@@ -10,6 +10,7 @@ pub mod bundle;
 pub mod persist;
 pub mod network;
 pub mod project;
+pub mod ui_themes;
 
 use std::path::{Path, PathBuf};
 
@@ -25,7 +26,7 @@ pub const PROJECT_DIR_NAME: &str = ".rustpy";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
-    /// UI theme name: "Dark", "Light", "High Contrast".
+    /// UI theme: "Dark", "Light", "High Contrast", or a `custom:<file>.json` identifier.
     pub theme: String,
     pub ui_font_size: f32,
     /// UI font family (an installed font); empty: the bundled default.
