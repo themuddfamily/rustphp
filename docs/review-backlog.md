@@ -106,8 +106,11 @@ findings 1, 3 and 5.
 
 ## Proxy, certificates, passwords
 
-State: resumed on 2026-10-11; the listed findings are addressed and author checks
-pass. Independent review of the finished branch is pending.
+State: all listed findings independently reviewed and resolved on 2026-10-11.
+Author `7ae066f` merged as `c9595a1`; integrated workspace Clippy and touched-crate
+checks passed (`/tmp/rustpy-netsec-integrated-{clippy,tests}.log`). The four-branch
+combined full suite also passed (2,348 tests, zero failures, 17 ignored). Native
+Windows/macOS trust-store verification remains outside these Linux-host checks.
 
 Resolution record (the original reports below are retained as reproduction notes):
 
