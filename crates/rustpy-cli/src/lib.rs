@@ -7,6 +7,7 @@
 
 pub mod args;
 pub mod completions;
+pub mod diagnostics;
 pub mod format;
 pub mod help;
 pub mod inspect;
@@ -82,7 +83,7 @@ pub fn opens_window(command: &Command) -> bool {
 
 /// Runs a printing/headless command and returns its exit status; `None`
 /// for windows and the stdio server, which the launcher runs directly.
-pub fn run_headless(command: &Command, global: &GlobalOptions, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
+pub fn run_headless(command: &Command, _global: &GlobalOptions, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
     let code = match command {
         Command::Open(_) | Command::Diff(_) | Command::Merge(_) | Command::Lsp => return None,
         Command::Help(topic) => {
@@ -107,12 +108,18 @@ pub fn run_headless(command: &Command, global: &GlobalOptions, out: &mut dyn Wri
                 1
             }
         },
+        Command::Diagnostics(output) => match diagnostics::collect(&rustpy_settings::Settings::log_dir(), output.as_deref()) {
+            Ok(report) => {
+                let _ = writeln!(out, "Diagnostic data saved to {} ({} files)", report.path.display(), report.collected_files);
+                for issue in report.issues { let _ = writeln!(err, "rustpy diagnostics: {}: {}", issue.name, issue.reason); }
+                0
+            }
+            Err(e) => { let _ = writeln!(err, "rustpy diagnostics: {e}"); 1 }
+        },
         Command::Format(a) => {
-            logging::init(global.verbose, logging::Mode::Headless);
             format::run(a, rustpy_settings::Settings::load(), out, err)
         }
         Command::Inspect(a) => {
-            logging::init(global.verbose, logging::Mode::Headless);
             inspect::run(a, &rustpy_settings::Settings::load(), out, err)
         }
     };

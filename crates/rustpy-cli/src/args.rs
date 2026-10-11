@@ -52,6 +52,8 @@ pub enum Command {
     Completions(Shell),
     /// `rustpy install-launcher [path]`.
     InstallLauncher(LauncherArgs),
+    /// `rustpy diagnostics [--output FILE]`: explicitly collect local logs.
+    Diagnostics(Option<PathBuf>),
     /// `rustpy --help`, `rustpy help [command]`, `rustpy <command> -h`.
     Help(Option<String>),
     /// `rustpy --version`.
@@ -233,7 +235,27 @@ impl fmt::Display for ArgError {
 impl std::error::Error for ArgError {}
 
 /// The subcommand names (shell completion uses the same list).
-pub const COMMANDS: &[&str] = &["diff", "merge", "format", "inspect", "lsp", "completions", "install-launcher", "help"];
+pub const COMMANDS: &[&str] = &["diff", "merge", "format", "inspect", "lsp", "completions", "install-launcher", "diagnostics", "help"];
+
+#[cfg(test)]
+mod diagnostics_argument_tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_accepts_explicit_outputs_and_global_options_without_becoming_a_window() {
+        assert_eq!(parse(["diagnostics"]).unwrap().command, Command::Diagnostics(None));
+        let cli = parse(["diagnostics", "--output=report.tar.gz", "--log-dir", "logs", "--verbose"]).unwrap();
+        assert_eq!(cli.command, Command::Diagnostics(Some("report.tar.gz".into())));
+        assert_eq!(cli.global.log_dir, Some("logs".into()));
+        assert!(cli.global.verbose);
+        assert_eq!(parse(["diagnostics", "-h"]).unwrap().command, Command::Help(Some("diagnostics".into())));
+        assert_eq!(parse(["help", "diagnostics"]).unwrap().command, Command::Help(Some("diagnostics".into())));
+        assert!(matches!(parse(["./diagnostics"]).unwrap().command, Command::Open(_)));
+        for args in [vec!["diagnostics", "--output"], vec!["diagnostics", "--output="], vec!["diagnostics", "--output", "a", "--output", "b"], vec!["diagnostics", "extra"]] {
+            assert_eq!(parse(args).unwrap_err().command, Some("diagnostics"));
+        }
+    }
+}
 
 /// A cursor over the arguments. `--name=value` is split into the option and a
 /// pending value.
@@ -386,6 +408,25 @@ where
         Some("install-launcher") => {
             it.next();
             parse_install_launcher(&mut it, &mut global)?
+        }
+        Some("diagnostics") => {
+            it.next();
+            let mut output = None;
+            let mut help = false;
+            while let Some(arg) = it.next() {
+                if global_option(&arg, &mut it, &mut global, Some("diagnostics"))? { continue; }
+                match arg.as_str() {
+                    "--output" => {
+                        if output.is_some() { return Err(ArgError::new(Some("diagnostics"), "--output may only be supplied once")); }
+                        let value = it.value(&arg, Some("diagnostics"))?;
+                        if value.is_empty() { return Err(ArgError::new(Some("diagnostics"), "--output needs a file")); }
+                        output = Some(value.into());
+                    }
+                    "-h" | "--help" => { it.reject_inline(&arg, Some("diagnostics"))?; help = true; }
+                    _ => return Err(ArgError::new(Some("diagnostics"), format!("unexpected argument '{arg}'"))),
+                }
+            }
+            if help { Command::Help(Some("diagnostics".into())) } else { Command::Diagnostics(output) }
         }
         Some("help") => {
             it.next();

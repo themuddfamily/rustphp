@@ -18,6 +18,7 @@ Usage:
   rustpy lsp [global options]
   rustpy completions <bash|zsh|fish|powershell>
   rustpy install-launcher [<dir-or-file>] [--force]
+  rustpy diagnostics [--output <archive.tar.gz>]
   rustpy help [<command>]
 
 Opening files and projects:
@@ -173,6 +174,20 @@ replaced with --force.
 ";
 
 /// The usage text for `command` (`None`: the overview).
+const DIAGNOSTICS: &str = "\
+Usage: rustpy diagnostics [--output <archive.tar.gz>] [global options]
+
+Explicitly collects a local archive with bounded log tails, recent crash reports
+and version/platform metadata. Nothing is uploaded. Settings, environment
+variables, credential databases and project files are excluded. Logs can contain
+paths or server details: inspect the archive before sharing it.
+
+Without --output, saves a unique archive in <log-dir>/diagnostics/. Existing
+destinations are never overwritten. Collection notices appear on stderr and in
+report.json inside the archive. Output contains the archive path.
+Exit status: 0 on success, 1 when the archive cannot be written, 2 for bad options.
+";
+
 pub fn usage(command: Option<&str>) -> String {
     let text = match command {
         None => MAIN,
@@ -184,6 +199,7 @@ pub fn usage(command: Option<&str>) -> String {
         Some("lsp") => "Usage: rustpy lsp [global options]\n\nRuns the language server over stdio. Logs never go to stdout.\nGlobal options are accepted before or after lsp.\n",
         Some("completions") => COMPLETIONS,
         Some("install-launcher") => INSTALL_LAUNCHER,
+        Some("diagnostics") => DIAGNOSTICS,
         Some(_) => MAIN,
     };
     text.replace("{version}", VERSION)
