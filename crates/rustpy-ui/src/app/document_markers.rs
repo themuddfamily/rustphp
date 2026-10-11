@@ -457,6 +457,98 @@ mod tests {
     }
 
     #[test]
+    fn joined_line_then_rename_preserves_models_through_undo_redo() {
+        for reconcile_between in [false, true] {
+            let (_dir, mut app, path) = fixture("first = 1\nkeep = 2\nlast = 3\n");
+            mark(&mut app, &path, 2);
+            let bp = app.breakpoints.get(&path, 2).unwrap().clone();
+            let bookmark = app.bookmarks[0].clone();
+            edit(
+                &mut app,
+                0,
+                vec![DocumentEdit::delete(TextRange::new(
+                    TextSize::new(18),
+                    TextSize::new(19),
+                ))],
+            );
+            if reconcile_between {
+                app.reconcile_document_markers();
+                assert_eq!(app.breakpoints.get(&path, 2), Some(&bp));
+                assert_eq!(app.bookmarks, vec![bookmark.clone()]);
+            }
+            edit(
+                &mut app,
+                0,
+                vec![DocumentEdit::replace(
+                    TextRange::new(TextSize::new(10), TextSize::new(14)),
+                    "renamed",
+                )],
+            );
+            app.reconcile_document_markers();
+            assert_eq!(app.breakpoints.get(&path, 2), Some(&bp));
+            assert_eq!(app.bookmarks, vec![bookmark.clone()]);
+            for _ in 0..2 {
+                assert!(app.tabs[0].state.undo());
+                app.reconcile_document_markers();
+                assert_eq!(app.breakpoints.get(&path, 2), Some(&bp));
+                assert_eq!(app.bookmarks, vec![bookmark.clone()]);
+            }
+            assert_eq!(
+                app.tabs[0].state.doc.text(),
+                "first = 1\nkeep = 2\nlast = 3\n"
+            );
+            for _ in 0..2 {
+                assert!(app.tabs[0].state.redo());
+                app.reconcile_document_markers();
+                assert_eq!(app.breakpoints.get(&path, 2), Some(&bp));
+                assert_eq!(app.bookmarks, vec![bookmark.clone()]);
+            }
+        }
+    }
+
+    #[test]
+    fn joined_line_and_rename_survive_intermediate_transaction_rollback() {
+        let (_dir, mut app, path) = fixture("first = 1\nkeep = 2\nlast = 3\n");
+        mark(&mut app, &path, 2);
+        let bp = app.breakpoints.get(&path, 2).unwrap().clone();
+        let bookmark = app.bookmarks[0].clone();
+        let scope = app.tabs[0]
+            .state
+            .doc
+            .begin_transaction(&[], Some("Join and rename"))
+            .unwrap();
+        edit(
+            &mut app,
+            0,
+            vec![DocumentEdit::delete(TextRange::new(
+                TextSize::new(18),
+                TextSize::new(19),
+            ))],
+        );
+        app.reconcile_document_markers();
+        assert_eq!(app.breakpoints.get(&path, 2), Some(&bp));
+        edit(
+            &mut app,
+            0,
+            vec![DocumentEdit::replace(
+                TextRange::new(TextSize::new(10), TextSize::new(14)),
+                "renamed",
+            )],
+        );
+        app.reconcile_document_markers();
+        assert_eq!(app.breakpoints.get(&path, 2), Some(&bp));
+        assert_eq!(app.bookmarks, vec![bookmark.clone()]);
+        app.tabs[0].state.doc.rollback_transaction(scope).unwrap();
+        app.reconcile_document_markers();
+        assert_eq!(app.breakpoints.get(&path, 2), Some(&bp));
+        assert_eq!(app.bookmarks, vec![bookmark]);
+        assert_eq!(
+            app.tabs[0].state.doc.text(),
+            "first = 1\nkeep = 2\nlast = 3\n"
+        );
+    }
+
+    #[test]
     fn inactive_documents_keep_adjacent_models_past_journal_expiry() {
         let (dir, mut app, path) = fixture("first = 1\nkeep = 2\nlast = 3\n");
         mark(&mut app, &path, 2);
