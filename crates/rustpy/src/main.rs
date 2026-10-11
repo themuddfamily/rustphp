@@ -10,6 +10,9 @@ use std::process::ExitCode;
 use rustpy_cli::{logging, Command};
 
 fn main() -> ExitCode {
+    // Covers every mode, including askpass and failures before CLI dispatch.
+    // Reports are local and the hook never writes to protocol stdout.
+    rustpy_cli::diagnostics::install_panic_hook();
     // Started by git or ssh as the ask-pass program: answer the prompt through
     // the running IDE and exit, without logging or opening a window.
     if let Some(code) = rustpy_ui::askpass_helper_main() {
@@ -26,7 +29,7 @@ fn main() -> ExitCode {
     // Stdio belongs to the protocol; initialize logging only after global options.
     if cli.command == Command::Lsp {
         rustpy_cli::attach_parent_console();
-        logging::init(cli.global.verbose, logging::Mode::Window);
+        logging::init(cli.global.verbose, logging::Mode::Protocol);
         return match rustpy_lsp::run_stdio() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -38,6 +41,7 @@ fn main() -> ExitCode {
     }
     if !rustpy_cli::opens_window(&cli.command) {
         rustpy_cli::attach_parent_console();
+        logging::init(cli.global.verbose, logging::Mode::Headless);
         let code = rustpy_cli::run_headless(&cli.command, &cli.global, &mut std::io::stdout(), &mut std::io::stderr()).unwrap_or(0);
         return exit(code);
     }

@@ -146,6 +146,7 @@ actions! {
     QuickList => ("QuickList", "Quick List", ["Ctrl+Alt+Shift+Q"]),
     CreateLauncherScript => ("CreateLauncherScript", "Create Command-line Launcher…", []),
     ShowLogInFiles => ("ShowLogInFiles", "Show Log in Files", []),
+    CollectDiagnostics => ("CollectDiagnostics", "Collect Diagnostic Data", []),
     LearnIdeFeatures => ("ShowLearnPanel", "Learn IDE Features", []),
     DeploymentConfiguration => ("Deployment.Configuration", "Configuration…", []),
     DeploymentUpload => ("PublishAction", "Upload to Default Server", ["Ctrl+Alt+Shift+X"]),
