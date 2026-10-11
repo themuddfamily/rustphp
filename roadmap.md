@@ -450,6 +450,16 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-11 — Independently reviewed distribution/update-check (`2767842`),
+  zero-width Replace in Files (`9bb6198`) and project-origin/abstract-enforcement
+  (`e50e38f`) repairs merged sequentially. Combined main workspace Clippy,
+  full tests (2,381 passed, zero failed, 17 ignored), desktop build and real-stdio
+  fixture passed. Native QA: 29 tabs/focus probes, 15 run/rename cases and bounded
+  find/replace checks; all six debugger/console cases passed on pinned `2709fb1`.
+  Refused-rename modified badge repair remains active. Foundation gap analysis found explicit missing
+  requirements, so these repairs do not change broad roadmap completion marks.
+
+
 - 2026-10-11 — Independently reviewed CLI/LSP repairs merged (`2709fb1`). Global
   options precede `lsp` correctly; large valid inspection input avoids stack aborts.
   Open-document generations isolate pending requests, changed epochs reject stale

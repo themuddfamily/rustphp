@@ -284,23 +284,44 @@ reviewed and merged as `abd5975`, with integrated VCS/UI checks and native Xvfb 
   rebuilt main passed the tracked fixture. Logs are
   `/tmp/rustpy-cli-lsp-integrated-{clippy,tests,build,stdio}.log`. Closed files
   retain existing disk freshness semantics; watched changes invalidate epochs.
-- Distribution: independent audit on 2026-10-11 confirmed four OPEN findings:
-  update requests bypass configured IDE proxy/certificate handling; stable
-  releases beyond the first page are missed; Flatpak bundles ignore requested
-  target architecture; macOS prerelease builds use an invalid short bundle
-  version. Local proxy/feed and copied-script probes reproduced these defects
-  under `/tmp/rustpy-distribution-audit/`. Repairs and stale-repository response
-  investigation are in progress. Native installation, cross-architecture
-  execution, notarization and release-workflow execution remain unverified.
-- QA-sweep fixes (find/replace, focus and settings, tabs, rename, run, debugger/console): three groups finished, three stopped part-way; reviews did not complete.
-- Code insight 3: independent audit on 2026-10-11 found two OPEN defects.
-  Explicit project roots underneath a directory named `site-packages` are
-  classified as library/read-only, and project declarations receive unrelated
-  PyPI documentation links. A user-defined base class named `ABC` is incorrectly
-  treated as proof of `ABCMeta`, producing false abstract-instantiation warnings.
-  Source probes plus CPython behavior reproduced both; repairs are underway on
-  `fix/code-insight3-origins`. Probable-bug and external-doc regressions passed
-  before the new repairs; these checks do not establish complete feature parity.
+- Distribution: all five reproduced findings FIXED by independently reviewed
+  `805fad3`, merged as `2767842`. Release pages and redirect hops use shared IDE
+  network settings; bounded pagination finds later stable releases and rejects
+  incomplete feeds. Results from a previous repository cannot publish or advance
+  timestamps. Flatpak architecture is consistent across builder, bundle and
+  filename; both macOS bundle version fields use numeric SemVer core. Independent
+  updater/UI tests, copied packaging-script probes and Xvfb update-dialog checks
+  passed. Native installation, cross-architecture execution, signing/notarization
+  and live release-workflow execution remain unverified.
+- QA-sweep: native Xvfb tabs/focus checks passed 29 bounded probes
+  (`/tmp/rustpy-tabs-focus-qa/evidence.json`); run/rename checks covered 15 cases
+  (`/tmp/rustpy-run-rename-artifacts/outcomes.md`). Find/replace checks covered
+  sequential replacement, multiline selection, Enter/query focus and navigation
+  focus. A reproduced zero-width Replace in Files defect is FIXED by reviewed
+  `928bb33`, merged as `9bb6198`: anchors now insert into both open buffers and
+  closed files. Native prefix/suffix checks, undo/dirty-state regression and 480
+  independent source probes passed (`/tmp/rustpy-qa-find-recheck/`). Initial loaded
+  Save pauses remain recorded; warm serial repeats had no freeze messages.
+  All six original debugger/console cases passed on pinned `2709fb1`, including
+  Run to Cursor cleanup, debug stdin/options, completion layout, long status and
+  console Stop across hide/reopen (`/tmp/rustpy-debugconsole-qa/outcomes.json`).
+  Refreshed combined-main Xvfb prefix replacement saved both files correctly
+  (`/tmp/rustpy-reviewed-final-smoke/`). OPEN follow-up: refusing an
+  existing rename restores original text but leaves a clean document's modified
+  badge; isolated repair and review are in progress.
+- Code insight 3: all three reproduced origin/abstract-enforcement defects FIXED
+  by independently reviewed `acadf90`, merged as `e50e38f`. Deepest explicit
+  project roots determine project ownership without unlocking nested virtualenv
+  packages; project declarations no longer receive unrelated PyPI links.
+  Abstract enforcement follows resolved ABC/ABCMeta/Protocol declarations rather
+  than arbitrary user class names. Independent original source probes, semantic
+  and UI regressions, CPython comparisons, and native editable-project/read-only
+  library checks passed (`/tmp/rustpy-insight3-smoke/`). These repairs do not claim
+  complete code-insight feature parity.
+- Combined main verification through `e50e38f`: workspace all-target Clippy with
+  warnings denied, full workspace tests (2,381 passed, zero failed, 17 ignored),
+  desktop build and tracked real-stdio regression all passed. Logs:
+  `/tmp/rustpy-reviewed-repairs-integrated-{clippy,tests,build,stdio}.log`.
 - Black-compatible formatter: original data-corruption findings FIXED by
   independently reviewed `c3f380d`, merged as `099f241` on 2026-10-11. Range edits
   preserve complete statements and unselected text, including CRLF offsets;

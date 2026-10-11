@@ -41,10 +41,12 @@ that list. This file tells the next agent where the work stands and how to conti
   Reader folding/library opt-out, formatter range/bytes/CRLF corruption, and
   passive debugger hover/multiline inline scopes are now repaired and reviewed.
   Git serialization and CLI/LSP snapshot/index/launcher repairs are reviewed,
-  merged and validated. Distribution/update-check and two newly reproduced
-  code-insight3 origin/abstract-class findings remain active. Native QA found
-  Replace in Files dropping zero-length regex replacement edits; root is
-  repairing it on `fix/qa-find-zero-width` with independent review underway.
+  merged and validated. Distribution/update-check, code-insight3 origin/abstract
+  enforcement and zero-width Replace in Files repairs are now independently
+  reviewed and merged as `2767842`, `e50e38f` and `9bb6198`. Combined workspace
+  Clippy, full tests (2,381 passed, zero failed, 17 ignored), desktop build and
+  tracked real-stdio regression passed through `e50e38f`; logs are
+  `/tmp/rustpy-reviewed-repairs-integrated-{clippy,tests,build,stdio}.log`.
 - Reader rendering and persistent library protection preference are reviewed
   and merged as `486ca1e` (author `8e22478`); integrated clippy and settings/UI
   tests passed (593 passed, one ignored), with Xvfb evidence under
@@ -61,12 +63,24 @@ that list. This file tells the next agent where the work stands and how to conti
   integrated workspace clippy, CLI/LSP/main/UI tests (667 passed, one ignored),
   binary build and tracked real-stdio fixture passed
   (`/tmp/rustpy-cli-lsp-integrated-*.log`).
-- Active isolated repair branches: `fix/qa-find-zero-width` (root),
-  `fix/review-distribution` (independent review pending), and
-  `fix/code-insight3-origins` (project/library origin and false abstract-class
-  inference). Root owns documentation and sequential integration; author branches
-  do not edit these records. QA step 4 and roadmap gap analysis still remain;
-  native find/replace, tabs/focus, run and rename QA checks are underway.
+- Active isolated repair: `fix/rename-restored-dirty`
+  (worktree `/tmp/rustpy-rename-restored-dirty`), preserving document
+  content identity after a refused rename. Root owns documentation and sequential
+  integration. Tabs/focus native QA passed 29 bounded probes and run/rename covered
+  15 cases; evidence is `/tmp/rustpy-tabs-focus-qa/evidence.json` and
+  `/tmp/rustpy-run-rename-artifacts/outcomes.md`. Find/replace was rechecked with
+  native prefix/suffix, multiline, repeated-replace and focus cases under
+  `/tmp/rustpy-qa-find-recheck/`; initial loaded Save pauses remain recorded,
+  warm serial repeats had no freeze messages. All six original debugger/console
+  cases passed on pinned `2709fb1`, with exact per-case evidence in
+  `/tmp/rustpy-debugconsole-qa/outcomes.json`. Refreshed combined main also passed
+  native prefix replacement (`/tmp/rustpy-reviewed-final-smoke/`). The only new
+  QA repair awaiting integration is the refused-rename modified badge. Roadmap
+  diagnostic/crash-hook and custom JSON UI theme batches are starting in separate
+  worktrees; they merge after that repair. Read-only roadmap gap analyses
+  identified missing VFS, diagnostics/crash hooks, session scroll/untitled restore,
+  navigation bar, custom UI themes, encoding correctness, marker consumers and
+  an undo tree. No partial requirement has been marked complete from this audit.
   Independent templates audit resolved all six original findings (source/process
   probes and existing regressions); no fresh template GUI check is claimed.
 - Roadmap: **70 items done `[x]`, 219 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
