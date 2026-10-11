@@ -9,7 +9,7 @@ mod undo;
 pub mod util;
 
 pub use position::{ColumnUnits, TextIndex, TextPosition, line_column, line_offset, text_position};
-pub use document::{EncodingConversionError, EncodingConversionPlan, ContentCheckpoint, Document, Edit, EditError, EditGroup, Selection};
+pub use document::{DocumentFormat, PreparedSaveError, PreparedSavePlan, EncodingConversionError, EncodingConversionPlan, ContentCheckpoint, Document, Edit, EditError, EditGroup, Selection};
 pub use encoding::{is_python_source_path, Encoding, EncodingConversion, EncodingError, LineEnding, SourcePolicy};
 pub use rustpy_core::{Position, TextRange, TextSize};
 pub use undo::{HistoryEntry, HistoryError, HistoryId, Transaction, TransactionToken};

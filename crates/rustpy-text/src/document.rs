@@ -126,6 +126,51 @@ pub enum EncodingConversionError {
     ReadOnly,
 }
 
+/// File-format metadata restored only by explicit prepared-save history steps.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct DocumentFormat {
+    pub line_ending: LineEnding,
+    pub encoding: Encoding,
+    pub mixed_line_endings: bool,
+}
+
+/// Immutable, prevalidated save output. Stages use each intermediate text's
+/// byte coordinates; the live document remains untouched until publication.
+#[derive(Debug)]
+pub struct PreparedSavePlan {
+    incarnation: Arc<()>,
+    version: u64,
+    original_format: DocumentFormat,
+    read_only: bool,
+    history: HistoryId,
+    scopes: Vec<TransactionToken>,
+    bytes: Vec<u8>,
+    text: String,
+    stages: Vec<Vec<Edit>>,
+    steps: Vec<Step>,
+    format: DocumentFormat,
+}
+
+impl PreparedSavePlan {
+    pub fn bytes(&self) -> &[u8] { &self.bytes }
+    pub fn text(&self) -> &str { &self.text }
+    pub fn stages(&self) -> &[Vec<Edit>] { &self.stages }
+    pub fn encoding(&self) -> Encoding { self.format.encoding }
+    pub fn line_ending(&self) -> LineEnding { self.format.line_ending }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PreparedSaveError {
+    #[error(transparent)]
+    Encoding(#[from] EncodingError),
+    #[error(transparent)]
+    Edit(#[from] EditError),
+    #[error("the document or transaction changed after the save was prepared")]
+    StalePlan,
+    #[error("document is read-only")]
+    ReadOnly,
+}
+
 /// Rope-backed text document. Text is always LF-normalized UTF-8 internally.
 #[derive(Debug)]
 pub struct Document {
@@ -286,6 +331,75 @@ impl Document {
         step.encoding = Some((encoding_before, plan.encoding));
         self.undo.push(step, before.to_vec(), after.to_vec(), false, false, Some("Convert encoding".into()), content_before, self.content_id);
         Ok(())
+    }
+
+    /// Validate ordered edits and the exact output bytes without changing this
+    /// document, its markers, history, selections or saved identity.
+    pub fn prepare_save(&self, stages: Vec<Vec<Edit>>, encoding: Encoding, line_ending: LineEnding, policy: SourcePolicy) -> Result<PreparedSavePlan, PreparedSaveError> {
+        if self.read_only { return Err(PreparedSaveError::ReadOnly); }
+        let mut scratch = Self::new("");
+        scratch.rope = self.rope.clone();
+        let mut steps = Vec::new();
+        for stage in stages {
+            let step = scratch.apply_step(stage)?;
+            if !step.edits.is_empty() { steps.push(step); }
+        }
+        let text = scratch.text();
+        let bytes = encoding.encode_with_policy(&line_ending.apply(&text), policy)?;
+        // Temporary edits that restore the original text must not disturb its
+        // marker ownership, even when the save also changes the file format.
+        if scratch.rope == self.rope { steps.clear(); }
+        let stages = steps.iter().map(|step| step.edits.clone()).collect();
+        Ok(PreparedSavePlan {
+            incarnation: Arc::clone(&self.incarnation), version: self.version,
+            original_format: self.document_format(), read_only: self.read_only,
+            history: self.undo.current(),
+            scopes: self.marker_frames.iter().map(|(token, _)| *token).collect(),
+            bytes, text, stages, steps,
+            format: DocumentFormat { line_ending, encoding, mixed_line_endings: false },
+        })
+    }
+
+    /// Check immediately before writing, and again when publishing. Callers
+    /// must keep exclusive access between a successful write and publication.
+    pub fn check_prepared_save(&self, plan: &PreparedSavePlan) -> Result<(), PreparedSaveError> {
+        if self.read_only { return Err(PreparedSaveError::ReadOnly); }
+        if !Arc::ptr_eq(&self.incarnation, &plan.incarnation)
+            || self.version != plan.version || self.document_format() != plan.original_format
+            || self.read_only != plan.read_only || self.undo.current() != plan.history
+            || !self.marker_frames.iter().map(|(token, _)| *token).eq(plan.scopes.iter().copied()) {
+            return Err(PreparedSaveError::StalePlan);
+        }
+        Ok(())
+    }
+
+    /// Publish a successfully written save as one undo unit, or join the active
+    /// transaction. This does not mark saved; the writer calls `mark_saved`.
+    pub fn commit_prepared_save(&mut self, mut plan: PreparedSavePlan, before: &[Selection], after: &[Selection]) -> Result<(), PreparedSaveError> {
+        self.check_prepared_save(&plan)?;
+        if plan.steps.is_empty() && plan.format == plan.original_format { return Ok(()); }
+        let content_before = self.content_id;
+        if plan.steps.is_empty() {
+            plan.steps.push(Step { edits: Vec::new(), inverse: Vec::new(), encoding: None, format: None });
+        } else {
+            self.content_id = self.next_content_id;
+            self.next_content_id += 1;
+        }
+        for step in &plan.steps { self.apply_raw(&step.edits); }
+        self.restore_format(plan.format);
+        plan.steps.last_mut().unwrap().format = Some((plan.original_format, plan.format));
+        self.undo.push_batch(plan.steps, before.to_vec(), after.to_vec(), Some("Save Actions".into()), content_before, self.content_id);
+        Ok(())
+    }
+
+    fn document_format(&self) -> DocumentFormat {
+        DocumentFormat { line_ending: self.line_ending, encoding: self.encoding, mixed_line_endings: self.mixed_line_endings }
+    }
+
+    fn restore_format(&mut self, format: DocumentFormat) {
+        self.line_ending = format.line_ending;
+        self.encoding = format.encoding;
+        self.mixed_line_endings = format.mixed_line_endings;
     }
 
     pub fn version(&self) -> u64 {
@@ -767,7 +881,7 @@ impl Document {
             }
         }
         if edits.is_empty() {
-            return Ok(Step { edits, inverse: Vec::new(), encoding: None });
+            return Ok(Step { edits, inverse: Vec::new(), encoding: None, format: None });
         }
         // Build inverse edits in post-edit coordinates.
         let mut inverse = Vec::with_capacity(edits.len());
@@ -780,13 +894,16 @@ impl Document {
             delta += e.text.len() as i64 - u32::from(e.range.len()) as i64;
         }
         self.apply_raw(&edits);
-        Ok(Step { edits, inverse, encoding: None })
+        Ok(Step { edits, inverse, encoding: None, format: None })
     }
 
     fn apply_history_step(&mut self, step: &Step, forward: bool) {
         self.apply_raw(if forward { &step.edits } else { &step.inverse });
         if let Some((before, after)) = step.encoding {
             self.encoding = if forward { after } else { before };
+        }
+        if let Some((before, after)) = step.format {
+            self.restore_format(if forward { after } else { before });
         }
     }
 
