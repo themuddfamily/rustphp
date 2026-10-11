@@ -11,7 +11,7 @@ use rustpy_debug::{DebugSession, DebugState, ReplEntry, StepInTarget, Variable};
 use rustpy_run::OutputKind;
 
 use crate::actions::Action;
-use crate::debug_editor::{hover_expression, truncate, HoverTracker, InlineState, ValuePopup};
+use crate::debug_editor::{cached_hover_variable, hover_expression, truncate, HoverTracker, InlineState, ValuePopup};
 use crate::debug_console::ConsoleInput;
 use crate::theme::UiTheme;
 
@@ -66,6 +66,12 @@ enum RowKind {
     Result,
 }
 
+type HoverFrame = (u64, u64, Option<i64>, Option<i64>);
+
+fn hover_popup_key(frame: HoverFrame, expression: &str) -> String {
+    format!("h/{}/{}/{:?}/{:?}/{expression}", frame.0, frame.1, frame.2, frame.3)
+}
+
 pub struct DebugPanel {
     pub tab: DebugTab,
     /// Expanded tree rows by path (`s/Locals/items/0`): kept across steps.
@@ -97,6 +103,7 @@ pub struct DebugPanel {
     pub inline: InlineState,
     pub value_popup: Option<ValuePopup>,
     pub hover: HoverTracker,
+    hover_frame: Option<HoverFrame>,
     popup_left_since: Option<f64>,
     /// Files edited during the current session (debugpy's line moves do not apply there).
     pub edited_files: crate::breakpoints::EditedFiles,
@@ -130,6 +137,7 @@ impl Default for DebugPanel {
             inline: InlineState::default(),
             value_popup: None,
             hover: HoverTracker::default(),
+            hover_frame: None,
             popup_left_since: None,
             edited_files: Default::default(),
             breakpoint_edits: Default::default(),
@@ -912,16 +920,28 @@ impl DebugPanel {
         }
     }
 
-    /// Editor hover while suspended: evaluates the expression under the mouse and
-    /// shows its value as an expandable tree. `hovered` is the hovered line's text
+    fn set_hover_frame(&mut self, frame: Option<HoverFrame>) {
+        if self.hover_frame != frame {
+            self.hover_frame = frame;
+            self.hover = HoverTracker::default();
+            self.value_popup = None;
+            self.popup_left_since = None;
+        }
+    }
+
+    /// Editor hover while suspended: shows an already cached frame value.
+    /// Evaluation is reserved for an explicit Quick Evaluate request. `hovered` is the hovered line's text
     /// and char column. Returns true while a value popup is shown (the
     /// documentation hover stays away then).
     pub fn editor_hover(&mut self, ui: &egui::Ui, theme: &UiTheme, session: &mut DebugSession, hovered: Option<(String, usize)>, now: f64) -> bool {
         if !session.is_stopped() {
+            self.set_hover_frame(None);
             self.value_popup = None;
             self.hover = HoverTracker::default();
             return false;
         }
+        let frame = (session.id, session.stop_epoch, session.selected_thread, session.current_frame().map(|f| f.id));
+        self.set_hover_frame(Some(frame));
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let expr = hovered.and_then(|(line, col)| hover_expression(&line, col));
         if expr != self.hover.expression {
@@ -931,7 +951,6 @@ impl DebugPanel {
         if let (Some(e), false) = (&self.hover.expression, pinned) {
             let shown = self.value_popup.as_ref().is_some_and(|p| &p.expression == e);
             if !shown && now - self.hover.since > 0.4 {
-                session.evaluate_hover(e);
                 self.value_popup = Some(ValuePopup { expression: e.clone(), anchor: pointer.unwrap_or_default() + Vec2::new(4.0, 16.0), pinned: false, rect: None });
                 self.popup_left_since = None;
             }
@@ -957,19 +976,23 @@ impl DebugPanel {
             self.value_popup = None;
             return false;
         }
-        let result = session.hover_result.clone().filter(|r| r.expression == popup.expression);
-        let Some(result) = result else {
-            // Waiting for the answer.
-            if popup.pinned {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
-            }
-            return popup.pinned;
+        let result = if popup.pinned {
+            session.hover_result.clone().filter(|r| r.expression == popup.expression)
+        } else {
+            cached_hover_variable(session, &popup.expression).cloned().map(|v| rustpy_debug::EvalResult {
+                expression: popup.expression.clone(), result: Ok(v), epoch: session.stop_epoch,
+            })
         };
-        let var = match result.result {
-            Ok(v) => v,
-            Err(e) if popup.pinned => Variable { name: popup.expression.clone(), value: e, type_name: "error".into(), variables_reference: 0, evaluate_name: None },
-            Err(_) => return false,
+        let var = match result.as_ref().map(|r| &r.result) {
+            Some(Ok(v)) => Some(v.clone()),
+            Some(Err(e)) if popup.pinned => Some(Variable { name: popup.expression.clone(), value: e.clone(), type_name: "error".into(), variables_reference: 0, evaluate_name: None }),
+            _ => None,
         };
+        if popup.pinned && var.is_none() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            return true;
+        }
+        let mut evaluate = false;
         let mut rect = None;
         egui::Area::new(egui::Id::new("debug_value_popup")).order(egui::Order::Foreground).fixed_pos(popup.anchor).show(ui.ctx(), |ui| {
             let r = egui::Frame::popup(ui.style()).fill(theme.panel_bg).show(ui, |ui| {
@@ -978,8 +1001,15 @@ impl DebugPanel {
                 // An area only offers its previous size: without the minimum the
                 // list would stay as small as before children were loaded.
                 egui::ScrollArea::vertical().id_salt("debug_value_popup_scroll").max_height(320.0).min_scrolled_height(320.0).show(ui, |ui| {
-                    let key = format!("h/{}", popup.expression);
-                    let _ = self.result_tree(ui, theme, session, &var, &key, result.epoch);
+                    if let Some(var) = &var {
+                        // Fresh identity per stop/frame prevents an old expansion
+                        // from fetching children merely because the pointer returned.
+                        let key = hover_popup_key(frame, &popup.expression);
+                        let _ = self.result_tree(ui, theme, session, var, &key, result.as_ref().map_or(session.stop_epoch, |r| r.epoch));
+                    } else {
+                        ui.label("Value not loaded for this frame");
+                        evaluate = ui.button("Quick Evaluate (Ctrl+Alt+F8)").clicked();
+                    }
                 });
             });
             rect = Some(r.response.rect);
@@ -987,11 +1017,13 @@ impl DebugPanel {
         if let Some(p) = &mut self.value_popup {
             p.rect = rect;
         }
+        if evaluate { self.quick_evaluate(session, &popup.expression, popup.anchor); }
         true
     }
 
     /// Quick Evaluate Expression (Ctrl+Alt+F8): a value popup that stays open.
     pub fn quick_evaluate(&mut self, session: &mut DebugSession, expression: &str, anchor: Pos2) {
+        self.set_hover_frame(Some((session.id, session.stop_epoch, session.selected_thread, session.current_frame().map(|f| f.id))));
         session.evaluate_hover(expression);
         self.value_popup = Some(ValuePopup { expression: expression.to_string(), anchor, pinned: true, rect: None });
     }
@@ -1016,6 +1048,22 @@ fn set_cursor(ctx: &egui::Context, id: egui::Id, text: &str, at: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_state_and_expansion_belong_to_the_session_stop_thread_and_frame() {
+        let frame = (1, 2, Some(3), Some(4));
+        let mut panel = DebugPanel::default();
+        let old = hover_popup_key(frame, "obj");
+        panel.expanded.insert(old.clone());
+        for next in [(2, 2, Some(3), Some(4)), (1, 3, Some(3), Some(4)), (1, 2, Some(5), Some(4)), (1, 2, Some(3), Some(6))] {
+            panel.set_hover_frame(Some(frame));
+            panel.hover = HoverTracker { expression: Some("obj".into()), since: 1.0 };
+            panel.value_popup = Some(ValuePopup { expression: "obj".into(), anchor: Pos2::ZERO, pinned: true, rect: None });
+            panel.set_hover_frame(Some(next));
+            assert!(panel.hover.expression.is_none() && panel.value_popup.is_none());
+            assert!(!panel.expanded.contains(&hover_popup_key(next, "obj")), "old expansion must not fetch children");
+        }
+    }
 
     #[test]
     fn step_targets_are_limited_to_the_statement() {
