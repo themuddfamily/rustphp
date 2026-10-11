@@ -3639,12 +3639,15 @@ version = "0.1.0"
 name = "rustpy-format"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "pretty_assertions",
  "rustpy-core",
  "rustpy-semantic",
  "rustpy-syntax",
+ "rustpy-text",
  "similar 3.2.0",
  "thiserror 2.0.21",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
