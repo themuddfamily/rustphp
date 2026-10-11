@@ -309,17 +309,51 @@ mod tests {
             std::fs::create_dir_all(&p).unwrap();
             Self(p.canonicalize().unwrap())
         }
+        fn app(&self) -> IdeApp {
+            // An explicit fresh project prevents CWD/recent-project workspace restoration.
+            // Fixture files are siblings of this root, retaining real external-parent watches.
+            let root = self.0.join("project");
+            std::fs::create_dir_all(root.join(".rustpy")).unwrap();
+            let mut settings = Settings::default();
+            settings.trust_project(&root);
+            let app = IdeApp::new(settings, Some(root.clone()));
+            assert!(!app.safe_mode, "Run fixtures must reach the save failure, not safe mode");
+            assert!(matches!(app.dialog, Dialog::None));
+            assert_eq!(app.project.as_ref().unwrap().root, root);
+            assert!(app.tabs.is_empty(), "fresh fixture project must not restore ambient tabs");
+            app
+        }
+        fn assert_tabs_owned(&self, app: &IdeApp) {
+            for tab in &app.tabs {
+                let path = tab.state.path.as_ref().expect("fixture tabs must have paths");
+                assert!(path.starts_with(&self.0), "fixture must never edit/save ambient tab {}", path.display());
+            }
+        }
     }
     impl Drop for Scratch {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+    fn synthetic_events(app: &mut IdeApp, capacity: usize) -> crossbeam_channel::Sender<notify::Result<notify::Event>> {
+        // Drop/join the real watcher before disconnecting its receiver; its callback
+        // treats disconnected channels as lost events and legitimately requests a rescan.
+        app.fs_watcher.take();
+        app.fs_events.take();
+        app.fs_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        app.fs_dirty_since = None;
+        app.external_changes.clear();
+        let (tx, rx) = crossbeam_channel::bounded(capacity);
+        app.fs_events = Some(rx);
+        tx
+    }
     fn changed(app: &mut IdeApp) {
         app.queue_open_file_reconciliation();
         app.reconcile_external_changes();
     }
     fn edit(app: &mut IdeApp) {
+        let fixture = app.project.as_ref().unwrap().root.parent().unwrap();
+        assert!(app.tabs.iter().all(|tab| tab.state.path.as_ref().is_some_and(|path| path.starts_with(fixture))));
         app.tabs[0].state.apply_text_edits(
             vec![(TextRange::empty(TextSize::new(0)), "# editor\n".into())],
             "test edit",
@@ -331,7 +365,7 @@ mod tests {
         std::fs::write(dir.0.join(".editorconfig"), "root=true\n[*]\ncharset=utf-16le\n").unwrap();
         for extension in ["py", "pyi", "pyw", "PY"] {
             let path = dir.0.join(format!("m.{extension}")); let original = b"x=1\n"; std::fs::write(&path, original).unwrap();
-            let mut app = IdeApp::new(Settings::default(), None); app.open_file(&path); edit(&mut app);
+            let mut app = dir.app(); app.open_file(&path); dir.assert_tabs_owned(&app); edit(&mut app);
             let baseline = app.disk_revisions[&path];
             assert!(!app.save_all()); assert_eq!(std::fs::read(&path).unwrap(), original);
             assert!(app.tabs[0].state.doc.is_modified()); assert_eq!(app.disk_revisions[&path], baseline);
@@ -340,7 +374,7 @@ mod tests {
             assert!(app.run_panel.sessions.is_empty() && !dir.0.join("ran").exists());
         }
         let path = dir.0.join("m.pyx"); let bytes = rustpy_text::Encoding::Utf16Le.encode("x=1\r\n").unwrap(); std::fs::write(&path, &bytes).unwrap();
-        let mut app = IdeApp::new(Settings::default(), None); app.open_file(&path); assert_eq!(app.tabs.len(), 1);
+        let mut app = dir.app(); app.open_file(&path); dir.assert_tabs_owned(&app); assert_eq!(app.tabs.len(), 1);
         let text = app.tabs[0].state.doc.text(); app.reload_tab_from_disk(0);
         assert_eq!(app.tabs[0].state.doc.text(), text);
         assert_eq!(app.tabs[0].state.doc.encoding(), rustpy_text::Encoding::Utf16Le);
@@ -355,7 +389,7 @@ mod tests {
             let path = dir.0.join(if python { "m.py" } else { "m.txt" });
             let text = if encoding == rustpy_text::Encoding::Latin1 { "# coding: latin-1\r\nx='é'\r\n" } else { "x='é'\r\n" };
             std::fs::write(&path, encoding.encode(text).unwrap()).unwrap();
-            let mut app = IdeApp::new(Settings::default(), None); app.open_file(&path);
+            let mut app = dir.app(); app.open_file(&path); dir.assert_tabs_owned(&app);
             assert_eq!(app.tabs.len(), 1); assert_eq!(app.tabs[0].state.doc.encoding(), encoding);
             let at = app.tabs[0].state.doc.text().find('é').unwrap() as u32;
             app.tabs[0].state.apply_text_edits(vec![(TextRange::new(TextSize::new(at), TextSize::new(at+2)), "à".into())], "Unicode edit");
@@ -372,7 +406,7 @@ mod tests {
         let dir = Scratch::new(); let path = dir.0.join("m.py");
         let original = b"# coding: latin-1\r\nx=1\r\n";
         std::fs::write(&path, original).unwrap();
-        let mut app = IdeApp::new(Settings::default(), None); app.open_file(&path);
+        let mut app = dir.app(); app.open_file(&path); dir.assert_tabs_owned(&app);
         let baseline = app.disk_revisions[&path];
         let end = app.tabs[0].state.doc.len();
         app.tabs[0].state.apply_text_edits(vec![(TextRange::empty(end), "# 😀\n".into())], "Unrepresentable edit");
@@ -396,7 +430,7 @@ mod tests {
         assert_eq!(app.disk_revisions[&path], baseline);
         assert!(app.status.as_ref().is_some_and(|(message, _)| message.contains("UTF-8")));
         let rejected = dir.0.join("bad.py"); std::fs::write(&rejected, b"\xff\xfea").unwrap();
-        app.open_file(&rejected);
+        app.open_file(&rejected); dir.assert_tabs_owned(&app);
         assert_eq!(app.tabs.len(), 1);
         assert!(!app.disk_revisions.contains_key(&rejected));
     }
@@ -406,8 +440,8 @@ mod tests {
         let dir = Scratch::new();
         let path = dir.0.join("m.py");
         std::fs::write(&path, b"x=1\n").unwrap();
-        let mut app = IdeApp::new(Settings::default(), None);
-        app.open_file(&path);
+        let mut app = dir.app();
+        app.open_file(&path); dir.assert_tabs_owned(&app);
         let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
         std::fs::write(&path, b"x=2\n").unwrap();
         std::fs::File::options()
@@ -434,8 +468,8 @@ mod tests {
         let dir = Scratch::new();
         let path = dir.0.join("m.py");
         std::fs::write(&path, b"x=1\n").unwrap();
-        let mut app = IdeApp::new(Settings::default(), None);
-        app.open_file(&path);
+        let mut app = dir.app();
+        app.open_file(&path); dir.assert_tabs_owned(&app);
         edit(&mut app);
         let editor = app.tabs[0].state.doc.text();
         std::fs::write(&path, b"x=2\n").unwrap();
@@ -462,8 +496,8 @@ mod tests {
         let dir = Scratch::new();
         let path = dir.0.join("m.py");
         std::fs::write(&path, b"x=1\n").unwrap();
-        let mut app = IdeApp::new(Settings::default(), None);
-        app.open_file(&path);
+        let mut app = dir.app();
+        app.open_file(&path); dir.assert_tabs_owned(&app);
         std::fs::remove_file(&path).unwrap();
         changed(&mut app);
         assert!(matches!(app.dialog, Dialog::ExternalChange(_)));
@@ -481,10 +515,15 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("m.py");
         std::fs::write(&path, b"x=1\n").unwrap();
-        let mut app = IdeApp::new(Settings::default(), None);
-        app.open_file(&path);
-        let (tx, rx) = crossbeam_channel::bounded(4);
-        app.fs_events = Some(rx);
+        let mut app = dir.app();
+        app.open_file(&path); dir.assert_tabs_owned(&app);
+        let old_overflow = app.fs_overflow.clone();
+        let tx = synthetic_events(&mut app, 4);
+        assert!(app.fs_watcher.is_none());
+        assert!(!Arc::ptr_eq(&old_overflow, &app.fs_overflow));
+        // A late old callback must not spuriously bypass the synthetic debounce.
+        old_overflow.store(true, Ordering::Release);
+        assert!(!app.fs_overflow.load(Ordering::Acquire));
         std::fs::write(&path, b"x=2\n").unwrap();
         tx.send(Ok(notify::Event::new(notify::EventKind::Modify(
             notify::event::ModifyKind::Any,
@@ -522,15 +561,14 @@ mod tests {
         let dir = Scratch::new();
         let path = dir.0.join("m.py");
         std::fs::write(&path, b"x=1\n").unwrap();
-        let mut app = IdeApp::new(Settings::default(), None);
-        app.open_file(&path);
+        let mut app = dir.app();
+        app.open_file(&path); dir.assert_tabs_owned(&app);
         std::fs::write(&path, b"x=2\n").unwrap();
         app.fs_overflow.store(true, Ordering::Release);
         app.poll_fs_events(1.0);
         app.poll_fs_events(1.4);
         assert_eq!(app.tabs[0].state.doc.text(), "x=2\n");
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        app.fs_events = Some(rx);
+        let tx = synthetic_events(&mut app, 1);
         std::fs::write(&path, b"x=3\n").unwrap();
         tx.send(Err(notify::Error::generic("lost events"))).unwrap();
         app.poll_fs_events(2.0);
@@ -546,21 +584,8 @@ mod tests {
         std::fs::create_dir_all(&external).unwrap();
         let path = external.join("m.py");
         std::fs::write(&path, b"x=1\n").unwrap();
-        let mut app = IdeApp::new(Settings::default(), None);
-        app.project = Some(Project {
-            root: root.clone(),
-            tree: ProjectTree::new(root.clone()),
-            analysis: Arc::new(Analysis::for_project(&root)),
-            run_configs: RunConfigStore::load(&root),
-            interpreters: Vec::new(),
-            interpreter: None,
-            interpreter_rx: None,
-            git: None,
-            git_refreshed: -100.0,
-            git_branch: None,
-        });
-        app.start_fs_watcher(&root);
-        app.open_file(&path);
+        let mut app = dir.app();
+        app.open_file(&path); dir.assert_tabs_owned(&app);
         assert!(app.external_watches.contains(&external));
         let pump = |app: &mut IdeApp, expected: &str| {
             let start = std::time::Instant::now();
@@ -597,8 +622,8 @@ mod tests {
         let dir = Scratch::new();
         let path = dir.0.join("m.py");
         std::fs::write(&path, b"x=1\n").unwrap();
-        let mut app = IdeApp::new(Settings::default(), None);
-        app.open_file(&path);
+        let mut app = dir.app();
+        app.open_file(&path); dir.assert_tabs_owned(&app);
         let ctx = egui::Context::default();
         let frame = |app: &mut IdeApp, focused: bool| {
             let mut viewports = egui::ViewportIdMap::default();
@@ -632,8 +657,8 @@ mod tests {
         let dir = Scratch::new();
         let path = dir.0.join("m.py");
         std::fs::write(&path, b"x=1\n").unwrap();
-        let mut app = IdeApp::new(Settings::default(), None);
-        app.open_file(&path);
+        let mut app = dir.app();
+        app.open_file(&path); dir.assert_tabs_owned(&app);
         edit(&mut app);
         std::fs::write(&path, b"x=2\n").unwrap();
         let cfg = RunConfig {
