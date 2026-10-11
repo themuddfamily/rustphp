@@ -440,3 +440,12 @@ fn imports_binding_the_same_name_are_all_used() {
     // A genuinely unused import is still reported.
     assert_eq!(messages(&run("import os\nimport sys\nsys.exit()\n"), "PyUnusedImports").len(), 1);
 }
+
+/// Review (code insight 2): narrowing a name by a guard that raises gave
+/// "Expected type 'Sized', got 'str'" for `len(s)` after `isinstance(s, str)`.
+#[test]
+fn narrowed_names_are_not_reported_as_mismatches() {
+    let src = "def h(s):\n    if not isinstance(s, str):\n        raise TypeError('x')\n    return len(s)\n\n\ndef k(ctx):\n    while ctx.parent is not None:\n        ctx = ctx.parent\n    return ctx\n\n\ndef total(items: list[int]) -> int:\n    out = 0\n    for i in items:\n        out += i\n    return out\n";
+    let p = run(src);
+    assert!(messages(&p, "PyTypeChecker").is_empty(), "{}", dump(&p));
+}
