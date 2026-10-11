@@ -8,18 +8,22 @@ Verified on 2026-10-10 after the merges (the stopped follow-ups had fixed these)
 
 ## Core infrastructure: task manager, background analysis, Power Save Mode, indexing UI, large-file mode, freeze detector
 
-State: independently re-audited on 2026-10-11. Six original findings are fixed
-or historical; cross-owner Git overlap remains open. Existing core/semantic/VCS
-and targeted UI regressions passed. Xvfb plus a delayed Git wrapper observed
-three concurrent fetches from Update Project / Fetch / Update Project; see
-`/tmp/rustpy-core-git-audit/events.jsonl`. The configured Git executable is also
-bypassed by the legacy Fetch and Update Project implementations.
+State: all original findings resolved on 2026-10-11. Shared Git reservations
+`5607192` passed root independent review and merged as `abd5975`. All three job
+owners and synchronous mutations share the canonical common Git directory;
+linked worktrees are serialized and distinct repositories remain independent.
+Cancellation retains reservations through process cleanup. Editor saves refuse
+with feedback while keeping dirty edits. Configured Git is used by legacy,
+workflow and console commands. Rebuilt-binary Xvfb delayed-wrapper checks covered
+refused overlap, dispatch after completion, unsaved-buffer preservation and
+available Cancel controls (`/tmp/rustpy-core-git-audit/`). Integrated workspace
+clippy, VCS/UI tests (618 passed, one ignored), and combined binary build passed.
 
 - FIXED (lock released before nested database lookup): original finding: CRITICAL: the analysis database can deadlock and hang the whole IDE for good, losing unsaved work. Where: crates/rustpy-semantic/src/db.rs:568-569. Cause: in insert_virtual, `if let Some(id) = self.files.read().by_path.get(&path) { return self.file(*id); }` keeps the parking_lot read guard alive while file() (db.rs:422) takes the read lock again. parking_lot blocks that second read once a writer is queued (load() at db.rs:510, set_file_text). On main the database was only used on the UI thread, so this could not happen. This branch adds a hidden analysis thread and rayon project scans that rea…
 - FIXED (document-version guard; Power Save clears cached fixes): original finding: HIGH: Alt+Enter can apply stale quick fixes and corrupt the user's code. Where: crates/rustpy-ui/src/app.rs:3391-3404. open_intentions offers tab.state.quick_fixes without checking semantic_version == doc.version(), and apply_text_edits clamps the old ranges and applies them. crates/rustpy-ui/src/app/background.rs:362-375 (set_power_save_mode) clears inlay hints but not quick_fixes, and Power Save Mode never re-analyses, so the old fixes stay forever. Repro (smoke with real key input): a.py = 'import os\nimport sys\nprint(sys.argv)\n'. Wait for analysis; Ctrl+Shift+A, 'Power Save Mode', Enter;…
 - FIXED (separate background scan pool): original finding: HIGH: new UI freezes, because UI-thread usage searches now share rayon's global pool with long background jobs. Where: crates/rustpy-semantic/src/usages.rs:595. find_usages now runs on rayon's global pool but is still called synchronously on the UI thread by: Show Usages (navigation.rs:391); Ctrl+B or Ctrl+Click on a declaration (app.rs:1752 calls show_usages_at); Call Hierarchy (hierarchy.rs:297); Safe Delete (refactor.rs:1768); Change Signature (calls.rs:103). Project Errors (inspections.rs:263), background Find Usages and Rename, and Find in Files fill that same pool. Rayon workers finish t…
 - FIXED IN SOURCE (large-file reload paths preserve placeholders): original finding: MEDIUM: large-file mode is bypassed when the file changes on disk or after a git pull. Where: crates/rustpy-ui/src/app.rs:1254-1287 (reconcile_external_changes) and app.rs:748-761 (reload_changed_files, which runs after every Pull). Both read and decode every open tab's file on the UI thread and call reload_from_bytes on the unmodified placeholder that open_large_file created. Repro (smoke): a project containing logs/app.log of 150 MB; open it so the banner shows; append one line from outside. Result: 'UI freeze: a frame took 4442 ms' and the status 'Reloaded .../app.log (changed on disk)', wh…
-- OPEN (three independently guarded Git job owners still overlap): original finding: LOW: git operations can now overlap in one repository. Where: crates/rustpy-ui/src/app/background.rs:677. git_in_background only refuses a second run of the same operation. Fetch and Pull now both run in the background (before, they ran one at a time on the UI thread), so the Git panel's Fetch and Pull, or Update Project plus Fetch, can run at once and fail on git locks (index.lock, 'cannot lock ref'). Pull also no longer blocks the UI, so saves and commits can race with `git pull --ff-only` writing the working tree. Suggest one git job per repository at a time.
+- FIXED (shared reservations cover every Git job owner and local mutations): original finding: LOW: git operations can now overlap in one repository. Where: crates/rustpy-ui/src/app/background.rs:677. git_in_background only refuses a second run of the same operation. Fetch and Pull now both run in the background (before, they ran one at a time on the UI thread), so the Git panel's Fetch and Pull, or Update Project plus Fetch, can run at once and fail on git locks (index.lock, 'cannot lock ref'). Pull also no longer blocks the UI, so saves and commits can race with `git pull --ff-only` writing the working tree. Suggest one git job per repository at a time.
 - FIXED (process identity checked before signalling): original finding: LOW: crates/rustpy-core/src/process.rs:92 (terminate) sends SIGKILL to helper PIDs collected before the SIGTERM, even after the main child has exited. A helper that already exited and was reaped may have had its PID reused, so an unrelated process of the user could be killed. The chance is small, but this is signalling by stale PID; check each PID before the SIGKILL (for example its start time) or kill a dedicated process group.
 - RESOLVED (historical branch conflict already integrated): original finding: LOW (integration): the branch no longer merges cleanly into current main. `git merge-tree main worktree-wf_1af71fd6-bc5-1` conflicts in crates/rustpy-ui/src/app.rs at two places: the IdeApp struct initializer (around line 516) and save_tab's read-only guard (around line 3657), which main has since fixed on its own with `tab.image.is_some() || is_read_only()` plus mark_saved(). It needs another merge. For the record, the review found no other faults. Clippy --workspace --all-targets -D warnings is clean. Tests pass for core (26), search (6), semantic (223), settings (26), ui (224) and vcs (20).…
 
@@ -251,8 +255,8 @@ characters in the configuration directory.
 
 State: independently re-audited on 2026-10-11; all original Git-workflow findings
 are fixed or historical. Real-repository workflow tests (eight) and relevant VCS/UI
-regressions passed. The separately listed Core cross-owner job-overlap issue stays
-open; resolving these Git findings does not claim all VCS operations are serialized.
+regressions passed. The Core cross-owner job-overlap repair is now independently
+reviewed and merged as `abd5975`, with integrated VCS/UI checks and native Xvfb evidence.
 
 - FIXED (save-on-arbitrary-press removed; explicit save checks disk conflicts): original finding: HIGH, data loss: the new save-on-press in the Git tool window (crates/rustpy-ui/src/app/git_workflows.rs:65 pressed_in, :125 save_before_git_panel_input, called at crates/rustpy-ui/src/app.rs:6427) saves every modified editor on any press inside the panel's rectangle. It ignores floating dialogs and popups on top of the panel, and it ignores pending external-change conflicts. Reproduced headlessly with scripts/smoke.sh (Xvfb 1400x900). A control build with only that call commented out behaves correctly in each case. (a) Type 'xyz' into a.py, drag the Git panel's top edge from y=573 to y=230, p…
 - FIXED (untracked blockers refused; tracked conflict stash retained): original finding: MEDIUM, silent corruption plus dropped safety net: smart_checkout stashes untracked files (crates/rustpy-vcs/src/workflow.rs:188, include_untracked=true) but detects re-apply conflicts only from index entries (:201-203). When an untracked file collides with a tracked file on the target branch, libgit2 writes conflict markers into it without index conflicts, so the stash is dropped and success is reported. Repro (rustpy-vcs integration test using the workflow tests' remote_setup): create_branch_from('feature','origin/feature',false); write an untracked f.py with 'my untracked f\n' (feature trac…
@@ -287,7 +291,14 @@ open; resolving these Git findings does not claim all VCS operations are seriali
   investigation are in progress. Native installation, cross-architecture
   execution, notarization and release-workflow execution remain unverified.
 - QA-sweep fixes (find/replace, focus and settings, tabs, rename, run, debugger/console): three groups finished, three stopped part-way; reviews did not complete.
-- Code insight 3 (probable-bug inspections, external documentation, library detection): its third review did not complete.
+- Code insight 3: independent audit on 2026-10-11 found two OPEN defects.
+  Explicit project roots underneath a directory named `site-packages` are
+  classified as library/read-only, and project declarations receive unrelated
+  PyPI documentation links. A user-defined base class named `ABC` is incorrectly
+  treated as proof of `ABCMeta`, producing false abstract-instantiation warnings.
+  Source probes plus CPython behavior reproduced both; repairs are underway on
+  `fix/code-insight3-origins`. Probable-bug and external-doc regressions passed
+  before the new repairs; these checks do not establish complete feature parity.
 - Black-compatible formatter: original data-corruption findings FIXED by
   independently reviewed `c3f380d`, merged as `099f241` on 2026-10-11. Range edits
   preserve complete statements and unselected text, including CRLF offsets;
@@ -299,7 +310,11 @@ open; resolving these Git findings does not claim all VCS operations are seriali
 
 ## File and Code Templates, fonts, External Tools (merged 2026-10-10)
 
-State: the open findings of its last review were fixed after the merge:
+State: all six original findings independently re-audited on 2026-10-11 and
+resolved. Six UI tests and 18 file-template tests passed. Independent 100k-nesting
+and unclosed-opener probes were bounded; scan-heavy input hit the work budget.
+Real `git check-ignore` verified personal settings excluded and shared templates
+retained. This is source/process validation; no new native GUI check is claimed.
 - a Project-scheme draft is dropped when the scheme or project changes, so it is never saved to another store;
 - `#if` nesting is capped at 64 levels, so a project template can no longer overflow the stack;
 - tokenizing charges the bytes it scans, and openers with no `)` ahead are not scanned at all, so templates full of unclosed `#if(` cannot freeze the UI;

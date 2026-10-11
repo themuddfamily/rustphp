@@ -40,8 +40,9 @@ that list. This file tells the next agent where the work stands and how to conti
 - The resumed independent audit found defects beyond the paused branches.
   Reader folding/library opt-out, formatter range/bytes/CRLF corruption, and
   passive debugger hover/multiline inline scopes are now repaired and reviewed.
-  Git serialization repairs are merged with integration gates running. CLI/LSP
-  snapshot/index/launcher and distribution/update-check findings remain active.
+  Git serialization repairs are reviewed, merged and validated. CLI/LSP
+  snapshot/index/launcher, distribution/update-check and two newly reproduced
+  code-insight3 origin/abstract-class findings remain active.
 - Reader rendering and persistent library protection preference are reviewed
   and merged as `486ca1e` (author `8e22478`); integrated clippy and settings/UI
   tests passed (593 passed, one ignored), with Xvfb evidence under
@@ -50,12 +51,17 @@ that list. This file tells the next agent where the work stands and how to conti
   clippy and formatter/settings/UI tests passed (653 passed, one ignored).
 - Debugger repairs are independently reviewed and merged as `31e69a1` (author
   `18ced60`); integrated clippy and UI/debug tests passed (578 passed, one ignored).
-  Git guard author `5607192` passed root review and is merged; integration gates
-  and the rebuilt combined binary are pending (`/tmp/rustpy-git-guard-integrated-*`).
+  Git guard author `5607192` passed root review and merged as `abd5975`;
+  integrated workspace clippy, VCS/UI tests (618 passed, one ignored), and rebuilt
+  combined binary passed (`/tmp/rustpy-git-guard-integrated-*`,
+  `/tmp/rustpy-reviewed-backlogs-build.log`).
 - Active isolated repair branches: `fix/cli-lsp-review` (snapshot/index/launcher), and `fix/review-distribution` (update networking/pagination and
-  packaging metadata). Root owns documentation and sequential integration;
+  packaging metadata), and `fix/code-insight3-origins` (project/library origin
+  and false abstract-class inference). Root owns documentation and sequential integration;
   author branches do not edit these records. QA step 4 and roadmap gap analysis
-  still remain; the tabs/focus QA audit and code-insight/templates audit are underway.
+  still remain; native find/replace and tabs/focus QA checks are underway.
+  Independent templates audit resolved all six original findings (source/process
+  probes and existing regressions); no fresh template GUI check is claimed.
 - Roadmap: **70 items done `[x]`, 219 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.

@@ -450,6 +450,15 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-11 — Independently reviewed debugger and shared Git reservation repairs
+  merged (`31e69a1`, `abd5975`). Passive hover uses cached values; explicit
+  evaluation is available. Multiline nested scopes no longer show module locals.
+  Every Git job owner shares repository serialization, including cancellation
+  cleanup; refused saves retain dirty edits and explain why. Native Xvfb repros,
+  integrated workspace clippy, 618 VCS/UI tests (one ignored), and combined binary
+  build passed. New code-insight3 defects have concrete repros and remain open;
+  QA rechecks have started. No roadmap completion marks changed.
+
 - 2026-10-11 — Independently reviewed reader and formatter backlog repairs merged
   (`486ca1e`, `099f241`). Library write protection has a persisted opt-out;
   rendered documentation stays visible with default docstring folding. Selected
