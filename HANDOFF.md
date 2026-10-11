@@ -183,36 +183,66 @@ that list. This file tells the next agent where the work stands and how to conti
   denied warnings, full tests (2,476 passed, zero failed, 17 ignored; 116 targets),
   desktop build and real-stdio regression; session `12345` closed successfully.
   Logs: `/tmp/rustpy-foundation-services-integrated-{clippy,tests,build,stdio}.log`.
-  Consistent fallible encoding readers/writers remain under independent review
-  at `/tmp/rustpy-encoding-errors`; repaired candidate `aff9f0c` passed
-  independent source review for same-metadata LSP refreshes, ordinary Python
-  save/reopen policy, and closed structural replacement encoding/revision guards.
-  Final workspace gates are live in session `52347`; logs are
-  `/tmp/rustpy-encoding-errors-reviewed-final-{tests,build,stdio}.log`.
-  Runtime/native review remains pending; old `final-tests.log` records an earlier
-  failed fixture and must not be attributed to the new source. Generic undeclared-invalid-UTF8 Latin-1
-  fallback remains deliberate; do not claim CPython parity for that policy.
-  Full workspace-layout ownership remains partial: the next isolated batch
-  moves the actual structural-search engine and retained tests to the search
-  owner, with a connected UI bridge. Clean candidate `f06a7d7` has independent
-  whole-module/test parity and compiled 28-line before/after probe signoff.
-  Root workspace Clippy, 747 tests (zero failures, one ignored) and desktop build
-  passed; session `73231` closed successfully,
-  `/tmp/rustpy-structural-ui-{clippy,tests,build}.log`. Baseline actual replacement
-  under Xvfb saved both Unicode and variadic matches; candidate Xvfb saved the
-  same output and also replaced a closed-file match. Both saved files compile
-  in Python; source/binary native acceptance passed. Evidence: `/tmp/rustpy-structural-owner-native/`.
-  Local History candidate `f686db0` moves its complete 319-line engine and three
-  tests byte-for-byte into VCS; root independent source review, workspace Clippy
-  and 653 tests (zero failures, one ignored), build and author native save/revert
-  passed. Root independently reran all three backend persistence/restore tests;
-  its separate native repetition remains active. Worktree: `/tmp/rustpy-local-history-owner`.
-  A separate import-optimizer ownership batch at `/tmp/rustpy-imports-owner`
-  will keep suppression policy in analysis, factual queries in semantic, and
-  the actual rendering/grouping/edit engine in format; root owns UI/LSP bridges
-  after the encoding author freezes. No complete subsystem mark is inferred. Further concrete gaps include import
-  optimization, Local History ownership, session scroll/untitled restore,
-  navigation bar, encoding, marker consumers and undo tree/nested transactions.
+  Structural search owner `f06a7d7` passed independent module/test/probe
+  review, workspace Clippy, 747 tests (one ignored), build and actual Xvfb
+  open/closed-file replacement; merged as `1057062`. Local History owner
+  `f686db0` passed byte-for-byte review, Clippy, 653 tests (one ignored), build
+  and independent actual Save/History/Revert/Save; merged as `fac3d1e`.
+  Evidence: `/tmp/rustpy-structural-owner-native/` and
+  `/tmp/rustpy-local-history-root-native/`.
+  CRLF LSP boundary fix `0e5c4a5` passed Clippy, all 52 LSP tests, build and
+  independent real-stdio Unicode/CRLF probes under UTF-8, UTF-16 and UTF-32;
+  merged as `6293fea`. Evidence: `/tmp/rustpy-lsp-crlf-independent-stdio.log`.
+  Fallible encoding consumers `aff9f0c` passed author full workspace gates
+  (2,476 passed, zero failed, 17 ignored), build/stdio and independent strict
+  decoding, oracle and native failed-save/reload checks. Generic undeclared
+  invalid UTF-8 Latin-1 fallback remains deliberate, not CPython parity.
+  Encoding integration includes independently reviewed test-only `f3446a7`:
+  file-sync tests now own explicit temporary projects and synthetic event tests
+  detach real watchers before replacing their channels. Previously ambient
+  restored tabs could write repository files; an exact `# editor` prefix on
+  launcher source caused root gate `90376` to fail before tests/build/stdio.
+  Root restored the source byte-for-byte to HEAD and retained evidence at
+  `/tmp/rustpy-file-sync-ambient-write-evidence.txt`; this failed gate is not a pass.
+  The repair passed full UI tests (592 passed, one ignored), Clippy, ten repeated
+  author file-sync runs and 33 independent repeated tests with unchanged source
+  hashes. Encoding plus isolation merged cleanly as `6156a96`. Combined main
+  source passed workspace Clippy, full tests (2,495 passed, zero failed, 17 ignored;
+  116 targets) and desktop build. Gate `62031` exited 2 only because root used a
+  nonexistent stdio script path; the tracked stdio regression rerun in `15749`
+  passed all four cases. Logs: `/tmp/rustpy-foundation-combined-{clippy,tests,build}.log`
+  and `/tmp/rustpy-foundation-combined-stdio-corrected.log`. Evidence: `/tmp/rustpy-encoding-independent/` and
+  `/tmp/rustpy-vfs-test-isolation-evidence/outcomes.json`.
+  Import ownership candidate `a27f144` retains suppression policy in analysis,
+  facts in semantic and the actual optimizer in format. Independent source and
+  44-line before/after probe reviews passed; root UI/LSP bridges are approved.
+  First gate `33163` passed; merged encoding/CRLF candidate `b3be900` passed
+  workspace Clippy, 954 affected tests (zero failures, two ignored), build and
+  tracked stdio (`27761`). Native Optimize Imports saved expected Unicode source.
+  Actual LSP organize-imports uncovered retained imports losing `noqa` comments;
+  ownership merge is held for a reviewed comment-preservation repair in
+  `crates/rustpy-format/src/imports.rs`. Evidence:
+  `/tmp/rustpy-imports-owner-native/lsp-organize.log` (failed suppression case)
+  and `optimized.png` (passing ordinary case); do not claim all native cases passed.
+  Debugger column candidate `3b375e6` explicitly preserves debugpy scalar
+  compatibility and converts incoming frame columns for actual poll, frame
+  picker and Show Execution Point. It guards the previous caret if opening the
+  target fails. Independent source review, workspace Clippy, 623 debugger/UI tests
+  (zero failures, one ignored), build and tracked stdio passed. Root Xvfb exception,
+  frame-picker and Show Execution Point probes plus a fresh independent repetition
+  returned to the actual slash at 1:15; persisted caret column 14 confirms it.
+  Evidence: `/tmp/rustpy-dap-column-native/` and `/tmp/rustpy-dap-column-review/`.
+  Merged as `ddcd759`; combined final-main gates remain pending. No whole
+  column-conversion row mark is inferred.
+  Next independent source work covers text undo tree/nested transactions and
+  session scroll capture/restore in non-overlapping text and editor-view areas.
+  Undo author tests preserve all prior regressions; independent source review is
+  in progress, connected UI history picker remains root work. Session focused
+  tests found a real deferred-layout scroll bug (three passed, one failed); author
+  is repairing retry/cancellation/loaded-empty handling before freezing source.
+  Further audited workspace-owner gaps are project environment generation, shared
+  UI/LSP diagnostic composition and project-wide usage scan orchestration; a
+  project duplicate-fragment detector was not found. Full workspace-layout ownership and these foundation rows remain partial.
   All foundation agents were explicitly created using `gpt-6.1-sol`; the user
   reaffirmed that model and superseded every historical Opus/Claude instruction.
   No nested delegation.

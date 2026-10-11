@@ -22,7 +22,7 @@ pub enum DebugTab {
 }
 
 pub enum DebugEvent {
-    Navigate(PathBuf, usize),
+    Navigate(PathBuf, usize, usize),
     Status(String),
     /// Run an IDE action (Restart, Run to Cursor, Mute Breakpoints, …).
     Action(Action),
@@ -357,7 +357,7 @@ impl DebugPanel {
                 session.select_frame(i);
                 if let Some(f) = session.frames.get(i) {
                     if let Some(p) = &f.path {
-                        events.push(DebugEvent::Navigate(p.clone(), f.line));
+                        events.push(DebugEvent::Navigate(p.clone(), f.line, f.column));
                     }
                 }
             }
