@@ -68,7 +68,7 @@ equivalent and are listed only for completeness.
 - [x] Document versioning + change events (ranges, old/new text) for incremental consumers
 - [x] Marker/anchor ranges that survive edits (for breakpoints, highlights, bookmarks, folds)
 - [x] Read-only documents, modification flag, "file changed on disk" states
-- [~] Trailing whitespace stripping and final newline enforcement on save
+- [x] Trailing whitespace stripping and final newline enforcement on save
 - [x] Large-file mode (degrade features beyond configurable size)
 
 ### 0.3 GUI shell (`rustpy-ui`)
@@ -449,6 +449,8 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-11 — Whole Save merged as `e24b217` from independently accepted `5ea3dcb`: immutable notebook/formatter/import/cleanup/output preparation, checked write before live publication, one full-format undo unit, and pending notebook guards across close/project transitions/external reload. Default-true caret-head whitespace protection is configurable in actual Settings. Frozen union passed strict workspace Clippy, **2,756 full tests / zero failed / 17 ignored / 125 targets**, actual launcher build and stdio7; independent UI replay passed **678 + two integration tests**, all 21 new Save/guard cases. Fresh root Xvfb proved failed Latin1 and late readonly writes preserve dirty unformatted buffers/exact disk, one Undo/Redo restores codec/EOL/history, and visible error messages. Independent four-case native acceptance proved checkbox persistence, caret protection, EditorConfig trim/newline precedence, secondary SaveAll and readonly binary preservation. Original setup/fixture RED logs and binaries retained; expected-byte assertions unchanged. Only foundation whitespace/final-newline row completed: **80 complete / 209 partial / two blank**. Wider Settings/Reformat/External/Imports/EditorConfig/Actions-on-Save stay partial. Exact-main full gate precedes push; CI strict formatting batch is separate.
 
 - 2026-10-11 — Encoding Convert/Reload and Document format history merged as `a8fa6ef` after independent source/backend/UI/native acceptance. Explicit generic/Python policies, UTF-8 and UTF-16 BOM choices, Latin1 and PEP 263 cookie repair are validated before conversion writes; Reload preserves disk bytes and persists choices. Final isolated `1a5d6c0` passed workspace Clippy, 825 affected tests (zero failed, one ignored), actual launcher build and seven stdio checks; independent UI replay passed 657 plus two integration tests. Fresh root and independent Xvfb proved current dirty conversion, BOMless UTF16, Reload/reopen, Cancel/Undo and exact Convert→Undo→Save bytes. Native-found baseline-codec bug has real RED plus two additive regressions and reviewed repair; old CLI-library build/stdio/widget and unfocused Undo probes remain explicitly excluded. Encoding foundation and status-widget rows complete: 79/210/2. Broader Save atomicity, caret-line whitespace setting and project-wide line separators remain partial. Exact-main full gates precede publication.
 
