@@ -8,17 +8,20 @@ that list. This file tells the next agent where the work stands and how to conti
 ## Where things stand (2026-10-11)
 
 - Work resumed with **gpt-6.1-sol** subagents, as corrected by the user; the older
-  Opus instruction is superseded. Four agents are finishing the paused netsec,
-  index, plugins and run/test branches in their existing isolated worktrees.
-  An independent reviewer is checking plugins first. None of these branches has
-  been merged into `main` yet.
+  Opus instruction is superseded. Plugins backlog fixes were independently
+  reviewed and merged as `6f39a3a` (author commit `0ba08d2`); all six findings
+  are resolved with regressions and Xvfb checks. Agents are finishing netsec,
+  index and run/test in their existing isolated worktrees. Independent reviews
+  of netsec and index are running; root is reviewing run/test.
 - Baseline `main` (`dfb900e`): workspace clippy with all targets and denied warnings
   and `cargo test --workspace --no-fail-fast` passed on 2026-10-11;
   logs are `/tmp/rustpy-main-baseline-clippy.log` and
   `/tmp/rustpy-main-baseline-tests.log`.
 
-- `main` is green: `cargo clippy --workspace --all-targets -- -D warnings` is clean and
-  `cargo test --workspace` passes. It is pushed to `origin` (`git@github.com:themuddfamily/rustpy.git`).
+- The last pushed baseline is `dfb900e`; resumed work is not pushed yet.
+  Integrated plugins workspace clippy and touched-crate tests passed;
+  logs are `/tmp/rustpy-plugins-integrated-clippy.log` and
+  `/tmp/rustpy-plugins-integrated-tests.log`. Push only after the gates pass.
 - Roadmap: **70 items done `[x]`, 219 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.
@@ -126,6 +129,8 @@ four areas. Their unfinished, unreviewed changes are committed as WIP on branche
 | Symbol index | `paused/backlog-index` | `worktree-wf_3e9c8ed9-af8-2` |
 | Plugins | `paused/backlog-plugins` | `worktree-wf_3e9c8ed9-af8-3` |
 | Run/test configurations | `paused/backlog-runtest` | `worktree-wf_3e9c8ed9-af8-4` |
+
+Plugins resumed work is merged (`6f39a3a`). The other three remain unmerged.
 
 ### 3. Work through `docs/review-backlog.md`
 

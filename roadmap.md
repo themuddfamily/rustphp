@@ -450,6 +450,14 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-11 — Resumed review backlog with gpt-6.1-sol agents. Plugins fixes
+  independently reviewed and merged (`6f39a3a`): validate plugin program paths
+  with the runtime command syntax, preserve hostile filenames and literal macro
+  text in installation paths, and remove unused shell substitution code.
+  All six original plugins findings have regression evidence; targeted tests,
+  clippy and Xvfb checks passed before merge. Full plugins roadmap parity remains
+  in progress. Baseline workspace tests passed (2,326 passed, 17 ignored).
+
 - 2026-10-10 — Merged the last feature branch: File and Code Templates (settings page with Default/Project schemes, Save File as Template, New File from a template), editor and UI font families with installed-font fallbacks (CJK, RTL and other scripts), External Tools that run their program directly with grouped menus, and accessible hints. Every parallel branch is now on main; HANDOFF.md lists what remains.
 
 - 2026-10-10 — Merged the platform branch (notifications and the Notifications tool window, tool-window layout persistence, Distraction-Free/Presentation modes, F12/Alt+0, Project Structure with content/test/resource roots, a cached project file index) and the git-remotes branch (Push dialog, Git › Manage Remotes, ask-pass prompts for credentials, background clone with cancel, Rename dialog with a Refactoring Preview of dynamic usages, comment/string occurrences and conflicts). HANDOFF.md describes how to continue.
