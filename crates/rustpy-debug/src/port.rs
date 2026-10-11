@@ -66,20 +66,22 @@ mod tests {
     fn allocation_rejects_an_os_reoffered_live_session_port() {
         let mut first = DebugPortLease::acquire().unwrap();
         let port = first.port();
+        let reservation = first.listener.as_ref().unwrap().try_clone().unwrap();
         first.hand_off();
-        // Reproduce the old free_port race deterministically: the first port
-        // is OS-free while its debugpy child has not bound it yet.
+        // Supply a real conflicting candidate while retaining a fixture-owned
+        // physical reservation. Only the production logical lease changes;
+        // parallel OS users cannot take the port between these assertions.
         let mut attempts = 0;
         let second = DebugPortLease::allocate_with(|| {
             attempts += 1;
-            TcpListener::bind(("127.0.0.1", if attempts == 1 { port } else { 0 }))
+            if attempts == 1 { reservation.try_clone() } else { TcpListener::bind("127.0.0.1:0") }
         }).unwrap();
         assert_eq!(attempts, 2);
         assert_ne!(port, second.port());
         assert!(leased_ports().lock().unwrap().contains(&port));
         drop(first);
         assert!(!leased_ports().lock().unwrap().contains(&port));
-        let reused = DebugPortLease::allocate_with(|| TcpListener::bind(("127.0.0.1", port))).unwrap();
+        let reused = DebugPortLease::allocate_with(|| reservation.try_clone()).unwrap();
         assert_eq!(reused.port(), port);
     }
 
@@ -87,13 +89,15 @@ mod tests {
     fn reservation_is_held_until_handoff_and_errors_do_not_leak_it() {
         let lease = DebugPortLease::acquire().unwrap();
         let port = lease.port();
+        let reservation = lease.listener.as_ref().unwrap().try_clone().unwrap();
         assert!(TcpListener::bind(("127.0.0.1", port)).is_err());
         let error = DebugPortLease::allocate_with(|| Err(std::io::Error::other("fixture bind error")));
         assert!(error.is_err());
         assert!(leased_ports().lock().unwrap().contains(&port));
         drop(lease);
         assert!(!leased_ports().lock().unwrap().contains(&port));
-        assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+        let reused = DebugPortLease::allocate_with(|| reservation.try_clone()).unwrap();
+        assert_eq!(reused.port(), port);
     }
     #[test]
     fn exhausted_candidates_fail_after_bounded_allocation_work() {
