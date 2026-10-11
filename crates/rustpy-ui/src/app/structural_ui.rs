@@ -1,7 +1,7 @@
 //! Structural Search & Replace dialog (Edit → Find → Search Structurally).
 
 use super::*;
-use rustpy_semantic::structural::{self, PatternOptions};
+use rustpy_search::structural::{self, PatternOptions};
 
 pub(super) struct StructuralState {
     pub pattern: String,
