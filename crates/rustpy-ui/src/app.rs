@@ -62,6 +62,8 @@ mod save_ui;
 mod save_pipeline;
 #[cfg(test)]
 mod save_pipeline_tests;
+#[cfg(test)]
+mod tab_state_tests;
 mod scratches_ui;
 mod settings_ui;
 mod signature_ui;
@@ -119,6 +121,13 @@ pub struct Tab {
     pub image: Option<ImageTab>,
     /// Jupyter notebook editor (the document holds the `.ipynb` JSON).
     pub notebook: Option<Box<crate::notebook_view::NotebookTab>>,
+}
+
+impl Tab {
+    /// A notebook can have pending model edits before its JSON document syncs.
+    fn has_unsaved_changes(&self) -> bool {
+        self.state.doc.is_modified() || self.notebook.as_ref().is_some_and(|notebook| notebook.dirty)
+    }
 }
 
 pub struct ImageTab {
@@ -716,7 +725,7 @@ impl IdeApp {
             self.open_file(path);
             return;
         }
-        if let Some(i) = self.tabs.iter().position(|t| t.preview && !t.state.doc.is_modified()) {
+        if let Some(i) = self.tabs.iter().position(|t| t.preview && !t.has_unsaved_changes()) {
             self.close_tab(i);
         }
         self.open_file(path);
@@ -3310,7 +3319,7 @@ impl IdeApp {
                 }
                 // Open editors' current text wins: unsaved functions are found too.
                 let root = p.root.clone();
-                let unsaved = self.tabs.iter().filter(|t| t.state.doc.is_modified()).filter_map(|t| t.state.path.as_ref().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py") && p.starts_with(&root)).map(|p| (p.clone(), t.state.doc.text())));
+                let unsaved = self.tabs.iter().filter(|t| t.has_unsaved_changes()).filter_map(|t| t.state.path.as_ref().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py") && p.starts_with(&root)).map(|p| (p.clone(), t.state.doc.text())));
                 self.everywhere.set_unsaved(unsaved);
             }
         }
@@ -3383,7 +3392,7 @@ impl IdeApp {
         let limit = self.settings.editor.tab_limit.max(1);
         let group = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.group).unwrap_or(0);
         while self.tabs.iter().filter(|t| !t.pinned).count() >= limit {
-            if let Some(i) = self.tabs.iter().position(|t| !t.pinned && !t.state.doc.is_modified()) {
+            if let Some(i) = self.tabs.iter().position(|t| !t.pinned && !t.has_unsaved_changes()) {
                 // Closed like any other tab: Reopen Closed Tab brings it back.
                 self.close_tab(i);
             } else {
@@ -3489,7 +3498,7 @@ impl IdeApp {
         let mut success = true;
         let mut failure_status = None;
         for i in 0..self.tabs.len() {
-            if (self.tabs[i].state.doc.is_modified() || self.tabs[i].notebook.as_ref().is_some_and(|nb| nb.dirty) || self.tabs[i].state.path.as_ref().is_some_and(|p| self.disk_revisions.get(p) == Some(&None))) && !self.save_tab(i) {
+            if (self.tabs[i].has_unsaved_changes() || self.tabs[i].state.path.as_ref().is_some_and(|p| self.disk_revisions.get(p) == Some(&None))) && !self.save_tab(i) {
                 success = false;
                 if failure_status.is_none() { failure_status = self.status.clone(); }
             }
@@ -3502,7 +3511,7 @@ impl IdeApp {
         if i >= self.tabs.len() {
             return;
         }
-        if self.tabs[i].state.doc.is_modified() {
+        if self.tabs[i].has_unsaved_changes() {
             self.dialog = Dialog::ConfirmClose { tab: i, then_exit: false };
         } else {
             self.close_tab(i);
@@ -3612,7 +3621,7 @@ impl IdeApp {
                 }
             }
             CloseAllEditors => {
-                while let Some(i) = self.tabs.iter().position(|t| !t.state.doc.is_modified()) {
+                while let Some(i) = self.tabs.iter().position(|t| !t.has_unsaved_changes()) {
                     self.close_tab(i);
                 }
                 if !self.tabs.is_empty() {
@@ -7686,7 +7695,7 @@ impl eframe::App for IdeApp {
             self.restore_settings_snapshot(&ctx);
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.intercept_close(&ctx) {
-            if let Some(i) = self.tabs.iter().position(|t| t.state.doc.is_modified()) {
+            if let Some(i) = self.tabs.iter().position(|t| t.has_unsaved_changes()) {
                 if !self.exit_requested {
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     self.dialog = Dialog::ConfirmClose { tab: i, then_exit: true };
@@ -7865,7 +7874,7 @@ impl eframe::App for IdeApp {
                     self.last_line_counts.insert(path, new_lines);
                 }
                 self.last_seen_version = v;
-                if tab.state.doc.is_modified() {
+                if tab.has_unsaved_changes() {
                     if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                         t.preview = false;
                     }
