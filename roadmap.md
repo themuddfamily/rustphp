@@ -55,7 +55,7 @@ equivalent and are listed only for completeness.
 - [~] Shared `rustpy-core` utilities: file IDs, VFS abstraction, cancellation tokens, background task scheduler, event bus — cancellation tokens, task manager with progress and history, event bus, cancellable processes (rustpy-core); no VFS abstraction yet
 - [~] Virtual file system with change watching (notify), external-change detection and reload prompts
 - [~] Persistent caches / indexes with invalidation ("Invalidate Caches")
-- [~] Logging (idea.log equivalent), diagnostics bundle, crash reporting hooks
+- [x] Logging (idea.log equivalent), diagnostics bundle, crash reporting hooks
 - [x] CI: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, headless UI smoke test
 
 ### 0.2 Text buffer (`rustpy-text`)
@@ -449,6 +449,17 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-11 — Foundation logging/diagnostic bundles/crash hooks complete:
+  reviewed author `a7fec73` merged as `02def2a`. Continuous log rotation, bounded
+  local panic reports, explicit CLI and Help/Find Action exports, atomic private
+  no-clobber archives and recorded omissions are implemented. Independent
+  archive/panic/rotation/LSP checks and final native Xvfb export passed. Integrated
+  workspace Clippy, CLI/main/UI tests (644 passed, zero failed, one ignored),
+  binary build and tracked real-stdio fixture passed. Windows CLI cross-check
+  passed; native Windows/macOS execution is unverified. Hooks handle Rust panics,
+  not native signals/aborts; nothing uploads. §0.1 logging item is now `[x]`.
+
 
 - 2026-10-11 — Refused in-place rename now restores the correct saved-content
   identity while preserving prior dirty edits, Save events, undo/redo branches

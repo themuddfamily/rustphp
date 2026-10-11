@@ -63,6 +63,13 @@ that list. This file tells the next agent where the work stands and how to conti
   integrated workspace clippy, CLI/LSP/main/UI tests (667 passed, one ignored),
   binary build and tracked real-stdio fixture passed
   (`/tmp/rustpy-cli-lsp-integrated-*.log`).
+- Foundation diagnostics `a7fec73` independently reviewed and merged as
+  `02def2a`: continuous log rotation, local panic reports, explicit CLI and
+  Help/Find Action exports. Integrated workspace Clippy, CLI/main/UI tests
+  (644 passed, zero failed, one ignored), desktop build and real-stdio regression
+  passed (`/tmp/rustpy-diagnostics-integrated-{clippy,tests,build,stdio}.log`).
+  Native export and independent archive/panic/rotation checks passed. Windows CLI
+  cross-check passed, no native Windows/macOS claim. §0.1 logging is now complete.
 - Refused-rename save-state repair `7e4e5b7` passed independent exact-hash
   review, 26 text and 557 UI tests, Clippy/build, and clean/dirty/cancel native
   checks; merged as `452e7b9`. Integrated workspace Clippy, text/UI tests
@@ -79,10 +86,10 @@ that list. This file tells the next agent where the work stands and how to conti
   debugger/console cases passed on pinned `2709fb1`, with exact per-case evidence
   in `/tmp/rustpy-debugconsole-qa/outcomes.json`. Refreshed combined main also
   passed native prefix replacement (`/tmp/rustpy-reviewed-final-smoke/`). Roadmap
-  diagnostic/crash-hook and custom JSON UI theme batches are active in separate
-  worktrees (`/tmp/rustpy-diagnostics-fixes`, `/tmp/rustpy-custom-ui-themes`);
-  they merge after that repair. Root wired the diagnostic Help/Find Action export
-  in the diagnostics worktree; source is unmerged and its gates are pending.
+  custom JSON UI theme repair is active at `/tmp/rustpy-custom-ui-themes`.
+  Follow-up `e333303` repairs last-valid colors on Cancel after an invalid reload
+  and distinguishes retained colors from startup fallback. Final native and
+  independent exact-source checks are pending. Diagnostics is merged above.
   Independent font review found 🙂/🫠 missing in all four editor faces despite
   existing font tests; an installed bitmap-color font rendered empty glyphs.
   An outline emoji repair is active at `/tmp/rustpy-modern-emoji`; its one-line
@@ -94,10 +101,11 @@ that list. This file tells the next agent where the work stands and how to conti
   an undo tree. No partial requirement has been marked complete from this audit.
   Independent templates audit resolved all six original findings (source/process
   probes and existing regressions); no fresh template GUI check is claimed.
-- Roadmap: **70 items done `[x]`, 219 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
+- Roadmap: **71 items done `[x]`, 218 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.
-- Every feature branch is merged; nothing is waiting under `unmerged/` any more.
+- All historical feature branches are merged; the new roadmap branches listed
+  above remain subject to their final reviews and gates.
 - All original review-backlog findings have now been independently rechecked
   and resolved; all six original QA groups were rechecked under Xvfb. New
   roadmap batches remain unmerged until their reviews and gates pass.
