@@ -613,7 +613,7 @@ mod tests {
         let file = db.file_for_path(Path::new("/proj/rn4.py")).unwrap();
         let at = TextSize::new(src.find("excited").unwrap() as u32);
         let check = rustpy_refactor::rename::rename_check(&db, &file, at).unwrap();
-        let ranges: Vec<TextRange> = usages::find_usages(&db, &file, at, &[PathBuf::from("/proj/rn4.py")]).iter().map(|u| u.range).collect();
+        let ranges: Vec<TextRange> = rustpy_search::usages::find_usages(&db, &file, at, &[PathBuf::from("/proj/rn4.py")]).iter().map(|u| u.range).collect();
         assert_eq!(ranges.len(), 3);
         let (mut state, mut sess) = session_on(src, ranges.clone(), at, check.clone());
         type_text(&mut state, &mut sess, "name");

@@ -157,7 +157,7 @@ pub fn references(snap: &Snapshot, params: ReferenceParams) -> HResult<Option<Ve
     let offset = doc.offset(pos.position, snap.enc);
     let files = snap.project_files();
     snap.check_cancelled()?;
-    let found = usages::find_usages(&snap.analysis, &doc.file, offset, &files);
+    let found = rustpy_search::usages::find_usages(&snap.analysis, &doc.file, offset, &files);
     snap.check_cancelled()?;
     let include_decl = params.context.include_declaration;
     // Without declarations, imports still count: Find Usages lists them as usages.
@@ -454,7 +454,7 @@ pub fn incoming_calls(snap: &Snapshot, params: CallHierarchyIncomingCallsParams)
     let offset = doc.offset(params.item.selection_range.start, snap.enc);
     let files = snap.project_files();
     snap.check_cancelled()?;
-    let callers = hierarchy::callers(&snap.analysis, &doc.file, offset, &files);
+    let callers = rustpy_search::usages::callers(&snap.analysis, &doc.file, offset, &files);
     snap.check_cancelled()?;
     // Group the call sites by the function (or module) containing them.
     let mut groups: Vec<(CallHierarchyItem, Vec<lsp_types::Range>)> = Vec::new();
