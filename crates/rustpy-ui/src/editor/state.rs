@@ -507,6 +507,8 @@ impl EditorState {
 
     /// Return to a retained undo branch and restore its editor selection.
     pub fn select_history(&mut self, id: rustpy_text::HistoryId) -> Result<(), rustpy_text::HistoryError> {
+        if self.doc.is_read_only() { return Err(rustpy_text::HistoryError::ReadOnly); }
+        if self.doc.transaction_depth() > 0 { return Err(rustpy_text::HistoryError::TransactionActive); }
         if id == self.doc.current_history() { return Ok(()); }
         let selections = self.doc.select_history(id)?;
         self.last_op = LastOp::Other;
