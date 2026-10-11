@@ -209,7 +209,7 @@ impl IdeApp {
         let theme = self.theme.clone();
         let now = rustpy_index::build::now_unix();
         let dim = |t: &str| egui::RichText::new(t).color(theme.text_dim);
-        ui.label(dim("Go to Class and Go to Symbol with \"Include non-project items\", Search Everywhere and auto-import find the names of the interpreter's libraries in these indexes. They are kept on disk, so a restart only re-reads files that changed, and refreshed in the background when files change or packages are installed."));
+        ui.label(dim("Go to Class and Go to Symbol with \"Include non-project items\", Search Everywhere and auto-import find the names of the interpreter's libraries in these indexes. They are kept on disk and validated against current file content on restart. Background refreshes reuse matching content when files change or packages are installed."));
         ui.add_space(8.0);
         let mut action: Option<IndexAction> = None;
         let library = self.symbol_indexes.library_view();
@@ -366,10 +366,10 @@ fn index_section(ui: &mut egui::Ui, theme: &UiTheme, title: &str, view: Option<&
         ui.horizontal(|ui| {
             let (refresh, rebuild) = actions;
             let idle = v.running.is_none();
-            if ui.add_enabled(idle && !v.suppressed, egui::Button::new("Refresh")).on_hover_text("Re-read files that changed since the last refresh").clicked() {
+            if ui.add_enabled(idle && !v.suppressed, egui::Button::new("Refresh")).on_hover_text("Validate file content and refresh changed symbols").clicked() {
                 *action = Some(refresh);
             }
-            if ui.button("Rebuild").on_hover_text("Parse every file again (shared bundles are still used)").clicked() {
+            if ui.button("Rebuild").on_hover_text("Discard cached symbols and rebuild from current files (shared bundles are still used)").clicked() {
                 *action = Some(rebuild);
             }
             if let Some(file) = v.file.as_ref().filter(|f| f.is_file()) {

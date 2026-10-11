@@ -15,6 +15,9 @@ serde_json.workspace = true
 flate2 = "1"
 siphasher = "1"
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 rustpy-search.workspace = true
