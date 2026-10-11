@@ -244,6 +244,13 @@ back). Deleting a plugin's directory uninstalls it. *File › Manage IDE Setting
 not include plugins, and importing one never changes them: install plugins on the other
 machine in *Settings › Plugins*.
 
+Plugin tools use the same direct program runner as External Tools and File Watchers.
+Macros are filled after arguments are split, so quotes, shell syntax and newlines in a
+file name remain literal argument text. `$PluginDir$` paths are validated after quote
+removal, and executable permissions are set during installation. Literal dollar signs
+in an installed plugin's path are preserved; in External Tools templates, `$$` writes
+one literal dollar sign.
+
 ### `log/rustpy.log`
 
 Everything the IDE logs (the `log` crate through `env_logger`) goes to stderr and is

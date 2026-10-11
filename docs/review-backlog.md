@@ -102,14 +102,56 @@ State: follow-up finished; its review did not complete.
 
 ## Plugins UI
 
-State: follow-up finished; its review did not complete.
+State: follow-up completed and independently reviewed on 2026-10-11. All original
+findings have regressions and pass: plugins (84), settings (47), UI (525; one existing
+ignored test), and three doc tests; all-target clippy for those crates is clean. The
+rebuilt IDE's Xvfb smoke shows the hostile-file watcher printing shell syntax literally
+(exit 0, no PWNED file) and the plugin's current grammar highlighting `x` in `.toy`.
+Windows-specific path rejection is covered by platform-neutral tests; no Windows GUI
+was run.
+Re-checked on 2026-10-10 against main, where the External Tools merge had replaced the `sh` script runner with direct
+execution for every tool (the user's, File Watchers and plugin tools): five findings no
+longer reproduce; the `$PluginDir$` path check reproduced in a new form and is fixed. The
+unused `sh` script machinery (`rustpy_plugins::tool_script`, `shell.rs`) was removed;
+plugin tools are now checked and quoted in the IDE's External Tools syntax
+(`rustpy-plugins/src/command.rs`). Further audit found that literal runtime macro names
+inside the configuration directory (for example `$FilePath$` and `$Prompt$`) were expanded
+again when running a plugin tool. Installation now escapes literal dollars, the runtime
+reads `$$` as one literal dollar, and prompt detection respects that escape. The real-runner
+`plugin_tools_get_their_exact_paths` regression also covers literal macro names and newline
+characters in the configuration directory.
 
-- SECURITY CLAIM NOT TRUE for user External Tools and File Watchers. crates/rustpy-plugins/src/shell.rs:108-118 (substitute_all) only tracks ', " and \. It does not track `$(…)` or backquote nesting. Yet docs/configuration-directories.md:166-168, crates/rustpy-ui/src/plugin_host.rs:278-281 and shell.rs:131-133 promise that a file name 'never runs as a command'. Verified in the real IDE (scripts/smoke.sh, Xvfb): settings.json has a file watcher {pattern "*.py", program "printf", arguments `'[%s]\n' "$(basename $FilePath$)"`}. Open proj/`x;touch PWNED;.py`, type a character, press Ctrl+S, and proj…
-- Settings export/import (File › Manage IDE Settings) now carries <config>/plugins/ without any install handling. crates/rustpy-settings/src/bundle.rs:11 SKIP_DIRS does not list 'plugins', import uses plain fs::write, and the branch reloads plugins after an import (crates/rustpy-ui/src/app.rs:4860; the plugin_host::reload doc names this case). Verified: install a plugin whose tool is `$PluginDir$/bin/run.sh` (0755) into config A, then export_bundle(A) and import_bundle(B). The plugin is active in B, but bin/run.sh is 0644, and running the tool the way the IDE does exits 126 'Permission denied'. …
-- A plugin update does not reload its TextMate grammar until restart, which contradicts 'changes apply without a restart'. crates/rustpy-ui/src/app/textmate_bundles.rs:361-372 (set_plugin_grammars) compares GrammarContribution values (plugin_id/path/language/extensions/scope_name). These are the same across versions because the path is <plugins>/<id>/…, so new grammar contents are never reloaded. Verified headless: Demo Kit 1.2.0 (highlights let/print and strings) with sample.toy open. Settings › Plugins › Install Plugin from Disk… version 1.3.0, whose grammar highlights only `x`, then OK. plugi…
-- reload() restores backups of uninstalled plugins. crates/rustpy-plugins/src/registry.rs:480-526, restore_to at 509-513. A `.old-*` backup that replace_dir could not delete (the case the original review raised) is renamed back whenever <plugins>/<id> is missing, including after the user uninstalls or deletes the plugin. rename keeps the plugin folder's install-time mtime, so the 'older than an hour' guard is usually met at once. It is not a crash signal. Verified: install com.example.back, leave .old-1-2-3 holding its plugin.json (mtime 3 h ago), uninstall, then PluginRegistry::load. The plugin…
-- $PluginDir$ program paths are not checked after quote removal; only arguments are. crates/rustpy-plugins/src/manifest.rs:554-557 runs check_macro_path on the raw program, and paths.rs NOT_PORTABLE does not include `'`. contrib.rs:1025-1040 checks the literal file. Verified: program `$PluginDir$/'..'/'..'/esc.sh`, with a literal file `'..'/'..'/esc.sh` in the plugin, validates and installs (that literal file gets chmod +x). Run the way the IDE runs it, it executes <config>/esc.sh, which is outside the plugin. A tool can already run `sh -c`, so the plugin gains no new capability. But the claim t…
-- Minor: inside "…" a newline in a macro value is written as backslash-newline (crates/rustpy-plugins/src/shell.rs:160-166), and sh removes that as a line continuation. With `"$FilePath$"` and the value `/p/a\nb.py`, the program gets `/p/ab.py` (verified with sh). This contradicts 'the shell reads exactly that text'. Fix: close and reopen the quote, for example `"'…'"`, for values that contain a newline.
+- NOT REPRODUCIBLE: tools run their program directly, so a file name is an argument and the
+  IDE never reads it as shell syntax. Smoke (Xvfb) with this exact watcher on
+  `x;touch PWNED;.py`: printf prints `[$(basename …/x;touch PWNED;.py)]` literally, no PWNED.
+  Regression test `plugin_host::tests::file_names_never_run_as_commands` (real runner).
+  Original finding: SECURITY CLAIM NOT TRUE for user External Tools and File Watchers. crates/rustpy-plugins/src/shell.rs:108-118 (substitute_all) only tracks ', " and \. It does not track `$(…)` or backquote nesting. Yet docs/configuration-directories.md:166-168, crates/rustpy-ui/src/plugin_host.rs:278-281 and shell.rs:131-133 promise that a file name 'never runs as a command'. Verified in the real IDE (scripts/smoke.sh, Xvfb): settings.json has a file watcher {pattern "*.py", program "printf", arguments `'[%s]\n' "$(basename $FilePath$)"`}. Open proj/`x;touch PWNED;.py`, type a character, press Ctrl+S, and proj…
+- NOT REPRODUCIBLE (fixed by 6cdbae0): `SKIP_DIRS` holds `plugins` (any case) for export
+  and import; `settings_bundles_leave_plugins_out` replays this repro (the plugin stays out of
+  B). Original finding: Settings export/import (File › Manage IDE Settings) now carries <config>/plugins/ without any install handling. crates/rustpy-settings/src/bundle.rs:11 SKIP_DIRS does not list 'plugins', import uses plain fs::write, and the branch reloads plugins after an import (crates/rustpy-ui/src/app.rs:4860; the plugin_host::reload doc names this case). Verified: install a plugin whose tool is `$PluginDir$/bin/run.sh` (0755) into config A, then export_bundle(A) and import_bundle(B). The plugin is active in B, but bin/run.sh is 0644, and running the tool the way the IDE does exits 126 'Permission denied'. …
+- NOT REPRODUCIBLE (fixed by 6cdbae0, grammar contributions carry the file's SHA-256): smoke
+  with Demo Kit 1.2.0 and sample.toy open, Settings › Plugins › Install Plugin from Disk…
+  1.3.0: the editor at once highlights only `x`. Test `a_plugin_update_brings_its_new_grammar`.
+  Original finding: A plugin update does not reload its TextMate grammar until restart, which contradicts 'changes apply without a restart'. crates/rustpy-ui/src/app/textmate_bundles.rs:361-372 (set_plugin_grammars) compares GrammarContribution values (plugin_id/path/language/extensions/scope_name). These are the same across versions because the path is <plugins>/<id>/…, so new grammar contents are never reloaded. Verified headless: Demo Kit 1.2.0 (highlights let/print and strings) with sample.toy open. Settings › Plugins › Install Plugin from Disk… version 1.3.0, whose grammar highlights only `x`, then OK. plugi…
+- NOT REPRODUCIBLE (fixed by 6cdbae0): a backup is restored only next to the staging
+  directory of the same upgrade; `an_uninstalled_plugin_does_not_come_back_from_a_stale_backup`
+  replays this repro. Original finding: reload() restores backups of uninstalled plugins. crates/rustpy-plugins/src/registry.rs:480-526, restore_to at 509-513. A `.old-*` backup that replace_dir could not delete (the case the original review raised) is renamed back whenever <plugins>/<id> is missing, including after the user uninstalls or deletes the plugin. rename keeps the plugin folder's install-time mtime, so the 'older than an hour' guard is usually met at once. It is not a crash signal. Verified: install com.example.back, leave .old-1-2-3 holding its plugin.json (mtime 3 h ago), uninstall, then PluginRegistry::load. The plugin…
+- FIXED (it reproduced again after the External Tools merge): 6cdbae0 checked commands as
+  `sh` reads them, but the IDE now reads them without escapes. `$PluginDir$/x\..\..\esc.bat`
+  passed as the file `x....esc.bat` while Windows runs `<plugins>/../esc.bat`;
+  `$PluginDir$/bin/'run'.sh` installed but the IDE ran the literal `…/bin/'run'.sh`; and the
+  `sh` quoting of `$PluginDir$` broke plugin tools whose configuration directory has a `'`
+  (the program became `…/it\s`) and doubled backslashes inside `"…"`. Validation and
+  `$PluginDir$` now use the IDE's syntax, and the program is written as the one word that was
+  checked. Tests: `backslashes_in_plugin_paths_are_not_escapes`,
+  `programs_are_checked_as_the_ide_reads_them`, `plugin_host::tests::plugin_tools_get_their_exact_paths`
+  (real runner, a configuration directory named with `'`, `"`, `$`, `\` and a backquote);
+  smoke: a plugin tool run from Tools › External Tools with the config dir `it's "cfg"`.
+  Original finding: $PluginDir$ program paths are not checked after quote removal; only arguments are. crates/rustpy-plugins/src/manifest.rs:554-557 runs check_macro_path on the raw program, and paths.rs NOT_PORTABLE does not include `'`. contrib.rs:1025-1040 checks the literal file. Verified: program `$PluginDir$/'..'/'..'/esc.sh`, with a literal file `'..'/'..'/esc.sh` in the plugin, validates and installs (that literal file gets chmod +x). Run the way the IDE runs it, it executes <config>/esc.sh, which is outside the plugin. A tool can already run `sh -c`, so the plugin gains no new capability. But the claim t…
+- NOT REPRODUCIBLE: the runner fills macros in after splitting, so a value is never
+  re-read; a file named `line\nbreak.py` reaches the program exactly
+  (`file_names_never_run_as_commands`), and `command.rs` tests cover line breaks in
+  `$PluginDir$`. Original finding: Minor: inside "…" a newline in a macro value is written as backslash-newline (crates/rustpy-plugins/src/shell.rs:160-166), and sh removes that as a line continuation. With `"$FilePath$"` and the value `/p/a\nb.py`, the program gets `/p/ab.py` (verified with sh). This contradicts 'the shell reads exactly that text'. Fix: close and reopen the quote, for example `"'…'"`, for values that contain a newline.
 
 ## Git workflows
 

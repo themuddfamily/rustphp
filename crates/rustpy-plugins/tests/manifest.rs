@@ -382,8 +382,9 @@ fn plist_grammars_and_plugin_dir_programs() {
     );
     let tool = &plugin.contributions.external_tools[0].tool;
     let dir_text = plugin.dir.to_string_lossy().to_string();
-    // The directory contains a space, so it is quoted for the shell the IDE runs tools with.
-    assert_eq!(tool.program, format!("'{dir_text}'/bin/run.sh"));
+    // The directory contains a space, so the program is quoted (the IDE splits
+    // a quoted program into words, and its first word is the program).
+    assert_eq!(tool.program, format!("\"{dir_text}/bin/run.sh\""));
     assert_eq!(tool.working_dir, format!("{dir_text}/bin"));
     assert_eq!(tool.group, "Spaced", "group defaults to the plugin name");
     assert!(!tool.show_console);
@@ -475,17 +476,7 @@ fn quoted_plugin_dir_runs_from_a_directory_with_spaces() {
     );
     let plugin = validate_plugin_dir(&dir).unwrap();
     let tool = &plugin.contributions.external_tools[0].tool;
-    // Run it the way the IDE does: a `sh` script `exec <program> <arguments>`.
-    let script = tmp.path().join("tool.sh");
-    std::fs::write(
-        &script,
-        format!("#!/bin/sh\nexec {} {}\n", tool.program, tool.arguments),
-    )
-    .unwrap();
-    let out = std::process::Command::new("sh")
-        .arg(&script)
-        .output()
-        .unwrap();
+    let out = common::run_like_the_ide(tool, &[], tmp.path());
     assert!(
         out.status.success(),
         "{}: {}",

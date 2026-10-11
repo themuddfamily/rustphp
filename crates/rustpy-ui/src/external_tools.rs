@@ -133,12 +133,18 @@ fn macro_value(name: &str, ctx: &MacroContext) -> Option<String> {
 }
 
 /// Replaces every known `$Name$` in `text`; unknown ones and lone `$` stay.
+/// `$$` represents one literal dollar, without interpreting the following text.
 pub fn expand_macros(text: &str, ctx: &MacroContext) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('$') {
         out.push_str(&rest[..start]);
         let after = &rest[start + 1..];
+        if let Some(literal) = after.strip_prefix('$') {
+            out.push('$');
+            rest = literal;
+            continue;
+        }
         let name_len = after.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(after.len());
         if name_len > 0 && after[name_len..].starts_with('$') {
             if let Some(v) = macro_value(&after[..name_len], ctx) {
@@ -192,7 +198,20 @@ pub fn split_template(s: &str) -> Vec<(String, bool)> {
 
 /// Whether running the tool asks for `$Prompt$` first.
 pub fn uses_prompt(program: &str, arguments: &str, working_dir: &str) -> bool {
-    [program, arguments, working_dir].iter().any(|s| s.contains("$Prompt$"))
+    [program, arguments, working_dir].iter().any(|text| {
+        let mut rest = *text;
+        while let Some(start) = rest.find('$') {
+            rest = &rest[start..];
+            if let Some(after) = rest.strip_prefix("$$") {
+                rest = after;
+            } else if rest.starts_with("$Prompt$") {
+                return true;
+            } else {
+                rest = &rest[1..];
+            }
+        }
+        false
+    })
 }
 
 /// Builds the command line of a tool. `exists` tells whether a path is an
@@ -431,6 +450,20 @@ mod tests {
 
     fn build(program: &str, args: &str, dir: &str, c: &MacroContext) -> Result<Invocation, InvocationError> {
         build_invocation(program, args, dir, c, |_| false)
+    }
+
+    #[test]
+    fn escaped_dollars_and_macro_values_are_never_reexpanded() {
+        let ctx = MacroContext {
+            file: Some(PathBuf::from("/p/$ProjectFileDir$ $$ 'file'\n.py")),
+            project_root: Some(PathBuf::from("/actual")),
+            ..Default::default()
+        };
+        assert!(!uses_prompt("$$Prompt$$/run", "--dir=$$Prompt$$", "$$Prompt$$"));
+        assert!(uses_prompt("run", "$$$Prompt$", ""));
+        assert_eq!(expand_macros("$$FilePath$$", &ctx), "$FilePath$");
+        assert_eq!(expand_macros("$$$ProjectFileDir$", &ctx), "$/actual");
+        assert_eq!(expand_macros("$FilePath$", &ctx), "/p/$ProjectFileDir$ $$ 'file'\n.py");
     }
 
     #[test]

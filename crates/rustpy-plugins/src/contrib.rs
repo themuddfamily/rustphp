@@ -10,6 +10,7 @@ use rustpy_settings::ExternalTool;
 use rustpy_templates::{LiveTemplate, TemplateContext, TemplateVariable};
 use serde_json::{Map, Value};
 
+use crate::command;
 use crate::error::PluginError;
 use crate::manifest::{
     normalize_extension, parse_manifest, unknown_keys, ExternalToolDecl, PluginManifest,
@@ -17,7 +18,6 @@ use crate::manifest::{
 };
 use crate::paths::{absolute, existing_file_inside, read_text_limited};
 use crate::sha256::sha256_hex;
-use crate::shell;
 
 /// Contribution files larger than this are rejected.
 const MAX_CONTRIBUTION_BYTES: u64 = 8 * 1024 * 1024;
@@ -87,11 +87,11 @@ pub struct GrammarContribution {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExternalToolContribution {
     pub plugin_id: String,
-    /// `$PluginDir$` is already replaced by the plugin directory — quoted for
-    /// `sh` in `program` and `arguments` (the IDE runs tools through `sh`; the
-    /// quoting fits where the macro stands: bare, inside `"…"` or inside
-    /// `'…'`), verbatim in `working_dir`. The IDE's own macros (`$FilePath$`,
-    /// …) are left for it.
+    /// `$PluginDir$` is already replaced by the plugin directory — in
+    /// `program` and `arguments` written in the IDE's External Tools syntax
+    /// (quoted where the directory needs it, to fit where the macro stands:
+    /// bare, inside `"…"` or inside `'…'`; `program` is one word), verbatim
+    /// in `working_dir`. The IDE's own macros (`$FilePath$`, …) are left for it.
     pub tool: ExternalTool,
 }
 
@@ -1029,20 +1029,29 @@ pub(crate) fn is_executable(path: &Path) -> bool {
     }
 }
 
+/// The program of a tool, read the way the IDE reads it: one word, after
+/// quote removal (`"$PluginDir$"/bin/'run'.sh` is `$PluginDir$/bin/run.sh`).
+fn program_word(decl: &ExternalToolDecl) -> Option<String> {
+    let words = command::split_words(decl.program.trim()).ok()?;
+    let [word] = <[String; 1]>::try_from(words).ok()?;
+    Some(word)
+}
+
 /// The file a `$PluginDir$/…` program names (relative to the plugin
-/// directory), read the way the shell reads the program: after quote removal,
+/// directory), read the way the IDE reads the program: after quote removal,
 /// so `"$PluginDir$"/bin/'run'.sh` names `bin/run.sh`.
 pub(crate) fn plugin_program(decl: &ExternalToolDecl) -> Option<String> {
-    let words = shell::split_words(decl.program.trim()).ok()?;
-    let [word] = words.as_slice() else {
-        return None;
-    };
+    let word = program_word(decl)?;
     let rel = word.strip_prefix(PLUGIN_DIR_MACRO)?.trim_start_matches('/');
     (!rel.is_empty()).then(|| rel.to_string())
 }
 
 /// The tool with `$PluginDir$` replaced, and the plugin file it runs (for
-/// `$PluginDir$/…` programs, which must exist).
+/// `$PluginDir$/…` programs, which must exist). The IDE reads the tool's
+/// command like any External Tool (see [`command`]), so the plugin directory
+/// is written in that syntax, quoted where it needs to be: the IDE reads back
+/// exactly the program word that was checked and the plugin's paths, whatever
+/// characters the configuration directory has.
 fn resolve_tool(
     decl: &ExternalToolDecl,
     dir: &Path,
@@ -1051,7 +1060,9 @@ fn resolve_tool(
     let program_file = plugin_program(decl)
         .map(|rel| existing_file_inside(dir, &rel))
         .transpose()?;
-    let dir_text = dir.to_string_lossy();
+    // Runtime tool macros must never interpret characters from this path.
+    // External Tools decodes `$$` to a literal dollar after splitting.
+    let dir_text = dir.to_string_lossy().replace('$', "$$");
     let group = decl.group.trim();
     let tool = ExternalTool {
         name: decl.name.trim().to_string(),
@@ -1060,8 +1071,16 @@ fn resolve_tool(
         } else {
             group.to_string()
         },
-        program: shell::substitute(decl.program.trim(), PLUGIN_DIR_MACRO, &dir_text),
-        arguments: shell::substitute(decl.arguments.trim(), PLUGIN_DIR_MACRO, &dir_text),
+        // One word, written so that the IDE reads it whole: as it is, or
+        // starting with a quote (a program with quotes inside is otherwise
+        // taken literally). Only a leading `$PluginDir$` is a macro there.
+        program: program_word(decl)
+            .map(|word| match word.strip_prefix(PLUGIN_DIR_MACRO) {
+                Some(rest) => command::quote(&format!("{dir_text}{rest}")),
+                None => command::quote(&word),
+            })
+            .ok_or_else(|| format!("`{}` must be a single command", decl.program.trim()))?,
+        arguments: command::substitute(decl.arguments.trim(), PLUGIN_DIR_MACRO, &dir_text),
         working_dir: decl.working_dir.trim().replace(PLUGIN_DIR_MACRO, &dir_text),
         show_console: decl.show_console,
         // Plugin tools have no shortcut of their own (the keymap can bind one).
@@ -1261,32 +1280,77 @@ mod tests {
         assert_eq!(plist_string(plist, "fileTypes"), None);
     }
 
+    /// The plugin directory is written in the IDE's command syntax, quoted
+    /// for its place: the IDE reads back the checked program and the plugin's
+    /// paths whatever the directory is called (`Application Support` on
+    /// macOS, a user named O'Brien, a `"`, `$` or `\` in a path).
     #[test]
     fn plugin_dir_is_quoted_for_its_place_in_the_command() {
-        let dir = Path::new("/Users/u/Library/Application Support/rustpy/plugins/com.x");
+        let tmp = tempfile::tempdir().unwrap();
+        let mut names = vec!["plain", "Application Support", "o'brien $y"];
+        if cfg!(unix) {
+            names.push("o'brien \"x\" $y \\ `z`");
+        }
+        for name in names {
+            let dir = tmp.path().join(name).join("com.x");
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            std::fs::write(dir.join("bin/run.sh"), "").unwrap();
+            let decl = ExternalToolDecl {
+                name: "Run".into(),
+                program: "$PluginDir$/bin/run.sh".into(),
+                arguments:
+                    "--a $PluginDir$/a.toml --b=\"$PluginDir$/b.toml\" '$PluginDir$/c' $FilePath$"
+                        .into(),
+                working_dir: "$PluginDir$/bin".into(),
+                ..ExternalToolDecl::default()
+            };
+            let d = dir.to_string_lossy().replace('$', "$$");
+            let (tool, file) = resolve_tool(&decl, &dir, "X").unwrap();
+            assert_eq!(file, Some(dir.join("bin/run.sh")));
+            assert_eq!(
+                command::split_words(&tool.program).unwrap(),
+                [format!("{d}/bin/run.sh")]
+            );
+            assert_eq!(
+                command::split_words(&tool.arguments).unwrap(),
+                [
+                    "--a".to_string(),
+                    format!("{d}/a.toml"),
+                    format!("--b={d}/b.toml"),
+                    format!("{d}/c"),
+                    "$FilePath$".to_string(),
+                ],
+                "{}",
+                tool.arguments
+            );
+            assert_eq!(tool.working_dir, format!("{d}/bin"));
+            // The IDE takes a program that does not start with a quote as it
+            // is, quotes included, so quotes in the manifest are resolved here:
+            // the program is the path itself, or starts with a quote.
+            let quoted = ExternalToolDecl {
+                program: "\"$PluginDir$\"/bin/'run'.sh".into(),
+                ..decl.clone()
+            };
+            let (tool, _) = resolve_tool(&quoted, &dir, "X").unwrap();
+            assert_eq!(
+                command::split_words(&tool.program).unwrap(),
+                [format!("{d}/bin/run.sh")]
+            );
+            assert!(
+                tool.program == format!("{d}/bin/run.sh") || tool.program.starts_with('"'),
+                "{}",
+                tool.program
+            );
+            if name != "plain" {
+                assert!(tool.program.starts_with('"'), "{}", tool.program);
+            }
+        }
         let decl = ExternalToolDecl {
-            name: "Run".into(),
             program: "$PluginDir$/bin/run.sh".into(),
-            arguments: "--a $PluginDir$/a.toml --b=\"$PluginDir$/b.toml\" '$PluginDir$/c'".into(),
-            working_dir: "$PluginDir$/bin".into(),
             ..ExternalToolDecl::default()
         };
-        // The program file does not exist here, so resolve the strings only.
-        let dir_text = dir.to_string_lossy();
-        let program = shell::substitute(&decl.program, PLUGIN_DIR_MACRO, &dir_text);
-        let arguments = shell::substitute(&decl.arguments, PLUGIN_DIR_MACRO, &dir_text);
-        assert_eq!(
-            shell::split_words(&format!("{program} {arguments}")).unwrap(),
-            [
-                format!("{dir_text}/bin/run.sh"),
-                "--a".to_string(),
-                format!("{dir_text}/a.toml"),
-                format!("--b={dir_text}/b.toml"),
-                format!("{dir_text}/c"),
-            ]
-        );
         assert_eq!(plugin_program(&decl).as_deref(), Some("bin/run.sh"));
-        // The program file is the one the shell runs: quotes are removed first.
+        // The program file is the one the IDE runs: quotes are removed first.
         let quoted = ExternalToolDecl {
             program: "\"$PluginDir$\"/bin/'run'.sh".into(),
             ..decl.clone()

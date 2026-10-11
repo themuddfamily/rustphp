@@ -7,15 +7,18 @@
 //! - color schemes: builtin, then the user's `<config>/colors`, then plugin
 //!   schemes (a user scheme with the same name wins),
 //! - keymaps: the bundled presets, then plugin keymaps (layered over Default),
-//! - external tools: the user's tools, then plugin tools (grouped in submenus),
+//! - external tools: the user's tools, then plugin tools (grouped in
+//!   submenus). Plugin tools run like the user's (`crate::external_tools`):
+//!   the program directly, without a shell, with the macros filled in inside
+//!   each argument; `$PluginDir$` was filled in when the plugin loaded,
 //! - file templates: offered in File › New from Plugin Template and the
 //!   project view's New menu,
 //! - TextMate grammars ([`textmate_grammars`]): loaded with the TextMate
 //!   bundles (the user's bundles win), for files without a built-in
-//!   highlighter whose extension the plugin declares,
-//! - tool macros: [`tool_macro_values`] and [`tool_script`] fill in
-//!   `$FilePath$` and the other macros of every external tool and file
-//!   watcher, handing the values to the shell the tools run in as variables.
+//!   highlighter whose extension the plugin declares.
+//!
+//! [`tool_macro_values`] fills in `$FilePath$` and the other macros of run
+//! configurations (parameters and working directory).
 //!
 //! The registry is loaded once per process, on first use, and replaced after
 //! every change made in Settings › Plugins, so changes apply without a
@@ -257,11 +260,12 @@ pub fn merge_external_tools(user: &[ExternalTool], plugins: &Contributions, plug
     out
 }
 
-/// The macros of External Tools and File Watchers (the user's and the
-/// plugins' tools) with their values for a run on `file`: `("FilePath",
-/// "/p/x.py")` stands for `$FilePath$`. These are the macros
-/// [`rustpy_plugins::TOOL_MACROS`] allows plugin tools to use (besides
-/// `$PluginDir$`, which is filled in when a plugin loads).
+/// The macros of run configurations (`IdeApp::expand_macros`) with their
+/// values for a run on `file`: `("FilePath", "/p/x.py")` stands for
+/// `$FilePath$`. They are the macros [`rustpy_plugins::TOOL_MACROS`] allows
+/// plugin tools to use (besides `$PluginDir$`, which is filled in when a
+/// plugin loads); External Tools and File Watchers fill in theirs with
+/// `crate::external_tools`.
 pub fn tool_macro_values(file: Option<&Path>, project_root: &Path, line: usize, interpreter_dir: Option<&Path>) -> Vec<(&'static str, String)> {
     let text = |p: Option<&std::ffi::OsStr>| p.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     vec![
@@ -275,20 +279,7 @@ pub fn tool_macro_values(file: Option<&Path>, project_root: &Path, line: usize, 
     ]
 }
 
-/// The `sh` script that runs a tool: `exec <program> <arguments>` (shell
-/// text) with the macros filled in by [`rustpy_plugins::tool_script`]. A
-/// value that is not a plain word reaches the shell in a variable, so a file
-/// name with spaces or shell syntax is one argument and never runs as a
-/// command, wherever the macro stands (also in `"$(basename $FilePath$)"`).
-/// Fails when a macro stands where the shell evaluates arithmetic and its
-/// value is not a number.
-pub fn tool_script(program: &str, arguments: &str, values: &[(&'static str, String)]) -> Result<String, String> {
-    let pairs: Vec<(&str, &str)> = values.iter().map(|(name, value)| (*name, value.as_str())).collect();
-    rustpy_plugins::tool_script(program, arguments, &pairs)
-}
-
-/// `text` with the macros replaced by their values as they are (for a
-/// working directory, which is a path, not shell text).
+/// `text` with the macros replaced by their values as they are.
 pub fn expand_macros_verbatim(text: &str, values: &[(&'static str, String)]) -> String {
     values.iter().fold(text.to_string(), |text, (name, value)| text.replace(&format!("${name}$"), value))
 }
@@ -558,52 +549,102 @@ mod tests {
         assert!(std::ptr::eq(intern(kind.clone()), intern(kind)), "kinds are interned once");
     }
 
-    /// The IDE fills in exactly the macros plugin tools may use (besides
-    /// `$PluginDir$`), or plugin tools would pass `$X$` on to the shell.
+    /// Plugin tools may use the macros of [`rustpy_plugins::TOOL_MACROS`]
+    /// (besides `$PluginDir$`, which is filled in when the plugin loads). The
+    /// External Tools runner must know each of them, or a plugin tool would
+    /// pass `$X$` on as written; run configurations fill in the same ones.
     #[test]
     fn the_ide_fills_every_plugin_tool_macro() {
-        let values = tool_macro_values(Some(Path::new("/p/my pkg/test_x.py")), Path::new("/p"), 7, Some(Path::new("/venv/bin")));
-        let names: Vec<&str> = values.iter().map(|(name, _)| *name).collect();
         let allowed: Vec<&str> = rustpy_plugins::TOOL_MACROS.iter().copied().filter(|m| *m != "PluginDir").collect();
-        assert_eq!(names, allowed);
+        let known: Vec<&str> = crate::external_tools::MACROS.iter().map(|(name, _)| *name).collect();
+        for m in &allowed {
+            assert!(known.contains(m), "${m}$ is not an External Tools macro");
+        }
+        let ctx = crate::external_tools::MacroContext { file: Some(PathBuf::from("/p/my pkg/test_x.py")), project_root: Some(PathBuf::from("/p")), line: Some(7), interpreter: Some(PathBuf::from("/venv/bin/python")), ..Default::default() };
         let all: String = allowed.iter().map(|m| format!("[${m}$]")).collect();
-        assert_eq!(expand_macros_verbatim(&all, &values), "[/p/my pkg/test_x.py][/p/my pkg][test_x.py][test_x][/p][7][/venv/bin]");
-        // Shell text gets values that are not plain words in variables; a working directory gets them as they are.
-        assert_eq!(
-            tool_script("pytest", "$FilePath$ -k \"$FileNameWithoutExtension$\" --line=$LineNumber$", &values).unwrap(),
-            "#!/bin/sh\nrustpy_FilePath='/p/my pkg/test_x.py'\nexec pytest \"${rustpy_FilePath}\" -k \"test_x\" --line=7\n"
-        );
+        let expected = "[/p/my pkg/test_x.py][/p/my pkg][test_x.py][test_x][/p][7][/venv/bin]";
+        assert_eq!(crate::external_tools::expand_macros(&all, &ctx), expected);
+        let values = tool_macro_values(Some(Path::new("/p/my pkg/test_x.py")), Path::new("/p"), 7, Some(Path::new("/venv/bin")));
+        assert_eq!(values.iter().map(|(name, _)| *name).collect::<Vec<_>>(), allowed);
+        assert_eq!(expand_macros_verbatim(&all, &values), expected);
         assert_eq!(expand_macros_verbatim("$FileDir$/out", &values), "/p/my pkg/out");
-        // Without a file the file macros are empty (and vanish from a command line).
+        // Without a file the file macros are empty.
         let none = tool_macro_values(None, Path::new("/p"), 1, None);
         assert_eq!(expand_macros_verbatim("[$FilePath$][$FileDir$][$FileName$][$FileNameWithoutExtension$][$PyInterpreterDirectory$]", &none), "[][][][][]");
-        assert_eq!(tool_script("ruff", "check $FilePath$", &none).unwrap(), "#!/bin/sh\nexec ruff check \n");
     }
 
-    /// Review finding: a file watcher `printf '[%s]\n' "$(basename $FilePath$)"`
-    /// on `x;touch PWNED;.py` created PWNED, because `$(…)` inside "…" was
-    /// taken for quoted text and the file name was pasted into the script.
+    /// Runs `tool` on `file` the way the IDE does: the command line of
+    /// [`crate::external_tools::tool_invocation`], spawned as the Run tool
+    /// window spawns it (`app/tools_ui.rs`, `run_invocation`). Returns stdout.
+    #[cfg(unix)]
+    fn run_like_the_ide(tool: &ExternalTool, file: &Path, project: &Path) -> String {
+        use rustpy_run::{RunConfig, RunConfigKind, RunSession};
+        let ctx = crate::external_tools::MacroContext { file: Some(file.to_path_buf()), project_root: Some(project.to_path_buf()), ..Default::default() };
+        let inv = crate::external_tools::tool_invocation(tool, &ctx).unwrap();
+        let working_dir = inv.working_dir.map(|d| project.join(d)).unwrap_or_else(|| project.to_path_buf());
+        let cfg = RunConfig { name: tool.name.clone(), kind: RunConfigKind::Program { program: inv.program, args: inv.args }, working_dir: Some(working_dir), temporary: true, add_content_roots: false, add_source_roots: false, ..Default::default() };
+        let (program, args, cwd, env) = RunSession::command_for(&cfg, None, project);
+        let out = std::process::Command::new(&program).args(&args).current_dir(&cwd).envs(&env).output().unwrap_or_else(|e| panic!("{} ({:?}): {e}", program.display(), tool.program));
+        assert!(out.status.success(), "{program:?} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// Review finding (security): a file watcher `printf '[%s]\n' "$(basename
+    /// $FilePath$)"` on `x;touch PWNED;.py` created PWNED while tools ran as
+    /// `sh` scripts. Tools run their program directly: a file name is an
+    /// argument (or part of one), and the IDE never reads it as a command.
     #[cfg(unix)]
     #[test]
-    fn file_names_never_run_inside_command_substitutions() {
-        let dir = std::env::temp_dir().join(format!("rustpy-tool-script-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let run = |arguments: &str, file: &str| {
-            let values = tool_macro_values(Some(dir.join(file).as_path()), &dir, 1, None);
-            let script = dir.join("tool.sh");
-            std::fs::write(&script, tool_script("printf", arguments, &values).unwrap()).unwrap();
-            let out = std::process::Command::new("sh").arg(&script).current_dir(&dir).output().unwrap();
-            assert!(out.status.success(), "{out:?}");
-            String::from_utf8(out.stdout).unwrap()
-        };
-        assert_eq!(run("'[%s]\\n' \"$(basename $FilePath$)\"", "x;touch PWNED;.py"), "[x;touch PWNED;.py]\n");
-        assert_eq!(run("'[%s]\\n' \"$(basename \"$FilePath$\")\"", "a\"$(touch M)\".py"), "[a\"$(touch M)\".py]\n");
-        assert_eq!(run("'[%s]\\n' \"`basename \\\"$FileName$\\\"`\"", "b `touch M` c.py"), "[b `touch M` c.py]\n");
-        assert!(!dir.join("PWNED").exists() && !dir.join("M").exists(), "a file name ran as a command");
-        // Arithmetic evaluates text: a file name there is refused, a line number works.
-        let values = tool_macro_values(Some(dir.join("a[$(touch M)].py").as_path()), &dir, 12, None);
-        assert!(tool_script("echo", "$(( $FileName$ ))", &values).unwrap_err().contains("not a number"));
-        assert!(tool_script("echo", "$(( $LineNumber$ + 1 ))", &values).unwrap().ends_with("exec echo $(( 12 + 1 ))\n"));
-        std::fs::remove_dir_all(&dir).ok();
+    fn file_names_never_run_as_commands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path();
+        let watcher = ExternalTool { name: "Watcher".into(), program: "printf".into(), arguments: "'[%s]\\n' \"$(basename $FilePath$)\" $FileName$".into(), ..Default::default() };
+        // A line break stays one too (a script for `sh` once lost it: inside
+        // "…" it was written as a backslash-newline, a line continuation).
+        for name in ["x;touch PWNED;.py", "a\"$(touch PWNED)\".py", "b `touch PWNED` c.py", "d'$(touch PWNED)'.py", "line\nbreak.py"] {
+            let file = project.join(name);
+            assert_eq!(run_like_the_ide(&watcher, &file, project), format!("[$(basename {})]\n[{name}]\n", file.display()));
+        }
+        assert!(!project.join("PWNED").exists(), "a file name ran as a command");
+    }
+
+    /// Plugin tools run through the same runner as the user's tools. Their
+    /// `$PluginDir$` is filled in when the plugin loads, so it must reach the
+    /// program exactly, whatever the configuration directory is called (`'`,
+    /// `"`, `$`, `\`, spaces), and a `$PluginDir$` program must be the file
+    /// that was checked and made executable.
+    #[cfg(unix)]
+    #[test]
+    fn plugin_tools_get_their_exact_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join("bin")).unwrap();
+        std::fs::create_dir_all(src.join("data")).unwrap();
+        let manifest = serde_json::json!({"id": "com.example.paths", "name": "Paths", "version": "1.0.0", "contributes": {"external_tools": [
+            {"name": "Bare", "program": "$PluginDir$/bin/run.sh", "arguments": "$PluginDir$/data \"$PluginDir$/data/a b.txt\" '$PluginDir$/data/plain.txt' --file=$FilePath$"},
+            {"name": "Quoted", "program": "\"$PluginDir$\"/bin/'run'.sh", "arguments": "--dir=\"$PluginDir$\" \"it's\" 'say \"hi\"'"},
+            {"name": "Inner", "program": "$PluginDir$/bin/'run'.sh"},
+            {"name": "Single", "program": "'$PluginDir$'/bin/run.sh", "arguments": "\"$FileName$\" '' $FileDir$/out"},
+            {"name": "Whole", "program": "\"$PluginDir$/bin/run.sh\"", "arguments": "-x", "working_dir": "$PluginDir$"}
+        ]}});
+        std::fs::write(src.join("plugin.json"), manifest.to_string()).unwrap();
+        std::fs::write(src.join("bin/run.sh"), "#!/bin/sh\nprintf '[%s]\\n' \"$0\" \"$@\"\n").unwrap();
+        std::fs::write(src.join("data/a b.txt"), "").unwrap();
+        std::fs::write(src.join("data/plain.txt"), "").unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let file = project.join("x;touch PWNED;.py");
+        for config in ["plain", "it's \"my\" $config \\ `dir`", "$FilePath$ $ProjectFileDir$ $Prompt$ $$ line\nbreak"] {
+            let mut registry = rustpy_plugins::PluginRegistry::load(&tmp.path().join(config));
+            let p = registry.install_from_dir(&src).unwrap().dir.display().to_string();
+            let tools = registry.contributions().external_tools;
+            let out = |name: &str| run_like_the_ide(&tools.iter().find(|c| c.tool.name == name).unwrap().tool, &file, &project);
+            assert_eq!(out("Bare"), format!("[{p}/bin/run.sh]\n[{p}/data]\n[{p}/data/a b.txt]\n[{p}/data/plain.txt]\n[--file={}]\n", file.display()), "{config}");
+            assert_eq!(out("Quoted"), format!("[{p}/bin/run.sh]\n[--dir={p}]\n[it's]\n[say \"hi\"]\n"), "{config}");
+            assert_eq!(out("Inner"), format!("[{p}/bin/run.sh]\n"), "{config}");
+            assert_eq!(out("Single"), format!("[{p}/bin/run.sh]\n[x;touch PWNED;.py]\n[]\n[{}/out]\n", project.display()), "{config}");
+            assert_eq!(out("Whole"), format!("[{p}/bin/run.sh]\n[-x]\n"), "{config}");
+        }
+        assert!(!project.join("PWNED").exists());
     }
 }
