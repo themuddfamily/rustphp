@@ -3,9 +3,9 @@
 //!
 //! Files come from two places: open editors push their text with
 //! [`Analysis::set_file_text`], everything else is read from disk on demand.
-//! Disk copies remember the size and modification time they were read with,
-//! so a file changed outside the editor (git, a formatter, a multi-file
-//! refactoring, ...) is re-read instead of serving stale text and offsets.
+//! Disk copies retain the VFS byte revision they were read with. Content
+//! checks detect edits even when size and modification time are preserved.
+//! A file changed outside the editor is re-read under its stable identity.
 //!
 //! Disk copies are a bounded cache ([`CacheLimits`]): beyond the limits the
 //! least recently used ones are dropped. Their ids stay valid — the next
@@ -21,7 +21,8 @@ use std::time::{Instant, SystemTime};
 
 use parking_lot::RwLock;
 use rustc_hash::{FxHashMap, FxHashSet};
-use rustpy_core::{FileId, FileIdAllocator};
+use rustpy_core::FileId;
+use rustpy_core::vfs::{Vfs, FileKey, ContentRevision, ReadLimits, normalize_path};
 use rustpy_syntax::Parse;
 
 use crate::module::{ModuleResolver, ModuleSource};
@@ -66,6 +67,7 @@ pub struct FileInfo {
     /// Stamp of the disk contents the text was read from (`None` for editor
     /// text and for virtual files such as bundled stubs).
     pub disk_stamp: Option<DiskStamp>,
+    pub disk_revision: Option<ContentRevision>,
     /// When the stamp was last compared with the disk (database clock, ms).
     checked_ms: AtomicU64,
     /// Flow analysis of this version's scopes, computed on demand.
@@ -89,7 +91,7 @@ impl FileInfo {
     fn with_parse(id: FileId, path: PathBuf, module_name: Option<String>, text: String, parse: Parse, is_stub: bool, is_open: bool, env: &crate::static_cond::StaticEnv) -> Self {
         let static_env = is_stub.then(|| env.clone());
         let scopes = scope::build_with(&parse, static_env.as_ref());
-        Self { id, path, module_name, text: Arc::from(text), parse, scopes, is_stub, is_open, static_env, disk_stamp: None, checked_ms: AtomicU64::new(0), last_used: AtomicU64::new(0), flow: Default::default(), deprecated_names: std::sync::OnceLock::new() }
+        Self { id, path, module_name, text: Arc::from(text), parse, scopes, is_stub, is_open, static_env, disk_stamp: None, disk_revision: None, checked_ms: AtomicU64::new(0), last_used: AtomicU64::new(0), flow: Default::default(), deprecated_names: std::sync::OnceLock::new() }
     }
     pub fn is_package_init(&self) -> bool {
         self.path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s == "__init__")
@@ -105,7 +107,7 @@ struct Files {
     by_module: FxHashMap<String, Option<FileId>>,
     /// Disk copies dropped to bound the cache: their ids (still in
     /// `by_path` / `by_module`) are re-read on the next lookup.
-    evicted: FxHashMap<FileId, (PathBuf, Option<DiskStamp>)>,
+    evicted: FxHashMap<FileId, (PathBuf, Option<DiskStamp>, Option<ContentRevision>)>,
     /// Number and total text size of the evictable entries of `by_id` (disk
     /// copies not owned by an editor), kept up to date by `put` / `take`.
     disk_count: usize,
@@ -171,7 +173,7 @@ impl Files {
                 break;
             }
             if let Some(f) = self.take(&id) {
-                self.evicted.insert(id, (f.path.clone(), f.disk_stamp));
+                self.evicted.insert(id, (f.path.clone(), f.disk_stamp, f.disk_revision));
             }
         }
     }
@@ -225,19 +227,20 @@ impl Default for CacheLimits {
 pub struct Analysis {
     pub resolver: ModuleResolver,
     files: RwLock<Files>,
-    ids: FileIdAllocator,
+    pub vfs: Arc<Vfs>,
     runtime_types: RwLock<Arc<crate::runtime_types::RuntimeTypes>>,
     runtime_docs: RwLock<Arc<crate::runtime_docs::RuntimeDocs>>,
     clock: Instant,
     max_files: AtomicUsize,
     max_bytes: AtomicUsize,
+    max_file_bytes: AtomicUsize,
     revisions: parking_lot::Mutex<Revisions>,
 }
 
 impl Analysis {
     pub fn new(resolver: ModuleResolver) -> Self {
         let limits = CacheLimits::default();
-        Self { resolver, files: RwLock::new(Files::default()), ids: FileIdAllocator::new(), runtime_types: RwLock::new(Arc::default()), clock: Instant::now(), max_files: AtomicUsize::new(limits.max_files), max_bytes: AtomicUsize::new(limits.max_bytes), revisions: parking_lot::Mutex::new(Revisions::default()), runtime_docs: RwLock::new(Arc::default()) }
+        Self { resolver, files: RwLock::new(Files::default()), vfs: Arc::new(Vfs::new()), runtime_types: RwLock::new(Arc::default()), clock: Instant::now(), max_files: AtomicUsize::new(limits.max_files), max_bytes: AtomicUsize::new(limits.max_bytes), max_file_bytes: AtomicUsize::new(ReadLimits::default().max_file_bytes), revisions: parking_lot::Mutex::new(Revisions::default()), runtime_docs: RwLock::new(Arc::default()) }
     }
 
     /// A counter that changes whenever something other than `path`'s own
@@ -246,7 +249,7 @@ impl Analysis {
     /// while its text and this revision are unchanged, so caches key them by
     /// both. It may change more often than strictly needed, never less.
     pub fn revision_excluding(&self, path: &Path) -> u64 {
-        self.revisions.lock().excluding(path)
+        self.revisions.lock().excluding(&normalize_path(path))
     }
 
     fn world_changed(&self) {
@@ -300,7 +303,7 @@ impl Analysis {
 
     /// Registers or updates the text of a file (open editor content).
     pub fn set_file_text(&self, path: &Path, text: &str) -> FileId {
-        let path = path.to_path_buf();
+        let path = normalize_path(path);
         // Reparse incrementally from the previous version, outside the lock.
         let previous = {
             let files = self.files.read();
@@ -318,7 +321,7 @@ impl Analysis {
         let id = match files.by_path.get(&path) {
             Some(id) => *id,
             None => {
-                let id = self.ids.alloc();
+                let id = self.vfs.id(Vfs::real_key(&path));
                 files.by_path.insert(path.clone(), id);
                 id
             }
@@ -336,10 +339,12 @@ impl Analysis {
 
     /// Removes an open file's content (falls back to disk on next access).
     pub fn close_file(&self, path: &Path) {
+        let path = normalize_path(path);
+        let path = path.as_path();
         self.world_changed();
         let mut files = self.files.write();
-        if let Some(id) = files.by_path.remove(path) {
-            files.evicted.remove(&id);
+        if let Some(id) = files.by_path.get(path).copied() {
+            files.evicted.insert(id, (path.to_path_buf(), None, None));
             let module = files.take(&id).and_then(|f| f.module_name.clone());
             if let Some(m) = module {
                 files.by_module.remove(&m);
@@ -365,6 +370,8 @@ impl Analysis {
     /// placeholder (a namespace package's `__init__.py`) changes the set of
     /// files when it appears.
     pub fn invalidate_paths(&self, paths: &[PathBuf]) {
+        let normalized: Vec<_> = paths.iter().map(|p| normalize_path(p)).collect();
+        let paths = normalized.as_slice();
         // Ask the file system before taking the lock.
         let mut seen: FxHashSet<&Path> = FxHashSet::default();
         let touched: Vec<(&Path, bool)> = paths.iter().map(PathBuf::as_path).filter(|p| seen.insert(p)).map(|p| (p, p.is_file())).collect();
@@ -423,7 +430,7 @@ impl Analysis {
         self.world_changed();
         let mut files = self.files.write();
         let mut disk: Vec<PathBuf> = files.by_id.values().filter(|f| !f.is_open && !f.path.starts_with("<typeshed>")).map(|f| f.path.clone()).collect();
-        disk.extend(files.evicted.values().map(|(p, _)| p.clone()));
+        disk.extend(files.evicted.values().map(|(p, _, _)| p.clone()));
         for p in &disk {
             let _ = files.drop_disk_entry(p);
         }
@@ -442,16 +449,15 @@ impl Analysis {
     }
 
     pub fn file(&self, id: FileId) -> Option<Arc<FileInfo>> {
-        let (path, stamp) = {
+        let (cached, evicted) = {
             let files = self.files.read();
-            if let Some(f) = files.by_id.get(&id) {
-                return Some(f.clone());
-            }
-            files.evicted.get(&id).cloned()?
+            (files.by_id.get(&id).cloned(), files.evicted.get(&id).cloned())
         };
+        if let Some(file) = cached { return self.fresh(file, true); }
+        let (path, stamp, revision) = evicted?;
         // Dropped from the cache: read it again under the same id.
         let f = self.load(&path, Some(id))?;
-        if f.disk_stamp != stamp {
+        if f.disk_stamp != stamp || f.disk_revision != revision {
             self.world_changed();
         }
         Some(f)
@@ -466,6 +472,8 @@ impl Analysis {
     /// disk copy is re-read when the file changed on disk since it was read,
     /// and forgotten when the file was deleted.
     pub fn file_for_path(&self, path: &Path) -> Option<Arc<FileInfo>> {
+        let normalized = if path.starts_with("<typeshed>") { path.to_path_buf() } else { normalize_path(path) };
+        let path = normalized.as_path();
         match self.cached(path) {
             Some(f) => self.fresh(f, true),
             None => self.load(path, None),
@@ -476,16 +484,18 @@ impl Analysis {
     /// a file that is not cached: project-wide searches test it before
     /// paying for a parse.
     pub fn current_text(&self, path: &Path) -> Option<Arc<str>> {
+        let normalized = if path.starts_with("<typeshed>") { path.to_path_buf() } else { normalize_path(path) };
+        let path = normalized.as_path();
         match self.cached(path) {
             Some(f) => self.fresh(f, true).map(|f| f.text.clone()),
-            None => std::fs::read_to_string(path).ok().map(Arc::from),
+            None => self.vfs.read(path, self.read_limits()).ok().and_then(|s| std::str::from_utf8(&s.bytes).ok().map(Arc::from)),
         }
     }
 
     /// `f`, or its current contents when the disk copy changed since it was
     /// read (`force`: compare even if the stamp was compared moments ago).
     fn fresh(&self, f: Arc<FileInfo>, force: bool) -> Option<Arc<FileInfo>> {
-        let Some(stamp) = f.disk_stamp else { return Some(f) };
+        let Some(_) = f.disk_stamp else { return Some(f) };
         let now = self.now_ms();
         if f.last_used.load(Ordering::Relaxed) != now {
             f.last_used.store(now, Ordering::Relaxed);
@@ -493,39 +503,45 @@ impl Analysis {
         if !force && now.saturating_sub(f.checked_ms.load(Ordering::Relaxed)) < RECHECK_MS {
             return Some(f);
         }
-        match DiskStamp::of(&f.path) {
-            Some(s) if s == stamp => {
+        match self.vfs.read(&f.path, self.read_limits()) {
+            Ok(snapshot) if Some(snapshot.revision) == f.disk_revision => {
                 f.checked_ms.store(now, Ordering::Relaxed);
                 Some(f)
             }
-            Some(_) => {
+            Ok(_) => {
                 self.world_changed();
                 self.load(&f.path, Some(f.id))
             }
-            None => {
-                self.invalidate_path(&f.path);
-                None
-            }
+            Err(_) => { self.invalidate_path(&f.path); None }
         }
+    }
+
+    pub fn set_read_limits(&self, limits: ReadLimits) {
+        self.max_file_bytes.store(limits.max_file_bytes, Ordering::Relaxed);
+        self.set_cache_limits(CacheLimits { max_files: limits.max_cached_files, max_bytes: limits.max_cached_bytes });
+    }
+    pub fn read_limits(&self) -> ReadLimits {
+        let limits = self.cache_limits();
+        ReadLimits { max_file_bytes: self.max_file_bytes.load(Ordering::Relaxed), max_cached_bytes: limits.max_bytes, max_cached_files: limits.max_files }
     }
 
     /// Reads `path` from disk (re-using `reuse` as its id when re-reading a
     /// cached file, so ids held elsewhere stay valid; a path known from
     /// before keeps its id too).
     fn load(&self, path: &Path, reuse: Option<FileId>) -> Option<Arc<FileInfo>> {
-        // Stamp before reading: a write racing the read is noticed next time.
-        let stamp = DiskStamp::of(path);
-        let Ok(text) = std::fs::read_to_string(path) else {
-            if reuse.is_some() || self.files.read().by_path.contains_key(path) {
-                self.invalidate_path(path);
-            }
-            return None;
+        let normalized = normalize_path(path);
+        let path = normalized.as_path();
+        let snapshot = match self.vfs.read(path, self.read_limits()) {
+            Ok(snapshot) => snapshot,
+            Err(_) => { if reuse.is_some() { self.invalidate_path(path); } return None; }
         };
-        let known = reuse.or_else(|| self.files.read().by_path.get(path).copied());
-        let id = known.unwrap_or_else(|| self.ids.alloc());
+        let text = std::str::from_utf8(&snapshot.bytes).ok()?.to_owned();
+        let stamp = DiskStamp::of(path);
+        let id = snapshot.id;
         let module_name = self.resolver.module_name_of(path);
         let is_stub = path.extension().and_then(|e| e.to_str()) == Some("pyi");
         let mut info = FileInfo::new(id, path.to_path_buf(), module_name.clone(), text, is_stub, false, &self.resolver.static_env());
+        info.disk_revision = Some(snapshot.revision);
         info.disk_stamp = Some(stamp.unwrap_or(DiskStamp { len: info.text.len() as u64, mtime: None }));
         let now = self.now_ms();
         info.checked_ms = AtomicU64::new(now);
@@ -562,7 +578,8 @@ impl Analysis {
         match hit {
             Some(None) => return None,
             Some(Some(id)) => {
-                if let Some(f) = self.file(id).and_then(|f| self.fresh(f, false)) {
+                let cached = self.files.read().by_id.get(&id).cloned();
+                if let Some(f) = match cached { Some(f) => self.fresh(f, false), None => self.file(id) } {
                     return Some(f);
                 }
                 // The file is gone: resolve the name again.
@@ -598,7 +615,8 @@ impl Analysis {
             return Some(f);
         }
         // Unknown, or dropped since: insert it.
-        let id = self.ids.alloc();
+        let snapshot = self.vfs.publish(FileKey::Virtual(path.clone()), Arc::from(text.as_bytes()), self.read_limits()).ok()?;
+        let id = snapshot.id;
         let info = Arc::new(FileInfo::new(id, path.clone(), module_name, text, is_stub, false, &self.resolver.static_env()));
         let mut files = self.files.write();
         // Another thread inserted it meanwhile: keep the first copy (one id per file).
@@ -677,6 +695,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ids_survive_close_and_content_revisions_ignore_restored_metadata() {
+        let dir = tempdir::TempDir::new("rustpy-vfs-db").unwrap();
+        let path = dir.path().join("m.py"); std::fs::write(&path, "x=1\n").unwrap();
+        let db = Analysis::for_project(dir.path()); let id = db.set_file_text(&path, "editor=1\n");
+        assert_eq!(db.vfs.read(&path, db.read_limits()).unwrap().id, id);
+        db.close_file(&dir.path().join("./m.py")); let first = db.file(id).unwrap(); assert_eq!(&*first.text, "x=1\n");
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap(); std::fs::write(&path, "x=2\n").unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();
+        let second = db.file(id).unwrap(); assert_eq!(first.id, second.id); assert_ne!(first.disk_revision, second.disk_revision); assert_eq!(&*second.text, "x=2\n");
+        assert_eq!(db.set_file_text(&dir.path().join("./m.py"), "editor=2\n"), id);
+        assert_eq!(db.current_text(&path).as_deref(), Some("editor=2\n"));
+    }
+
+    #[test]
     fn loads_builtins_and_open_files() {
         let db = Analysis::for_project(Path::new("/nonexistent-root"));
         let b = db.builtins().unwrap();
@@ -692,6 +724,17 @@ mod tests {
         // relative import inside a stub package
         let rel = db.module_relative(&os_path, 1, "").unwrap();
         assert_eq!(rel.module_name.as_deref(), Some("os"));
+    }
+
+    #[test]
+    fn evicted_same_metadata_edits_change_world_revision_and_limits_are_caller_controlled() {
+        let dir = tempdir::TempDir::new("rustpy-vfs-evicted").unwrap(); let path = dir.path().join("m.py"); std::fs::write(&path, "x=1\n").unwrap();
+        let db = Analysis::for_project(dir.path()); db.set_read_limits(ReadLimits { max_file_bytes: 10, max_cached_bytes: 0, max_cached_files: 0 });
+        let first = db.file_for_path(&path).unwrap(); let revision = db.revision_excluding(Path::new("/other.py"));
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap(); std::fs::write(&path, "x=2\n").unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();
+        assert_eq!(&*db.file(first.id).unwrap().text, "x=2\n"); assert_ne!(db.revision_excluding(Path::new("/other.py")), revision);
+        db.set_read_limits(ReadLimits { max_file_bytes: 2, max_cached_bytes: 0, max_cached_files: 0 }); assert!(db.current_text(&path).is_none());
     }
 
     #[test]

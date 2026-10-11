@@ -88,7 +88,7 @@ impl IdeApp {
         if show {
             // As in PyCharm, documents are saved before a tool runs (a File
             // Watcher runs right after its file was saved).
-            self.save_all();
+            if !self.save_all() { return; }
         }
         let id = self.next_session_id;
         self.next_session_id += 1;

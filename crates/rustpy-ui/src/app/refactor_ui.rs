@@ -300,7 +300,7 @@ impl IdeApp {
         let typed = typed.trim();
         let name = typed.strip_suffix(".py").unwrap_or(typed);
         let Some(analysis) = self.analysis_handle() else { return Err("No project".into()) };
-        self.save_all();
+        if !self.save_all() { return Err("Save failed; refactoring cancelled".into()); }
         self.sync_open_tabs_now();
         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
         let files = self.project_files();
