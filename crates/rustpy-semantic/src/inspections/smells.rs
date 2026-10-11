@@ -94,8 +94,8 @@ fn redeclarations(file: &Arc<FileInfo>, root: &SyntaxNode, sink: &mut Sink) {
             let defs: Vec<_> = ids.iter().map(|id| file.scopes.binding(*id)).filter(|b| matches!(b.kind, BindingKind::Function | BindingKind::Class)).collect();
             for pair in defs.windows(2) {
                 let (b1, b2) = (pair[0], pair[1]);
-                let n1 = crate::refactor::node_with_range(root, b1.node_range);
-                let n2 = crate::refactor::node_with_range(root, b2.node_range);
+                let n1 = crate::edit_helpers::node_with_range(root, b1.node_range);
+                let n2 = crate::edit_helpers::node_with_range(root, b2.node_range);
                 let (Some(n1), Some(n2)) = (n1, n2) else { continue };
                 if n1.parent() != n2.parent() {
                     continue;

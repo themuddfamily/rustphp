@@ -92,7 +92,7 @@ fn callable_signature(inf: &Inferer<'_>, file: &Arc<FileInfo>, callee: &ast::Exp
     let mut annotated: Vec<String> = Vec::new();
     if let Some(def) = &sig.def {
         let f = inf.db.file(def.file)?;
-        let node = crate::refactor::node_with_range(&f.parse.syntax_node(), def.range).and_then(ast::FuncDef::cast)?;
+        let node = crate::edit_helpers::node_with_range(&f.parse.syntax_node(), def.range).and_then(ast::FuncDef::cast)?;
         for d in node.decorators() {
             let name = d.name_text().unwrap_or_default();
             if !SIGNATURE_PRESERVING.contains(&name.as_str()) {

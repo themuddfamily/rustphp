@@ -20,9 +20,10 @@ use rustpy_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use crate::db::{Analysis, FileInfo};
 use crate::hierarchy;
 use crate::infer::Inferer;
-use crate::refactor::{
-    after_last_line, ancestor_at, deletion_range, element_with_comma, expr_at, indent_at, is_identifier, line_end, line_start, next_line_start, node_with_range, normalize, reindent, rng, slice,
-    stmt_lines, token_at, Edit, Refactoring,
+use crate::refactor::{expr_at, Refactoring};
+use crate::edit_helpers::{
+    after_last_line, ancestor_at, deletion_range, element_with_comma, indent_at, is_identifier, line_end, line_start, next_line_start, node_with_range, normalize, reindent, rng, slice,
+    stmt_lines, token_at, Edit,
 };
 use crate::scope::{BindingKind, ImportInfo};
 use crate::types::{ClassRef, Type};
@@ -1647,7 +1648,7 @@ pub fn apply_file_ops(files: &mut BTreeMap<PathBuf, String>, ops: &[FileOp]) {
     for op in ops {
         if let FileOp::Edit(p, edits) = op {
             if let Some(t) = files.get_mut(p) {
-                *t = crate::refactor::apply_edits(t, edits);
+                *t = crate::edit_helpers::apply_edits(t, edits);
             }
         }
     }
@@ -1679,7 +1680,7 @@ pub fn apply_file_ops(files: &mut BTreeMap<PathBuf, String>, ops: &[FileOp]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::refactor::{apply_edits, ts};
+    use crate::edit_helpers::{apply_edits, ts};
 
     fn setup(files: &[(&str, &str)]) -> (Analysis, Vec<Arc<FileInfo>>) {
         let db = Analysis::for_project(Path::new("/proj"));

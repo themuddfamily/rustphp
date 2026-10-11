@@ -12,7 +12,7 @@ use rustpy_syntax::SyntaxKind;
 
 use crate::db::{Analysis, FileInfo};
 use crate::infer::Inferer;
-use crate::refactor::{node_with_range, token_at};
+use crate::edit_helpers::{node_with_range, token_at};
 use crate::types::{ClassRef, Signature, Type};
 use crate::usages;
 
