@@ -3,6 +3,7 @@
 
 mod document;
 mod encoding;
+mod marker;
 mod position;
 mod undo;
 pub mod util;
@@ -12,3 +13,5 @@ pub use document::{ContentCheckpoint, Document, Edit, EditError, EditGroup, Sele
 pub use encoding::{is_python_source_path, Encoding, EncodingError, LineEnding};
 pub use rustpy_core::{Position, TextRange, TextSize};
 pub use undo::{HistoryEntry, HistoryError, HistoryId, Transaction, TransactionToken};
+
+pub use marker::{Affinity, DocumentId, JournalCursor, MarkerError, MarkerId, MarkerPosition, PointDeletion, RangeDeletion};

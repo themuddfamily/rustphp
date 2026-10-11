@@ -350,7 +350,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     // folding is off; the primary caret is never inside a hidden region.
     if cfg.settings.code_folding {
         state.apply_default_folds(cfg.settings.fold_imports_by_default, cfg.settings.fold_docstrings_by_default && !super::doc_render::renders_any(state));
-    } else if !state.folded.is_empty() {
+    } else {
         state.expand_all_folds();
     }
     let caret_head = state.primary().head();

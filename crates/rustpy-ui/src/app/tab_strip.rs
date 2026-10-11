@@ -111,6 +111,7 @@ impl IdeApp {
     /// selects its left neighbour, else the next tab, and an emptied group hands
     /// over to the other group's editor.
     pub(super) fn close_tab(&mut self, i: usize) {
+        self.reconcile_document_markers();
         if i >= self.tabs.len() {
             return;
         }

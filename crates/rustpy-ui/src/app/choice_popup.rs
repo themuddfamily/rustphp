@@ -99,7 +99,7 @@ impl IdeApp {
         }
         if consume(ui, egui::Key::Escape) {
             if matches!(self.choice.as_ref().map(|c| c.kind), Some(ChoiceKind::ExtractOccurrences(..))) {
-                self.sticky_highlights.clear();
+                self.clear_sticky_highlights();
             }
             self.choice = None;
             self.focus_editor = true;
