@@ -9,4 +9,4 @@ pub mod util;
 pub use document::{ContentCheckpoint, Document, Edit, EditError, EditGroup, Selection};
 pub use encoding::{is_python_source_path, Encoding, EncodingError, LineEnding};
 pub use rustpy_core::{Position, TextRange, TextSize};
-pub use undo::Transaction;
+pub use undo::{HistoryEntry, HistoryError, HistoryId, Transaction, TransactionToken};

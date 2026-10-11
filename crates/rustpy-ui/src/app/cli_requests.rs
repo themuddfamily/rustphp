@@ -32,6 +32,7 @@ impl IdeApp {
                 self.open_file(&path);
                 if let Some(line) = t.line {
                     if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)).filter(|tab| tab.state.path.as_deref() == Some(path.as_path())) {
+                        tab.view.cancel_session_restore();
                         tab.state.go_to_line(line as usize, t.column.map(|c| c as usize));
                     }
                 }

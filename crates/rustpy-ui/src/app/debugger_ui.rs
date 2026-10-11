@@ -25,6 +25,7 @@ impl IdeApp {
         self.open_file(path);
         let normalized = rustpy_core::vfs::normalize_path(path);
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)).filter(|tab| tab.state.path.as_deref() == Some(normalized.as_path())) {
+            tab.view.cancel_session_restore();
             let scalar_column = (column > 0 && line > 0 && line <= tab.state.doc.line_count()).then(|| {
                 let text = tab.state.doc.line_text(line - 1);
                 let byte = encoding.byte_offset(&text, column);
@@ -462,7 +463,8 @@ impl IdeApp {
         }
         if let Some((p, l)) = jump {
             self.open_file(&p);
-            if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            if let Some(tab) = self.opened_editor_index(&p).and_then(|i| self.tabs.get_mut(i)) {
+                tab.view.cancel_session_restore();
                 tab.state.go_to_line(l, None);
             }
             self.focus_editor = true;

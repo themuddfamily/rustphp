@@ -51,6 +51,7 @@ impl IdeApp {
 
     fn move_to_change(&mut self, i: usize, line: usize) {
         let tab = &mut self.tabs[i];
+        tab.view.cancel_session_restore();
         tab.state.go_to_line(line + 1, None);
         tab.state.scroll_to_caret = true;
         if tab.view.change_popup.is_some() {
