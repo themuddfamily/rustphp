@@ -1304,6 +1304,37 @@ mod tests {
     }
 
     #[test]
+    fn zero_width_replace_preview_produces_edits_for_open_and_closed_files() {
+        let s = Scratch::new("zero-width-replace", &[("a.py", "disk\n"), ("b.py", "x\ny\n")]);
+        let open = s.0.join("a.py");
+        let buffers = |p: &Path| (p == open).then(|| "é\n中\n".to_string());
+        let mut f = FindInFiles { query: "^".into(), replacement: "start_".into(), open_files: vec![open.clone()], options: SearchOptions { regex: true, ..Default::default() }, ..Default::default() };
+        search(&mut f, &s.0, &buffers);
+        assert_eq!(f.results.matches.len(), 4);
+        f.skipped.insert((open.clone(), 1, 0));
+        let edits = f.replace_edits(&buffers);
+        assert_eq!(edits.len(), 2);
+        for (path, edits) in edits {
+            let text = buffers(&path).unwrap_or_else(|| std::fs::read_to_string(&path).unwrap());
+            if path == open {
+                let mut editor = crate::editor::EditorState::from_text(&text, crate::editor::Language::Python);
+                assert!(!editor.doc.is_modified());
+                assert!(editor.apply_text_edits(edits.clone(), "Replace in Files"));
+                assert_eq!(editor.doc.text(), "start_é\n中\n");
+                assert!(editor.doc.is_modified());
+                assert_eq!(std::fs::read_to_string(&open).unwrap(), "disk\n");
+                assert!(editor.undo());
+                assert_eq!(editor.doc.text(), text);
+                assert!(!editor.doc.is_modified());
+            }
+            let edits: Vec<_> = edits.into_iter().map(|(r, text)| (usize::from(r.start())..usize::from(r.end()), text)).collect();
+            let expected = if path == open { "start_é\n中\n" } else { "start_x\nstart_y\n" };
+            assert_eq!(rustpy_search::apply_edits(&text, &edits), expected);
+        }
+        assert_eq!(std::fs::read_to_string(open).unwrap(), "disk\n");
+    }
+
+    #[test]
     fn background_search_reads_unsaved_buffers_and_skips_excluded_folders() {
         let s = Scratch::new("buffers", &[("a.py", "needle = 1\n"), ("b.py", "x = 0\n"), ("gen/c.py", "needle()\n")]);
         let root = s.0.clone();
