@@ -143,6 +143,8 @@ pub(super) struct LargeFile {
     tab_id: egui::Id,
     session: u64,
     version: u64,
+    generation: u64,
+    document: rustpy_text::DocumentId,
 }
 
 /// A loaded large file being read again after it changed on disk.
@@ -154,6 +156,15 @@ struct Reload {
     tab_id: egui::Id,
     session: u64,
     if_modified: IfModified,
+    context: ReloadContext,
+}
+
+#[derive(Clone, Debug)]
+struct ReloadContext {
+    generation: u64,
+    document: rustpy_text::DocumentId,
+    selected: Option<rustpy_text::Encoding>,
+    request: Option<super::encoding_ui::EncodingReloadRequest>,
 }
 
 /// What [`IdeApp::reload_large_file`] does when the editor has unsaved changes.
@@ -623,7 +634,8 @@ impl IdeApp {
         }
         let Some((head, size)) = read_head(path, 8192) else { return false };
         let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
-        if size <= LARGE_FILE_GATE_BYTES || (head.contains(&0) && !matches!(ext.as_str(), "py" | "txt" | "md")) {
+        let selected = match self.encoding_override(path) { Ok(selected) => selected, Err(error) => { self.set_status(error); return true; } };
+        if size <= LARGE_FILE_GATE_BYTES || (selected.is_none() && head.contains(&0) && !matches!(ext.as_str(), "py" | "txt" | "md")) {
             return false;
         }
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -636,7 +648,7 @@ impl IdeApp {
         let mut state = EditorState::new(Document::new(""), Some(path.clone()));
         state.doc.set_read_only(true);
         self.push_tab(state);
-        self.bg.large_files.insert(path, LargeFile { size, load: None, tab_id: self.tabs.last().unwrap().view.id, session: self.file_session, version: self.tabs.last().unwrap().state.doc.version() });
+        self.bg.large_files.insert(path, LargeFile { size, load: None, tab_id: self.tabs.last().unwrap().view.id, session: self.file_session, version: self.tabs.last().unwrap().state.doc.version(), generation: self.encoding_generation, document: self.tabs.last().unwrap().state.doc.identity() });
         true
     }
 
@@ -684,15 +696,18 @@ impl IdeApp {
     }
 
     fn load_large_file(&mut self, path: &Path, _size: u64) {
+        let selected = match self.encoding_override(path) { Ok(selected) => selected, Err(error) => { self.set_status(error); return; } };
         let file = path.to_path_buf();
         let title = format!("Loading {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let vfs = self.file_vfs();
         let limits = self.editor_read_limits();
         let handle = TaskManager::global().task(title).spawn(move |progress| {
-            read_document_snapshot(&vfs, &file, limits, progress)
+            read_document_snapshot(&vfs, &file, limits, progress, selected)
         });
         if let Some(lf) = self.bg.large_files.get_mut(path) {
             lf.load = Some(handle);
+            lf.generation = self.encoding_generation;
+            lf.document = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(path)).unwrap().state.doc.identity();
             lf.version = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(path)).map(|t| t.state.doc.version()).unwrap_or(0);
         }
     }
@@ -714,10 +729,12 @@ impl IdeApp {
         for (path, lf) in &mut self.bg.large_files {
             if let Some(result) = lf.load.as_mut().and_then(|h| h.try_result()) {
                 lf.load = None;
-                loaded.push((path.clone(), lf.size, lf.tab_id, lf.session, lf.version, result));
+                loaded.push((path.clone(), lf.size, lf.tab_id, lf.session, lf.version, lf.generation, lf.document, result));
             }
         }
-        for (path, _advertised_size, tab_id, session, version, result) in loaded {
+        for (path, _advertised_size, tab_id, session, version, generation, document, result) in loaded {
+            let Some(i) = self.tab_of(&path) else { continue };
+            if session != self.file_session || self.tabs[i].view.id != tab_id || self.tabs[i].state.doc.version() != version || self.tabs[i].state.doc.identity() != document || self.encoding_generation != generation { continue; }
             match result {
                 Ok((doc, snapshot)) => {
                     self.bg.large_files.remove(&path);
@@ -764,17 +781,60 @@ impl IdeApp {
         }
         if doc.is_modified() && if_modified == IfModified::Keep { return true; }
         let version = doc.version();
+        let document = doc.identity();
+        let selected = match self.encoding_override(&path) { Ok(selected) => selected, Err(error) => { self.set_status(error); return true; } };
+        let context = ReloadContext { generation: self.encoding_generation, document, selected, request: None };
         let file = path.clone();
         let title = format!("Reloading {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let vfs = self.file_vfs();
         let limits = self.editor_read_limits();
         let handle = TaskManager::global().task(title).spawn(move |progress| {
-            read_document_snapshot(&vfs, &file, limits, progress)
+            read_document_snapshot(&vfs, &file, limits, progress, selected)
         });
         let tab_id = self.tabs[i].view.id;
         let session = self.file_session;
-        if let Some(old) = self.bg.reloads.insert(path, Reload { version, handle, tab_id, session, if_modified }) { old.handle.cancel(); }
+        if let Some(old) = self.bg.reloads.insert(path, Reload { version, handle, tab_id, session, if_modified, context }) { old.handle.cancel(); }
         true
+    }
+
+    pub(super) fn start_encoding_reload(&mut self, request: super::encoding_ui::EncodingReloadRequest) {
+        let path = request.path.clone();
+        let file = path.clone();
+        let selected = Some(request.encoding);
+        let expected = request.revision;
+        let vfs = self.file_vfs();
+        let limits = self.editor_read_limits();
+        let handle = TaskManager::global().task(format!("Reloading {} as {}", path.display(), request.encoding.label())).spawn(move |progress| {
+            let result = read_document_snapshot(&vfs, &file, limits, progress, selected)?;
+            if result.1.revision != expected { return Err(TaskError::Failed("file changed after reload was requested; choose again".into())); }
+            Ok(result)
+        });
+        let context = ReloadContext { generation: request.generation, document: request.document, selected, request: Some(request.clone()) };
+        if let Some(old) = self.bg.reloads.insert(path, Reload { version: request.version, handle, tab_id: request.tab_id, session: request.session, if_modified: IfModified::Discard, context }) { old.handle.cancel(); }
+    }
+    pub(super) fn apply_encoding_reload(&mut self, request: super::encoding_ui::EncodingReloadRequest, result: TaskResult<(Document, rustpy_core::vfs::Snapshot)>) {
+        let Some(index) = self.encoding_request_index(&request) else { return };
+        match result {
+            Ok((document, snapshot)) => {
+                if snapshot.revision != request.revision { self.set_status("Encoding reload cancelled: the file changed on disk"); return; }
+                self.snapshot(index, "Before encoding reload");
+                let tab = &mut self.tabs[index];
+                let position = tab.view.session_position(&tab.state);
+                let (_, read_only) = loaded_file_state(snapshot.bytes.len(), tab.state.doc.is_read_only());
+                tab.state.reload_from_document(document);
+                tab.state.doc.set_read_only(read_only);
+                let carets = tab.state.carets.clone();
+                tab.view.restore_session_position(&mut tab.state, position, true);
+                tab.state.set_carets(carets);
+                let encoding = tab.state.doc.encoding();
+                self.disk_revisions.insert(request.path.clone(), Some(snapshot.revision));
+                self.publish_encoding_override(&request.path, encoding);
+                self.save_workspace();
+                self.set_status(format!("Reloaded {} as {}", request.path.display(), encoding.label()));
+            }
+            Err(TaskError::Cancelled) => {}
+            Err(TaskError::Failed(error)) => self.set_status(format!("Cannot reload {}: {error}", request.path.display())),
+        }
     }
 
     /// Swaps in the large files reloaded in the background.
@@ -792,20 +852,25 @@ impl IdeApp {
             }
             match r.handle.try_result() {
                 Some(result) => {
-                    done.push((path.clone(), r.version, r.tab_id, r.session, r.if_modified, result));
+                    done.push((path.clone(), r.version, r.tab_id, r.session, r.if_modified, r.context.clone(), result));
                     false
                 }
                 None => true,
             }
         });
-        for (path, version, tab_id, session, if_modified, result) in done {
-            self.apply_disk_reload(path, version, tab_id, session, if_modified, result);
+        for (path, version, tab_id, session, if_modified, context, result) in done {
+            let Some(i) = self.tab_of(&path) else { continue };
+            if context.generation != self.encoding_generation || context.document != self.tabs[i].state.doc.identity() || self.encoding_override(&path).ok().flatten() != context.selected && context.request.is_none() { continue; }
+            if let Some(request) = context.request {
+                self.apply_encoding_reload(request, result);
+            } else { self.apply_disk_reload(path, version, tab_id, session, if_modified, result); }
         }
     }
     #[allow(clippy::too_many_arguments)]
     fn apply_disk_reload(&mut self, path: PathBuf, version: u64, tab_id: egui::Id, session: u64, if_modified: IfModified, result: TaskResult<(Document, rustpy_core::vfs::Snapshot)>) {
             let Some(i) = self.tab_of(&path) else { return };
             if session != self.file_session || self.tabs[i].view.id != tab_id { return; }
+            if result.is_err() && self.tabs[i].state.doc.version() != version { return; }
             match result {
                 Ok((doc, snapshot)) => {
                     let revision = Some(snapshot.revision);
@@ -815,7 +880,12 @@ impl IdeApp {
                         else if !self.external_changes.contains(&path) { self.external_changes.push(path); }
                     } else {
                         let (_, read_only) = loaded_file_state(snapshot.bytes.len(), self.tabs[i].state.doc.is_read_only());
+                        let position = self.tabs[i].view.session_position(&self.tabs[i].state);
                         self.tabs[i].state.reload_from_document(doc);
+                        let tab = &mut self.tabs[i];
+                        let carets = tab.state.carets.clone();
+                        tab.view.restore_session_position(&mut tab.state, position, true);
+                        tab.state.set_carets(carets);
                         self.tabs[i].state.doc.set_read_only(read_only);
                         self.refresh_notebook_from_document(i);
                         self.disk_revisions.insert(path.clone(), revision);
@@ -840,8 +910,8 @@ fn loaded_file_state(actual_bytes: usize, was_read_only: bool) -> (u64, bool) {
 /// The revision belongs to the bytes decoded, with a second bounded read after
 /// decoding to reject changes while the worker ran. Application also guards
 /// project session, tab identity and document version.
-fn read_document_snapshot(vfs: &rustpy_core::vfs::Vfs, path: &Path, limits: rustpy_core::vfs::ReadLimits, progress: &ProgressReporter) -> TaskResult<(Document, rustpy_core::vfs::Snapshot)> {
-    decode_verified_snapshot(vfs, path, limits, progress, Document::from_bytes)
+fn read_document_snapshot(vfs: &rustpy_core::vfs::Vfs, path: &Path, limits: rustpy_core::vfs::ReadLimits, progress: &ProgressReporter, selected: Option<rustpy_text::Encoding>) -> TaskResult<(Document, rustpy_core::vfs::Snapshot)> {
+    decode_verified_snapshot(vfs, path, limits, progress, |bytes| Document::from_bytes_with_policy(bytes, rustpy_text::SourcePolicy::for_path(path), selected))
 }
 fn decode_verified_snapshot(vfs: &rustpy_core::vfs::Vfs, path: &Path, limits: rustpy_core::vfs::ReadLimits, progress: &ProgressReporter, decode: impl FnOnce(&[u8]) -> Result<Document, rustpy_text::EncodingError>) -> TaskResult<(Document, rustpy_core::vfs::Snapshot)> {
     progress.check()?;
@@ -849,9 +919,6 @@ fn decode_verified_snapshot(vfs: &rustpy_core::vfs::Vfs, path: &Path, limits: ru
     let read = || vfs.read_with(path, limits, checkpoint).map_err(|error| if progress.is_cancelled() { TaskError::Cancelled } else { error.into() });
     let snapshot = read()?;
     progress.set_details("Decoding…");
-    if rustpy_text::is_python_source_path(path) {
-        rustpy_text::Encoding::decode_python_source(&snapshot.bytes).map_err(|error| TaskError::Failed(error.to_string()))?;
-    }
     let document = decode(&snapshot.bytes).map_err(|error| TaskError::Failed(error.to_string()))?;
     progress.check()?;
     let verified = read()?;

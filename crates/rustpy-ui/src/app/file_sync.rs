@@ -255,10 +255,16 @@ impl IdeApp {
                     self.external_changes.push(path);
                 }
             } else if let Ok(snapshot) = snapshot {
-                if let Err(error) = self.tabs[i].state.reload_from_bytes(&snapshot.bytes) {
+                let selected = match self.encoding_override(&path) { Ok(selected) => selected, Err(error) => { self.set_status(error); continue; } };
+                let position = self.tabs[i].view.session_position(&self.tabs[i].state);
+                if let Err(error) = self.tabs[i].state.reload_from_bytes_with_encoding(&snapshot.bytes, selected) {
                     self.set_status(format!("Cannot reload {}: {error}", path.display()));
                     continue;
                 }
+                let tab = &mut self.tabs[i];
+                let carets = tab.state.carets.clone();
+                tab.view.restore_session_position(&mut tab.state, position, true);
+                tab.state.set_carets(carets);
                 self.refresh_notebook_from_document(i);
                 self.disk_revisions.insert(path.clone(), revision);
                 self.set_status(format!("Reloaded {} (changed on disk)", path.display()));
@@ -277,10 +283,16 @@ impl IdeApp {
             .read(&path, self.normal_editor_read_limits())
         {
             Ok(snapshot) => {
-                if let Err(error) = self.tabs[i].state.reload_from_bytes(&snapshot.bytes) {
+                let selected = match self.encoding_override(&path) { Ok(selected) => selected, Err(error) => { self.set_status(error); return; } };
+                let position = self.tabs[i].view.session_position(&self.tabs[i].state);
+                if let Err(error) = self.tabs[i].state.reload_from_bytes_with_encoding(&snapshot.bytes, selected) {
                     self.set_status(format!("Cannot reload {}: {error}", path.display()));
                     return;
                 }
+                let tab = &mut self.tabs[i];
+                let carets = tab.state.carets.clone();
+                tab.view.restore_session_position(&mut tab.state, position, true);
+                tab.state.set_carets(carets);
                 self.refresh_notebook_from_document(i);
                 self.disk_revisions
                     .insert(path.clone(), Some(snapshot.revision));
