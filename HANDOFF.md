@@ -37,25 +37,25 @@ that list. This file tells the next agent where the work stands and how to conti
   The initial run reported a 9.2-second Save pause while branch caches were being
   copied; retain that observation when investigating disk-load responsiveness.
   Screenshots/logs are under `/tmp/rustpy-combined-backlogs-smoke/`.
-- The resumed independent backlog audit found remaining defects beyond the paused
-  branches: independent Git job owners overlap; passive debugger hover still
-  evaluates properties/subscripts/`__repr__`; multiline function/class headers
-  leak inner bodies into inline values; default docstring folding hides rendered
-  reader content; LSP unsaved declarations leave auto-import suggestions stale.
-  These need fixes and independent review before marking their sections resolved.
+- The resumed independent audit found defects beyond the paused branches.
+  Reader folding/library opt-out, formatter range/bytes/CRLF corruption, and
+  passive debugger hover/multiline inline scopes are now repaired and reviewed.
+  Git serialization repairs are merged with integration gates running. CLI/LSP
+  snapshot/index/launcher and distribution/update-check findings remain active.
 - Reader rendering and persistent library protection preference are reviewed
   and merged as `486ca1e` (author `8e22478`); integrated clippy and settings/UI
   tests passed (593 passed, one ignored), with Xvfb evidence under
   `/tmp/rustpy-docs-smoke/`. Formatter range/bytes/CRLF repairs are independently
   reviewed and merged as `099f241` (author `c3f380d`); integrated workspace
   clippy and formatter/settings/UI tests passed (653 passed, one ignored).
-- Active isolated repair branches: `fix/core-git-guard` (Git serialization and
-  configured executable), `fix/debugger-passive-hover` (cached hover and multiline
-  scopes, independent signoff received), `fix/cli-lsp-review` (snapshot/index/
-  launcher), and `fix/review-distribution` (update networking/pagination and
+- Debugger repairs are independently reviewed and merged as `31e69a1` (author
+  `18ced60`); integrated clippy and UI/debug tests passed (578 passed, one ignored).
+  Git guard author `5607192` passed root review and is merged; integration gates
+  and the rebuilt combined binary are pending (`/tmp/rustpy-git-guard-integrated-*`).
+- Active isolated repair branches: `fix/cli-lsp-review` (snapshot/index/launcher), and `fix/review-distribution` (update networking/pagination and
   packaging metadata). Root owns documentation and sequential integration;
   author branches do not edit these records. QA step 4 and roadmap gap analysis
-  still remain.
+  still remain; the tabs/focus QA audit and code-insight/templates audit are underway.
 - Roadmap: **70 items done `[x]`, 219 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.

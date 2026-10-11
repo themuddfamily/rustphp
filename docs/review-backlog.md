@@ -48,19 +48,20 @@ passed (593 passed, one ignored). Browser launch remains source-reviewed only.
 
 ## Debugger 2: inline values, breakpoint properties, hover evaluation, threads
 
-State: independently re-audited on 2026-10-11. Unsaved breakpoint positions and
-completed property drafts are fixed. Passive hover still executes user code through
-`__repr__`, properties and subscripts; multiline scope headers still leak inner
-bodies into inline values. Real frozen-debugpy DAP probes and exact-source Rust
-scope probes reproduced those remaining portions; eight editor and eight breakpoint
-tests plus the real-debugpy unsaved-edit regression passed. Repros retained at
-`/tmp/rustpy-debug-review-property.py` and `/tmp/rustpy-debug-review-scope.rs`.
+State: all original findings resolved on 2026-10-11. Cached-hover and multiline
+scope repairs `18ced60` passed independent review and merged as `31e69a1`.
+Passive hover sends neither evaluate nor variable-expansion requests; explicit
+Quick Evaluate remains available. Popup state isolates session, stop, thread and
+frame. Real debugpy tests and native Xvfb screenshots verify unchanged side-effect
+counters during passive hover, explicit property evaluation, and excluded nested
+scope annotations. Evidence is under `/tmp/rustpy-debugger-smoke/`. Integrated
+workspace clippy and UI/debug tests passed (578 passed, one ignored).
 
-- PARTIALLY FIXED / OPEN (explicit calls blocked; properties/getitem/repr execute): original finding: [HIGH, confirmed in the real app] Resting the mouse on a name while the program is suspended runs function calls in the program. Causes: crates/rustpy-ui/src/debug_editor.rs:279-300 (hover_expression also walks back over `(...)`, per its comment 'f(x).b'); crates/rustpy-ui/src/debug_panel.rs:911-919 (editor_hover sends that expression to evaluate_hover after 0.4 s); crates/rustpy-debug/src/session.rs:1000 (evaluate with context 'hover', which pydevd runs with no side-effect guard). Repro, both as an integration test and in a headless smoke run (scripts/smoke.sh, Xvfb): data.txt contains first/…
+- FIXED (passive hover reads cached values; evaluation and expansion are explicit): original finding: [HIGH, confirmed in the real app] Resting the mouse on a name while the program is suspended runs function calls in the program. Causes: crates/rustpy-ui/src/debug_editor.rs:279-300 (hover_expression also walks back over `(...)`, per its comment 'f(x).b'); crates/rustpy-ui/src/debug_panel.rs:911-919 (editor_hover sends that expression to evaluate_hover after 0.4 s); crates/rustpy-debug/src/session.rs:1000 (evaluate with context 'hover', which pydevd runs with no side-effect guard). Repro, both as an integration test and in a headless smoke run (scripts/smoke.sh, Xvfb): data.txt contains first/…
 - FIXED (edited files veto debugger breakpoint moves for the session): original finding: [HIGH, regression, confirmed in the real app] Editing a file while a debug session is active moves its breakpoints to wrong lines and saves them. The edit (crates/rustpy-ui/src/app.rs:8543-8546) shifts the breakpoints and re-sends them at once. pydevd checks the lines against the file ON DISK (pydevd_api._get_code_lines compiles the file) and snaps each to the PRECEDING line with code. crates/rustpy-debug/src/session.rs:555-571 (setBreakpoints response) and :521-534 (breakpoint event) record that as a move. crates/rustpy-ui/src/app/debugger_ui.rs:31-43 (debug_tick) applies it with BreakpointSt…
 - RESOLVED (historical merge already integrated): original finding: [MERGE] The branch no longer merges cleanly into current main (06c9929, one commit after merge-base 9b0c736). `git merge-tree --write-tree main worktree-wf_9e765b85-5d3-1` reports CONFLICT (content) in crates/rustpy-ui/src/app.rs on the IdeApp struct literal (branch line 512): main replaced `param_info_auto: false` with `param_info_at: None, quick_doc_at: None`, and the branch replaced `breakpoints: std::collections::HashMap::new()` with `Default::default()`. The fix is trivial, but the branch needs another main merge and a re-test before it can land.
 - FIXED (text drafts commit on focus loss or close): original finding: [LOW] The breakpoint popup applies every keystroke immediately: crates/rustpy-ui/src/app/debugger_ui.rs:190 and 214-217 send the breakpoint to the running session and rewrite workspace.json per character. The Breakpoints dialog does the same for exception class names (debugger_ui.rs:339 and 351-361). While the program runs, half-typed conditions reach debugpy: typing `i > 30` first sends `i`, which is true and suspends the program early. Measured: the condition `i >` on a busy loop produced about 120 'Error while evaluating expression in conditional breakpoint' messages (615 lines) per second …
-- PARTIALLY FIXED / OPEN (multiline def/class headers still leak nested bodies): original finding: [LOW, display only] At a module-level stop, inline values also annotate function bodies higher in the file with module values. crates/rustpy-ui/src/debug_editor.rs:103-105: for `<module>`, function_start goes back up to 400 lines, so function bodies above are scanned too. With `def scale(v): return v * 2 ... v = 10`, both the def line and the return line show `v: 10`, although that `v` is the function's parameter (verified through inline_values).
+- FIXED (logical multiline headers keep nested scope bodies excluded): original finding: [LOW, display only] At a module-level stop, inline values also annotate function bodies higher in the file with module values. crates/rustpy-ui/src/debug_editor.rs:103-105: for `<module>`, function_start goes back up to 400 lines, so function bodies above are scanned too. With `def scale(v): return v * 2 ... v = 10`, both the def line and the return line show `v: 10`, although that `v` is the function's parameter (verified through inline_values).
 
 
 ## Code insight 2: flow-sensitive inference, deprecation, suppression, keyword completion
