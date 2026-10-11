@@ -56,7 +56,7 @@ equivalent and are listed only for completeness.
 - [x] Virtual file system with change watching (notify), external-change detection and reload prompts
 - [x] Persistent caches / indexes with invalidation ("Invalidate Caches")
 - [x] Logging (idea.log equivalent), diagnostics bundle, crash reporting hooks
-- [~] CI: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, headless UI smoke test — formatting failures are currently masked by `|| true`; strict formatting gate and existing formatting debt remain
+- [x] CI: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, headless UI smoke test — strict formatting, locked Clippy/tests, explicit desktop launcher build and Xvfb smoke; existing formatting debt cleared
 
 ### 0.2 Text buffer (`rustpy-text`)
 - [x] Rope-backed document with O(log n) edits and line/column ⇄ offset mapping
@@ -449,6 +449,8 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-12 — Strict CI batch independently accepted at `ad0b0f1`: formatting failures now fail CI, locked checks explicitly build the desktop launcher, and 437 Rust files have exact default formatting with literal/fixture preservation. Layout-independent source coverage adds five tests without weakening existing assertions. Frozen full gate passed fmt, strict workspace all-target Clippy, **2,761 tests / zero failed / 17 ignored / 125 targets**, actual launcher build and stdio7. Independent unfiltered UI replay passed **683 + two integration tests**; fresh root startup/edit/save/run and independent Reformat/Save/Undo Xvfb cases passed exact bytes with all captures viewed and handles closed. Foundation CI row completed: **81 complete / 208 partial / two blank**. Fresh exact-main gate precedes publication; workspace persistence/session gaps remain unfinished.
 
 - 2026-10-11 — Whole Save merged as `e24b217` from independently accepted `5ea3dcb`: immutable notebook/formatter/import/cleanup/output preparation, checked write before live publication, one full-format undo unit, and pending notebook guards across close/project transitions/external reload. Default-true caret-head whitespace protection is configurable in actual Settings. Frozen union passed strict workspace Clippy, **2,756 full tests / zero failed / 17 ignored / 125 targets**, actual launcher build and stdio7; independent UI replay passed **678 + two integration tests**, all 21 new Save/guard cases. Fresh root Xvfb proved failed Latin1 and late readonly writes preserve dirty unformatted buffers/exact disk, one Undo/Redo restores codec/EOL/history, and visible error messages. Independent four-case native acceptance proved checkbox persistence, caret protection, EditorConfig trim/newline precedence, secondary SaveAll and readonly binary preservation. Original setup/fixture RED logs and binaries retained; expected-byte assertions unchanged. Only foundation whitespace/final-newline row completed: **80 complete / 209 partial / two blank**. Wider Settings/Reformat/External/Imports/EditorConfig/Actions-on-Save stay partial. Exact-main full gate precedes push; CI strict formatting batch is separate.
 
