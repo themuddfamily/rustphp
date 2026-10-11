@@ -237,10 +237,10 @@ fn caret_positions(state: &EditorState) -> Vec<(usize, TextSize)> {
 
 /// First lines of the folded fold regions.
 fn folded_first_lines(state: &mut EditorState) -> HashSet<usize> {
-    if state.folded.is_empty() {
+    let folded = state.folded_starts();
+    if folded.is_empty() {
         return HashSet::new();
     }
-    let folded = state.folded.clone();
     state.fold_regions().iter().filter(|f| folded.contains(&f.range.start())).map(|f| f.first_line).collect()
 }
 
@@ -313,13 +313,10 @@ pub fn set_rendered(state: &mut EditorState, region: &DocRegion, render: bool) {
 
 /// Unfolds the fold regions starting on the first line of `regions` (the docstrings' own folds).
 fn unfold(state: &mut EditorState, regions: &[DocRegion]) {
-    if state.folded.is_empty() {
-        return;
-    }
     let lines: HashSet<usize> = regions.iter().map(|r| r.first_line).collect();
     let starts: Vec<TextSize> = state.fold_regions().iter().filter(|f| lines.contains(&f.first_line)).map(|f| f.range.start()).collect();
     for s in starts {
-        state.folded.remove(&s);
+        state.unfold_start(s);
     }
 }
 
