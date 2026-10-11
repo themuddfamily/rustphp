@@ -463,7 +463,7 @@ impl IdeApp {
         }
         if let Some((p, l)) = jump {
             self.open_file(&p);
-            if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            if let Some(tab) = self.opened_editor_index(&p).and_then(|i| self.tabs.get_mut(i)) {
                 tab.view.cancel_session_restore();
                 tab.state.go_to_line(l, None);
             }

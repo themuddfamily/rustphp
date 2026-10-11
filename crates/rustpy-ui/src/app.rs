@@ -1453,7 +1453,7 @@ impl IdeApp {
     fn goto_file_line(&mut self, path: &Path, line: usize) {
         self.mark_nav_jump();
         self.open_file(path);
-        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+        if let Some(tab) = self.opened_editor_index(path).and_then(|i| self.tabs.get_mut(i)) {
             tab.view.cancel_session_restore();
             tab.state.move_primary_to(rustpy_core::Position::new(line as u32, 0));
             tab.state.scroll_to_caret = true;
@@ -2684,7 +2684,7 @@ impl IdeApp {
                 if let Some(b) = self.bookmarks.get(idx).cloned() {
                     self.mark_nav_jump();
                     self.open_file(&b.path);
-                    if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                    if let Some(tab) = self.opened_editor_index(&b.path).and_then(|i| self.tabs.get_mut(i)) {
                         tab.view.cancel_session_restore();
                         tab.state.go_to_line(b.line, None);
                     }
@@ -2810,7 +2810,7 @@ impl IdeApp {
         let b = sorted[idx].clone();
         self.mark_nav_jump();
         self.open_file(&b.path);
-        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+        if let Some(tab) = self.opened_editor_index(&b.path).and_then(|i| self.tabs.get_mut(i)) {
             tab.view.cancel_session_restore();
             tab.state.go_to_line(b.line, None);
         }
@@ -2855,7 +2855,7 @@ impl IdeApp {
         if let Some((p, l)) = open {
             self.mark_nav_jump();
             self.open_file(&p);
-            if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            if let Some(tab) = self.opened_editor_index(&p).and_then(|i| self.tabs.get_mut(i)) {
                 tab.view.cancel_session_restore();
                 tab.state.go_to_line(l, None);
             }
@@ -5016,7 +5016,7 @@ impl IdeApp {
             return;
         }
         self.open_file(&path);
-        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+        if let Some(tab) = self.opened_editor_index(&path).and_then(|i| self.tabs.get_mut(i)) {
             tab.view.cancel_session_restore();
             tab.state.move_primary_to(rustpy_core::Position::new(caret.0, caret.1));
         }
@@ -5826,7 +5826,7 @@ impl IdeApp {
         if let Some((p, line)) = open {
             self.mark_nav_jump();
             self.open_file(&p);
-            if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            if let Some(tab) = self.opened_editor_index(&p).and_then(|i| self.tabs.get_mut(i)) {
                 tab.view.cancel_session_restore();
                 tab.state.go_to_line(line + 1, None);
             }
@@ -5884,7 +5884,7 @@ impl IdeApp {
                             if full.is_file() {
                                 self.mark_nav_jump();
                                 self.open_file(&full);
-                                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                if let Some(tab) = self.opened_editor_index(&full).and_then(|i| self.tabs.get_mut(i)) {
                                     tab.view.cancel_session_restore();
                                     tab.state.go_to_line(line, None);
                                 }
@@ -6010,7 +6010,7 @@ impl IdeApp {
                         HttpEvent::Navigate(p, line) => {
                             self.mark_nav_jump();
                             self.open_file(&p);
-                            if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                            if let Some(tab) = self.opened_editor_index(&p).and_then(|i| self.tabs.get_mut(i)) {
                                 tab.view.cancel_session_restore();
                                 tab.state.go_to_line(line, None);
                             }
@@ -6119,7 +6119,7 @@ impl IdeApp {
                             if path.is_file() {
                                 self.mark_nav_jump();
                                 self.open_file(&path);
-                                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                if let Some(tab) = self.opened_editor_index(&path).and_then(|i| self.tabs.get_mut(i)) {
                                     tab.view.cancel_session_restore();
                                     tab.state.go_to_line(line, None);
                                 }
@@ -6234,7 +6234,7 @@ impl IdeApp {
                             if path.is_file() {
                                 self.mark_nav_jump();
                                 self.open_file(&path);
-                                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                if let Some(tab) = self.opened_editor_index(&path).and_then(|i| self.tabs.get_mut(i)) {
                                     tab.view.cancel_session_restore();
                                     tab.state.go_to_line(line, None);
                                 }
@@ -6454,7 +6454,7 @@ impl IdeApp {
                 }
                 if go {
                     self.open_file(&path);
-                    if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                    if let Some(tab) = self.opened_editor_index(&path).and_then(|i| self.tabs.get_mut(i)) {
                         tab.view.cancel_session_restore();
                         tab.state.go_to_line(line, None);
                     }

@@ -3,10 +3,15 @@ use super::*;
 use crate::editor::session::SessionPosition;
 
 impl IdeApp {
+    /// Navigation proceeds only in the requested editor after a successful open.
+    pub(super) fn opened_editor_index(&self, path: &Path) -> Option<usize> {
+        let normalized = if path.starts_with("<typeshed>") { path.to_path_buf() } else { rustpy_core::vfs::normalize_path(path) };
+        self.active.filter(|&i| self.tabs.get(i).is_some_and(|tab| tab.state.path.as_deref() == Some(normalized.as_path())))
+    }
+
     pub(super) fn restore_editor_session(&mut self, file: &rustpy_settings::OpenFileState) {
         self.open_file(&file.path);
-        let normalized = rustpy_core::vfs::normalize_path(&file.path);
-        let Some(index) = self.active.filter(|&i| self.tabs.get(i).is_some_and(|tab| tab.state.path.as_deref() == Some(normalized.as_path()))) else { return };
+        let Some(index) = self.opened_editor_index(&file.path) else { return };
         let loaded = !self.is_large_file_placeholder(index);
         let tab = &mut self.tabs[index];
         tab.view.restore_session_position(&mut tab.state, SessionPosition::from(file), loaded);
@@ -66,7 +71,7 @@ mod tests {
         app.dialog = Dialog::GoToLine("10".into());
         let ctx = egui::Context::default();
         let input = egui::RawInput { events: vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }], ..Default::default() };
-        let _ = ctx.run(input, |ctx| app.dialogs(ctx));
+        ctx.run_ui(input, |ui| app.dialogs(ui.ctx())).drop_without_applying_deltas();
         assert!(matches!(app.dialog, Dialog::None));
         let tab = &mut app.tabs[0];
         tab.state = EditorState::from_text(&(0..100).map(|n| format!("value_{n} = {n}\n")).collect::<String>(), Language::Python);
@@ -74,6 +79,16 @@ mod tests {
         tab.view.complete_session_load(&mut tab.state);
         assert_eq!(tab.state.primary_position(), rustpy_core::Position::new(0, 0));
         assert_eq!(tab.view.session_position(&tab.state).scroll_line, 0);
+    }
+
+
+    #[test]
+    fn rejected_navigation_target_preserves_previous_saved_session() {
+        let (dir, mut app, saved) = fixture(false);
+        let rejected = dir.path().join("rejected.py");
+        std::fs::write(&rejected, b"# coding: utf-8\nvalue = '\xff'\n").unwrap();
+        app.goto_file_line(&rejected, 90);
+        assert_eq!(app.current_context().open_files, vec![saved]);
     }
 
 }
