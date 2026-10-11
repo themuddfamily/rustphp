@@ -1038,12 +1038,17 @@ impl SymbolIndex {
         for depth in 0..=STAR_DEPTH {
             let mut next = Vec::new();
             for &f in &level {
-                let Some(added) = self.offer_one(f, row, kind, resolved, prefix, &mut offers.best) else { continue };
-                if depth > 0 && added {
+                let external = self.file_top[f as usize] != self.file_top[file as usize];
+                // The external offer cap must not stop traversal: a better
+                // public re-export in the defining package may still be queued.
+                let added = if external && spread >= MAX_STAR_OFFERS && !offers.best.contains_key(&(row, self.file_top[f as usize])) {
+                    false
+                } else {
+                    let Some(added) = self.offer_one(f, row, kind, resolved, prefix, &mut offers.best) else { continue };
+                    added
+                };
+                if depth > 0 && external && added {
                     spread += 1;
-                    if spread >= MAX_STAR_OFFERS {
-                        return;
-                    }
                 }
                 if depth == STAR_DEPTH {
                     continue;
@@ -1378,6 +1383,28 @@ pub(crate) mod tests {
         }
         let files: Vec<(u32, &str, &str)> = sources.iter().map(|(rel, src)| (0, rel.as_str(), src.as_str())).collect();
         index_of(&[RootKind::Site], &files)
+    }
+
+    #[test]
+    fn capped_star_fanout_keeps_public_reexport_rank_improvements() {
+        let mut sources = vec![("pkg/_impl.py".to_string(), "class Alpha: pass\n".to_string())];
+        for i in 0..8 {
+            sources.push((format!("a{i}.py"), "from pkg._impl import *\n".into()));
+        }
+        // A public defining-package export queued after all external offers.
+        sources.push(("pkg/__init__.py".into(), "from ._impl import *\n".into()));
+        let files: Vec<_> = sources.iter().map(|(path, text)| (0, path.as_str(), text.as_str())).collect();
+        let index = index_of(&[RootKind::Site], &files);
+        assert!(index.exact_import_candidates("Alpha", 100).iter().any(|c| c.module == "pkg"));
+        // Rank improvements in an already offered external package must
+        // survive the cap as well (the private bridge itself is filtered).
+        sources[1] = ("x/_bridge.py".into(), "from pkg._impl import *\n".into());
+        sources.push(("x/__init__.py".into(), "from ._bridge import *\n".into()));
+        let files: Vec<_> = sources.iter().map(|(path, text)| (0, path.as_str(), text.as_str())).collect();
+        let index = index_of(&[RootKind::Site], &files);
+        let modules: Vec<_> = index.exact_import_candidates("Alpha", 100).into_iter().map(|c| c.module).collect();
+        assert!(modules.contains(&"pkg".to_string()) && modules.contains(&"x".to_string()), "{modules:?}");
+        assert!(modules.len() <= 1 + MAX_STAR_OFFERS);
     }
 
     #[test]

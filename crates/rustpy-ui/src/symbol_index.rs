@@ -173,6 +173,9 @@ impl<T> Slot<T> {
     fn cancel(&mut self) {
         if let Some(job) = self.job.take() {
             job.progress.cancel();
+            // A completed result may already be queued and exclusively own
+            // large tables. Disconnect/free the queue off the UI thread.
+            let _ = std::thread::Builder::new().name("rustpy-index-cancel".into()).spawn(move || drop(job));
         }
         self.queued = None;
     }
@@ -370,9 +373,16 @@ struct BundleCache {
 
 impl BundleCache {
     fn invalidate(cache: &Mutex<BundleCache>) {
-        let mut c = cache.lock();
-        c.epoch += 1;
-        c.loaded = None;
+        let retired = {
+            let mut c = cache.lock();
+            c.epoch += 1;
+            c.loaded.take()
+        };
+        // The cache may own the last references to large bundle tables.
+        // Invalidating from Settings must not free them on the UI thread.
+        if let Some(retired) = retired {
+            let _ = std::thread::Builder::new().name("rustpy-bundle-free".into()).spawn(move || drop(retired));
+        }
     }
 
     /// The bundles of `store`, loaded on first use (outside the lock).

@@ -327,6 +327,9 @@ impl<'a> Reader<'a> {
         let mut v = 0u64;
         for shift in (0..64).step_by(7) {
             let b = self.byte()?;
+            if shift == 63 && b > 1 {
+                return Err(damaged("bad number"));
+            }
             v |= u64::from(b & 0x7f) << shift;
             if b & 0x80 == 0 {
                 return Ok(v);
@@ -452,6 +455,17 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(decode(&hostile).err(), Some(FormatError::Damaged("body too large".into())));
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn overflowing_varints_are_rejected() {
+        let mut bytes = vec![0xff; 9];
+        bytes.push(1);
+        assert_eq!(Reader { data: &bytes, pos: 0 }.uint().unwrap(), u64::MAX);
+        bytes[9] = 2;
+        assert_eq!(Reader { data: &bytes, pos: 0 }.uint().err(), Some(damaged("bad number")));
+        bytes[9] = 0x81;
+        assert_eq!(Reader { data: &bytes, pos: 0 }.uint().err(), Some(damaged("bad number")));
     }
 
     #[test]
