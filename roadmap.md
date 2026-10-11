@@ -66,7 +66,7 @@ equivalent and are listed only for completeness.
 - [x] Edit transactions (grouped edits, nested), command merging for typing
 - [x] Undo/redo tree with caret and selection restore, undo grouping per command
 - [x] Document versioning + change events (ranges, old/new text) for incremental consumers
-- [~] Marker/anchor ranges that survive edits (for breakpoints, highlights, bookmarks, folds)
+- [x] Marker/anchor ranges that survive edits (for breakpoints, highlights, bookmarks, folds)
 - [x] Read-only documents, modification flag, "file changed on disk" states
 - [~] Trailing whitespace stripping and final newline enforcement on save
 - [x] Large-file mode (degrade features beyond configurable size)
@@ -449,6 +449,8 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-11 — Independently reviewed Document-owned markers and actual breakpoint/bookmark/highlight/fold clients merged as `1ae0c2e`. Eager original-line spans repair the actual joined-line regressions; hidden collision owners restore distinct properties on Undo/rollback, while explicit model deletion retires them. All old marker/history assertions remain unchanged. Candidate `c63ca84` passed workspace all-target Clippy, 725 affected tests (zero failed, one ignored), build and four stdio checks. Root and independent fresh Xvfb checks covered join/Undo properties, formatting/Unicode/sticky highlights, raw docstrings, split isolation/Escape and fold edit/Undo. Marker row is complete; counts 76/213/2. Full combined main gates precede publication. Shared Document UTF-16/LSP/DAP source is isolated for next integration and remains partial.
 
 - 2026-10-11 — Reviewed actual project usages ownership and UI/LSP clients are integrated: 1,051 connected tests plus Clippy/build/stdio and fresh Unicode/dirty-overlay usages, callers and rename acceptance; combined main passed all 2,584 tests (17 ignored). Raw-CR REPL completion and save-policy encoding preflight repairs were independently reviewed and integrated; new combined gates are next. Marker client union remains isolated pending runtime/native gates. Encoding-status row corrected to partial after a concrete audit found missing Convert/Reload actions; foundation encoding, save-policy and workspace-layout rows remain partial.
 
