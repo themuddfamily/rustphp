@@ -1678,6 +1678,25 @@ mod tests {
     }
 
     #[test]
+    fn raw_console_completions_follow_physical_newlines() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let (mut session, _) = launch_script(41, &py, dir.path(), "completions.py", "items = []\nprint('ready')\n", "", |path| setup(path, vec![Breakpoint::new(2)]));
+        assert!(wait_until(&mut session, |s| s.is_stopped() && local(s, "items").is_some(), 30), "state={:?} output={}", session.state, output_text(&session));
+        for text in [
+            "x=1\ritems.appzzz",
+            "'😀e\u{301}'\r\nitems.appzzz",
+            "'😀e\u{301}'\rx=1\nitems.appzzz",
+            "x=1\n'😀e\u{301}'\r\nitems.appzzz",
+        ] {
+            let cursor = text.find("zzz").unwrap();
+            session.request_completions(text, cursor);
+            assert!(wait_until(&mut session, |s| s.completions.is_some(), 10), "{text:?}: no response");
+            assert!(session.completions.as_ref().unwrap().items.iter().any(|item| item.label == "append"), "{text:?}: {:?}", session.completions);
+        }
+    }
+
+    #[test]
     fn set_value_completions_threads_and_console_order() {
         let Some(py) = python_with_debugpy() else { return };
         let dir = tempfile::tempdir().unwrap();
