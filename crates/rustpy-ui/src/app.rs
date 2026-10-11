@@ -6300,8 +6300,8 @@ impl IdeApp {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
                 let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let env = crate::terminal_panel::terminal_env(self.settings.terminal.activate_virtualenv, self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
-                if self.interpreter_discovery_pending() && self.terminal_panel.tab_count() == 0 {
-                    ui.label("Discovering Python interpreter…");
+                if (self.interpreter_discovery_pending() || self.terminal_on_start.is_some()) && self.terminal_panel.tab_count() == 0 {
+                    ui.label("Starting terminal…");
                     ui.ctx().request_repaint();
                 } else {
                     self.terminal_panel.ui(ui, &theme, mono, &cwd, &env);
