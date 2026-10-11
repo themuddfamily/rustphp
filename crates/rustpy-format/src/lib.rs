@@ -187,27 +187,65 @@ fn format_lf(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
 /// text (empty when nothing changes). The file is formatted as a whole, so
 /// blank-line rules stay consistent; when `range` does not cover the whole
 /// file, only the changed lines that touch it are returned (Reformat Code on a
-/// selection).
+/// selection). Edits use the original source's byte offsets and line endings.
+/// Selections that cannot be reformatted without changing unselected lines or
+/// the program are refused.
 pub fn format_range(
     src: &str,
     range: TextRange,
     opts: &FormatOptions,
 ) -> Result<Vec<(TextRange, String)>, FormatError> {
-    let src = normalize_newlines(src);
-    let formatted = format_lf(&src, opts)?;
+    let normalized = normalize_newlines(src);
+    // A CRLF pair becomes one LF. Offsets inside the pair map to the start
+    // of that LF, so a selection ending there never includes the next line.
+    let crlf: Vec<(usize, usize)> = src.match_indices("\r\n").enumerate().map(|(removed, (original, _))| (original, original - removed)).collect();
+    let to_normalized = |off: TextSize| {
+        let off = usize::from(off).min(src.len());
+        TextSize::new((off - crlf.partition_point(|&(original, _)| original < off)) as u32)
+    };
+    let normalized_range = TextRange::new(to_normalized(range.start()), to_normalized(range.end()));
+    let mut edits = format_range_lf(&normalized, normalized_range, opts)?;
+    if normalized != src {
+        let original_offset = |off: TextSize| {
+            let off = usize::from(off);
+            TextSize::new((off + crlf.partition_point(|&(_, normalized)| normalized < off)) as u32)
+        };
+        let newline = newline_style(src);
+        for (range, text) in &mut edits {
+            *range = TextRange::new(original_offset(range.start()), original_offset(range.end()));
+            if newline != "\n" { *text = text.replace('\n', newline); }
+        }
+    }
+    if !edits.is_empty() {
+        // Whole-file formatting was checked by format_lf, but a subset of its
+        // edits can change a list's contents or break a block's indentation.
+        // Check the actual source the caller will obtain, after EOL mapping.
+        let mut applied = src.to_string();
+        for (range, text) in edits.iter().rev() {
+            applied.replace_range(usize::from(range.start())..usize::from(range.end()), text);
+        }
+        let applied = normalize_newlines(&applied);
+        let before = rustpy_syntax::parse(normalized.strip_prefix('\u{feff}').unwrap_or(&normalized));
+        check_equivalent(&before.syntax_node(), applied.strip_prefix('\u{feff}').unwrap_or(&applied))?;
+    }
+    Ok(edits)
+}
+
+fn format_range_lf(src: &str, range: TextRange, opts: &FormatOptions) -> Result<Vec<(TextRange, String)>, FormatError> {
+    let formatted = format_lf(src, opts)?;
     if formatted == src {
         return Ok(Vec::new());
     }
     let whole = usize::from(range.start()) == 0 && usize::from(range.end()) >= src.len();
     if !whole {
-        return Ok(edits_touching(&src, &formatted, range));
+        return edits_touching(src, &formatted, range);
     }
     let prefix = src
         .bytes()
         .zip(formatted.bytes())
         .take_while(|(a, b)| a == b)
         .count();
-    let prefix = floor_char_boundary(&src, prefix);
+    let prefix = floor_char_boundary(src, prefix);
     let max_suffix = src.len().min(formatted.len()) - prefix;
     let suffix = src
         .bytes()
@@ -216,7 +254,7 @@ pub fn format_range(
         .take_while(|(a, b)| a == b)
         .count()
         .min(max_suffix);
-    let suffix = suffix_char_boundary(&src, suffix);
+    let suffix = suffix_char_boundary(src, suffix);
     let old_end = src.len() - suffix;
     let new_end = formatted.len() - suffix;
     Ok(vec![(
@@ -227,7 +265,7 @@ pub fn format_range(
 
 /// The line hunks of the diff from `src` to `formatted` whose source lines
 /// touch the lines of `range`, as edits of `src`.
-fn edits_touching(src: &str, formatted: &str, range: TextRange) -> Vec<(TextRange, String)> {
+fn edits_touching(src: &str, formatted: &str, range: TextRange) -> Result<Vec<(TextRange, String)>, FormatError> {
     let line_starts: Vec<usize> = std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let line_of = |off: usize| line_starts.partition_point(|&s| s <= off).saturating_sub(1);
     let first = line_of(usize::from(range.start()).min(src.len()));
@@ -235,34 +273,64 @@ fn edits_touching(src: &str, formatted: &str, range: TextRange) -> Vec<(TextRang
     let end = usize::from(range.end()).min(src.len());
     let last = if end > usize::from(range.start()) && line_starts.contains(&end) { line_of(end).saturating_sub(1) } else { line_of(end) };
     let new_lines: Vec<&str> = formatted.split_inclusive('\n').collect();
+    let old_lines: Vec<&str> = src.split_inclusive('\n').collect();
     let byte_of_line = |l: usize| line_starts.get(l).copied().unwrap_or(src.len());
     let mut edits = Vec::new();
+    let touches = |old: &std::ops::Range<usize>| {
+        if old.is_empty() { old.start >= first && old.start <= last + 1 } else { old.start <= last && old.end > first }
+    };
     // `old` source lines replaced by the `new` formatted lines.
     let mut push = |old: std::ops::Range<usize>, new: std::ops::Range<usize>| {
         // Insertions count when they sit next to the selection's lines.
-        let touches = if old.is_empty() { old.start >= first && old.start <= last + 1 } else { old.start <= last && old.end > first };
-        if touches {
+        if touches(&old) {
             let text: String = new_lines[new.start..new.end.min(new_lines.len())].concat();
             edits.push((TextRange::new(TextSize::new(byte_of_line(old.start) as u32), TextSize::new(byte_of_line(old.end) as u32)), text));
         }
     };
-    // Each run of changed lines pairs its deleted and inserted lines one by one,
-    // so a change next to the selection does not pull in its neighbours.
+    // Independent equal-length changes can stay within selected lines. A
+    // split or collapse is one transformation: never return only its deletions
+    // or its opening line, and never pull unselected source lines into it.
     let diff = similar::TextDiff::from_lines(src, formatted);
     let mut deleted: Vec<usize> = Vec::new();
     let mut inserted: Vec<usize> = Vec::new();
     let mut old_pos = 0usize;
+    let mut incomplete = false;
     let mut flush = |deleted: &mut Vec<usize>, inserted: &mut Vec<usize>, at: usize| {
-        let pairs = deleted.len().min(inserted.len());
-        for k in 0..pairs {
-            push(deleted[k]..deleted[k] + 1, inserted[k]..inserted[k] + 1);
+        // Diff runs may also contain unrelated blank-line removal. Peel off
+        // complete line transformations before considering a split/collapse.
+        let mut paired = 0;
+        while deleted.len() != inserted.len() && paired < deleted.len().min(inserted.len())
+            && significant_tokens(old_lines[deleted[paired]]) == significant_tokens(new_lines[inserted[paired]]) {
+            let old = deleted[paired];
+            let new = inserted[paired];
+            push(old..old + 1, new..new + 1);
+            paired += 1;
         }
-        for &d in &deleted[pairs..] {
-            push(d..d + 1, 0..0);
+        deleted.drain(..paired);
+        inserted.drain(..paired);
+        // The following statement may share the same diff run as a collapse.
+        // Align independent trailing lines too, so its whitespace does not
+        // prevent formatting a completely selected preceding statement.
+        while deleted.len() != inserted.len() && !deleted.is_empty() && !inserted.is_empty() {
+            let old = *deleted.last().unwrap();
+            let new = *inserted.last().unwrap();
+            if significant_tokens(old_lines[old]) != significant_tokens(new_lines[new]) { break; }
+            push(old..old + 1, new..new + 1);
+            deleted.pop();
+            inserted.pop();
         }
-        if inserted.len() > pairs {
-            let pos = if pairs > 0 { deleted[pairs - 1] + 1 } else { deleted.first().copied().unwrap_or(at) };
-            push(pos..pos, inserted[pairs]..inserted[inserted.len() - 1] + 1);
+        if deleted.len() == inserted.len() {
+            for k in 0..deleted.len() {
+                push(deleted[k]..deleted[k] + 1, inserted[k]..inserted[k] + 1);
+            }
+        } else {
+            let old = deleted.first().copied().unwrap_or(at)..deleted.last().map_or(at, |last| last + 1);
+            if touches(&old) && !old.is_empty() && (old.start < first || old.end > last + 1) {
+                incomplete = true;
+            } else {
+                let new = inserted.first().copied().unwrap_or(0)..inserted.last().map_or(0, |last| last + 1);
+                push(old, new);
+            }
         }
         deleted.clear();
         inserted.clear();
@@ -288,9 +356,12 @@ fn edits_touching(src: &str, formatted: &str, range: TextRange) -> Vec<(TextRang
     }
     flush(&mut deleted, &mut inserted, old_pos);
     drop(flush);
+    if incomplete {
+        return Err(FormatError::Unsafe("formatting the selection requires changes outside its lines; select the complete statement".into()));
+    }
     // Pure deletions and insertions at the same place must not overlap.
     edits.sort_by_key(|(r, _): &(TextRange, String)| (r.start(), r.end()));
-    edits
+    Ok(edits)
 }
 
 /// Refuses output that does not parse or is not equivalent to the input.
