@@ -457,8 +457,10 @@ pub fn show(
     } else {
         Vec::new()
     };
-    let hidden =
-        super::doc_render::merge_hidden(&hidden, super::doc_render::hidden_comment_lines(state).into_iter());
+    let hidden = super::doc_render::merge_hidden(
+        &hidden,
+        super::doc_render::hidden_comment_lines(state).into_iter(),
+    );
     let avail_pre = ui.available_rect_before_wrap();
     let soft_wrap = cfg.settings.soft_wrap;
     let wrap_cols = if soft_wrap {
