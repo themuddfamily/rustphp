@@ -15,7 +15,6 @@ pub mod line_commands;
 pub mod method_separators;
 pub mod navigation_scroll;
 mod paste_format;
-pub(crate) mod string_paste;
 pub mod paste_indent;
 pub mod python_indent;
 pub mod rich_copy;
@@ -25,6 +24,7 @@ pub mod smart_end;
 pub mod smart_keys;
 pub mod soft_wrap;
 pub mod state;
+pub(crate) mod string_paste;
 pub mod structure_moves;
 pub mod syntax_support;
 #[cfg(test)]

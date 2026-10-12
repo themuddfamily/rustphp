@@ -20,7 +20,6 @@ mod background;
 mod bottom_dock;
 mod choice_popup;
 mod cli_requests;
-mod string_paste_prompt;
 mod code_insight;
 mod console_exec;
 mod copy_reference_paths;
@@ -87,6 +86,7 @@ mod shell_lifecycle;
 mod signature_ui;
 #[cfg(test)]
 mod smartkeys_tests;
+mod string_paste_prompt;
 
 #[cfg(test)]
 mod live_templates_connected_tests;
@@ -7855,7 +7855,7 @@ impl IdeApp {
                 focused_now = tab.view.focused;
             }
             self.record_auxiliary_editor_events(i, &clipboard_events);
-                    self.string_paste_events(i, &clipboard_events);
+            self.string_paste_events(i, &clipboard_events);
             self.reconcile_document_markers();
             if focused_now {
                 self.active = Some(i);
