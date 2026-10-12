@@ -525,8 +525,10 @@ mod tests {
         for name in ["first.py", "second.py"] {
             std::fs::write(dir.path().join(name), "value = 1\n").unwrap();
         }
-        let mut settings = Settings::default();
-        settings.confirm_exit = false;
+        let mut settings = Settings {
+            confirm_exit: false,
+            ..Default::default()
+        };
         settings.trust_project(dir.path());
         let mut app = IdeApp::new(settings, Some(dir.path().to_path_buf()));
         for name in ["first.py", "second.py"] {
@@ -698,8 +700,10 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let corrupt = b"damaged workspace retained";
         std::fs::write(&path, corrupt).unwrap();
-        let mut settings = Settings::default();
-        settings.confirm_exit = false;
+        let mut settings = Settings {
+            confirm_exit: false,
+            ..Default::default()
+        };
         settings.trust_project(dir.path());
         let mut app = IdeApp::new(settings, Some(dir.path().to_path_buf()));
         assert!(matches!(
