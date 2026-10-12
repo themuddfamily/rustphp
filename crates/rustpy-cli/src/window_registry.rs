@@ -412,6 +412,11 @@ mod tests {
         let server = ipc::Server::start_secondary(&config).unwrap();
         server.set_project(Some(&project)).unwrap();
         std::fs::write(project.join("ready"), server.window_id()).unwrap();
+        let exit_response_observed = project.join("exit-response-observed");
+        assert!(
+            !exit_response_observed.exists(),
+            "fixture receipt must be fresh"
+        );
         let mut waits = Vec::new();
         loop {
             let Some(incoming) = server.recv_timeout(Duration::from_secs(20)) else {
@@ -447,6 +452,17 @@ mod tests {
                 }
             }
             if command == "exit" {
+                // accept only queues the reply. Keep the actual process alive
+                // until its parent has received the successful TCP response.
+                // Reuse the endpoint fixture's existing 20-second bound.
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !exit_response_observed.exists() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "parent did not observe exit response"
+                    );
+                    std::thread::yield_now();
+                }
                 break;
             }
         }
@@ -538,6 +554,9 @@ mod tests {
             .exists());
         let remaining = find_project(directory.path(), &a).unwrap().unwrap();
         request(&remaining, &a, "exit", false).unwrap();
+        // Publish this fresh child-specific receipt only after the unchanged
+        // successful request proves its actual response reached the parent.
+        std::fs::write(a.join("exit-response-observed"), b"").unwrap();
         assert!(first.0.wait().unwrap().success());
         assert!(live_windows(directory.path()).unwrap().is_empty());
     }
