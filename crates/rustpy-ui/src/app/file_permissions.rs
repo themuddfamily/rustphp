@@ -464,6 +464,13 @@ mod tests {
         drop(state.prepare_make_writable(&editor).unwrap());
         assert!(editor.doc.is_read_only());
         assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
+        // Windows refuses deletion of a READONLY file. Deliberately remove the
+        // disk attribute while retaining the document's refused-edit state.
+        std::fs::set_permissions(
+            &path,
+            permissions_for(&std::fs::metadata(&path).unwrap(), false, None),
+        )
+        .unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!(state.refresh(&mut editor).is_err());
         assert!(state.set_read_only(&mut editor).is_err());
