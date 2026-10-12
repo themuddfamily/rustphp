@@ -43,11 +43,13 @@ impl Fixture {
                 |ui| {
                     // Keep the real ordering: shortcuts can take keyboard ownership
                     // before the actual editor decides whether to process its input.
-                    self.app.global_shortcuts(ui);
+                    // Match App::ui: coordinated consent owns the entire frame
+                    // and returns before the ordinary shortcut dispatcher.
                     if self.app.coordinated_quit_active() {
                         self.app.coordinated_quit_guard_ui(ui.ctx());
                         return;
                     }
+                    self.app.global_shortcuts(ui);
                     self.app.dialogs(ui.ctx());
                     egui::CentralPanel::default().show(ui, |ui| {
                         let keyboard = self.app.editor_keyboard();
@@ -150,7 +152,7 @@ fn rendered_about_owns_second_clean_shift_tap() {
 }
 
 #[test]
-fn rendered_quit_consent_owns_second_clean_shift_tap_then_cancel_aborts() {
+fn rendered_quit_consent_then_cancel_breaks_double_shift_candidate() {
     use super::window_lifecycle::QuitProgress;
 
     let mut fixture = Fixture::new();
@@ -169,20 +171,21 @@ fn rendered_quit_consent_owns_second_clean_shift_tap_then_cancel_aborts() {
         QuitProgress::PendingProcesses { .. }
     ));
 
-    // Both presses are inside the unchanged strict 350ms interval. The actual
-    // consent UI remains active, with no intervening input to rescue the guard.
-    fixture.tap_shift(1.20, egui::Key::ShiftLeft);
-    fixture.assert_search_closed();
-    assert!(fixture.app.coordinated_quit_active());
-    assert_eq!(fixture.text(), ORIGINAL);
-
-    // Exercise the real consent UI cancellation only after the causal check.
+    // Cancel belongs to the actual guard-only frame: Escape never reaches
+    // global_shortcuts, so it cannot independently invalidate the candidate.
     fixture.frame(
-        1.25,
+        1.15,
         vec![key_event(egui::Key::Escape, true, egui::Modifiers::NONE)],
     );
     assert!(!fixture.app.coordinated_quit_active());
     assert!(matches!(fixture.app.dialog, Dialog::None));
     fixture.assert_search_closed();
+
+    // Both presses remain within the unchanged strict 350ms interval. Entering
+    // the guard must have reset the first candidate before cancellation returned
+    // ownership to the editor; otherwise this second completed tap opens Search.
+    fixture.tap_shift(1.20, egui::Key::ShiftLeft);
+    fixture.assert_search_closed();
+    assert!(!fixture.app.coordinated_quit_active());
     assert_eq!(fixture.text(), ORIGINAL);
 }
