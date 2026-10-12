@@ -490,6 +490,7 @@ mod tests {
             .snapshot(&request.stamp.project.files, &CancellationToken::new())
             .unwrap();
         let ranges = declaration_lines(&snapshot, &request.stamp.path);
-        assert_eq!(ranges, [0..2]);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], 0..2);
     }
 }

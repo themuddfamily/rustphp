@@ -6,7 +6,6 @@ struct Frame {
     shapes: Vec<egui::epaint::ClippedShape>,
     events: Vec<ViewEvent>,
 }
-#[expect(clippy::too_many_arguments)]
 fn frame(
     ctx: &egui::Context,
     state: &mut EditorState,

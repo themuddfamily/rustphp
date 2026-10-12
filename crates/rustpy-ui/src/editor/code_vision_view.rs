@@ -335,7 +335,7 @@ mod tests {
                 }],
             ),
         ] {
-            ctx.run_ui(
+            let output = ctx.run_ui(
                 egui::RawInput {
                     time: Some(time),
                     events: pointer_events,
@@ -355,6 +355,7 @@ mod tests {
                     ));
                 },
             );
+            output.drop_without_applying_deltas();
         }
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].range, display.usages[0].range);
