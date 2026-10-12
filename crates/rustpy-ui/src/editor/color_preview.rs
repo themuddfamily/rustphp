@@ -278,7 +278,7 @@ fn channel(s: &str) -> Option<u8> {
 fn function(name: &str, s: &str) -> Option<[u8; 4]> {
     let clean = without_comments(s)?;
     let s = clean.as_str();
-    if matches!(name, "lab" | "lch" | "oklab" | "oklch" | "color") {
+    if matches!(name, "lab" | "lch" | "oklab" | "oklch" | "color" | "hwb") {
         return advanced(name, s);
     }
     if !matches!(name, "rgb" | "rgba" | "hsl" | "hsla") {
@@ -743,7 +743,32 @@ fn advanced(name: &str, s: &str) -> Option<[u8; 4]> {
     } else {
         return None;
     };
-    let rgb = if name == "color" {
+    let rgb = if name == "hwb" {
+        let h = hue(fields[0])?.to_degrees() / 60.0;
+        let percent = |s: &str| -> Option<f64> {
+            if s == "none" {
+                Some(0.0)
+            } else {
+                Some(number(s.strip_suffix('%')?)?.clamp(0.0, 100.0) / 100.0)
+            }
+        };
+        let white = percent(fields[1])?;
+        let black = percent(fields[2])?;
+        if white + black >= 1.0 {
+            [white / (white + black); 3]
+        } else {
+            let x = 1.0 - (h.rem_euclid(2.0) - 1.0).abs();
+            let pure = match h as u8 {
+                0 => [1.0, x, 0.0],
+                1 => [x, 1.0, 0.0],
+                2 => [0.0, 1.0, x],
+                3 => [0.0, x, 1.0],
+                4 => [x, 0.0, 1.0],
+                _ => [1.0, 0.0, x],
+            };
+            pure.map(|c| c * (1.0 - white - black) + white)
+        }
+    } else if name == "color" {
         let components = [
             scaled(fields[1], 1.0)?,
             scaled(fields[2], 1.0)?,
@@ -947,5 +972,29 @@ mod complete_color_tests {
             function("rgb", "255/*note*/ 0 0 / 50%"),
             Some([255, 0, 0, 128])
         );
+    }
+}
+
+#[cfg(test)]
+mod hwb_tests {
+    use super::*;
+    #[test]
+    fn hwb_primaries_alpha_and_normalized_gray() {
+        for (input, expected) in [
+            ("0 20% 30%", [179, 51, 51, 255]),
+            ("120 25% 25% / 50%", [64, 191, 64, 128]),
+            (".6666666666666666turn 0% 0%", [0, 0, 255, 255]),
+            ("0 75% 75%", [128, 128, 128, 255]),
+            ("270 20% 80% / .25", [51, 51, 51, 64]),
+        ] {
+            assert_eq!(function("hwb", input), Some(expected), "{input}");
+        }
+        assert_eq!(
+            previews("a{color:hwb(120 25% 25% / 50%)}", Language::Css)[0].rgba,
+            [64, 191, 64, 128]
+        );
+        for invalid in ["0 20 30", "0,20%,30%", "NaN 0% 0%", "0 20% 30% .5"] {
+            assert_eq!(function("hwb", invalid), None);
+        }
     }
 }
