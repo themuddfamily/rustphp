@@ -170,6 +170,17 @@ impl GlobalQuit {
         });
         Ok(())
     }
+    /// Request cancellation before publication; a late request retains the
+    /// same roll-forward worker and never turns a published Quit into Abort.
+    pub(super) fn cancel(&mut self) {
+        if let Some(worker) = &self.worker {
+            worker.cancel_requested.store(true, Ordering::Release);
+            if let Some(cancel) = &worker.cancel {
+                cancel.request();
+            }
+        }
+    }
+
     pub(super) fn drive(
         &mut self,
         app: &mut IdeApp,
@@ -810,6 +821,46 @@ mod tests {
         server.set_quit_state(Some(stamp(&first.token))).unwrap();
         assert!(discover(first.config.path(), Instant::now() + Duration::from_secs(3)).is_err());
     }
+    #[test]
+    fn actual_worker_cancel_before_gui_prepare_preserves_membership() {
+        let mut fixture = Fixture::new();
+        fixture
+            .adapter
+            .request(fixture.config.path(), &fixture.window.id)
+            .unwrap();
+        fixture.adapter.cancel();
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while fixture.adapter.active() && Instant::now() < deadline {
+            fixture
+                .adapter
+                .drive(&mut fixture.app, &fixture.server, &fixture.token);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            fixture.adapter.progress().unwrap().phase,
+            QuitPhase::Aborted
+        );
+        assert!(!fixture.adapter.active());
+        assert!(!fixture.adapter.committed());
+        assert!(!fixture.adapter.ready_to_close());
+        assert!(!fixture.app.coordinated_quit_published(
+            fixture
+                .adapter
+                .worker
+                .as_ref()
+                .unwrap()
+                .transaction
+                .as_deref()
+                .unwrap()
+        ));
+        let snapshot = WindowSessionStore::new(fixture.config.path())
+            .load()
+            .unwrap();
+        assert!(snapshot.guarded_quit_certificate().is_none());
+        assert_eq!(snapshot.live_windows().len(), 1);
+        assert_eq!(snapshot.live_windows()[0].token, fixture.token);
+    }
+
     #[test]
     fn actual_app_worker_requires_own_ack_before_ready() {
         let mut fixture = Fixture::new();
