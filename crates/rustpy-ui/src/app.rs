@@ -33,6 +33,8 @@ mod encoding_ui;
 mod file_permissions;
 #[cfg(test)]
 mod file_permissions_tests;
+#[cfg(test)]
+mod navigation_scroll_tests;
 mod file_sync;
 mod file_templates_ui;
 mod find_bar;
@@ -5585,6 +5587,13 @@ impl IdeApp {
         self.macro_record_action(action);
         use Action::*;
         match action {
+            ScrollToCenter => {
+                if let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) {
+                    tab.view.request_center(&mut tab.state);
+                    self.focus_editor = true;
+                    ctx.request_repaint();
+                }
+            }
             ToggleReadOnly => {
                 if let Some(index) = self.active {
                     self.toggle_file_read_only(index);
@@ -7218,6 +7227,7 @@ impl IdeApp {
                     ui.checkbox(&mut self.settings.editor.soft_wrap, "Soft-Wrap");
                     ui.checkbox(&mut self.settings.editor.render_doc_comments, "Render Documentation Comments");
                     item(ui, &mut pending, Action::ToggleReaderMode);
+                    item(ui, &mut pending, Action::ScrollToCenter);
                 });
                 for a in [Action::QuickSwitchScheme, Action::RecentFiles, Action::ZoomIn, Action::ZoomOut, Action::ZoomReset, Action::HideAllToolWindows] {
                     item(ui, &mut pending, a);
