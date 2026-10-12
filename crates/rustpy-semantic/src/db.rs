@@ -715,6 +715,10 @@ impl Analysis {
         if let Some(file) = cached {
             return self.fresh(file, true);
         }
+        if self.frozen {
+            self.missing_dependency.store(true, Ordering::Release);
+            return None;
+        }
         let (path, stamp, revision) = evicted?;
         // Dropped from the cache: read it again under the same id.
         let f = self.load(&path, Some(id))?;
@@ -987,6 +991,21 @@ impl Analysis {
             return Some(f);
         }
         // Unknown, or dropped since: insert it.
+        if self.frozen
+            && (text.len() > 1024 * 1024
+                || self
+                    .files
+                    .read()
+                    .by_id
+                    .values()
+                    .map(|file| file.text.len())
+                    .sum::<usize>()
+                    .saturating_add(text.len())
+                    > 64 * 1024 * 1024)
+        {
+            self.missing_dependency.store(true, Ordering::Release);
+            return None;
+        }
         let id = if self.frozen {
             // Retained IDs belong to the live source catalogue. New immutable
             // synthetic sources use only the snapshot's disjoint local range;
