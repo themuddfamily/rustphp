@@ -29,6 +29,30 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("Requirements", "requirements"),
 ];
 
+/// Persist an explicit TextMate grammar identity in an ordinary safe extension.
+/// Short scopes are reversible; long scopes use a stable registry-resolved key.
+/// Resolution refuses ambiguous keys rather than selecting the wrong grammar.
+pub fn textmate_token(scope: &str) -> String {
+    if scope.len() <= 80 {
+        let hex: String = scope
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("rustpy-tm-{hex}")
+    } else {
+        let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
+        for byte in scope.bytes() {
+            hash ^= u128::from(byte);
+            hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
+        }
+        format!("rustpy-tmh-{hash:032x}")
+    }
+}
+pub fn is_textmate_token(ext: &str) -> bool {
+    ext.starts_with("rustpy-tm-") || ext.starts_with("rustpy-tmh-")
+}
+
 /// The IDE-wide scratches folder (`<config>/scratches`, see `RUSTPY_CONFIG_DIR`).
 pub fn scratch_dir() -> PathBuf {
     rustpy_settings::Settings::config_dir().join("scratches")

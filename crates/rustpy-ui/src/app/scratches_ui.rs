@@ -90,7 +90,11 @@ impl IdeApp {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default(),
-                    scratches::language_of(&new_path)
+                    self.tabs
+                        .iter()
+                        .find(|tab| tab.state.path.as_deref() == Some(new_path.as_path()))
+                        .map(|tab| tab.state.language_label())
+                        .unwrap_or_else(|| scratches::language_of(&new_path).to_string())
                 ));
             }
             Err(e) => self.set_status(format!("Cannot change the language: {e}")),
@@ -154,12 +158,16 @@ impl IdeApp {
                 );
                 resp.request_focus();
                 for (i, (name, ext)) in langs.iter().enumerate() {
-                    let label =
-                        egui::RichText::new(format!("{name}  (.{ext})")).color(if i == selected {
-                            theme.text
-                        } else {
-                            theme.text_dim
-                        });
+                    let label = egui::RichText::new(if scratches::is_textmate_token(ext) {
+                        name.to_string()
+                    } else {
+                        format!("{name}  (.{ext})")
+                    })
+                    .color(if i == selected {
+                        theme.text
+                    } else {
+                        theme.text_dim
+                    });
                     if ui.selectable_label(i == selected, label).clicked() {
                         chosen = Some(ext);
                     }

@@ -521,22 +521,44 @@ pub(super) struct TextMateBundles {
 impl TextMateBundles {
     pub(super) fn scratch_languages(&self) -> Vec<(String, String)> {
         let mut choices = Vec::new();
-        for assoc in &self.loaded.associations {
-            let name = self.loaded.names.get(&assoc.scope).unwrap_or(&assoc.scope);
-            for ext in &assoc.extensions {
-                if !ext.is_empty()
-                    && ext
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
-                {
-                    choices.push((name.clone(), ext.clone()));
-                }
+        let scopes = self.loaded.registry.scope_names();
+        let mut counts = HashMap::new();
+        for scope in &scopes {
+            *counts
+                .entry(crate::scratches::textmate_token(scope))
+                .or_insert(0usize) += 1;
+        }
+        for scope in scopes {
+            let token = crate::scratches::textmate_token(scope);
+            if counts.get(&token) != Some(&1) {
+                continue;
             }
+            let name = self
+                .loaded
+                .names
+                .get(scope)
+                .map(String::as_str)
+                .unwrap_or(scope);
+            choices.push((name.to_string(), token));
         }
         choices.sort();
         choices.dedup();
         choices
     }
+    fn explicit_scratch_scope(&self, token: &str) -> Option<&str> {
+        let mut matching = self
+            .loaded
+            .registry
+            .scope_names()
+            .into_iter()
+            .filter(|scope| crate::scratches::textmate_token(scope) == token);
+        let scope = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        Some(scope)
+    }
+
     pub(super) fn grammar_for_scratch(
         &self,
         state: &EditorState,
@@ -695,6 +717,21 @@ impl TextMateBundles {
         first_line: impl FnOnce() -> String,
     ) -> Option<(Arc<Grammar>, String)> {
         let file_name = path.file_name()?.to_str()?;
+        if let Some(token) = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .filter(|ext| crate::scratches::is_textmate_token(ext))
+        {
+            let scope = self.explicit_scratch_scope(token)?;
+            return Some((
+                self.loaded.registry.grammar(scope)?,
+                self.loaded
+                    .names
+                    .get(scope)
+                    .cloned()
+                    .unwrap_or_else(|| scope.to_string()),
+            ));
+        }
         let full = path.to_string_lossy().replace('\\', "/");
         let mut best: Option<(usize, &str)> = None;
         for assoc in &self.loaded.associations {
@@ -1010,6 +1047,91 @@ mod tests {
             path: path.to_path_buf(),
             enabled: true,
         }
+    }
+
+    #[test]
+    fn explicit_scratch_grammars_cover_unassociated_filename_firstline_and_long_scopes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut list = Vec::new();
+        let scopes = [
+            "source.noassociation".to_string(),
+            "source.filename".to_string(),
+            "source.firstline".to_string(),
+            format!("source.{}", "long".repeat(80)),
+        ];
+        for (index, scope) in scopes.iter().enumerate() {
+            let path = root.path().join(format!("grammar{index}.tmLanguage.json"));
+            let file_types = if index == 1 {
+                vec!["Specialfile"]
+            } else {
+                vec![]
+            };
+            let extra = if index == 2 {
+                r#", "firstLineMatch": "^#!special$"#
+            } else {
+                ""
+            };
+            write(
+                &path,
+                &grammar(scope, &format!("Grammar {index}"), &file_types, extra),
+            );
+            list.push(bundle(&path));
+        }
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.settings_ui.textmate = loaded(&list);
+        let choices = app.settings_ui.textmate.scratch_languages();
+        assert_eq!(choices.len(), scopes.len());
+        let dir = root.path().join("scratches");
+        for (index, scope) in scopes.iter().enumerate() {
+            let token = crate::scratches::textmate_token(scope);
+            assert!(choices.contains(&(format!("Grammar {index}"), token.clone())));
+            let path = crate::scratches::create(&dir, &token).unwrap();
+            std::fs::write(&path, "if π🙂\n").unwrap();
+            app.open_file(&path);
+            let state = &app.tabs[app.active.unwrap()].state;
+            assert_eq!(state.textmate_grammar().unwrap().scope_name(), scope);
+            assert_eq!(state.language_label(), format!("Grammar {index}"));
+            let plain = crate::scratches::change_language(&path, "txt").unwrap();
+            app.tabs.clear();
+            app.open_file(&plain);
+            assert!(app.tabs[app.active.unwrap()]
+                .state
+                .textmate_grammar()
+                .is_none());
+            app.change_scratch_language(&plain, &token);
+            let changed = app.tabs[app.active.unwrap()].state.path.clone().unwrap();
+            assert_eq!(
+                app.tabs[app.active.unwrap()]
+                    .state
+                    .textmate_grammar()
+                    .unwrap()
+                    .scope_name(),
+                scope
+            );
+            app.tabs.clear();
+            // A freshly loaded registry and ordinary open_file restore the scope.
+            app.settings_ui.textmate = loaded(&list);
+            app.open_file(&changed);
+            assert_eq!(
+                app.tabs[app.active.unwrap()]
+                    .state
+                    .textmate_grammar()
+                    .unwrap()
+                    .scope_name(),
+                scope
+            );
+            assert_eq!(std::fs::read_to_string(&changed).unwrap(), "if π🙂\n");
+            assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), "if π🙂\n");
+            app.tabs.clear();
+        }
+        let buffer = crate::scratches::next_buffer(&dir).unwrap();
+        let token = crate::scratches::textmate_token(&scopes[3]);
+        let changed = crate::scratches::change_language(&buffer, &token).unwrap();
+        for _ in 1..crate::scratches::BUFFER_COUNT {
+            crate::scratches::next_buffer(&dir).unwrap();
+        }
+        assert_eq!(crate::scratches::next_buffer(&dir).unwrap(), changed);
+        assert!(picked(&app.settings_ui.textmate, "/p/a.rustpy-tm-deadbeef", "").is_none());
     }
 
     fn picked(bundles: &TextMateBundles, path: &str, first_line: &str) -> Option<(String, String)> {
