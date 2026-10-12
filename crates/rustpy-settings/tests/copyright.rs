@@ -42,7 +42,7 @@ fn crlf_bom_cookie_and_headerless_shebang_are_preserved() {
     let profile = CopyrightProfile::default();
     let source = "\u{feff}#!/bin/python\r\n# coding=latin-1\r\nx = 1\r\n";
     let result = apply(source, &profile, "a.py");
-    assert!(result.starts_with("\u{feff}#!/bin/python\r\n# coding=latin-1\r\n# ---\n# Copyright"));
+    assert!(result.starts_with("\u{feff}#!/bin/python\r\n# coding=latin-1\r\n# ---\r\n# Copyright"));
     assert!(!result.replace("\r\n", "").contains('\n'));
     assert_eq!(apply(&result, &profile, "a.py"), result);
     assert!(
