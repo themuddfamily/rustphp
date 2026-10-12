@@ -669,60 +669,6 @@ impl IdeApp {
         });
     }
 
-    /// Tool-window bar on the left while the left tool window is hidden
-    /// (Appearance › Show tool window bars): buttons that bring it back.
-    pub(super) fn tool_window_stripe(&mut self, ui: &mut egui::Ui) {
-        if self.layout.left_visible
-            || self.project.is_none()
-            || !self.settings.appearance.show_tool_window_bars
-            || !self.shows_chrome()
-        {
-            return;
-        }
-        let theme = self.theme.clone();
-        let mut open: Option<LeftTool> = None;
-        egui::Panel::left("tool_window_stripe")
-            .resizable(false)
-            .exact_size(22.0)
-            .frame(egui::Frame::new().fill(theme.panel_bg))
-            .show(ui, |ui| {
-                let mut y = ui.max_rect().top() + 6.0;
-                let x = ui.max_rect().center().x;
-                for (tool, name) in LEFT_TOOLS {
-                    let galley = ui.painter().layout_no_wrap(
-                        name.to_string(),
-                        egui::FontId::proportional(12.0),
-                        theme.text,
-                    );
-                    let h = galley.size().x + 12.0;
-                    let rect = egui::Rect::from_min_size(
-                        Pos2::new(ui.max_rect().left(), y),
-                        Vec2::new(22.0, h),
-                    );
-                    let resp = ui
-                        .interact(rect, ui.id().with(name), Sense::click())
-                        .on_hover_text(format!("Show {name}"));
-                    if resp.hovered() {
-                        ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
-                    }
-                    // Text rotated a quarter turn, read bottom-up like PyCharm's stripes.
-                    let pos = Pos2::new(x - galley.size().y / 2.0, y + h - 6.0);
-                    ui.painter().add(
-                        egui::epaint::TextShape::new(pos, galley, theme.text)
-                            .with_angle(-std::f32::consts::FRAC_PI_2),
-                    );
-                    if resp.clicked() {
-                        open = Some(tool);
-                    }
-                    y += h + 4.0;
-                }
-            });
-        if let Some(t) = open {
-            self.left_tool = t;
-            self.layout.left_visible = true;
-        }
-    }
-
     // ----- exit confirmation -------------------------------------------------
 
     /// Processes that exiting would terminate.

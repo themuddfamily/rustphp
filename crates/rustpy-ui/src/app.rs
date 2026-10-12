@@ -73,6 +73,7 @@ mod tab_state_tests;
 mod tab_strip;
 mod tasks_ui;
 mod textmate_bundles;
+mod tool_stripes;
 mod tools_ui;
 mod undo_history;
 mod updates_ui;
@@ -11884,6 +11885,10 @@ impl eframe::App for IdeApp {
         if self.settings.appearance.show_status_bar && self.shows_chrome() {
             egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
         }
+        // Reserve persistent edge bars before any dock consumes editor space.
+        self.left_tool_stripe(ui);
+        self.right_tool_stripe(ui);
+        self.bottom_tool_stripe(ui);
         if let Some((crate::ai_panel::Redirect::CommitMessage, text)) = self.ai_panel.poll(ui.ctx())
         {
             self.git_panel.message = text;
@@ -12164,7 +12169,6 @@ impl eframe::App for IdeApp {
         self.sync_tool_window_maximized();
         // A maximized docked tool window takes the editor's place.
         let editor_hidden = self.editor_behind_tool_window();
-        self.tool_window_stripe(ui);
         if self.bottom.is_some() {
             if self.floating_bottom {
                 let title = self
