@@ -41,6 +41,7 @@ actions! {
     // ----- File ------------------------------------------------------------
     NewFile => ("NewFile", "New File…", ["Ctrl+Alt+Insert"]),
     NewScratchFile => ("NewScratchFile", "New Scratch File", ["Ctrl+Alt+Shift+Insert"]),
+    NewScratchBuffer => ("ScratchNewBuffer", "New Scratch Buffer", []),
     SaveFileAsTemplate => ("SaveFileAsTemplate", "Save File as Template…", []),
     OpenProject => ("OpenFile", "Open…", ["Ctrl+O"]),
     NewProject => ("NewProject", "New Project…", []),

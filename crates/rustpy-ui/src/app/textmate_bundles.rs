@@ -519,6 +519,31 @@ pub(super) struct TextMateBundles {
 }
 
 impl TextMateBundles {
+    pub(super) fn scratch_languages(&self) -> Vec<(String, String)> {
+        let mut choices = Vec::new();
+        for assoc in &self.loaded.associations {
+            let name = self.loaded.names.get(&assoc.scope).unwrap_or(&assoc.scope);
+            for ext in &assoc.extensions {
+                if !ext.is_empty()
+                    && ext
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                {
+                    choices.push((name.clone(), ext.clone()));
+                }
+            }
+        }
+        choices.sort();
+        choices.dedup();
+        choices
+    }
+    pub(super) fn grammar_for_scratch(
+        &self,
+        state: &EditorState,
+    ) -> Option<(Arc<Grammar>, String)> {
+        self.grammar_for(state)
+    }
+
     /// Uses the grammars of the enabled plugins: `grammars` is asked when the
     /// plugins changed (`generation`), and the grammars load again with the
     /// bundles when they differ from the ones in use — also when only a

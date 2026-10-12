@@ -81,6 +81,8 @@ mod save_pipeline;
 #[cfg(test)]
 mod save_pipeline_tests;
 mod save_ui;
+#[cfg(test)]
+mod scratch_todo_connected_tests;
 mod scratches_ui;
 mod search_everywhere_gesture;
 #[cfg(test)]
@@ -94,6 +96,7 @@ mod signature_ui;
 #[cfg(test)]
 mod smartkeys_tests;
 mod string_paste_prompt;
+mod todo_settings_ui;
 mod virtual_insertions;
 #[cfg(test)]
 mod virtual_space_connected_tests;
@@ -724,6 +727,7 @@ pub struct IdeApp {
     /// New Project setup in progress (environment, requirements, Django project).
     pending_venv: Option<Box<project_setup::ProjectSetup>>,
     todo_items: Vec<(PathBuf, usize, String)>,
+    todo_colors: Vec<[u8; 3]>,
     todo_refreshed: f64,
     /// Gutter change markers for the active tab: (path, doc version, changes).
     line_changes: Option<(PathBuf, u64, Vec<rustpy_vcs::LineChange>)>,
@@ -914,6 +918,7 @@ impl IdeApp {
             pending_venv: None,
             markdown_mode: MarkdownMode::default(),
             todo_items: Vec::new(),
+            todo_colors: Vec::new(),
             todo_refreshed: -100.0,
             line_changes: None,
             next_session_id: 1,
@@ -5703,6 +5708,7 @@ impl IdeApp {
             NewFile => self.new_file_from_action(),
             SaveFileAsTemplate => self.save_file_as_template(),
             NewScratchFile => self.dialog = Dialog::NewScratch(String::new(), 0),
+            NewScratchBuffer => self.create_scratch_buffer(),
             Exit => {
                 if self.shell_managed_window {
                     self.shell_global_quit_requested = true;
@@ -7199,6 +7205,7 @@ impl IdeApp {
                 item(ui, &mut pending, Action::NewFile);
                 self.plugin_file_templates_menu(ui);
                 item(ui, &mut pending, Action::NewScratchFile);
+                item(ui, &mut pending, Action::NewScratchBuffer);
                 item(ui, &mut pending, Action::OpenProject);
                 item(ui, &mut pending, Action::GetFromVcs);
                 item(ui, &mut pending, Action::CopyFile);
@@ -8862,7 +8869,7 @@ impl IdeApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let mut last_file: Option<&Path> = None;
-                for (path, line, text) in &self.todo_items {
+                for (index, (path, line, text)) in self.todo_items.iter().enumerate() {
                     if last_file != Some(path.as_path()) {
                         ui.label(
                             egui::RichText::new(
@@ -8881,7 +8888,14 @@ impl IdeApp {
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(format!("({}) {}", line + 1, text))
-                                    .color(Color32::from_rgb(0xA8, 0xC0, 0x23))
+                                    .color({
+                                        let [r, g, b] = self
+                                            .todo_colors
+                                            .get(index)
+                                            .copied()
+                                            .unwrap_or([0xA8, 0xC0, 0x23]);
+                                        Color32::from_rgb(r, g, b)
+                                    })
                                     .italics(),
                             )
                             .sense(Sense::click()),
@@ -11986,6 +12000,9 @@ impl eframe::App for IdeApp {
         self.poll_git_console_jobs(&ctx);
         self.tasks_tick(&ctx);
         self.sync_textmate_bundles(&ctx);
+        for tab in &mut self.tabs {
+            tab.state.set_todo_settings(&self.settings.todo);
+        }
         self.index_tick(&ctx);
         self.updates_tick(&ctx);
         {
@@ -12327,6 +12344,7 @@ impl eframe::App for IdeApp {
                     let mut action = None;
                     let keyboard = self.editor_keyboard();
                     if let Some(p) = &mut self.project {
+                        p.tree.scratch_languages = self.settings_ui.textmate.scratch_languages();
                         action = p.tree.ui(ui, &theme, &self.keymap, keyboard);
                     }
                     match action {
@@ -12391,7 +12409,7 @@ impl eframe::App for IdeApp {
                             self.dialog = Dialog::NewScratch(String::new(), 0)
                         }
                         Some(TreeAction::ChangeScratchLanguage(path, ext)) => {
-                            self.change_scratch_language(&path, ext)
+                            self.change_scratch_language(&path, &ext)
                         }
                         Some(TreeAction::OpenInTerminal(dir)) => {
                             self.bottom = Some(BottomTool::Terminal);

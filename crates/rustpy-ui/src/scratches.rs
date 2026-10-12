@@ -451,12 +451,10 @@ mod tests {
         std::fs::write(&first, "π preserved").unwrap();
         let lease = CursorLease::acquire(&root.path().join("scratch-buffer-cursor.lock")).unwrap();
         let other = dir.clone();
-        assert!(
-            std::thread::spawn(move || next_buffer(&other))
-                .join()
-                .unwrap()
-                .is_err()
-        );
+        assert!(std::thread::spawn(move || next_buffer(&other))
+            .join()
+            .unwrap()
+            .is_err());
         assert_eq!(
             std::fs::read_to_string(root.path().join("scratch-buffer-next-slot")).unwrap(),
             "1\n"

@@ -55,7 +55,7 @@ pub enum TreeAction {
     /// "Scratches and Consoles" › New Scratch File.
     NewScratch,
     /// A scratch file's "Change Language": rename it to this extension.
-    ChangeScratchLanguage(PathBuf, &'static str),
+    ChangeScratchLanguage(PathBuf, String),
     /// Esc in the tree: the editor gets the keyboard back.
     FocusEditor,
 }
@@ -182,6 +182,7 @@ pub struct ProjectTree {
     pub scratches_dir: Option<PathBuf>,
     /// Rows being drawn belong to the scratches node (scratch context menu).
     in_scratches: bool,
+    pub scratch_languages: Vec<(String, String)>,
     /// Speed search typed while the tree has focus (`None`: not searching).
     speed_search: Option<String>,
     /// The speed search matches no visible row (shown in red).
@@ -223,6 +224,7 @@ impl ProjectTree {
             vcs_status: HashMap::new(),
             scratches_dir: Some(crate::scratches::scratch_dir()),
             in_scratches: false,
+            scratch_languages: Vec::new(),
             speed_search: None,
             speed_search_miss: false,
             scroll_to: None,
@@ -700,6 +702,7 @@ impl ProjectTree {
 
     /// Context menu of the scratches node and of scratch files.
     fn scratch_menu(
+        custom_languages: &[(String, String)],
         ui: &mut egui::Ui,
         entry: &Entry,
         is_root: bool,
@@ -725,8 +728,23 @@ impl ProjectTree {
                     .extension()
                     .and_then(|e| e.to_str())
                     .unwrap_or("");
-                for (name, ext) in crate::scratches::LANGUAGES {
-                    if ui.selectable_label(current == *ext, *name).clicked() {
+                let mut languages: Vec<_> = crate::scratches::LANGUAGES
+                    .iter()
+                    .map(|(name, ext)| (name.to_string(), ext.to_string()))
+                    .collect();
+                languages.extend_from_slice(custom_languages);
+                languages.sort();
+                languages.dedup();
+                for (name, ext) in languages {
+                    let selected = if ext == "requirements" {
+                        crate::editor::Language::from_path(&entry.path)
+                            == crate::editor::Language::Requirements
+                    } else {
+                        current == ext
+                            && crate::editor::Language::from_path(&entry.path)
+                                != crate::editor::Language::Requirements
+                    };
+                    if ui.selectable_label(selected, name).clicked() {
                         *action = Some(TreeAction::ChangeScratchLanguage(entry.path.clone(), ext));
                         ui.close();
                     }
@@ -877,7 +895,7 @@ impl ProjectTree {
         resp.context_menu(|ui| {
             self.selected = Some(entry.path.clone());
             if in_scratches {
-                Self::scratch_menu(ui, entry, is_root, action);
+                Self::scratch_menu(&self.scratch_languages, ui, entry, is_root, action);
                 return;
             }
             ui.menu_button("New", |ui| {

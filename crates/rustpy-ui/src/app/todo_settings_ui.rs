@@ -41,6 +41,7 @@ impl IdeApp {
         if before != self.settings.todo {
             self.todo_refreshed = -100.0;
             self.todo_items.clear();
+            self.todo_colors.clear();
         }
     }
 }

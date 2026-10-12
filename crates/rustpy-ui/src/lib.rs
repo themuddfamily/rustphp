@@ -57,6 +57,7 @@ pub mod terminal_panel;
 pub mod test_panel;
 pub mod text_selection;
 pub mod theme;
+mod todo_patterns;
 
 /// Run as `GIT_ASKPASS`/`SSH_ASKPASS` by a git process of the IDE: forwards
 /// the prompt to the running IDE and returns the exit code (`None`: a normal

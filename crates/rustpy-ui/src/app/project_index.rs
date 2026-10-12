@@ -11,13 +11,14 @@ use rustpy_search::FileIndex;
 
 /// `(path, 0-based line, text)` rows for the TODO tool window.
 pub(super) type TodoList = Vec<(PathBuf, usize, String)>;
+type ColoredTodoList = Vec<((PathBuf, usize, String), [u8; 3])>;
 
 #[derive(Default)]
 pub(super) struct ProjectIndex {
     pub files: FileIndex,
     todos_rx: Option<
         crossbeam_channel::Receiver<(
-            TodoList,
+            ColoredTodoList,
             rustpy_settings::todo::TodoSettings,
             Option<ProjectScope>,
         )>,
@@ -256,6 +257,7 @@ impl IdeApp {
         if self.project_index.todo_settings.as_ref() != Some(&self.settings.todo) {
             self.todo_refreshed = -100.0;
             self.todo_items.clear();
+            self.todo_colors.clear();
         }
         if self.project_index.todos_rx.is_some() || now - self.todo_refreshed <= 15.0 {
             return;
@@ -268,7 +270,7 @@ impl IdeApp {
         let scope = self.project_scope();
         self.project_index.todo_settings = Some(settings.clone());
         std::thread::spawn(move || {
-            let items = scan_todos_with_settings(&files(), &settings);
+            let items = scan_todos_with_colors(&files(), &settings);
             let _ = tx.send((items, settings, scope));
         });
         self.project_index.todos_rx = Some(rx);
@@ -301,7 +303,7 @@ impl IdeApp {
             match rx.try_recv() {
                 Ok((items, settings, scope)) => {
                     if settings == self.settings.todo && scope == self.project_scope() {
-                        self.todo_items = items;
+                        (self.todo_items, self.todo_colors) = items.into_iter().unzip();
                     } else {
                         self.todo_refreshed = -100.0;
                     }
@@ -332,10 +334,20 @@ impl IdeApp {
 pub(super) fn scan_todos(files: &[PathBuf]) -> TodoList {
     scan_todos_with_settings(files, &rustpy_settings::todo::TodoSettings::default())
 }
+#[cfg(test)]
 fn scan_todos_with_settings(
     files: &[PathBuf],
     settings: &rustpy_settings::todo::TodoSettings,
 ) -> TodoList {
+    scan_todos_with_colors(files, settings)
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect()
+}
+fn scan_todos_with_colors(
+    files: &[PathBuf],
+    settings: &rustpy_settings::todo::TodoSettings,
+) -> ColoredTodoList {
     let Ok(patterns) = crate::todo_patterns::Patterns::compile(settings) else {
         return Vec::new();
     };
@@ -393,7 +405,7 @@ fn scan_todos_with_settings(
                 .collect()
         };
         for item in patterns.scan(text, &comments) {
-            out.push((path.clone(), item.line, item.text));
+            out.push(((path.clone(), item.line, item.text), item.color));
             if out.len() >= 5000 {
                 break;
             }
@@ -742,8 +754,7 @@ mod tests {
         assert!(idx.project_file_changed);
     }
     #[test]
-    fn configured_todo_scan_uses_case_and_continuation_without_string_false_positive()
-    {
+    fn configured_todo_scan_uses_case_and_continuation_without_string_false_positive() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("custom.py");
         std::fs::write(
