@@ -42,6 +42,7 @@ pub struct EditorView {
     )>,
     color_cache: Option<ColorCache>,
     drag_anchor: Option<TextSize>,
+    drag_virtual_anchor: Option<Position>,
     pub zoom_delta: f32,
     last_click_time: f64,
     /// Where the last click was (a double-click needs both clicks close together).
@@ -117,6 +118,7 @@ impl EditorView {
             method_cache: None,
             color_cache: None,
             drag_anchor: None,
+            drag_virtual_anchor: None,
             zoom_delta: 0.0,
             last_click_time: -10.0,
             last_click_pos: egui::Pos2::ZERO,
@@ -451,6 +453,10 @@ pub fn show(
     view: &mut EditorView,
     cfg: &ViewConfig,
 ) -> Vec<ViewEvent> {
+    let virtual_enabled = cfg.settings.allow_caret_after_end_of_line
+        || (cfg.settings.allow_caret_after_end_of_line_in_block_selection
+            && (state.column_mode || state.block.is_some() || ui.input(|input| input.modifiers.alt)));
+    state.set_virtual_space_policy(virtual_enabled, cfg.settings.allow_caret_after_end_of_line_in_block_selection);
     if !view.session_restore_is_current(state) {
         view.cancel_session_restore();
     }
@@ -703,6 +709,11 @@ pub fn show(
     } else {
         gutter_w + max_cols as f32 * char_w + 200.0
     };
+    let virtual_excess = (0..state.carets.len()).map(|i| {
+        let p = state.virtual_caret(i).head;
+        p.column.saturating_sub(state.doc.line_text(p.line as usize).chars().count() as u32)
+    }).max().unwrap_or(0);
+    let content_w = content_w + virtual_excess as f32 * char_w;
     let extra_bottom = if cfg.settings.scroll_beyond_end {
         (avail.height() - line_h).max(0.0)
     } else {
@@ -986,18 +997,19 @@ pub fn show(
 
         // ---- selection ----------------------------------------------------
         let sel_color = if focused { rgb(cfg.scheme.editor.selection) } else { rgb(cfg.scheme.editor.selection_inactive) };
-        for caret in &state.carets {
-            if !caret.has_selection() {
+        for (index, caret) in state.carets.iter().enumerate() {
+            let virtual_caret = state.virtual_caret(index);
+            if !caret.has_selection() && virtual_caret.anchor == virtual_caret.head {
                 continue;
             }
-            let r = caret.range();
-            let start = state.doc.offset_to_position(r.start());
-            let end = state.doc.offset_to_position(r.end());
+            let (start, end) = if (virtual_caret.anchor.line, virtual_caret.anchor.column) <= (virtual_caret.head.line, virtual_caret.head.column) {
+                (virtual_caret.anchor, virtual_caret.head)
+            } else { (virtual_caret.head, virtual_caret.anchor) };
             for line in (start.line as usize)..=(end.line as usize) {
                 let Some(ll) = layouts.iter().find(|l| l.line == line) else { continue };
                 let text = state.doc.line_text(line);
-                let p0 = if line == start.line as usize { pos_of_col(ll, &text, start.column as usize, tab_size) } else { Pos2::new(0.0, 0.0) };
-                let (p1, tail) = if line == end.line as usize { (pos_of_col(ll, &text, end.column as usize, tab_size), false) } else { (Pos2::new(ll.galley.size().x, ll.galley.size().y - line_h), true) };
+                let p0 = if line == start.line as usize { super::virtual_space_view::extend(pos_of_col(ll, &text, start.column as usize, tab_size), start.column as usize, text.chars().count(), char_w) } else { Pos2::new(0.0, 0.0) };
+                let (p1, tail) = if line == end.line as usize { (super::virtual_space_view::extend(pos_of_col(ll, &text, end.column as usize, tab_size), end.column as usize, text.chars().count(), char_w), false) } else { (Pos2::new(ll.galley.size().x, ll.galley.size().y - line_h), true) };
                 let gw = ll.galley.size().x.max(char_w);
                 if (p0.y - p1.y).abs() < 0.5 {
                     let x1 = if tail { p1.x + char_w * 0.5 } else { p1.x };
@@ -1221,14 +1233,15 @@ pub fn show(
         let time = ui.input(|i| i.time);
         let blink_on = view.blink.visible(time, cfg.settings);
         let mut primary_caret_rect = None;
-        for (i, caret) in state.carets.iter().enumerate() {
-            let p = state.doc.offset_to_position(caret.head());
+        for i in 0..state.carets.len() {
+            let p = state.virtual_caret(i).head;
             let line = p.line as usize;
             let Some(row) = line_row(line) else { continue };
             let mut y = row_y(row);
             let x = match layouts.iter().find(|l| l.line == line) {
                 Some(ll) => {
-                    let pc = caret_pos_of_col(ll, &state.doc.line_text(line), p.column as usize, tab_size);
+                    let text = state.doc.line_text(line);
+                    let pc = super::virtual_space_view::extend(caret_pos_of_col(ll, &text, p.column as usize, tab_size), p.column as usize, text.chars().count(), char_w);
                     y = ll.origin.y + pc.y;
                     ll.origin.x + pc.x
                 }
@@ -1236,6 +1249,7 @@ pub fn show(
             };
             let cell = layouts.iter().find(|ll| ll.line == line).and_then(|ll| {
                 let text = state.doc.line_text(line);
+                if p.column as usize > text.chars().count() { return None; }
                 let index = source_glyph_index(ll, &text, p.column as usize, tab_size);
                 let width = source_glyph_len(&text, p.column as usize, tab_size);
                 glyph_span_rects(ll, index, width).first().copied()
@@ -1744,6 +1758,12 @@ pub fn show(
                 }
                 None => ((pointer.x - text_origin.x) / char_w).round().max(0.0) as usize,
             };
+            let physical = state.doc.line_text(line).chars().count();
+            let end = layouts.iter().find(|ll| ll.line == line).map(|ll| {
+                let p = caret_pos_of_col(ll, &state.doc.line_text(line), physical, tab_size);
+                ll.origin + p.to_vec2()
+            }).unwrap_or(Pos2::new(text_origin.x + physical as f32 * char_w, row_y(row)));
+            let col = super::virtual_space_view::pointer_column(physical, end, pointer, char_w, line_h, virtual_enabled).unwrap_or(col.min(physical));
             Position::new(line as u32, col as u32)
         };
 
@@ -1935,23 +1955,22 @@ pub fn show(
                     // The change popup leaves the caret and selection alone.
                     _ if marker_click => {}
                     _ => {
-                        if mods.shift {
-                            let mut p = state.primary();
-                            p.sel.head = off;
-                            p.goal_column = None;
-                            let mut carets = state.carets.clone();
-                            carets[0] = p;
-                            state.set_carets(carets);
+                        use super::state::virtual_space::VirtualCaret;
+                        if mods.shift || state.sticky_selection {
+                            let mut positions: Vec<_> = (0..state.carets.len()).map(|i| state.virtual_caret(i)).collect();
+                            positions[0].head = pos;
+                            state.set_virtual_carets(positions);
                         } else if mods.alt {
-                            let mut carets = state.carets.clone();
-                            carets.push(Caret::at(off));
-                            state.set_carets(carets);
+                            let mut positions: Vec<_> = (0..state.carets.len()).map(|i| state.virtual_caret(i)).collect();
+                            positions.push(VirtualCaret { anchor: pos, head: pos });
+                            state.set_virtual_carets(positions);
                         } else {
-                            state.set_carets(vec![Caret::at(off)]);
+                            state.set_virtual_carets(vec![VirtualCaret { anchor: pos, head: pos }]);
                         }
                     }
                 }
                 view.drag_anchor = Some(if mods.shift { state.primary().sel.anchor } else { off });
+                view.drag_virtual_anchor = Some(if mods.shift || state.sticky_selection { state.virtual_caret(0).anchor } else { pos });
                 state.last_op = super::state::LastOp::Other;
                 // The docstring's source replaces the rendered block: keep the caret in view.
                 state.scroll_to_caret = doc.is_some();
@@ -1982,26 +2001,27 @@ pub fn show(
                 }
                 view.dnd = None;
                 view.drag_anchor = None;
+            view.drag_virtual_anchor = None;
             }
         }
         if resp.dragged_by(egui::PointerButton::Primary) && !stripe_consumed_pointer && view.click_count <= 1 && view.dnd.is_none() {
             if let (Some(anchor), Some(pointer)) = (view.drag_anchor, ui.input(|i| i.pointer.interact_pos())) {
                 let pos = pos_from_pointer(pointer);
-                let off = state.doc.position_to_offset(pos);
                 if state.column_mode || mods.alt {
                     // Block selection: one caret per line between the anchor and the pointer.
-                    let a = state.doc.offset_to_position(anchor);
+                    let a = view.drag_virtual_anchor.unwrap_or_else(|| state.doc.offset_to_position(anchor));
                     state.set_block_selection(a, pos);
                 } else {
-                    let mut carets = state.carets.clone();
-                    carets[0] = Caret::new(anchor, off);
-                    state.set_carets(carets);
+                    let mut positions: Vec<_> = (0..state.carets.len()).map(|i| state.virtual_caret(i)).collect();
+                    positions[0] = super::state::virtual_space::VirtualCaret { anchor: view.drag_virtual_anchor.unwrap_or_else(|| state.doc.offset_to_position(anchor)), head: pos };
+                    state.set_virtual_carets(positions);
                 }
                 state.scroll_to_caret = true;
             }
         }
         if resp.drag_stopped() {
             view.drag_anchor = None;
+            view.drag_virtual_anchor = None;
         }
 
         let mut consumed: Vec<(egui::Key, egui::Modifiers)> = Vec::new();
@@ -2284,6 +2304,7 @@ pub fn is_editor_action(action: Action) -> bool {
             | DeleteToLineStart
             | DeleteToLineEnd
             | ToggleInsertState
+            | ToggleStickySelection
             | ToggleColumnSelectionMode
             | Undo
             | Redo
@@ -2346,7 +2367,9 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         StartNewLineBefore => state.start_new_line_before(opts),
         IndentSelection => state.tab(opts),
         UnindentSelection => state.unindent_lines(opts),
-        Escape => state.collapse_to_primary(),
+        Escape => {
+            if !state.cancel_sticky_selection() { state.collapse_to_primary(); }
+        },
         SelectAll => state.select_all(),
         ExtendSelection => state.extend_selection_with_opts(opts),
         ShrinkSelection => state.shrink_selection(),
@@ -2382,6 +2405,7 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         DeleteToLineStart => state.delete_to_line_start(),
         DeleteToLineEnd => state.delete_to_line_end(),
         ToggleInsertState => state.overwrite_mode = !state.overwrite_mode,
+        ToggleStickySelection => state.toggle_sticky_selection(),
         ToggleColumnSelectionMode => state.column_mode = !state.column_mode,
         Undo => {
             state.undo();
@@ -3562,3 +3586,7 @@ mod smartkeys_tests;
 #[cfg(test)]
 #[path = "view_scrollbar_tests.rs"]
 mod scrollbar_tests;
+
+#[cfg(test)]
+#[path = "view_virtual_space_tests.rs"]
+mod virtual_space_view_tests;

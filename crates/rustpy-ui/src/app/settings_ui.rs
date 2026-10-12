@@ -1939,6 +1939,8 @@ impl IdeApp {
         ui.checkbox(&mut e.highlight_current_line, "Highlight current line");
         ui.checkbox(&mut e.show_right_margin, "Show right margin");
         ui.checkbox(&mut e.show_breadcrumbs, "Show breadcrumbs");
+        ui.checkbox(&mut e.allow_caret_after_end_of_line, "Allow caret after end of line");
+        ui.checkbox(&mut e.allow_caret_after_end_of_line_in_block_selection, "Allow caret after end of line in column selection");
         ui.checkbox(&mut e.show_sticky_lines, "Show sticky lines");
         ui.checkbox(&mut e.render_doc_comments, "Render documentation comments").on_hover_text("Show docstrings as formatted text. Toggle one with the gutter icon or Toggle Rendered View (Ctrl+Alt+Q); a caret in a docstring shows its source.");
         ui.heading("Smart Keys");

@@ -34,6 +34,7 @@ pub mod textmate;
 #[cfg(test)]
 mod transform_tests;
 pub mod view;
+mod virtual_space_view;
 pub mod whitespace_marks;
 pub mod word_selection;
 

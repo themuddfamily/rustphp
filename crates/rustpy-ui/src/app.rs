@@ -21,6 +21,8 @@ mod bottom_dock;
 mod choice_popup;
 mod cli_requests;
 mod clipboard_shortcuts;
+#[cfg(test)]
+mod virtual_space_connected_tests;
 mod code_insight;
 mod console_exec;
 mod copy_reference_paths;
@@ -3801,6 +3803,12 @@ impl IdeApp {
     /// Tab in HTML / CSS / template files: expand the Emmet abbreviation before the caret.
     fn try_expand_emmet(&mut self) -> bool {
         let Some(i) = self.active else { return false };
+        let state = &self.tabs[i].state;
+        let position = state.virtual_caret(0);
+        if position.anchor != state.doc.offset_to_position(state.primary().sel.anchor)
+            || position.head != state.doc.offset_to_position(state.primary().head()) {
+            return false;
+        }
         let lang = match self.tabs[i].state.language {
             Language::Html => {
                 let xml = self.tabs[i]
@@ -3863,6 +3871,12 @@ impl IdeApp {
 
     fn try_expand_abbreviation(&mut self) -> bool {
         let Some(i) = self.active else { return false };
+        let state = &self.tabs[i].state;
+        let position = state.virtual_caret(0);
+        if position.anchor != state.doc.offset_to_position(state.primary().sel.anchor)
+            || position.head != state.doc.offset_to_position(state.primary().head()) {
+            return false;
+        }
         let tab = &self.tabs[i];
         let k = tab.state.primary();
         if k.has_selection() {
@@ -7228,7 +7242,7 @@ impl IdeApp {
                         item(ui, &mut pending, a);
                     }
                 });
-                for a in [Action::SelectAll, Action::ExtendSelection, Action::ShrinkSelection, Action::AddSelectionForNextOccurrence, Action::SelectAllOccurrences, Action::AddCaretAbove, Action::AddCaretBelow, Action::ToggleColumnSelectionMode] {
+                for a in [Action::SelectAll, Action::ExtendSelection, Action::ShrinkSelection, Action::AddSelectionForNextOccurrence, Action::SelectAllOccurrences, Action::AddCaretAbove, Action::AddCaretBelow, Action::ToggleColumnSelectionMode, Action::ToggleStickySelection] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -7583,9 +7597,10 @@ impl IdeApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.status_bar_widgets(ui);
                 let tab_info = self.active.and_then(|i| self.tabs.get(i)).map(|tab| {
-                    let pos = tab.state.primary_position();
+                    let pos = tab.state.virtual_caret(0).head;
                     let sel = crate::status_text::selected_codepoints(&tab.state.doc, tab.state.carets.iter().map(|k| k.range()));
                     let mut pos_text = pos.to_string();
+                    if tab.state.sticky_selection { pos_text.push_str(" · Sticky selection"); }
                     if sel > 0 {
                         pos_text.push_str(&format!(" ({sel} chars)"));
                     }

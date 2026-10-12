@@ -193,6 +193,10 @@ pub struct EditorSettings {
     /// Add editable type placeholders to generated structured docstrings.
     pub insert_type_placeholders_in_docstring_stub: bool,
     pub show_breadcrumbs: bool,
+    /// Permit ordinary caret navigation and clicks beyond physical line ends.
+    pub allow_caret_after_end_of_line: bool,
+    /// Keep legacy rectangular selection beyond short rows unless disabled.
+    pub allow_caret_after_end_of_line_in_block_selection: bool,
     pub show_sticky_lines: bool,
     pub sticky_lines_limit: usize,
     /// Color (), [] and {} by nesting depth.
@@ -315,6 +319,8 @@ impl Default for EditorSettings {
             insert_docstring_stub: true,
             insert_type_placeholders_in_docstring_stub: false,
             show_breadcrumbs: true,
+            allow_caret_after_end_of_line: false,
+            allow_caret_after_end_of_line_in_block_selection: true,
             show_sticky_lines: true,
             sticky_lines_limit: 5,
             rainbow_brackets: false,
