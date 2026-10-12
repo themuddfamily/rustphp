@@ -6848,6 +6848,7 @@ impl IdeApp {
             return;
         }
         if self.navigation_bar_keys(ui.ctx()) {
+            self.search_everywhere_gesture.reset();
             return;
         }
         // Tab / Enter template keys act only in the editor that has the keyboard
