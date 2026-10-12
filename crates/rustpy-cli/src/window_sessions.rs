@@ -1606,12 +1606,10 @@ mod tests {
             .unwrap();
         assert_eq!(calls, 1);
         assert_eq!(progress.pending, 0);
-        assert!(
-            progress
-                .issues
-                .iter()
-                .any(|issue| matches!(issue, RestoreIssue::SpawnFailed { .. }))
-        );
+        assert!(progress
+            .issues
+            .iter()
+            .any(|issue| matches!(issue, RestoreIssue::SpawnFailed { .. })));
         assert_eq!(
             load_journal(&store).unwrap().state.unwrap().attempts[&child_owner].outcome,
             Outcome::FailedBeforeLaunch
@@ -1775,12 +1773,10 @@ mod tests {
         let round = round(dir.path(), &own);
         assert_eq!(round.primary.project(), Some(project.as_path()));
         assert!(round.children.is_empty());
-        assert!(
-            round
-                .issues()
-                .iter()
-                .any(|issue| matches!(issue, RestoreIssue::DuplicateProject(_)))
-        );
+        assert!(round
+            .issues()
+            .iter()
+            .any(|issue| matches!(issue, RestoreIssue::DuplicateProject(_))));
         assert_eq!(
             store.load().unwrap().checkpoint().unwrap().windows,
             original
@@ -1832,11 +1828,9 @@ mod tests {
         let accepted = checked
             .accept_before_publish(&child, Duration::from_secs(3))
             .unwrap();
-        assert!(
-            checked
-                .accept_before_publish(&child, Duration::from_secs(3))
-                .is_err()
-        );
+        assert!(checked
+            .accept_before_publish(&child, Duration::from_secs(3))
+            .is_err());
         child.set_project(checked.project()).unwrap();
         let confirmer = checked.clone();
         let child = std::thread::scope(|scope| {
@@ -2050,12 +2044,10 @@ mod tests {
             let unresolved = result.as_ref().unwrap();
             assert_eq!(unresolved.pending, 1);
             assert!(unresolved.confirmed.is_empty());
-            assert!(
-                unresolved
-                    .issues
-                    .iter()
-                    .any(|issue| matches!(issue, RestoreIssue::Unknown { .. }))
-            );
+            assert!(unresolved
+                .issues
+                .iter()
+                .any(|issue| matches!(issue, RestoreIssue::Unknown { .. })));
             assert!(matches!(
                 fixture.round.restore_children(
                     &own,
@@ -2158,12 +2150,10 @@ mod tests {
             .map(|window| (window.owner.clone(), window.project.clone()))
             .collect();
         assert_eq!(actual, expected);
-        assert!(
-            !round
-                .issues()
-                .iter()
-                .any(|issue| matches!(issue, RestoreIssue::DuplicateProject(None)))
-        );
+        assert!(!round
+            .issues()
+            .iter()
+            .any(|issue| matches!(issue, RestoreIssue::DuplicateProject(None))));
     }
 
     // A short drive must not strand the remaining logical owners after the
@@ -2240,11 +2230,9 @@ mod tests {
             Outcome::Confirmed
         );
         assert_eq!(attempts.get(&owners[0]).unwrap().outcome, Outcome::Unknown);
-        assert!(
-            owners[1..]
-                .iter()
-                .all(|owner| !attempts.contains_key(owner))
-        );
+        assert!(owners[1..]
+            .iter()
+            .all(|owner| !attempts.contains_key(owner)));
 
         // Explicit continuation authenticates the existing Unknown child,
         // then submits the two previously Deferred owners in the same round.
@@ -2466,11 +2454,9 @@ mod tests {
         foreign.set_project(plan.project()).unwrap();
         let presence = observed(&store, Instant::now() + Duration::from_secs(3)).unwrap();
         match round.require_known_presence(presence) {
-            Err(RestoreError::RegistryUncertain(entries)) => assert!(
-                entries
-                    .iter()
-                    .any(|entry| entry.id.as_deref() == Some(foreign.window_id().as_str()))
-            ),
+            Err(RestoreError::RegistryUncertain(entries)) => assert!(entries
+                .iter()
+                .any(|entry| entry.id.as_deref() == Some(foreign.window_id().as_str()))),
             _ => panic!("same project cannot substitute another authenticated endpoint"),
         }
     }
@@ -2529,12 +2515,10 @@ mod tests {
         store.close_window(&token).unwrap();
         assert_eq!(store.load().unwrap().generation(), generation);
         let presence = observed(&store, Instant::now() + Duration::from_secs(3)).unwrap();
-        assert!(
-            presence
-                .live
-                .iter()
-                .any(|window| window.id == child.window_id())
-        );
+        assert!(presence
+            .live
+            .iter()
+            .any(|window| window.id == child.window_id()));
         assert!(
             matches!(
                 round.require_known_presence(presence),
@@ -2558,12 +2542,10 @@ mod tests {
         store.update_project(&token, None).unwrap();
         assert_eq!(store.load().unwrap().generation(), generation);
         let presence = observed(&store, Instant::now() + Duration::from_secs(3)).unwrap();
-        assert!(
-            presence
-                .live
-                .iter()
-                .any(|window| window.id == own.window_id())
-        );
+        assert!(presence
+            .live
+            .iter()
+            .any(|window| window.id == own.window_id()));
         assert!(
             matches!(
                 round.require_known_presence(presence),

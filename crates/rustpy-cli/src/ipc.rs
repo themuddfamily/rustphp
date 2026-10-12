@@ -1914,18 +1914,14 @@ mod control_tests {
         assert!(incoming.validate_consumption(&changed, &state()).is_err());
         let mut changed_state = state();
         changed_state.owner_revision += 1;
-        assert!(
-            incoming
-                .validate_consumption(&req.expected_window, &changed_state)
-                .is_err()
-        );
+        assert!(incoming
+            .validate_consumption(&req.expected_window, &changed_state)
+            .is_err());
         changed_state = state();
         changed_state.generation += 1;
-        assert!(
-            incoming
-                .validate_consumption(&req.expected_window, &changed_state)
-                .is_err()
-        );
+        assert!(incoming
+            .validate_consumption(&req.expected_window, &changed_state)
+            .is_err());
         incoming
             .respond(ControlStatus::Rejected {
                 message: "actual UI state changed".into(),
@@ -2004,11 +2000,9 @@ mod control_tests {
         // verify publication and the complete frozen cohort before this hook.
         session.commit_after_checkpoint(&commit).unwrap();
         session.commit_after_checkpoint(&commit).unwrap();
-        assert!(
-            session
-                .abort(&request(&window, QuitControl::Abort))
-                .is_err()
-        );
+        assert!(session
+            .abort(&request(&window, QuitControl::Abort))
+            .is_err());
         let mut aborted = QuitControlSession::begin(&prepare).unwrap();
         aborted
             .abort(&request(&window, QuitControl::Abort))
@@ -2030,13 +2024,11 @@ mod control_tests {
             control_window(&other, &client_req, Duration::from_secs(2)).unwrap()
         });
         let incoming = server.recv_control_timeout(Duration::from_secs(2)).unwrap();
-        assert!(
-            incoming
-                .respond(ControlStatus::Committed {
-                    certificate: certificate(&req)
-                })
-                .is_err()
-        );
+        assert!(incoming
+            .respond(ControlStatus::Committed {
+                certificate: certificate(&req)
+            })
+            .is_err());
         assert!(matches!(
             client.join().unwrap().status,
             ControlStatus::Rejected { .. }
@@ -2046,17 +2038,15 @@ mod control_tests {
         assert!(validate_certificate(&cert).is_err());
         let mut cert = certificate(&req);
         cert.transaction_id = "foreign".into();
-        assert!(
-            request(
-                &window,
-                QuitControl::Commit {
-                    guard: guard(),
-                    certificate: cert
-                }
-            )
-            .validate()
-            .is_err()
-        );
+        assert!(request(
+            &window,
+            QuitControl::Commit {
+                guard: guard(),
+                certificate: cert
+            }
+        )
+        .validate()
+        .is_err());
         assert!(!valid_control_response(
             &req,
             &ControlResponse {
