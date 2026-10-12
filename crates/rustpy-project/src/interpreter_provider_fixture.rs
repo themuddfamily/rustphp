@@ -46,8 +46,11 @@ fn provisioning_child() {
         records.push(serde_json::json!({"name": name, "dev": published.dev(),
             "ino": published.ino(), "size": published.len(), "bytes": bytes.as_bytes()}));
     }
-    eprintln!("{ACK}{}", serde_json::json!({"nonce": nonce,
-        "pid": std::process::id(), "files": records}));
+    eprintln!(
+        "{ACK}{}",
+        serde_json::json!({"nonce": nonce,
+        "pid": std::process::id(), "files": records})
+    );
 }
 
 pub(crate) fn provision(root: &Path) {
@@ -95,7 +98,10 @@ pub(crate) fn provision(root: &Path) {
         if let Some(status) = child.0.try_wait().unwrap() {
             break status;
         }
-        assert!(Instant::now() < deadline, "owned provisioning helper timed out");
+        assert!(
+            Instant::now() < deadline,
+            "owned provisioning helper timed out"
+        );
         std::thread::sleep(Duration::from_millis(5));
     };
     let mut output = String::new();
