@@ -470,6 +470,27 @@ impl IdeApp {
         if !matches!(self.dialog, Dialog::None) || self.layout.exit_prompt.is_some() {
             ui.disable();
         }
+        // Register the nonvisual keyboard owner in egui's used widget IDs.
+        // This sense does not intercept clicks on breadcrumb/chooser buttons.
+        let focus = ui.interact(
+            ui.max_rect(),
+            focus_id(),
+            egui::Sense::focusable_noninteractive(),
+        );
+        if state.focused {
+            focus.request_focus();
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    focus_id(),
+                    egui::EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                    },
+                )
+            });
+        }
         let crumbs = self.nav_bar_crumbs(state);
         state.crumb = state.crumb.min(crumbs.len().saturating_sub(1));
         let reveal_crumb = std::mem::take(&mut state.reveal_crumb);
