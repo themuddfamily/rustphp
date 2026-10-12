@@ -893,6 +893,20 @@ mod os_lock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn dropping_session_lease_releases_lock_while_duplicate_description_lives() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::new(dir.path());
+        let lease = store.try_acquire_session().unwrap().unwrap();
+        let duplicate = lease._lock.try_clone().unwrap();
+        assert!(WorkspaceStore::new(dir.path()).try_acquire_session().unwrap().is_none());
+        drop(lease);
+        let successor = WorkspaceStore::new(dir.path()).try_acquire_session().unwrap();
+        assert!(successor.is_some(), "public lease lifetime must release the OS lock even when its open-file description is duplicated");
+        drop(duplicate);
+    }
+
     #[test]
     fn failed_atomic_publication_preserves_original_and_removes_private_temp() {
         let dir = tempfile::tempdir().unwrap();
