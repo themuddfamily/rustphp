@@ -1016,11 +1016,19 @@ impl Analysis {
             // Retained IDs belong to the live source catalogue. New immutable
             // synthetic sources use only the snapshot's disjoint local range;
             // no publication touches either live or snapshot VFS.
-            FileId(
-                self.snapshot_next_id
-                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-                    .ok()?,
-            )
+            let mut next = self.snapshot_next_id.load(Ordering::Relaxed);
+            loop {
+                let incremented = next.checked_add(1)?;
+                match self.snapshot_next_id.compare_exchange_weak(
+                    next,
+                    incremented,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break FileId(next),
+                    Err(current) => next = current,
+                }
+            }
         } else {
             self.vfs
                 .publish(

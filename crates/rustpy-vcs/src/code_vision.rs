@@ -121,7 +121,12 @@ mod tests {
         let disk = std::fs::read_to_string(&path).unwrap();
         let text = "def π():\n    value = 2\n    return value\n";
         let lenses = repo
-            .code_authors(&path, text, &[0..3], &CancellationToken::new())
+            .code_authors(
+                &path,
+                text,
+                std::slice::from_ref(&(0..3)),
+                &CancellationToken::new(),
+            )
             .unwrap();
         assert_eq!(
             lenses[0].contributors,
@@ -144,7 +149,12 @@ mod tests {
         repo.commit(std::slice::from_ref(&path), "change", false)
             .unwrap();
         let lenses = repo
-            .code_authors(&path, text, &[0..3], &CancellationToken::new())
+            .code_authors(
+                &path,
+                text,
+                std::slice::from_ref(&(0..3)),
+                &CancellationToken::new(),
+            )
             .unwrap();
         assert_eq!(
             lenses[0].contributors,
@@ -164,7 +174,7 @@ mod tests {
             .code_authors(
                 &untracked,
                 "def new():\n    return 1\n",
-                &[0..2],
+                std::slice::from_ref(&(0..2)),
                 &CancellationToken::new(),
             )
             .unwrap();
@@ -176,15 +186,22 @@ mod tests {
         let (_directory, repo, path) = repository();
         let token = CancellationToken::new();
         token.cancel();
-        assert!(repo.code_authors(&path, "x\n", &[0..1], &token).is_err());
         assert!(repo
-            .code_authors(&path, "x\n", &[0..2], &CancellationToken::new())
+            .code_authors(&path, "x\n", std::slice::from_ref(&(0..1)), &token)
+            .is_err());
+        assert!(repo
+            .code_authors(
+                &path,
+                "x\n",
+                std::slice::from_ref(&(0..2)),
+                &CancellationToken::new()
+            )
             .is_err());
         assert!(repo
             .code_authors(
                 Path::new("/outside/main.py"),
                 "x\n",
-                &[0..1],
+                std::slice::from_ref(&(0..1)),
                 &CancellationToken::new()
             )
             .is_err());
