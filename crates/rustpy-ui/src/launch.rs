@@ -501,7 +501,23 @@ mod tests {
             startup_warning: None,
         };
         shell.app.manage_shell_lifecycle();
-        shell.sync_project_registration();
+        // Setup owns the startup lease; a single 5 ms GUI tick may defer
+        // registration before this fixture's publication scenario begins.
+        let startup_lease = shell
+            .admission
+            .acquire_shared(Instant::now() + Duration::from_secs(15))
+            .expect("fixture startup admission must complete");
+        assert!(
+            shell.sync_project_registration_with_lease(&startup_lease),
+            "fixture startup registration must complete: {:?}",
+            shell.registry_failure
+        );
+        assert!(shell.owner.is_some());
+        assert_eq!(
+            shell.registered_project,
+            Some(Some(project.canonicalize().unwrap()))
+        );
+        drop(startup_lease);
         shell
     }
 
