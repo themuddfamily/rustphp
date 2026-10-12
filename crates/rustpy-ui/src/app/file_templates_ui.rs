@@ -226,12 +226,70 @@ fn file_vars(
 /// existing file is never overwritten, a template that runs away is refused,
 /// and Python templates marked *Reformat according to style* go through the
 /// formatter.
+#[cfg(test)]
 fn create_file(
     set: &TemplateSet,
     dir: &Path,
     template: &str,
     typed: &str,
     vars: impl Fn(&Path) -> BTreeMap<String, String>,
+    format: &rustpy_format::FormatOptions,
+) -> Result<PathBuf, String> {
+    create_file_checked(set, dir, template, typed, |path| Ok(vars(path)), format)
+}
+
+fn profile_file_vars(
+    path: &Path,
+    root: Option<&Path>,
+    legacy: &rustpy_settings::CopyrightSettings,
+    profiles: &rustpy_settings::copyright::CopyrightProfilesSettings,
+    user: &str,
+    now: chrono::NaiveDateTime,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut vars = file_vars(path, root, legacy, user, now);
+    if !legacy.enabled || !legacy.add_to_new_files || profiles.profiles.is_empty() {
+        return Ok(vars);
+    }
+    profiles.validate()?;
+    let notice = match profiles.profile_for(path, root)? {
+        None => String::new(),
+        Some(profile) => {
+            let year = now.format("%Y").to_string();
+            let date = now.format("%Y-%m-%d").to_string();
+            let project = root
+                .and_then(Path::file_name)
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let file = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            rustpy_settings::copyright::plan_update(
+                "",
+                path,
+                profile,
+                &rustpy_settings::copyright::Variables {
+                    year: &year,
+                    date: &date,
+                    project: &project,
+                    user,
+                    file: &file,
+                },
+            )?
+            .map(|edit| edit.replacement.trim_end_matches('\n').to_owned())
+            .unwrap_or_default()
+        }
+    };
+    vars.insert("COPYRIGHT".into(), notice);
+    Ok(vars)
+}
+
+fn create_file_checked(
+    set: &TemplateSet,
+    dir: &Path,
+    template: &str,
+    typed: &str,
+    vars: impl Fn(&Path) -> Result<BTreeMap<String, String>, String>,
     format: &rustpy_format::FormatOptions,
 ) -> Result<PathBuf, String> {
     let t = if template.is_empty() {
@@ -262,7 +320,7 @@ fn create_file(
     }
     let mut text = match &t {
         Some(t) => set
-            .try_render(t, &vars(&path))
+            .try_render(t, &vars(&path)?)
             .map_err(|e| format!("Cannot use \"{}\": {e}", t.name))?,
         None => String::new(),
     };
@@ -323,14 +381,15 @@ impl IdeApp {
     }
 
     /// Template variables for a new file at `path`.
-    fn new_file_vars(&self, path: &Path) -> BTreeMap<String, String> {
+    fn new_file_vars(&self, path: &Path) -> Result<BTreeMap<String, String>, String> {
         let user = std::env::var("USER")
             .or_else(|_| std::env::var("USERNAME"))
             .unwrap_or_else(|_| "user".into());
-        file_vars(
+        profile_file_vars(
             path,
             self.project.as_ref().map(|p| p.root.as_path()),
             &self.settings.copyright,
+            &self.settings.copyright_profiles,
             &user,
             chrono::Local::now().naive_local(),
         )
@@ -360,7 +419,7 @@ impl IdeApp {
         template: &str,
         typed: &str,
     ) -> Result<PathBuf, String> {
-        create_file(
+        create_file_checked(
             &self.template_set(),
             dir,
             template,
@@ -772,7 +831,9 @@ impl IdeApp {
                         .color(theme.text_dim)
                         .small(),
                 );
-                match with_draft.try_render(&t, &vars) {
+                match vars
+                    .and_then(|vars| with_draft.try_render(&t, &vars).map_err(|e| e.to_string()))
+                {
                     Ok(text) => {
                         let mut shown: String = text.chars().take(PREVIEW_CHARS).collect();
                         if shown.len() < text.len() {
@@ -1207,5 +1268,95 @@ mod tests {
         );
         assert_eq!(store.templates.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod copyright_profile_tests {
+    use super::*;
+    use rustpy_settings::copyright::{
+        CommentStyle, CopyrightProfile, CopyrightProfilesSettings, CopyrightScope,
+    };
+    #[test]
+    fn checked_creation_selects_scoped_profile_and_exclusion() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = rustpy_settings::CopyrightSettings {
+            enabled: true,
+            add_to_new_files: true,
+            ..Default::default()
+        };
+        let profiles = CopyrightProfilesSettings {
+            profiles: vec![CopyrightProfile {
+                text: "Copyright $project $file".into(),
+                style: CommentStyle::Block,
+                ..Default::default()
+            }],
+            default_profile: Some("Default".into()),
+            scopes: vec![CopyrightScope {
+                include: "generated/**".into(),
+                profile: String::new(),
+                ..Default::default()
+            }],
+        };
+        let set = TemplateSet::merged(&TemplateStore::default(), None);
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 10, 12)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let created = create_file_checked(
+            &set,
+            dir.path(),
+            "Python File",
+            "a",
+            |path| profile_file_vars(path, Some(dir.path()), &legacy, &profiles, "author", now),
+            &rustpy_format::FormatOptions::pep8(),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(created).unwrap();
+        assert!(text.contains("# ----------------"));
+        assert!(text.contains("a.py"));
+        let vars = profile_file_vars(
+            &dir.path().join("generated/a.py"),
+            Some(dir.path()),
+            &legacy,
+            &profiles,
+            "author",
+            now,
+        )
+        .unwrap();
+        assert_eq!(vars["COPYRIGHT"], "");
+    }
+    #[test]
+    fn invalid_profile_fails_before_file_or_parent_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("nested");
+        let legacy = rustpy_settings::CopyrightSettings {
+            enabled: true,
+            add_to_new_files: true,
+            ..Default::default()
+        };
+        let profiles = CopyrightProfilesSettings {
+            profiles: vec![CopyrightProfile {
+                text: "Copyright $unknown".into(),
+                ..Default::default()
+            }],
+            default_profile: Some("Default".into()),
+            scopes: vec![],
+        };
+        let set = TemplateSet::merged(&TemplateStore::default(), None);
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 10, 12)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let result = create_file_checked(
+            &set,
+            &target,
+            "Python File",
+            "a",
+            |path| profile_file_vars(path, Some(dir.path()), &legacy, &profiles, "author", now),
+            &rustpy_format::FormatOptions::pep8(),
+        );
+        assert!(result.is_err());
+        assert!(!target.exists());
     }
 }

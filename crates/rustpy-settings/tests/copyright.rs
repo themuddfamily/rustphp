@@ -1,0 +1,195 @@
+use rustpy_settings::copyright::*;
+use std::path::Path;
+fn vars() -> Variables<'static> {
+    Variables {
+        year: "2026",
+        date: "2026-10-12",
+        project: "café",
+        user: "$file",
+        file: "模块.py",
+    }
+}
+fn apply(source: &str, profile: &CopyrightProfile, path: &str) -> String {
+    match plan_update(source, Path::new(path), profile, &vars()).unwrap() {
+        Some(edit) => format!(
+            "{}{}{}",
+            &source[..edit.start],
+            edit.replacement,
+            &source[edit.end..]
+        ),
+        None => source.into(),
+    }
+}
+#[test]
+fn variables_single_pass_unicode_unknown_and_literal_dollar() {
+    assert_eq!(
+        expand("$today.year $today.date $project $user $file $$", &vars()).unwrap(),
+        "2026 2026-10-12 café $file 模块.py $"
+    );
+    assert!(expand("$unknown", &vars()).is_err());
+}
+#[test]
+fn shebang_cookie_unicode_body_and_idempotency() {
+    let source = "#!/usr/bin/python\n# -*- coding: utf-8 -*-\n\"\"\"Module docs.\"\"\"\nπ = '😀'\n";
+    let profile = CopyrightProfile::default();
+    let result = apply(source, &profile, "a.py");
+    assert!(result.starts_with("#!/usr/bin/python\n# -*- coding: utf-8 -*-\n# Copyright"));
+    assert!(result.ends_with("\"\"\"Module docs.\"\"\"\nπ = '😀'\n"));
+    assert_eq!(apply(&result, &profile, "a.py"), result);
+}
+#[test]
+fn crlf_bom_cookie_and_headerless_shebang_are_preserved() {
+    let profile = CopyrightProfile::default();
+    let source = "\u{feff}#!/bin/python\r\n# coding=latin-1\r\nx = 1\r\n";
+    let result = apply(source, &profile, "a.py");
+    assert!(result.starts_with("\u{feff}#!/bin/python\r\n# coding=latin-1\r\n# Copyright"));
+    assert!(!result.replace("\r\n", "").contains('\n'));
+    assert_eq!(apply(&result, &profile, "a.py"), result);
+    assert!(apply("#!/bin/python", &profile, "a.py").starts_with("#!/bin/python\n# Copyright"));
+}
+#[test]
+fn existing_notice_does_not_erase_directives_or_unrelated_prefix() {
+    let source="# lint note\n# pylint: disable=unused-import\n# Copyright 2000 Old\n# All rights reserved.\n# noqa: F401\nimport os\n";
+    let result = apply(source, &CopyrightProfile::default(), "a.py");
+    assert!(result.starts_with("# lint note\n# pylint: disable=unused-import\n# Copyright"));
+    assert!(result.ends_with("# noqa: F401\nimport os\n"));
+    assert!(!result.contains("2000"));
+    assert_eq!(apply(&result, &CopyrightProfile::default(), "a.py"), result);
+}
+#[test]
+fn policy_add_only_update_only_and_multiple_owned_blocks() {
+    let mut profile = CopyrightProfile::default();
+    profile.policy = UpdatePolicy::AddMissingOnly;
+    let source = "# Copyright original\nx=1\n";
+    assert_eq!(apply(source, &profile, "a.py"), source);
+    assert!(apply("x=1\n", &profile, "a.py").contains("Copyright"));
+    profile.policy = UpdatePolicy::UpdateExistingOnly;
+    assert_eq!(apply("x=1\n", &profile, "a.py"), "x=1\n");
+    assert!(apply(source, &profile, "a.py").contains("2026"));
+    assert!(plan_update(
+        "# Copyright A\n\n# Copyright B\nx=1\n",
+        Path::new("a.py"),
+        &profile,
+        &vars()
+    )
+    .is_err());
+}
+#[test]
+fn styles_wrap_border_and_no_body_scanning() {
+    let profile = CopyrightProfile {
+        style: CommentStyle::Block,
+        width: 18,
+        text: "Copyright alpha beta gamma delta".into(),
+        ..Default::default()
+    };
+    for (path, prefix, suffix) in [
+        (
+            "a.py",
+            "# ----------------\n",
+            "# ----------------\n\nx=1\n",
+        ),
+        ("a.js", "/*\n", " */\n\nx=1\n"),
+        ("a.xml", "<!--\n", "-->\n\nx=1\n"),
+    ] {
+        let result = apply("x=1\n", &profile, path);
+        assert!(result.starts_with(prefix));
+        assert!(result.ends_with(suffix));
+        assert_eq!(apply(&result, &profile, path), result);
+    }
+    let source = "x=1\n# Copyright body comment\n";
+    assert!(apply(source, &CopyrightProfile::default(), "a.py").ends_with(source));
+    let p = CopyrightProfile {
+        border: true,
+        ..Default::default()
+    };
+    let result = apply("x=1\n", &p, "a.py");
+    assert_eq!(apply(&result, &p, "a.py"), result);
+}
+#[test]
+fn unsafe_comment_delimiters_and_unsupported_formats_refuse() {
+    let profile = CopyrightProfile {
+        text: "Copyright */ unsafe".into(),
+        style: CommentStyle::Block,
+        ..Default::default()
+    };
+    assert!(plan_update("", Path::new("a.js"), &profile, &vars()).is_err());
+    let profile = CopyrightProfile {
+        text: "Copyright -- unsafe".into(),
+        ..Default::default()
+    };
+    assert!(plan_update("", Path::new("a.xml"), &profile, &vars()).is_err());
+    assert!(plan_update(
+        "{}",
+        Path::new("a.json"),
+        &CopyrightProfile::default(),
+        &vars()
+    )
+    .is_err());
+}
+#[test]
+fn ordered_scopes_exclusions_outside_paths_and_serde_migration() {
+    let settings = CopyrightProfilesSettings {
+        profiles: vec![
+            CopyrightProfile::default(),
+            CopyrightProfile {
+                name: "Tests".into(),
+                ..Default::default()
+            },
+        ],
+        default_profile: Some("Default".into()),
+        scopes: vec![
+            CopyrightScope {
+                name: "generated".into(),
+                include: "generated/**".into(),
+                profile: String::new(),
+                exclude: String::new(),
+            },
+            CopyrightScope {
+                name: "tests".into(),
+                include: "**/test_?.py".into(),
+                exclude: "vendor/**".into(),
+                profile: "Tests".into(),
+            },
+        ],
+    };
+    settings.validate().unwrap();
+    assert!(settings
+        .profile_for(Path::new("/p/generated/a.py"), Some(Path::new("/p")))
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        settings
+            .profile_for(Path::new("/p/test_a.py"), Some(Path::new("/p")))
+            .unwrap()
+            .unwrap()
+            .name,
+        "Tests"
+    );
+    assert_eq!(
+        settings
+            .profile_for(Path::new("/p/pkg/test_b.py"), Some(Path::new("/p")))
+            .unwrap()
+            .unwrap()
+            .name,
+        "Tests"
+    );
+    assert_eq!(
+        settings
+            .profile_for(Path::new("/other/a.py"), Some(Path::new("/p")))
+            .unwrap()
+            .unwrap()
+            .name,
+        "Default"
+    );
+    let encoded = serde_json::to_vec(&settings).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<CopyrightProfilesSettings>(&encoded).unwrap(),
+        settings
+    );
+    let legacy: rustpy_settings::Settings = serde_json::from_str(
+        r#"{"copyright":{"enabled":true,"text":"Copyright old","add_to_new_files":true}}"#,
+    )
+    .unwrap();
+    assert!(legacy.copyright_profiles.profiles.is_empty());
+    assert_eq!(legacy.copyright.text, "Copyright old");
+}
