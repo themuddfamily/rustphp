@@ -274,12 +274,14 @@ fn actual_context_selector_restricts_navigation_preview_and_replace_to_comments(
     let source = "needle = 1\ntext = 'needle'\n# needle";
     let (mut app, ctx) = fixture(source, Language::Python);
     let painted = open_replace(&mut app, &ctx);
-    let painted = click(
+    click(
         &mut app,
         &ctx,
         0.15,
         painted.point(find::SearchFilter::Anywhere.label()),
     );
+    // The popup first measures its contents before the next frame paints them.
+    let painted = frame(&mut app, &ctx, 0.17, vec![]);
     click(
         &mut app,
         &ctx,

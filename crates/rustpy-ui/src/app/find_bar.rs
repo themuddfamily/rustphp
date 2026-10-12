@@ -576,6 +576,9 @@ impl IdeApp {
                     resp.request_focus();
                     crate::theme::select_all_text(ui, &resp, &self.find.query);
                     self.find.focus_query = false;
+                    // A control clicked immediately after opening must retain
+                    // this field, even before an idle frame observes its focus.
+                    self.find.owner = KeyboardOwner::Query;
                     // The field takes the keyboard: a pending request for the
                     // editor (drawn after the bar) must not take it back.
                     self.focus_editor = false;
