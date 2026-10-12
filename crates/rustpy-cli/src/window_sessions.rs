@@ -413,7 +413,7 @@ impl RestoreRound {
             if presence
                 .live
                 .iter()
-                .any(|window| window.project == plan.project)
+                .any(|window| plan.project.is_some() && window.project == plan.project)
             {
                 self.record(&plan, Outcome::ExistingWindow, deadline)?;
                 self.issues.push(RestoreIssue::AlreadyOpen(plan.project));
@@ -831,7 +831,11 @@ pub fn prepare_startup(
     let mut seen = BTreeSet::new();
     for window in checkpoint.windows {
         match canonical_project(window.project.as_deref()) {
-            Ok(project) if seen.insert(project.clone()) => plans.push((window.owner, project)),
+            // Welcome windows have separate logical owners despite sharing
+            // the absence of a project. Only real project paths are deduped.
+            Ok(project) if project.is_none() || seen.insert(project.clone()) => {
+                plans.push((window.owner, project))
+            }
             Ok(project) => issues.push(RestoreIssue::DuplicateProject(project)),
             Err(issue) => issues.push(issue),
         }
