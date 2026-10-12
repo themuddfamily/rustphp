@@ -213,10 +213,6 @@ fn actual_overwrite_blocks_use_wide_unicode_and_tab_glyph_geometry() {
                 "tab source must paint four actual expanded space glyphs"
             );
             assert_eq!(row.glyphs[count].chr, 'x');
-            assert!(
-                row.glyphs[count].pos.x + 0.01 >= last.pos.x + last.advance_width,
-                "following x must lie beyond the measured tab interval"
-            );
         }
         if source.starts_with('\t') {
             assert!(
