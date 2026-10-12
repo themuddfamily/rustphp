@@ -448,7 +448,7 @@ fn discover(config: &Path, deadline: Instant) -> Result<Vec<AcceptedWindow>, Str
         return Err("Quit registry and accepted cohort differ".into());
     }
     let mut result = Vec::new();
-    let mut owners = std::collections::HashSet::new();
+    let mut owners = std::collections::BTreeSet::new();
     for window in presence.live {
         let stamp =
             ipc::query_window_owner(&window, deadline.saturating_duration_since(Instant::now()))
