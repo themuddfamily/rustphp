@@ -22,9 +22,38 @@ fn pipe() -> (OwnedFd, OwnedFd) {
     }
 }
 
+struct OwnedChild(Child);
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn spawn_completed(worker: &JoinHandle<io::Result<OwnedChild>>) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !worker.is_finished() && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    worker.is_finished()
+}
+
+fn child_completed(child: &mut Child) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Err(_) => return false,
+            Ok(None) => std::thread::yield_now(),
+        }
+    }
+    false
+}
+
 struct GatedSpawn {
     release: Option<OwnedFd>,
-    spawned: Option<JoinHandle<io::Result<Child>>>,
+    spawned: Option<JoinHandle<io::Result<OwnedChild>>>,
 }
 
 impl GatedSpawn {
@@ -45,10 +74,10 @@ impl Drop for GatedSpawn {
         // returned by our spawn worker. Never kill an unguarded numeric PID.
         self.release();
         if let Some(worker) = self.spawned.take() {
-            if let Ok(Ok(mut child)) = worker.join() {
-                drop(child.stdin.take());
-                let _ = child.kill();
-                let _ = child.wait();
+            // Join only after bounded completion. If a stalled worker is
+            // detached, its eventual result still owns cleanup via OwnedChild.
+            if spawn_completed(&worker) {
+                let _ = worker.join();
             }
         }
     }
@@ -115,7 +144,7 @@ fn dropping_instance_lock_releases_it_while_real_child_is_gated_before_exec() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // SAFETY: the child callback performs only close/getpid/write/read, all
+    // SAFETY: the child callback performs only close/getpid/write/poll/read, all
     // async-signal-safe. It allocates nothing and touches no mutex/Rust IO.
     unsafe {
         command.pre_exec(move || {
@@ -134,8 +163,16 @@ fn dropping_instance_lock_releases_it_while_real_child_is_gated_before_exec() {
                 }
                 written += count as usize;
             }
+            let mut descriptor = libc::pollfd {
+                fd: release_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            if libc::poll(&mut descriptor, 1, 15_000) <= 0 {
+                return Err(io::Error::from_raw_os_error(libc::ETIMEDOUT));
+            }
             let mut byte = [0u8; 1];
-            if libc::read(release_fd, byte.as_mut_ptr().cast(), 1) < 0 {
+            if libc::read(release_fd, byte.as_mut_ptr().cast(), 1) != 1 || byte[0] != 1 {
                 return Err(io::Error::from_raw_os_error(libc::EIO));
             }
             Ok(())
@@ -145,7 +182,7 @@ fn dropping_instance_lock_releases_it_while_real_child_is_gated_before_exec() {
         release: Some(release_write),
         spawned: Some(std::thread::spawn(move || {
             // Keep these owned descriptors alive until spawn has completed.
-            let result = command.spawn();
+            let result = command.spawn().map(OwnedChild);
             drop(announcement_write);
             drop(release_read);
             result
@@ -170,16 +207,18 @@ fn dropping_instance_lock_releases_it_while_real_child_is_gated_before_exec() {
         "free again, as after a crash; real pre-exec child PID={pid}"
     );
     gated.release();
-    struct OwnedChild(Child);
-    impl Drop for OwnedChild {
-        fn drop(&mut self) {
-            drop(self.0.stdin.take());
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let mut child = OwnedChild(gated.spawned.take().unwrap().join().unwrap().unwrap());
+    let worker = gated.spawned.as_ref().unwrap();
+    assert!(
+        spawn_completed(worker),
+        "released child did not complete exec/spawn"
+    );
+    let mut child = gated.spawned.take().unwrap().join().unwrap().unwrap();
     assert_eq!(child.0.id(), pid);
     drop(child.0.stdin.take());
+    assert!(
+        child_completed(&mut child.0),
+        "executed child did not exit within15s"
+    );
+    // try_wait observed and reaped termination, so wait reads its cached status.
     assert!(child.0.wait().unwrap().success());
 }
