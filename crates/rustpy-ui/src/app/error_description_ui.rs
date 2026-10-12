@@ -127,11 +127,21 @@ impl IdeApp {
 
     // Validate before consuming input, not merely before painting. Analysis may
     // publish new findings without changing the document version or caret.
-    fn error_description_current(&mut self) -> bool {
+    fn error_description_current(&mut self, ctx: &egui::Context) -> bool {
         let Some(description) = self.error_description.popup.as_ref() else {
             return false;
         };
-        let valid = matches!(self.dialog, Dialog::None)
+        let valid = self.editor_keyboard()
+            && !self.find.visible
+            && !self.find_in_files.visible
+            && !self.nav.popup_visible()
+            && self.intentions.is_none()
+            && self.inplace_rename.is_none()
+            && !self.completion.visible
+            && self.quick_doc.is_none()
+            && !self.coordinated_quit_active()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|memory| memory.focused().is_none_or(|id| id == description.view))
             && self
                 .active
                 .and_then(|i| self.tabs.get_mut(i))
@@ -148,7 +158,7 @@ impl IdeApp {
     }
 
     pub(super) fn error_description_keys(&mut self, ctx: &egui::Context) -> bool {
-        if self.error_description_current()
+        if self.error_description_current(ctx)
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.error_description.popup = None;
@@ -366,5 +376,48 @@ mod tests {
         app.tabs[0].state.extra_diagnostics.clear();
         frame(&mut app, &ctx, vec![]);
         assert!(app.error_description.popup.is_none());
+    }
+    #[test]
+    fn other_popup_owners_keep_escape_without_moving_editor_caret() {
+        for owner in 0..4 {
+            let (mut app, root) = app();
+            if owner == 3 {
+                app.open_project(root.path());
+            }
+            app.tabs[0]
+                .state
+                .set_carets(vec![Caret::at(TextSize::new(8))]);
+            app.show_error_description();
+            let ctx = egui::Context::default();
+            match owner {
+                0 => app.everywhere.visible = true,
+                1 => app.find.visible = true,
+                2 => app.intentions = Some((Vec::new(), 0)),
+                _ => app.focus_navigation_bar(&ctx),
+            }
+            let mut retained = false;
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |_ui| {
+                    assert!(!app.error_description_keys(&ctx));
+                    retained = ctx.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+            assert!(retained, "popup owner {owner} lost Escape");
+            assert!(app.error_description.popup.is_none());
+            assert_eq!(app.tabs[0].state.primary().head(), TextSize::new(8));
+        }
     }
 }
