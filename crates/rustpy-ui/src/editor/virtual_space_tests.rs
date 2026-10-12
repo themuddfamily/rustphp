@@ -133,3 +133,131 @@ fn payload_paste_and_enter_materialize_virtual_space_in_one_undo_step() {
     assert!(state.undo());
     assert_eq!(state.doc.text(), "π\nx");
 }
+
+#[test]
+fn sticky_horizontal_navigation_without_virtual_space_never_collapses_existing_selection() {
+    let mut state = EditorState::from_text("abcd", Language::PlainText);
+    state.toggle_sticky_selection();
+    state.move_right(false);
+    state.move_right(false);
+    assert_eq!(
+        state.primary().range(),
+        rustpy_core::TextRange::new(TextSize::new(0), TextSize::new(2))
+    );
+    state.move_left(false);
+    assert_eq!(
+        state.primary().range(),
+        rustpy_core::TextRange::new(TextSize::new(0), TextSize::new(1))
+    );
+    state.move_left(false);
+    assert!(!state.has_selection());
+    assert!(state.cancel_sticky_selection());
+    state.set_carets(vec![Caret::new(TextSize::new(1), TextSize::new(3))]);
+    state.toggle_sticky_selection();
+    state.move_right(false);
+    assert_eq!(state.primary().sel.anchor, TextSize::new(1));
+    assert_eq!(state.primary().head(), TextSize::new(4));
+    state.move_left(false);
+    assert_eq!(state.primary().head(), TextSize::new(3));
+    assert_eq!(state.doc.text(), "abcd");
+    assert!(!state.doc.can_undo());
+}
+
+#[test]
+fn wrapped_vertical_navigation_preserves_last_row_virtual_column_and_sticky_anchor() {
+    let mut state = editor("abcdef\nx");
+    state.soft_wrap = Some(crate::editor::soft_wrap::SoftWrap {
+        cols: 4,
+        tab_size: 4,
+    });
+    state.set_virtual_carets(vec![position(0, 8)]);
+    state.move_vertical(1, false);
+    assert_eq!(state.virtual_caret(0), position(1, 4));
+    state.move_vertical(-1, false);
+    assert_eq!(state.virtual_caret(0), position(0, 8));
+    state.toggle_sticky_selection();
+    state.move_left(false);
+    state.move_left(false);
+    assert_eq!(state.virtual_caret(0).anchor, Position::new(0, 8));
+    assert_eq!(state.virtual_caret(0).head, Position::new(0, 6));
+    assert_eq!(state.copy_text(), "  ");
+    assert_eq!(state.doc.text(), "abcdef\nx");
+    assert!(!state.doc.can_undo());
+}
+
+#[test]
+fn word_deletion_respects_virtual_whitespace_and_mixed_real_carets() {
+    let mut state = editor("π😀\none two");
+    state.set_virtual_carets(vec![position(0, 5), position(1, 7)]);
+    state.delete_to_word_start(&EditOptions::default());
+    assert_eq!(state.doc.text(), "π😀\none ");
+    assert_eq!(state.virtual_caret(0), position(0, 2));
+    assert!(state.undo());
+    assert_eq!(state.doc.text(), "π😀\none two");
+    assert_eq!(state.virtual_caret(0), position(0, 5));
+    state.set_virtual_carets(vec![position(0, 5)]);
+    state.delete_to_word_end(&EditOptions::default());
+    assert_eq!(state.doc.text(), "π😀\none two");
+    assert_eq!(state.virtual_caret(0), position(0, 5));
+    state.delete_to_word_start(&EditOptions::default());
+    assert_eq!(state.virtual_caret(0), position(0, 2));
+    assert_eq!(state.doc.text(), "π😀\none two");
+}
+
+#[test]
+fn virtual_cut_never_inserts_padding_and_block_policy_controls_column_paste() {
+    let mut state = editor("π😀");
+    state.set_virtual_carets(vec![VirtualCaret {
+        anchor: Position::new(0, 3),
+        head: Position::new(0, 5),
+    }]);
+    assert_eq!(state.cut(), "  ");
+    assert_eq!(state.virtual_caret(0), position(0, 3));
+    assert_eq!(state.doc.text(), "π😀");
+    assert!(!state.doc.can_undo());
+    for allowed in [false, true] {
+        let mut state = EditorState::from_text("abcd\nx", Language::PlainText);
+        state.column_mode = true;
+        state.set_virtual_space_policy(false, allowed);
+        state.set_block_selection(Position::new(0, 3), Position::new(1, 3));
+        state.paste("Ω\n😀", &EditOptions::default());
+        assert_eq!(
+            state.doc.text(),
+            if allowed {
+                "abcΩd\nx  😀"
+            } else {
+                "abcΩd\nx😀"
+            }
+        );
+        assert!(state.undo());
+        assert_eq!(state.doc.text(), "abcd\nx");
+        assert!(!state.doc.can_undo());
+    }
+}
+
+#[test]
+fn mixed_virtual_and_actual_cut_restores_selection_with_one_undo_and_readonly_refuses() {
+    let mut state = editor("π😀\none");
+    state.set_virtual_carets(vec![
+        VirtualCaret {
+            anchor: Position::new(0, 3),
+            head: Position::new(0, 5),
+        },
+        VirtualCaret {
+            anchor: Position::new(1, 0),
+            head: Position::new(1, 3),
+        },
+    ]);
+    assert_eq!(state.cut(), "  \none");
+    assert_eq!(state.doc.text(), "π😀\n");
+    assert_eq!(state.virtual_caret(0), position(0, 3));
+    assert!(state.undo());
+    assert_eq!(state.doc.text(), "π😀\none");
+    assert_eq!(state.virtual_caret(0).head.column, 5);
+    assert!(!state.doc.can_undo());
+    state.doc.set_read_only(true);
+    assert_eq!(state.cut(), "  \none");
+    assert_eq!(state.doc.text(), "π😀\none");
+    assert!(state.take_read_only_refusal());
+    assert!(state.has_selection());
+}

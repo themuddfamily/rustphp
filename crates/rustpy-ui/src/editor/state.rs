@@ -633,6 +633,7 @@ impl EditorState {
         group: EditGroup,
         label: Option<&str>,
     ) -> bool {
+        let virtual_before = self.virtual_history_snapshot();
         let before = self.selections();
         let after: Vec<Selection> = new_carets.iter().map(|c| c.sel).collect();
         let mut sorted_edits = if self.auto_closers.is_empty() {
@@ -642,6 +643,7 @@ impl EditorState {
         };
         match self.doc.edit(edits, &before, &after, group, label) {
             Ok(()) => {
+                self.remember_virtual_history(virtual_before);
                 if !self.auto_closers.is_empty() {
                     // Closers move with the text; a closer whose character was replaced is gone.
                     sorted_edits.sort_by_key(|e| (e.range.start(), e.range.end()));

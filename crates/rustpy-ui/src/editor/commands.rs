@@ -555,7 +555,7 @@ impl EditorState {
             edits.push(Edit::delete(TextRange::new(prev, end)));
         }
         let edits = sorted(edits);
-        let carets = self
+        let carets: Vec<_> = self
             .carets
             .iter()
             .enumerate()
@@ -567,11 +567,13 @@ impl EditorState {
                 caret
             })
             .collect();
+        let gaps: Vec<_> = excess.iter().map(|gap| gap.saturating_sub(1)).collect();
         if edits.is_empty() {
-            self.set_carets(carets);
+            self.set_carets(carets.clone());
+            self.restore_virtual_gaps(&carets, &gaps);
             self.last_op = LastOp::Other;
-        } else {
-            self.apply(edits, carets, group, None);
+        } else if self.apply(edits, carets.clone(), group, None) {
+            self.restore_virtual_gaps(&carets, &gaps);
         }
     }
 
@@ -595,7 +597,7 @@ impl EditorState {
                 })
                 .collect(),
         );
-        let carets = self
+        let carets: Vec<_> = self
             .carets
             .iter()
             .enumerate()
@@ -607,39 +609,80 @@ impl EditorState {
                 caret
             })
             .collect();
-        if !edits.is_empty() {
-            self.apply(edits, carets, group, None);
+        if !edits.is_empty() && self.apply(edits, carets.clone(), group, None) {
+            self.restore_virtual_gaps(&carets, &excess);
         }
     }
 
     pub fn delete_selection(&mut self) {
+        if self.carets.iter().all(|caret| caret.range().is_empty()) {
+            let positions = (0..self.carets.len())
+                .map(|i| {
+                    let p = self.virtual_caret(i);
+                    let head = if (p.anchor.line, p.anchor.column) < (p.head.line, p.head.column) {
+                        p.anchor
+                    } else {
+                        p.head
+                    };
+                    super::state::virtual_space::VirtualCaret { anchor: head, head }
+                })
+                .collect();
+            self.set_virtual_carets(positions);
+            self.last_op = LastOp::Other;
+            return;
+        }
+        let gaps: Vec<_> =
+            self.carets
+                .iter()
+                .enumerate()
+                .map(|(i, caret)| {
+                    if !caret.range().is_empty() {
+                        return 0;
+                    }
+                    let p = self.virtual_caret(i);
+                    p.anchor.column.min(p.head.column).saturating_sub(
+                        self.doc.line_text(p.head.line as usize).chars().count() as u32,
+                    )
+                })
+                .collect();
         let group = self.group_for(LastOp::Other);
         let edits = sorted(
             self.carets
                 .iter()
+                .filter(|k| !k.range().is_empty())
                 .map(|k| Edit::delete(k.range()))
                 .collect(),
         );
-        let carets = self
+        let carets: Vec<_> = self
             .carets
             .iter()
             .map(|k| Caret::at(map_offset(&edits, k.range().start(), false)))
             .collect();
-        self.apply(edits, carets, group, None);
+        if self.apply(edits, carets.clone(), group, None) {
+            self.restore_virtual_gaps(&carets, &gaps);
+        }
     }
 
     pub fn delete_to_word_start(&mut self, opts: &EditOptions) {
         let targets: Vec<TextSize> = self
             .carets
             .iter()
-            .map(|k| self.word_left(k.head(), opts))
+            .enumerate()
+            .map(|(i, k)| {
+                if self.virtual_excess(i) > 0 {
+                    k.head()
+                } else {
+                    self.word_left(k.head(), opts)
+                }
+            })
             .collect();
-        self.delete_ranges(
+        self.delete_ranges_mode(
             self.carets
                 .iter()
                 .zip(targets)
                 .map(|(k, t)| TextRange::new(t, k.head()))
                 .collect(),
+            true,
         );
     }
 
@@ -647,7 +690,14 @@ impl EditorState {
         let targets: Vec<TextSize> = self
             .carets
             .iter()
-            .map(|k| self.word_right(k.head(), opts))
+            .enumerate()
+            .map(|(i, k)| {
+                if self.virtual_excess(i) > 0 {
+                    k.head()
+                } else {
+                    self.word_right(k.head(), opts)
+                }
+            })
             .collect();
         self.delete_ranges(
             self.carets
@@ -687,6 +737,28 @@ impl EditorState {
     }
 
     fn delete_ranges(&mut self, ranges: Vec<TextRange>) {
+        self.delete_ranges_mode(ranges, false);
+    }
+    fn delete_ranges_mode(&mut self, ranges: Vec<TextRange>, collapse_virtual: bool) {
+        let gaps: Vec<_> = ranges
+            .iter()
+            .enumerate()
+            .map(|(i, range)| {
+                if !collapse_virtual && range.is_empty() {
+                    self.virtual_excess(i)
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let preserved: Vec<_> = ranges
+            .iter()
+            .enumerate()
+            .map(|(i, range)| {
+                (!collapse_virtual && range.is_empty() && self.virtual_excess(i) > 0)
+                    .then(|| self.virtual_caret(i).head.column)
+            })
+            .collect();
         let group = self.group_for(LastOp::Other);
         let edits = sorted(
             ranges
@@ -695,15 +767,24 @@ impl EditorState {
                 .map(Edit::delete)
                 .collect(),
         );
-        if edits.is_empty() {
-            return;
-        }
-        let carets = self
+        let carets: Vec<_> = self
             .carets
             .iter()
-            .map(|k| Caret::at(map_offset(&edits, k.head(), false)))
+            .enumerate()
+            .map(|(i, k)| {
+                let mut caret = Caret::at(map_offset(&edits, k.head(), false));
+                caret.goal_column = preserved[i];
+                caret
+            })
             .collect();
-        self.apply(edits, carets, group, None);
+        if edits.is_empty() {
+            if collapse_virtual {
+                self.set_carets(carets.clone());
+                self.restore_virtual_gaps(&carets, &gaps);
+            }
+        } else if self.apply(edits, carets.clone(), group, None) {
+            self.restore_virtual_gaps(&carets, &gaps);
+        }
     }
 
     /// Ctrl+Y: delete all lines touched by carets.
@@ -1175,10 +1256,11 @@ impl EditorState {
             return;
         }
         let text = rustpy_text::LineEnding::normalize_to_lf(text).into_owned();
-        if self.column_mode
-            || self
-                .block
-                .is_some_and(|(a, h)| self.block_carets(a, h) == self.carets)
+        if self.virtual_space.allow_in_block
+            && (self.column_mode
+                || self
+                    .block
+                    .is_some_and(|(a, h)| self.block_carets(a, h) == self.carets))
         {
             self.paste_column(&text);
             return;
@@ -1395,6 +1477,7 @@ impl EditorState {
     }
 
     pub fn move_left(&mut self, select: bool) {
+        let select = select || self.sticky_selection;
         if self.move_virtual_horizontal(-1, select) {
             return;
         }
@@ -1408,6 +1491,7 @@ impl EditorState {
     }
 
     pub fn move_right(&mut self, select: bool) {
+        let select = select || self.sticky_selection;
         if self.move_virtual_horizontal(1, select) {
             return;
         }
@@ -1474,13 +1558,25 @@ impl EditorState {
                 }
             })
             .collect();
-        if self.virtual_space.enabled && self.soft_wrap.is_none() {
+        if self.virtual_space.enabled {
             let positions = moved
                 .iter()
                 .zip(&virtual_before)
                 .map(|(caret, before)| {
                     let mut head = self.doc.offset_to_position(caret.head());
-                    head.column = caret.goal_column.unwrap_or(head.column);
+                    if let Some(wrap) = self.soft_wrap {
+                        let length = self.doc.line_text(head.line as usize).chars().count() as u32;
+                        if head.column == length {
+                            let display = self
+                                .wrapped_line(head.line as usize, wrap)
+                                .row_col(length as usize)
+                                .1 as u32;
+                            head.column +=
+                                caret.goal_column.unwrap_or(display).saturating_sub(display);
+                        }
+                    } else {
+                        head.column = caret.goal_column.unwrap_or(head.column);
+                    }
                     super::state::virtual_space::VirtualCaret {
                         anchor: if select { before.anchor } else { head },
                         head,
@@ -1495,7 +1591,7 @@ impl EditorState {
     }
 
     /// The soft-wrap layout of `line` as the view draws it (tabs, inlay hints).
-    fn wrapped_line(&self, line: usize, wrap: SoftWrap) -> WrappedLine {
+    pub(super) fn wrapped_line(&self, line: usize, wrap: SoftWrap) -> WrappedLine {
         let lr = self.doc.line_range(line);
         let text = self.doc.line_text(line);
         let first = self.inlay_hints.partition_point(|h| h.offset < lr.start());
@@ -1926,10 +2022,15 @@ impl EditorState {
             )
         });
         let last_line = self.doc.line_count().saturating_sub(1) as i64;
-        let head = Position::new(
+        let mut head = Position::new(
             (head.line as i64 + lines as i64).clamp(0, last_line) as u32,
             (head.column as i64 + columns as i64).max(0) as u32,
         );
+        if !self.virtual_space.allow_in_block {
+            head.column = head
+                .column
+                .min(self.doc.line_text(head.line as usize).chars().count() as u32);
+        }
         let carets = self.block_carets(anchor, head);
         if !carets.is_empty() {
             self.set_carets(carets);

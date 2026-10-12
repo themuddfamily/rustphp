@@ -18,15 +18,33 @@ pub struct VirtualCaret {
     pub head: Position,
 }
 
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct VirtualSpace {
     pub enabled: bool,
+    pub allow_in_block: bool,
     stamp: Option<(DocumentId, u64, Vec<Caret>)>,
     positions: Vec<VirtualCaret>,
     history: std::collections::VecDeque<VirtualHistory>,
 }
 
+impl Default for VirtualSpace {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allow_in_block: true,
+            stamp: None,
+            positions: Vec::new(),
+            history: Default::default(),
+        }
+    }
+}
+
 impl EditorState {
+    pub fn set_virtual_space_policy(&mut self, general: bool, block: bool) {
+        self.virtual_space.allow_in_block = block;
+        self.set_virtual_space_enabled(general || (self.column_mode && block));
+    }
+
     /// Root's view/settings bridge sets this before handling editor input.
     pub fn set_virtual_space_enabled(&mut self, enabled: bool) {
         if self.virtual_space.enabled != enabled {
@@ -101,7 +119,20 @@ impl EditorState {
                     self.doc.position_to_offset(position.anchor),
                     self.doc.position_to_offset(position.head),
                 ),
-                goal_column: self.virtual_space.enabled.then_some(position.head.column),
+                goal_column: self.virtual_space.enabled.then(|| {
+                    if let Some(wrap) = self.soft_wrap {
+                        let length = self
+                            .doc
+                            .line_text(position.head.line as usize)
+                            .chars()
+                            .count() as u32;
+                        let layout = self.wrapped_line(position.head.line as usize, wrap);
+                        layout.row_col(position.head.column.min(length) as usize).1 as u32
+                            + position.head.column.saturating_sub(length)
+                    } else {
+                        position.head.column
+                    }
+                }),
             })
             .collect();
         self.set_carets(carets.clone());
@@ -126,7 +157,7 @@ impl EditorState {
     }
 
     pub(super) fn move_virtual_horizontal(&mut self, delta: i32, select: bool) -> bool {
-        if !self.virtual_space.enabled || self.soft_wrap.is_some() {
+        if !self.virtual_space.enabled {
             return false;
         }
         let select = select || self.sticky_selection;
@@ -171,6 +202,22 @@ impl EditorState {
         let head = self.virtual_caret(index).head;
         head.column
             .saturating_sub(self.doc.line_text(head.line as usize).chars().count() as u32)
+    }
+
+    pub(super) fn restore_virtual_gaps(&mut self, carets: &[Caret], gaps: &[u32]) {
+        if !self.virtual_space.enabled {
+            return;
+        }
+        let positions = carets
+            .iter()
+            .zip(gaps)
+            .map(|(caret, gap)| {
+                let mut head = self.doc.offset_to_position(self.doc.clamp(caret.head()));
+                head.column = head.column.saturating_add(*gap);
+                VirtualCaret { anchor: head, head }
+            })
+            .collect();
+        self.set_virtual_carets(positions);
     }
 
     pub(super) fn selected_caret_text(&self, index: usize) -> String {
@@ -236,6 +283,27 @@ impl EditorState {
             .map(|entry| entry.3.clone());
         if let Some(positions) = saved {
             self.set_virtual_carets(positions);
+        }
+    }
+
+    pub(super) fn virtual_history_snapshot(&self) -> Option<VirtualHistory> {
+        self.has_virtual_padding().then(|| {
+            (
+                self.doc.identity(),
+                self.doc.current_history(),
+                self.carets.clone(),
+                (0..self.carets.len())
+                    .map(|i| self.virtual_caret(i))
+                    .collect(),
+            )
+        })
+    }
+    pub(super) fn remember_virtual_history(&mut self, snapshot: Option<VirtualHistory>) {
+        if let Some(snapshot) = snapshot {
+            self.virtual_space.history.push_back(snapshot);
+            while self.virtual_space.history.len() > 128 {
+                self.virtual_space.history.pop_front();
+            }
         }
     }
 
@@ -320,10 +388,7 @@ impl EditorState {
         edit(self);
         self.commit_transaction(token)
             .expect("virtual edit owns transaction");
-        self.virtual_space.history.push_back(before);
-        while self.virtual_space.history.len() > 128 {
-            self.virtual_space.history.pop_front();
-        }
+        self.remember_virtual_history(Some(before));
         self.last_op = LastOp::Other;
         true
     }
