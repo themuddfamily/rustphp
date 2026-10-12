@@ -2,6 +2,7 @@
 //! egui view. Roadmap §1.
 
 pub mod caret;
+pub mod color_preview;
 pub mod commands;
 pub mod console_code;
 pub mod diag_style;
@@ -10,6 +11,7 @@ pub mod find;
 pub mod hard_wrap;
 pub mod indent_options;
 pub mod line_commands;
+pub mod method_separators;
 pub mod paste_indent;
 pub mod python_indent;
 pub mod rich_copy;
@@ -28,7 +30,6 @@ pub mod textmate;
 mod transform_tests;
 pub mod view;
 pub mod whitespace_marks;
-pub mod method_separators;
 
 pub use state::{Caret, EditOptions, EditorState, Language};
 

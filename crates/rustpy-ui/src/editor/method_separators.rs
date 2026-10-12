@@ -6,7 +6,7 @@
 
 use super::{EditorState, Language};
 use rustpy_core::TextSize;
-use rustpy_syntax::{SyntaxKind, ast, ast::AstNode};
+use rustpy_syntax::{ast, ast::AstNode, SyntaxKind};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DefinitionKind {
@@ -139,15 +139,13 @@ mod tests {
                 (5, 0, DefinitionKind::AsyncFunction),
             ]
         );
-        assert!(
-            editor
-                .doc
-                .slice(TextRange::new(
-                    got[4].offset,
-                    got[4].offset + TextSize::new(5)
-                ))
-                .starts_with("async")
-        );
+        assert!(editor
+            .doc
+            .slice(TextRange::new(
+                got[4].offset,
+                got[4].offset + TextSize::new(5)
+            ))
+            .starts_with("async"));
     }
 
     #[test]
