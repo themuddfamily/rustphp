@@ -216,7 +216,7 @@ fn actual_summary_emits_dedicated_problems_intent_without_text_selection() {
 #[test]
 fn reader_summary_counts_exactly_the_visible_error_policy() {
     let ctx = context();
-    let mut state = EditorState::from_text("π😀\n", Language::PlainText);
+    let mut state = EditorState::from_text("π = '😀'\n", Language::Python);
     state.doc.set_read_only(true);
     state.semantic_version = Some(state.doc.version());
     state.extra_diagnostics = [
@@ -235,12 +235,13 @@ fn reader_summary_counts_exactly_the_visible_error_policy() {
     .to_vec();
     let mut view = EditorView::new(egui::Id::new("inspection-reader-counts"));
     let output = frame(&ctx, &mut state, &mut view, &[], 0.0, vec![], true);
+    assert!(super::super::doc_render::reader_mode(&state));
     assert!(output
         .shapes
         .iter()
         .any(|shape| matches!(&shape.shape,egui::Shape::Text(text)
         if text.galley.text()=="1 errors · 0 warnings · 0 other")));
     assert_eq!(state.extra_diagnostics.len(), 3);
-    assert_eq!(state.doc.text(), "π😀\n");
+    assert_eq!(state.doc.text(), "π = '😀'\n");
     assert!(!state.doc.can_undo());
 }
