@@ -18,7 +18,7 @@ use crate::theme::{mono_family, rgb, UiTheme};
 /// Per-tab view state that is not part of the document model.
 pub struct EditorView {
     pub id: egui::Id,
-    blink_anchor: f64,
+    blink: super::caret::BlinkState,
     drag_anchor: Option<TextSize>,
     pub zoom_delta: f32,
     last_click_time: f64,
@@ -84,7 +84,7 @@ impl EditorView {
     pub fn new(id: egui::Id) -> Self {
         Self {
             id,
-            blink_anchor: 0.0,
+            blink: super::caret::BlinkState::default(),
             drag_anchor: None,
             zoom_delta: 0.0,
             last_click_time: -10.0,
@@ -675,6 +675,9 @@ pub fn show(
             ui.memory_mut(|m| m.surrender_focus(view.id));
         }
         let focused = resp.has_focus() && cfg.keyboard;
+        if focused && !view.focused {
+            view.blink.reset(ui.input(|i| i.time));
+        }
         view.focused = focused;
         if focused {
             ui.memory_mut(|m| m.set_focus_lock_filter(view.id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
@@ -953,25 +956,45 @@ pub fn show(
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
                 }
             }
-            if cfg.settings.show_whitespaces {
+            if cfg.settings.show_whitespaces || cfg.settings.show_line_separators {
                 let text = state.doc.line_text(ll.line);
-                let mut col = 0usize;
+                let hidden = super::doc_render::hidden_inline_comment_start(state, ll.line);
+                let options = super::whitespace_marks::Options {
+                    leading: cfg.settings.show_whitespaces && cfg.settings.show_leading_whitespaces,
+                    inner: cfg.settings.show_whitespaces && cfg.settings.show_inner_whitespaces,
+                    trailing: cfg.settings.show_whitespaces && cfg.settings.show_trailing_whitespaces,
+                    line_endings: cfg.settings.show_line_separators,
+                    tab_size,
+                };
                 let ws = rgb(cfg.scheme.editor.whitespace);
-                let hidden_comment = super::doc_render::hidden_inline_comment_start(state, ll.line);
-                for (byte, c) in text.char_indices() {
-                    let w = char_width(c, tab_size, col);
-                    if hidden_comment.is_some_and(|start| byte >= start) {
-                        col += w;
-                        continue;
+                for mark in super::whitespace_marks::line_markers(&state.doc, ll.line, options) {
+                    let byte = usize::from(mark.offset - state.doc.line_range(ll.line).start());
+                    if hidden.is_some_and(|start| byte >= start) { continue; }
+                    let index = source_glyph_index(ll, &text, mark.char_index, tab_size);
+                    match mark.kind {
+                        super::whitespace_marks::Kind::Space => {
+                            for rect in glyph_span_rects(ll, index, 1) {
+                                painter.circle_filled(ll.origin + rect.center().to_vec2(), 1.0, ws);
+                            }
+                        }
+                        super::whitespace_marks::Kind::Tab => {
+                            for rect in glyph_span_rects(ll, index, mark.width) {
+                                let rect = rect.translate(ll.origin.to_vec2());
+                                let y = rect.center().y;
+                                let left = rect.left() + 1.0;
+                                let right = (rect.right() - 1.0).max(left);
+                                painter.line_segment([Pos2::new(left, y), Pos2::new(right, y)], Stroke::new(1.0, ws));
+                                if right - left > 3.0 {
+                                    painter.line_segment([Pos2::new(right - 2.0, y - 2.0), Pos2::new(right, y)], Stroke::new(1.0, ws));
+                                    painter.line_segment([Pos2::new(right - 2.0, y + 2.0), Pos2::new(right, y)], Stroke::new(1.0, ws));
+                                }
+                            }
+                        }
+                        super::whitespace_marks::Kind::LineEnding(_) => {
+                            let rect = ll.galley.pos_from_cursor(CCursor::new(index));
+                            painter.text(ll.origin + Vec2::new(rect.min.x + 2.0, rect.center().y), Align2::LEFT_CENTER, "↵", font_id.clone(), ws);
+                        }
                     }
-                    let x = ll.origin.x + col as f32 * char_w;
-                    let cy = ll.origin.y + line_h / 2.0;
-                    if c == ' ' {
-                        painter.circle_filled(Pos2::new(x + char_w / 2.0, cy), 1.0, ws);
-                    } else if c == '\t' {
-                        painter.line_segment([Pos2::new(x + 2.0, cy), Pos2::new(x + w as f32 * char_w - 2.0, cy)], Stroke::new(1.0, ws));
-                    }
-                    col += w;
                 }
             }
         }
@@ -1035,7 +1058,7 @@ pub fn show(
 
         // ---- carets -----------------------------------------------------------
         let time = ui.input(|i| i.time);
-        let blink_on = !cfg.settings.caret_blinking || ((time - view.blink_anchor) * 1000.0 / cfg.settings.caret_blink_period_ms as f64) as u64 % 2 == 0;
+        let blink_on = view.blink.visible(time, cfg.settings);
         let mut primary_caret_rect = None;
         for (i, caret) in state.carets.iter().enumerate() {
             let p = state.doc.offset_to_position(caret.head());
@@ -1050,7 +1073,14 @@ pub fn show(
                 }
                 None => text_origin.x + p.column as f32 * char_w,
             };
-            let rect = if cfg.settings.block_caret || state.overwrite_mode { Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, line_h)) } else { Rect::from_min_size(Pos2::new(x - 1.0, y), Vec2::new(2.0, line_h)) };
+            let cell = layouts.iter().find(|ll| ll.line == line).and_then(|ll| {
+                let text = state.doc.line_text(line);
+                let index = source_glyph_index(ll, &text, p.column as usize, tab_size);
+                let width = source_glyph_len(&text, p.column as usize, tab_size);
+                glyph_span_rects(ll, index, width).first().copied()
+                    .map(|rect| rect.translate(ll.origin.to_vec2()))
+            }).unwrap_or_else(|| Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, line_h)));
+            let rect = super::caret::caret_rect(cell.min, Vec2::new(cell.width().max(1.0), line_h), cfg.settings, state.overwrite_mode);
             if i == 0 {
                 primary_caret_rect = Some(rect);
             }
@@ -1074,8 +1104,10 @@ pub fn show(
                 painter.rect_filled(Rect::from_min_size(Pos2::new(x - 1.0, y), Vec2::new(2.0, line_h)), 0.0, rgb(cfg.scheme.editor.caret).gamma_multiply(0.7));
             }
         }
-        if focused && cfg.settings.caret_blinking {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(cfg.settings.caret_blink_period_ms));
+        if focused {
+            if let Some(delay) = view.blink.next_repaint(time, cfg.settings) {
+                ui.ctx().request_repaint_after(delay);
+            }
         }
         view.caret_screen_rect = primary_caret_rect;
         if let Some(rect) = primary_caret_rect {
@@ -1621,7 +1653,7 @@ pub fn show(
                     Some(region) => super::doc_render::source_offset(state, region, pos.line as usize),
                     None => state.doc.position_to_offset(pos),
                 };
-                view.blink_anchor = time;
+                view.blink.reset(time);
                 let mut marker_click = false;
                 if pointer.x < text_origin.x - 6.0 && resp.clicked() {
                     // Gutter click (line numbers and the breakpoint strip) toggles a
@@ -1756,7 +1788,7 @@ pub fn show(
                         if !mods.ctrl && !mods.alt {
                             state.insert_text(&t, cfg.opts);
                             view.typed.push_str(&t);
-                            view.blink_anchor = time;
+                            view.blink.reset(time);
                         }
                     }
                     egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
@@ -1784,7 +1816,7 @@ pub fn show(
                     egui::Event::Key { key: egui::Key::ControlLeft | egui::Key::ControlRight, pressed, repeat: false, modifiers, .. } => view.track_ctrl(pressed, modifiers, time),
                     egui::Event::Key { key, pressed: true, modifiers, .. } if view.clones_caret(key, modifiers) => {
                         let action = if key == egui::Key::ArrowUp { Action::AddCaretAbove } else { Action::AddCaretBelow };
-                        view.blink_anchor = time;
+                        view.blink.reset(time);
                         handle_editor_action(action, state, cfg.opts);
                         events.push(ViewEvent::Performed(action));
                         // Ctrl+Up/Down must not also reach the IDE keymap (Scroll Up/Down).
@@ -1792,7 +1824,7 @@ pub fn show(
                     }
                     egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
                         if let Some(action) = cfg.keymap.lookup_key(key, physical_key, modifiers) {
-                            view.blink_anchor = time;
+                            view.blink.reset(time);
                             if handle_editor_action(action, state, cfg.opts) {
                                 events.push(ViewEvent::Performed(action));
                                 // Ctrl chords the editor handled must not reach egui's own
@@ -2228,7 +2260,7 @@ fn append_reader_segment(
     let split = hidden_comment.unwrap_or(end).clamp(start, end);
     if start < split {
         job.append(
-            &expand_tabs_simple(&text[start..split], tab_size),
+            &expand_source_segment(text, start, split, tab_size),
             0.0,
             format.clone(),
         );
@@ -2240,7 +2272,7 @@ fn append_reader_segment(
         hidden.strikethrough = Stroke::NONE;
         hidden.background = Color32::TRANSPARENT;
         job.append(
-            &expand_tabs_simple(&text[split..end], tab_size),
+            &expand_source_segment(text, split, end, tab_size),
             0.0,
             hidden,
         );
@@ -2424,6 +2456,41 @@ fn paint_text_range(
     }
 }
 
+/// Source glyphs start after hints at the same source offset, including at wrap boundaries.
+fn source_glyph_index(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> usize {
+    display_col_of(ll, text, col, tab_size) + ll.hints.iter().filter(|(src, _, _)| *src == col).map(|(_, _, len)| *len).sum::<usize>()
+}
+fn source_glyph_len(text: &str, col: usize, tab_size: usize) -> usize {
+    let column = text.chars().take(col).fold(0, |n, c| n + char_width(c, tab_size.max(1), n));
+    match text.chars().nth(col) { Some('\t') => char_width('\t', tab_size.max(1), column), Some(_) => 1, None => 0 }
+}
+/// Actual glyph rectangles, grouped by visual row so expanded tabs never cross a row's clip.
+fn glyph_span_rects(ll: &LineLayout, index: usize, len: usize) -> Vec<Rect> {
+    let mut base = 0;
+    let mut rects = Vec::new();
+    for row in &ll.galley.rows {
+        let start = index.saturating_sub(base).min(row.glyphs.len());
+        let end = (index + len).saturating_sub(base).min(row.glyphs.len());
+        if start < end {
+            let first = &row.glyphs[start];
+            let last = &row.glyphs[end - 1];
+            rects.push(Rect::from_min_max(Pos2::new(row.pos.x + first.pos.x, row.pos.y), Pos2::new(row.pos.x + last.pos.x + last.advance_width, row.pos.y + row.size.y)));
+        }
+        base += row.glyphs.len() + usize::from(row.ends_with_newline);
+    }
+    rects
+}
+fn expand_source_segment(text: &str, start: usize, end: usize, tab_size: usize) -> String {
+    let mut column = text[..start].chars().fold(0, |n, c| n + char_width(c, tab_size.max(1), n));
+    let mut output = String::new();
+    for c in text[start..end].chars() {
+        let width = char_width(c, tab_size.max(1), column);
+        if c == '\t' { output.extend(std::iter::repeat_n(' ', width)); } else { output.push(c); }
+        column += width;
+    }
+    output
+}
+
 /// Position (x, y offset) of a source column inside a laid-out (possibly wrapped) line.
 fn pos_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> Pos2 {
     let r = ll
@@ -2507,6 +2574,7 @@ fn display_map_with_hints(
     let mut out = Vec::new();
     let mut hi = 0usize;
     let mut ci = 0usize;
+    let mut column = 0usize;
     for (bi, c) in text.char_indices() {
         while hi < hints.len() && hints[hi].0 <= bi {
             let len = hints[hi].1.chars().count();
@@ -2517,12 +2585,13 @@ fn display_map_with_hints(
             hi += 1;
         }
         if c == '\t' {
-            for _ in 0..tab_size {
+            for _ in 0..char_width(c, tab_size.max(1), column) {
                 map.push(ci);
             }
         } else {
             map.push(ci);
         }
+        column += char_width(c, tab_size.max(1), column);
         ci += 1;
     }
     while hi < hints.len() {

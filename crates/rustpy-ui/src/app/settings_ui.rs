@@ -1879,7 +1879,7 @@ impl IdeApp {
         ui.heading("Soft Wraps");
         ui.checkbox(
             &mut e.soft_wrap,
-            "Soft-wrap these files (not implemented yet in the renderer)",
+            "Soft-wrap these files",
         );
         ui.heading("Caret");
         ui.checkbox(&mut e.caret_blinking, "Caret blinking");
@@ -1887,7 +1887,23 @@ impl IdeApp {
             ui.label("Blink period (ms)");
             ui.add(egui::Slider::new(&mut e.caret_blink_period_ms, 100..=2000));
         });
-        ui.checkbox(&mut e.block_caret, "Use block caret");
+        let old_shape = if e.block_caret { rustpy_settings::CaretShape::Block } else { e.caret_shape };
+        let mut shape = old_shape;
+        ui.horizontal(|ui| {
+            ui.label("Caret shape");
+            egui::ComboBox::from_id_salt("caret_shape").selected_text(format!("{shape:?}")).show_ui(ui, |ui| {
+                for choice in [rustpy_settings::CaretShape::Thin, rustpy_settings::CaretShape::Block, rustpy_settings::CaretShape::Underscore] {
+                    if ui.selectable_value(&mut shape, choice, format!("{choice:?}")).clicked() {
+                        e.caret_shape = choice;
+                        e.block_caret = false;
+                    }
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label("Caret width / underscore thickness (px)");
+            ui.add(egui::Slider::new(&mut e.caret_width, 1..=10));
+        });
         ui.heading("Scrolling");
         ui.add_enabled(
             false,
@@ -1902,6 +1918,16 @@ impl IdeApp {
         ui.checkbox(&mut e.show_line_numbers, "Show line numbers");
         ui.checkbox(&mut e.relative_line_numbers, "Relative line numbers");
         ui.checkbox(&mut e.show_whitespaces, "Show whitespaces");
+        ui.add_enabled_ui(e.show_whitespaces, |ui| {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut e.show_leading_whitespaces, "Leading");
+                ui.checkbox(&mut e.show_inner_whitespaces, "Inner");
+                ui.checkbox(&mut e.show_trailing_whitespaces, "Trailing");
+            });
+        });
+        ui.checkbox(&mut e.show_line_separators, "Show line separators");
+        ui.checkbox(&mut e.show_method_separators, "Show method separators");
+        ui.checkbox(&mut e.show_css_color_preview, "Show CSS color previews");
         ui.checkbox(&mut e.show_indent_guides, "Show indent guides");
         ui.checkbox(&mut e.highlight_current_line, "Highlight current line");
         ui.checkbox(&mut e.show_right_margin, "Show right margin");
