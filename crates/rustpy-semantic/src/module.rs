@@ -71,6 +71,8 @@ pub struct ModuleResolver {
     pub platform: String,
     cache: RwLock<FxHashMap<String, Option<ModuleSource>>>,
     frozen: bool,
+    frozen_sources: FxHashMap<String, PathBuf>,
+    missing_dependency: std::sync::atomic::AtomicBool,
     /// Compiled extension modules per directory: module name → file.
     binaries: RwLock<FxHashMap<PathBuf, std::sync::Arc<FxHashMap<String, PathBuf>>>>,
 }
@@ -88,6 +90,8 @@ impl ModuleResolver {
             platform: crate::static_cond::host_platform().to_string(),
             cache: RwLock::new(FxHashMap::default()),
             frozen: false,
+            frozen_sources: FxHashMap::default(),
+            missing_dependency: std::sync::atomic::AtomicBool::new(false),
             binaries: RwLock::new(FxHashMap::default()),
         }
     }
@@ -96,7 +100,7 @@ impl ModuleResolver {
     /// resolvers never inspect directories, including relative imports.
     pub(crate) fn frozen_catalogue(
         &self,
-        names: impl Iterator<Item = String>,
+        catalogue: impl Iterator<Item = (String, PathBuf)>,
         token: &rustpy_core::CancellationToken,
     ) -> Result<Self, rustpy_core::Cancelled> {
         let mut frozen = Self::new(
@@ -106,9 +110,18 @@ impl ModuleResolver {
         )
         .with_platform(&self.platform);
         let mut answers = self.cache.read().clone();
-        for name in names {
+        let catalogue: Vec<_> = catalogue.collect();
+        let paths: std::collections::HashSet<_> =
+            catalogue.iter().map(|(_, path)| path.clone()).collect();
+        for (name, _) in catalogue {
             token.check()?;
             answers.insert(name.clone(), self.resolve(&name));
+            if let Some(path) = self.resolve_source(&name) {
+                let path = rustpy_core::vfs::normalize_path(&path);
+                if paths.contains(&path) {
+                    frozen.frozen_sources.insert(name, path);
+                }
+            }
         }
         for source in answers.values_mut().flatten() {
             match source {
@@ -123,6 +136,12 @@ impl ModuleResolver {
         *frozen.cache.write() = answers;
         frozen.frozen = true;
         Ok(frozen)
+    }
+
+    pub(crate) fn snapshot_complete(&self) -> bool {
+        !self
+            .missing_dependency
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Targets the interpreter's `sys.platform` (an empty value keeps the host's).
@@ -152,12 +171,21 @@ impl ModuleResolver {
             return None;
         }
         if let Some(hit) = self.cache.read().get(name) {
+            if self.frozen && hit.is_none() {
+                self.missing_dependency
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
             return hit.clone();
         }
         if self.frozen {
-            return (typeshed::stub_for_module(name).is_some()
+            let source = (typeshed::stub_for_module(name).is_some()
                 && typeshed::module_available(name, self.python_version))
             .then(|| ModuleSource::Stub(name.to_owned()));
+            if source.is_none() {
+                self.missing_dependency
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            return source;
         }
         let result = self.resolve_uncached(name);
         self.cache.write().insert(name.to_string(), result.clone());
@@ -216,6 +244,14 @@ impl ModuleResolver {
     /// The Python source of `name` in the interpreter's search paths only
     /// (bypassing stubs), e.g. for documentation that stubs do not carry.
     pub fn resolve_source(&self, name: &str) -> Option<PathBuf> {
+        if self.frozen {
+            let source = self.frozen_sources.get(name).cloned();
+            if source.is_none() {
+                self.missing_dependency
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            return source;
+        }
         let parts: Vec<&str> = name.split('.').collect();
         for root in &self.search_paths {
             if let Some(ModuleSource::File { path, .. }) = self.resolve_in_dir(root, &parts) {

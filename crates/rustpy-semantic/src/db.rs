@@ -15,7 +15,7 @@
 //! background analysis; concurrent loads of one file converge on one copy.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
@@ -307,6 +307,7 @@ impl AnalysisSnapshot {
     }
     pub fn complete(&self) -> bool {
         !self.analysis.missing_dependency.load(Ordering::Acquire)
+            && self.analysis.resolver.snapshot_complete()
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,6 +332,7 @@ pub struct Analysis {
     revisions: parking_lot::Mutex<Revisions>,
     frozen: bool,
     missing_dependency: AtomicBool,
+    snapshot_next_id: AtomicU32,
 }
 
 impl Analysis {
@@ -348,8 +350,13 @@ impl Analysis {
             revisions: parking_lot::Mutex::new(Revisions::default()),
             frozen: false,
             missing_dependency: AtomicBool::new(false),
+            snapshot_next_id: AtomicU32::new(0),
             runtime_docs: RwLock::new(Arc::default()),
         }
+    }
+
+    pub(crate) fn is_snapshot(&self) -> bool {
+        self.frozen
     }
 
     /// Load a bounded, complete index catalogue on a background thread, then
@@ -394,12 +401,21 @@ impl Analysis {
         let resolver = self
             .resolver
             .frozen_catalogue(
-                captured.values().filter_map(|f| f.module_name.clone()),
+                captured
+                    .values()
+                    .filter_map(|f| f.module_name.clone().map(|name| (name, f.path.clone()))),
                 token,
             )
             .map_err(|_| SnapshotError::Cancelled)?;
         let mut frozen = Self::new(resolver);
-        frozen.vfs = self.vfs.clone();
+        let next_id = captured
+            .keys()
+            .map(|id| id.0)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(SnapshotError::BudgetExceeded)?;
+        frozen.snapshot_next_id.store(next_id, Ordering::Relaxed);
         *frozen.runtime_types.write() = self.runtime_types();
         *frozen.runtime_docs.write() = self.runtime_docs();
         {
@@ -971,15 +987,25 @@ impl Analysis {
             return Some(f);
         }
         // Unknown, or dropped since: insert it.
-        let snapshot = self
-            .vfs
-            .publish(
-                FileKey::Virtual(path.clone()),
-                Arc::from(text.as_bytes()),
-                self.read_limits(),
+        let id = if self.frozen {
+            // Retained IDs belong to the live source catalogue. New immutable
+            // synthetic sources use only the snapshot's disjoint local range;
+            // no publication touches either live or snapshot VFS.
+            FileId(
+                self.snapshot_next_id
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                    .ok()?,
             )
-            .ok()?;
-        let id = snapshot.id;
+        } else {
+            self.vfs
+                .publish(
+                    FileKey::Virtual(path.clone()),
+                    Arc::from(text.as_bytes()),
+                    self.read_limits(),
+                )
+                .ok()?
+                .id
+        };
         let info = Arc::new(FileInfo::new(
             id,
             path.clone(),
@@ -1091,6 +1117,54 @@ impl Analysis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frozen_runtime_documentation_and_synthetic_ids_do_not_touch_live_vfs() {
+        let directory = tempdir::TempDir::new("rustpy-frozen-source-docs").unwrap();
+        let path = directory.path().join("library.py");
+        std::fs::write(
+            &path,
+            "def original():\n    \"original docs\"\n    return 1\n",
+        )
+        .unwrap();
+        let resolver = ModuleResolver::new(Vec::new(), vec![directory.path().into()], (3, 12));
+        let db = Analysis::new(resolver);
+        let frozen = db
+            .snapshot(
+                std::slice::from_ref(&path),
+                &rustpy_core::CancellationToken::new(),
+            )
+            .unwrap();
+        let original = frozen.analysis().file_for_path(&path).unwrap();
+        assert!(!Arc::ptr_eq(&db.vfs, &frozen.analysis().vfs));
+        let live_usage = db.vfs.cached_usage();
+        std::fs::remove_file(&path).unwrap();
+        assert!(crate::stub_docs::source_defines(
+            frozen.analysis(),
+            "library",
+            "original"
+        ));
+        assert_eq!(
+            crate::stub_docs::source_docstring(frozen.analysis(), "library", &["original".into()])
+                .as_deref(),
+            Some("original docs")
+        );
+        let builtins = frozen.analysis().builtins().unwrap();
+        assert_ne!(builtins.id, original.id);
+        assert_eq!(
+            frozen.analysis().file(original.id).unwrap().text,
+            original.text
+        );
+        assert_eq!(db.vfs.cached_usage(), live_usage);
+        assert_eq!(frozen.analysis().vfs.cached_usage(), (0, 0));
+        assert!(frozen.complete());
+        assert!(frozen
+            .analysis()
+            .resolver
+            .resolve_source("uncaptured")
+            .is_none());
+        assert!(!frozen.complete());
+    }
 
     #[test]
     fn immutable_snapshot_survives_changed_disk_and_live_index_catalogue() {
