@@ -254,3 +254,56 @@ fn readonly_virtual_completion_and_template_never_publish_padding_or_session() {
         assert!(!app.tabs[0].state.doc.can_undo());
     }
 }
+
+#[test]
+fn real_virtual_autoimport_completion_maps_unicode_caret_and_undo_as_one_edit() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("main.py");
+    let original = "αβ";
+    std::fs::write(&path, original.as_bytes()).unwrap();
+    let mut settings = Settings::default();
+    settings.trust_project(directory.path());
+    settings.editor.allow_caret_after_end_of_line = true;
+    let mut app = IdeApp::new(settings, Some(directory.path().to_path_buf()));
+    app.open_file(&path);
+    assert_eq!(app.tabs.len(), 1);
+    app.tabs[0].state.set_virtual_space_policy(true, true);
+    app.tabs[0].state.set_virtual_carets(vec![position(0, 6)]);
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    frame(&mut app, &ctx, 0.0, vec![]);
+    completion(&mut app, CompletionKind::Class, "Path");
+    app.completion.imports = vec![Some(("pathlib".into(), "Path".into()))];
+
+    frame(&mut app, &ctx, 0.1, plain(egui::Key::Tab));
+    let expected = "from pathlib import Path\nαβ    Path";
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+    assert_eq!(
+        app.tabs[0].state.primary_position(),
+        rustpy_core::Position::new(1, 10)
+    );
+    assert_eq!(
+        app.tabs[0]
+            .state
+            .doc
+            .slice(app.tabs[0].state.doc.line_range(1)),
+        "αβ    Path"
+    );
+    assert!(!app.completion.visible);
+    assert!(app.import_completion.is_none());
+    assert!(app.template_session.is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
+
+    assert!(app.dispatch_editor_action(Action::Undo));
+    assert_eq!(app.tabs[0].state.doc.text(), original);
+    assert_eq!(app.tabs[0].state.virtual_caret(0), position(0, 6));
+    assert!(!app.tabs[0].state.doc.can_undo());
+    assert!(app.template_session.is_none());
+    assert!(app.dispatch_editor_action(Action::Redo));
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+    assert_eq!(
+        app.tabs[0].state.primary_position(),
+        rustpy_core::Position::new(1, 10)
+    );
+    assert!(app.template_session.is_none());
+}
