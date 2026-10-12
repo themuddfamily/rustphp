@@ -38,6 +38,36 @@ fn navigation_diagnostics(state: &mut EditorState, errors_only: bool) -> Vec<Dia
     diagnostics
 }
 
+fn description_diagnostics(state: &mut EditorState) -> Vec<Diagnostic> {
+    let caret = state.primary().head();
+    let diagnostics = state.diagnostics();
+    let valid: Vec<_> = diagnostics
+        .into_iter()
+        .filter(|d| d.range.end() <= state.doc.len())
+        .collect();
+    let mut at_caret: Vec<_> = valid
+        .iter()
+        .filter(|d| d.range.contains(caret) || d.range.start() == caret)
+        .cloned()
+        .collect();
+    if at_caret.is_empty() {
+        let line = state.doc.line_of(caret);
+        at_caret = valid
+            .into_iter()
+            .filter(|d| state.doc.line_of(d.range.start()) == line)
+            .collect();
+    }
+    at_caret.sort_by(|a, b| {
+        b.severity
+            .cmp(&a.severity)
+            .then_with(|| a.range.start().cmp(&b.range.start()))
+            .then_with(|| a.range.end().cmp(&b.range.end()))
+            .then_with(|| a.code.cmp(&b.code))
+            .then_with(|| a.message.cmp(&b.message))
+    });
+    at_caret
+}
+
 impl IdeApp {
     pub(super) fn navigate_highlighted_error(&mut self, next: bool, errors_only: bool) {
         self.error_description.popup = None;
@@ -82,32 +112,7 @@ impl IdeApp {
             return;
         };
         let caret = tab.state.primary().head();
-        let diagnostics = tab.state.diagnostics();
-        let mut at_caret: Vec<_> = diagnostics
-            .into_iter()
-            .filter(|d| {
-                d.range.end() <= tab.state.doc.len()
-                    && (d.range.contains(caret) || d.range.start() == caret)
-            })
-            .collect();
-        // A caret in indentation or after the underline can still describe its line.
-        if at_caret.is_empty() {
-            let line = tab.state.doc.line_of(caret);
-            at_caret = tab
-                .state
-                .diagnostics()
-                .into_iter()
-                .filter(|d| {
-                    d.range.end() <= tab.state.doc.len()
-                        && tab.state.doc.line_of(d.range.start()) == line
-                })
-                .collect();
-        }
-        at_caret.sort_by(|a, b| {
-            b.severity
-                .cmp(&a.severity)
-                .then_with(|| a.range.start().cmp(&b.range.start()))
-        });
+        let at_caret = description_diagnostics(&mut tab.state);
         if at_caret.is_empty() {
             self.set_status("No highlighted problem at the caret");
             return;
@@ -120,8 +125,30 @@ impl IdeApp {
         });
     }
 
+    // Validate before consuming input, not merely before painting. Analysis may
+    // publish new findings without changing the document version or caret.
+    fn error_description_current(&mut self) -> bool {
+        let Some(description) = self.error_description.popup.as_ref() else {
+            return false;
+        };
+        let valid = matches!(self.dialog, Dialog::None)
+            && self
+                .active
+                .and_then(|i| self.tabs.get_mut(i))
+                .is_some_and(|tab| {
+                    tab.view.id == description.view
+                        && tab.state.doc.version() == description.version
+                        && tab.state.primary().head() == description.caret
+                        && description_diagnostics(&mut tab.state) == description.diagnostics
+                });
+        if !valid {
+            self.error_description.popup = None;
+        }
+        valid
+    }
+
     pub(super) fn error_description_keys(&mut self, ctx: &egui::Context) -> bool {
-        if self.error_description.popup.is_some()
+        if self.error_description_current()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.error_description.popup = None;
@@ -138,17 +165,6 @@ impl IdeApp {
         let Some(description) = self.error_description.popup.as_ref() else {
             return;
         };
-        let current = self.active.and_then(|i| self.tabs.get(i));
-        if !matches!(self.dialog, Dialog::None)
-            || current.is_none_or(|tab| {
-                tab.view.id != description.view
-                    || tab.state.doc.version() != description.version
-                    || tab.state.primary().head() != description.caret
-            })
-        {
-            self.error_description.popup = None;
-            return;
-        }
         let mut open = true;
         egui::Window::new("Error Description")
             .id(egui::Id::new("error_description"))
@@ -274,6 +290,80 @@ mod tests {
         app.tabs[0]
             .state
             .insert_text("changed", &EditOptions::default());
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.error_description.popup.is_none());
+    }
+    #[test]
+    fn stale_popup_does_not_take_escape_from_modal_or_new_editor() {
+        for modal in [true, false] {
+            let (mut app, root) = app();
+            app.tabs[0]
+                .state
+                .set_carets(vec![Caret::at(TextSize::new(8))]);
+            app.show_error_description();
+            assert!(app.error_description.popup.is_some());
+            if modal {
+                app.dialog = Dialog::Settings;
+            } else {
+                let path = root.path().join("other.py");
+                std::fs::write(&path, "other = 1\n").unwrap();
+                app.open_file(&path);
+                assert_eq!(app.tabs.len(), 2);
+            }
+            let ctx = egui::Context::default();
+            let mut retained_escape = false;
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |_ui| {
+                    assert!(!app.error_description_keys(&ctx));
+                    retained_escape = ctx.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+            assert!(retained_escape, "stale popup stole owner Escape");
+            assert!(app.error_description.popup.is_none());
+        }
+    }
+
+    #[test]
+    fn same_version_analysis_refresh_invalidates_old_description() {
+        let (mut app, _root) = app();
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        app.tabs[0]
+            .state
+            .set_carets(vec![Caret::at(TextSize::new(8))]);
+        app.show_error_description();
+        let version = app.tabs[0].state.doc.version();
+        let caret = app.tabs[0].state.primary().head();
+        app.tabs[0]
+            .state
+            .extra_diagnostics
+            .iter_mut()
+            .find(|d| d.code == "error")
+            .unwrap()
+            .message = "updated analysis".into();
+        let labels = frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.tabs[0].state.doc.version(), version);
+        assert_eq!(app.tabs[0].state.primary().head(), caret);
+        assert!(app.error_description.popup.is_none());
+        assert!(!labels.iter().any(|s| s == "actual error"));
+        app.show_error_description();
+        frame(&mut app, &ctx, vec![]);
+        let labels = frame(&mut app, &ctx, vec![]);
+        assert!(labels.iter().any(|s| s == "updated analysis"));
+        app.tabs[0].state.extra_diagnostics.clear();
         frame(&mut app, &ctx, vec![]);
         assert!(app.error_description.popup.is_none());
     }
