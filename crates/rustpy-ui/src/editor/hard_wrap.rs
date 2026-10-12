@@ -163,7 +163,6 @@ fn protected_comment(comment: &str) -> bool {
     .any(|marker| text.contains(marker))
         || text
             .trim_start_matches('#')
-            .trim_start()
             .split_whitespace()
             .next()
             .is_some_and(|word| matches!(word, "region" | "endregion"))
