@@ -25,6 +25,24 @@ impl EditorState {
 
     /// Types `text` at every caret, applying smart-key behaviors for single chars.
     pub fn insert_text(&mut self, text: &str, opts: &EditOptions) {
+        if opts.wrap_on_typing && !text.is_empty() && !text.contains(['\n', '\r']) {
+            let token = match self.begin_transaction("Typing") {
+                Ok(token) => token,
+                Err(_) => {
+                    self.read_only_refused = true;
+                    return;
+                }
+            };
+            self.insert_text_unwrapped(text, opts);
+            self.hard_wrap_typed_lines(opts);
+            self.commit_transaction(token)
+                .expect("typing owns its transaction");
+            return;
+        }
+        self.insert_text_unwrapped(text, opts);
+    }
+
+    fn insert_text_unwrapped(&mut self, text: &str, opts: &EditOptions) {
         if text.is_empty() {
             return;
         }
