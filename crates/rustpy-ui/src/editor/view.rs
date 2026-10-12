@@ -1535,8 +1535,9 @@ pub fn show(
                 ] {
                     if let Some(offset) = offset {
                         let rect = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + color_preview_w + 9.0 + lane as f32 * 18.0, y), Vec2::new(16.0, line_h));
-                        if ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary)
-                            && input.pointer.press_origin().is_some_and(|origin| rect.intersect(ui.clip_rect()).contains(origin))) {
+                        if ui.rect_contains_pointer(rect.intersect(ui.clip_rect()))
+                            && ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary)
+                                && input.pointer.press_origin().is_some_and(|origin| rect.intersect(ui.clip_rect()).contains(origin))) {
                             view.gutter_press_owned = true;
                             gutter_pointer = true;
                         }
