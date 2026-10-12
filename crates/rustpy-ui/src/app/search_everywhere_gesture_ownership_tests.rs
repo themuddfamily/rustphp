@@ -50,6 +50,7 @@ impl Fixture {
                         return;
                     }
                     self.app.global_shortcuts(ui);
+                    self.app.navigation_bar(ui);
                     self.app.dialogs(ui.ctx());
                     egui::CentralPanel::default().show(ui, |ui| {
                         let keyboard = self.app.editor_keyboard();
@@ -188,4 +189,64 @@ fn rendered_quit_consent_then_cancel_breaks_double_shift_candidate() {
     fixture.assert_search_closed();
     assert!(!fixture.app.coordinated_quit_active());
     assert_eq!(fixture.text(), ORIGINAL);
+}
+
+#[test]
+fn rendered_navigation_ownership_then_escape_breaks_double_shift_candidate() {
+    for intervening_text in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("main.py"), ORIGINAL).unwrap();
+        let mut fixture = Fixture::new();
+        fixture.app.project = Some(Project {
+            root: root.path().to_path_buf(),
+            tree: ProjectTree::new(root.path().to_path_buf()),
+            analysis: Arc::new(Analysis::for_project(root.path())),
+            run_configs: RunConfigStore::default(),
+            interpreters: Vec::new(),
+            interpreter: None,
+            interpreter_rx: None,
+            git: None,
+            git_refreshed: -100.0,
+            git_branch: None,
+        });
+        fixture.app.tabs[fixture.app.active.unwrap()].state.path =
+            Some(root.path().join("main.py"));
+        fixture.frame(0.5, vec![]);
+        fixture.tap_shift(1.0, egui::Key::ShiftLeft);
+        fixture.assert_search_closed();
+
+        // Dispatch the registered action directly: an Alt+Home key event would
+        // independently invalidate the first tap before ownership changes and
+        // mask the navigation early-return regression this fixture targets.
+        fixture
+            .app
+            .handle_action(Action::JumpToNavigationBar, &fixture.ctx);
+        fixture.frame(1.10, vec![]);
+        assert!(
+            !fixture.app.tabs[fixture.app.active.unwrap()].view.focused,
+            "the rendered navigator must actually take focus from the editor"
+        );
+        if intervening_text {
+            fixture.frame(1.12, vec![egui::Event::Text("main".into())]);
+            fixture.assert_search_closed();
+            assert_eq!(fixture.text(), ORIGINAL);
+        }
+        // Escape is consumed by the navigator before gesture.update sees it.
+        fixture.frame(
+            1.15,
+            vec![key_event(egui::Key::Escape, true, egui::Modifiers::NONE)],
+        );
+        fixture.assert_search_closed();
+        assert!(
+            fixture.app.tabs[fixture.app.active.unwrap()].view.focused,
+            "Escape must return actual keyboard focus to the editor"
+        );
+        fixture.tap_shift(1.20, egui::Key::ShiftLeft);
+        fixture.assert_search_closed();
+        assert_eq!(fixture.text(), ORIGINAL);
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("main.py")).unwrap(),
+            ORIGINAL
+        );
+    }
 }
