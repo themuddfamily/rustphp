@@ -17,6 +17,22 @@ pub struct AuthorLens {
     pub uncommitted_lines: usize,
 }
 impl GitRepo {
+    /// Exact HEAD identity for stale-result validation; unborn HEAD is None.
+    pub fn code_vision_head(&self) -> anyhow::Result<Option<String>> {
+        match self.repo.head() {
+            Ok(head) => Ok(Some(head.peel_to_commit()?.id().to_string())),
+            Err(error)
+                if matches!(
+                    error.code(),
+                    git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// The UI must call from a trusted background job and reject results when
     /// document/index/repository identity changes. No invented owner is emitted
     /// for uncommitted lines or an unnamed commit author.

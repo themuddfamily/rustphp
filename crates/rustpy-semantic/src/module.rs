@@ -70,6 +70,7 @@ pub struct ModuleResolver {
     /// `sys.platform` of the target interpreter (the host's by default).
     pub platform: String,
     cache: RwLock<FxHashMap<String, Option<ModuleSource>>>,
+    frozen: bool,
     /// Compiled extension modules per directory: module name → file.
     binaries: RwLock<FxHashMap<PathBuf, std::sync::Arc<FxHashMap<String, PathBuf>>>>,
 }
@@ -86,8 +87,42 @@ impl ModuleResolver {
             python_version,
             platform: crate::static_cond::host_platform().to_string(),
             cache: RwLock::new(FxHashMap::default()),
+            frozen: false,
             binaries: RwLock::new(FxHashMap::default()),
         }
+    }
+
+    /// Captures resolution answers for the owned source catalogue. Frozen
+    /// resolvers never inspect directories, including relative imports.
+    pub(crate) fn frozen_catalogue(
+        &self,
+        names: impl Iterator<Item = String>,
+        token: &rustpy_core::CancellationToken,
+    ) -> Result<Self, rustpy_core::Cancelled> {
+        let mut frozen = Self::new(
+            self.roots.clone(),
+            self.search_paths.clone(),
+            self.python_version,
+        )
+        .with_platform(&self.platform);
+        let mut answers = self.cache.read().clone();
+        for name in names {
+            token.check()?;
+            answers.insert(name.clone(), self.resolve(&name));
+        }
+        for source in answers.values_mut().flatten() {
+            match source {
+                ModuleSource::File { path, .. }
+                | ModuleSource::Namespace(path)
+                | ModuleSource::Binary(path) => {
+                    *path = rustpy_core::vfs::normalize_path(path);
+                }
+                ModuleSource::Stub(_) => {}
+            }
+        }
+        *frozen.cache.write() = answers;
+        frozen.frozen = true;
+        Ok(frozen)
     }
 
     /// Targets the interpreter's `sys.platform` (an empty value keeps the host's).
@@ -104,6 +139,9 @@ impl ModuleResolver {
     }
 
     pub fn invalidate(&self) {
+        if self.frozen {
+            return;
+        }
         self.cache.write().clear();
         self.binaries.write().clear();
     }
@@ -115,6 +153,11 @@ impl ModuleResolver {
         }
         if let Some(hit) = self.cache.read().get(name) {
             return hit.clone();
+        }
+        if self.frozen {
+            return (typeshed::stub_for_module(name).is_some()
+                && typeshed::module_available(name, self.python_version))
+            .then(|| ModuleSource::Stub(name.to_owned()));
         }
         let result = self.resolve_uncached(name);
         self.cache.write().insert(name.to_string(), result.clone());
@@ -264,6 +307,20 @@ impl ModuleResolver {
         if level == 0 {
             return self.resolve(module);
         }
+        if self.frozen {
+            let base = self.module_name_of(from_file)?;
+            let mut parts: Vec<_> = base.split('.').collect();
+            if from_file.file_stem().and_then(|s| s.to_str()) != Some("__init__") {
+                parts.pop();
+            }
+            for _ in 1..level {
+                parts.pop()?;
+            }
+            if !module.is_empty() {
+                parts.extend(module.split('.'));
+            }
+            return self.resolve(&parts.join("."));
+        }
         let dir = Self::relative_package_dir(from_file, level)?;
         if module.is_empty() {
             for init in ["__init__.pyi", "__init__.py"] {
@@ -342,6 +399,17 @@ impl ModuleResolver {
 
     /// Names of importable submodules of `package` (for completion).
     pub fn submodules(&self, package: &str) -> Vec<String> {
+        if self.frozen {
+            let prefix = format!("{package}.");
+            return self
+                .cache
+                .read()
+                .keys()
+                .filter_map(|name| name.strip_prefix(&prefix))
+                .filter(|name| !name.contains('.'))
+                .map(str::to_owned)
+                .collect();
+        }
         let mut out = Vec::new();
         match self.resolve(package) {
             Some(ModuleSource::File {
@@ -385,6 +453,15 @@ impl ModuleResolver {
 
     /// Top-level importable names: project modules, search-path modules and stdlib.
     pub fn top_level_modules(&self) -> Vec<String> {
+        if self.frozen {
+            return self
+                .cache
+                .read()
+                .keys()
+                .filter(|name| !name.contains('.'))
+                .cloned()
+                .collect();
+        }
         let mut out: Vec<String> = Vec::new();
         for root in self.roots.iter().chain(self.search_paths.iter()) {
             out.extend(list_dir_modules(root));

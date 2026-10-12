@@ -15,7 +15,7 @@
 //! background analysis; concurrent loads of one file converge on one copy.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
@@ -295,6 +295,28 @@ impl Default for CacheLimits {
     }
 }
 
+/// Immutable source/resolution world for one background computation. Missing
+/// dependencies are tracked so callers cannot present incomplete counts as zero.
+pub struct AnalysisSnapshot {
+    analysis: Analysis,
+    pub revision: u64,
+}
+impl AnalysisSnapshot {
+    pub fn analysis(&self) -> &Analysis {
+        &self.analysis
+    }
+    pub fn complete(&self) -> bool {
+        !self.analysis.missing_dependency.load(Ordering::Acquire)
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotError {
+    Cancelled,
+    SourceUnavailable,
+    BudgetExceeded,
+    Changed,
+}
+
 /// Thread-safe analysis world.
 pub struct Analysis {
     pub resolver: ModuleResolver,
@@ -307,6 +329,8 @@ pub struct Analysis {
     max_bytes: AtomicUsize,
     max_file_bytes: AtomicUsize,
     revisions: parking_lot::Mutex<Revisions>,
+    frozen: bool,
+    missing_dependency: AtomicBool,
 }
 
 impl Analysis {
@@ -322,8 +346,89 @@ impl Analysis {
             max_bytes: AtomicUsize::new(limits.max_bytes),
             max_file_bytes: AtomicUsize::new(ReadLimits::default().max_file_bytes),
             revisions: parking_lot::Mutex::new(Revisions::default()),
+            frozen: false,
+            missing_dependency: AtomicBool::new(false),
             runtime_docs: RwLock::new(Arc::default()),
         }
+    }
+
+    /// Load a bounded, complete index catalogue on a background thread, then
+    /// freeze its source and resolution answers. Cached dependencies are retained.
+    /// The caller must also bind/recheck its project/index content generation.
+    pub fn snapshot(
+        &self,
+        paths: &[PathBuf],
+        token: &rustpy_core::CancellationToken,
+    ) -> Result<AnalysisSnapshot, SnapshotError> {
+        if paths.len() > 10_000 {
+            return Err(SnapshotError::BudgetExceeded);
+        }
+        let revision = self.revisions.lock().last;
+        let mut captured = FxHashMap::default();
+        let mut aliases = Vec::new();
+        let mut bytes = 0usize;
+        for path in paths {
+            token.check().map_err(|_| SnapshotError::Cancelled)?;
+            let file = self
+                .file_for_path(path)
+                .ok_or(SnapshotError::SourceUnavailable)?;
+            if file.text.len() > 1024 * 1024 {
+                return Err(SnapshotError::BudgetExceeded);
+            }
+            if !captured.contains_key(&file.id) {
+                bytes = bytes.saturating_add(file.text.len());
+            }
+            if bytes > 64 * 1024 * 1024 {
+                return Err(SnapshotError::BudgetExceeded);
+            }
+            aliases.push((path.clone(), file.id));
+            captured.insert(file.id, file);
+        }
+        for file in self.all_files() {
+            token.check().map_err(|_| SnapshotError::Cancelled)?;
+            captured.entry(file.id).or_insert(file);
+        }
+        if captured.values().map(|f| f.text.len()).sum::<usize>() > 64 * 1024 * 1024 {
+            return Err(SnapshotError::BudgetExceeded);
+        }
+        let resolver = self
+            .resolver
+            .frozen_catalogue(
+                captured.values().filter_map(|f| f.module_name.clone()),
+                token,
+            )
+            .map_err(|_| SnapshotError::Cancelled)?;
+        let mut frozen = Self::new(resolver);
+        frozen.vfs = self.vfs.clone();
+        *frozen.runtime_types.write() = self.runtime_types();
+        *frozen.runtime_docs.write() = self.runtime_docs();
+        {
+            let mut files = frozen.files.write();
+            for file in captured.into_values() {
+                files.by_path.insert(file.path.clone(), file.id);
+                files.put(file.id, file);
+            }
+            for (path, id) in aliases {
+                files.by_path.insert(path, id);
+            }
+            files.by_module = self
+                .files
+                .read()
+                .by_module
+                .iter()
+                .filter(|(_, id)| id.is_none_or(|id| files.by_id.contains_key(&id)))
+                .map(|(name, id)| (name.clone(), *id))
+                .collect();
+        }
+        token.check().map_err(|_| SnapshotError::Cancelled)?;
+        if self.revisions.lock().last != revision {
+            return Err(SnapshotError::Changed);
+        }
+        frozen.frozen = true;
+        Ok(AnalysisSnapshot {
+            analysis: frozen,
+            revision,
+        })
     }
 
     /// A counter that changes whenever something other than `path`'s own
@@ -341,6 +446,7 @@ impl Analysis {
 
     /// Changes the bounds of the disk-file cache (applied on the next load).
     pub fn set_cache_limits(&self, limits: CacheLimits) {
+        assert!(!self.frozen, "cannot mutate an analysis snapshot");
         self.max_files.store(limits.max_files, Ordering::Relaxed);
         self.max_bytes.store(limits.max_bytes, Ordering::Relaxed);
     }
@@ -369,6 +475,7 @@ impl Analysis {
 
     /// Replaces the collected run-time types (see `runtime_types`).
     pub fn set_runtime_types(&self, rt: crate::runtime_types::RuntimeTypes) {
+        assert!(!self.frozen, "cannot mutate an analysis snapshot");
         *self.runtime_types.write() = Arc::new(rt);
         self.world_changed();
     }
@@ -379,6 +486,7 @@ impl Analysis {
 
     /// Replaces the interpreter's docstrings (see `runtime_docs`).
     pub fn set_runtime_docs(&self, docs: Arc<crate::runtime_docs::RuntimeDocs>) {
+        assert!(!self.frozen, "cannot mutate an analysis snapshot");
         *self.runtime_docs.write() = docs;
     }
 
@@ -393,6 +501,7 @@ impl Analysis {
 
     /// Registers or updates the text of a file (open editor content).
     pub fn set_file_text(&self, path: &Path, text: &str) -> FileId {
+        assert!(!self.frozen, "cannot mutate an analysis snapshot");
         let path = normalize_path(path);
         // Reparse incrementally from the previous version, outside the lock.
         let previous = {
@@ -445,6 +554,7 @@ impl Analysis {
 
     /// Removes an open file's content (falls back to disk on next access).
     pub fn close_file(&self, path: &Path) {
+        assert!(!self.frozen, "cannot mutate an analysis snapshot");
         let path = normalize_path(path);
         let path = path.as_path();
         self.world_changed();
@@ -476,6 +586,7 @@ impl Analysis {
     /// placeholder (a namespace package's `__init__.py`) changes the set of
     /// files when it appears.
     pub fn invalidate_paths(&self, paths: &[PathBuf]) {
+        assert!(!self.frozen, "cannot mutate an analysis snapshot");
         let normalized: Vec<_> = paths.iter().map(|p| normalize_path(p)).collect();
         let paths = normalized.as_slice();
         // Ask the file system before taking the lock.
@@ -549,6 +660,7 @@ impl Analysis {
     /// changes): everything is re-read on next access. Editor texts and
     /// bundled stubs stay.
     pub fn invalidate_disk_files(&self) {
+        assert!(!self.frozen, "cannot mutate an analysis snapshot");
         self.world_changed();
         let mut files = self.files.write();
         let mut disk: Vec<PathBuf> = files
@@ -571,6 +683,7 @@ impl Analysis {
     /// project (a virtual environment's `site-packages`), imports are
     /// resolved again on next access.
     pub fn invalidate_modules(&self) {
+        assert!(!self.frozen, "cannot mutate an analysis snapshot");
         self.files.write().by_module.clear();
         self.resolver.invalidate();
     }
@@ -608,7 +721,7 @@ impl Analysis {
     /// disk copy is re-read when the file changed on disk since it was read,
     /// and forgotten when the file was deleted.
     pub fn file_for_path(&self, path: &Path) -> Option<Arc<FileInfo>> {
-        let normalized = if path.starts_with("<typeshed>") {
+        let normalized = if self.frozen || path.starts_with("<typeshed>") {
             path.to_path_buf()
         } else {
             normalize_path(path)
@@ -624,7 +737,7 @@ impl Analysis {
     /// a file that is not cached: project-wide searches test it before
     /// paying for a parse.
     pub fn current_text(&self, path: &Path) -> Option<Arc<str>> {
-        let normalized = if path.starts_with("<typeshed>") {
+        let normalized = if self.frozen || path.starts_with("<typeshed>") {
             path.to_path_buf()
         } else {
             normalize_path(path)
@@ -632,6 +745,10 @@ impl Analysis {
         let path = normalized.as_path();
         match self.cached(path) {
             Some(f) => self.fresh(f, true).map(|f| f.text.clone()),
+            None if self.frozen => {
+                self.missing_dependency.store(true, Ordering::Release);
+                None
+            }
             None => self.vfs.read(path, self.read_limits()).ok().and_then(|s| {
                 rustpy_text::Encoding::decode_python_source(&s.bytes)
                     .ok()
@@ -643,6 +760,9 @@ impl Analysis {
     /// Explains a failed disk-source decode for callers whose lookup returned
     /// `None`. Open editor text is authoritative and has no disk decode error.
     pub fn file_encoding_error(&self, path: &Path) -> Option<rustpy_text::EncodingError> {
+        if self.frozen {
+            return None;
+        }
         if self
             .cached(&normalize_path(path))
             .is_some_and(|file| file.disk_stamp.is_none())
@@ -656,6 +776,9 @@ impl Analysis {
     /// `f`, or its current contents when the disk copy changed since it was
     /// read (`force`: compare even if the stamp was compared moments ago).
     fn fresh(&self, f: Arc<FileInfo>, force: bool) -> Option<Arc<FileInfo>> {
+        if self.frozen {
+            return Some(f);
+        }
         let Some(_) = f.disk_stamp else {
             return Some(f);
         };
@@ -683,6 +806,7 @@ impl Analysis {
     }
 
     pub fn set_read_limits(&self, limits: ReadLimits) {
+        assert!(!self.frozen, "cannot mutate an analysis snapshot");
         self.max_file_bytes
             .store(limits.max_file_bytes, Ordering::Relaxed);
         self.set_cache_limits(CacheLimits {
@@ -703,6 +827,10 @@ impl Analysis {
     /// cached file, so ids held elsewhere stay valid; a path known from
     /// before keeps its id too).
     fn load(&self, path: &Path, reuse: Option<FileId>) -> Option<Arc<FileInfo>> {
+        if self.frozen {
+            self.missing_dependency.store(true, Ordering::Release);
+            return None;
+        }
         let normalized = normalize_path(path);
         let path = normalized.as_path();
         let snapshot = match self.vfs.read(path, self.read_limits()) {
@@ -782,7 +910,12 @@ impl Analysis {
     pub fn module(&self, name: &str) -> Option<Arc<FileInfo>> {
         let hit = self.files.read().by_module.get(name).copied();
         match hit {
-            Some(None) => return None,
+            Some(None) => {
+                if self.frozen {
+                    self.missing_dependency.store(true, Ordering::Release);
+                }
+                return None;
+            }
             Some(Some(id)) => {
                 let cached = self.files.read().by_id.get(&id).cloned();
                 if let Some(f) = match cached {
@@ -797,6 +930,9 @@ impl Analysis {
             None => {}
         }
         let src = self.resolver.resolve(name);
+        if self.frozen && src.is_none() {
+            self.missing_dependency.store(true, Ordering::Release);
+        }
         let result = match src {
             Some(ModuleSource::File { path, .. }) => self.file_for_path(&path),
             Some(ModuleSource::Namespace(dir)) => {
@@ -892,10 +1028,13 @@ impl Analysis {
             }
             return self.module(&name);
         }
-        match self
+        let source = self
             .resolver
-            .resolve_relative(&from_file.path, level, module)?
-        {
+            .resolve_relative(&from_file.path, level, module);
+        if self.frozen && source.is_none() {
+            self.missing_dependency.store(true, Ordering::Release);
+        }
+        match source? {
             ModuleSource::File { path, .. } => match self.cached(&path) {
                 Some(f) => self.fresh(f, false),
                 None => self.load(&path, None),
@@ -952,6 +1091,64 @@ impl Analysis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn immutable_snapshot_survives_changed_disk_and_live_index_catalogue() {
+        let directory = tempdir::TempDir::new("rustpy-analysis-snapshot").unwrap();
+        let path = directory.path().join("a.py");
+        std::fs::write(&path, "def first():\n    return 1\n").unwrap();
+        let db = Analysis::for_project(directory.path());
+        let frozen = db
+            .snapshot(
+                std::slice::from_ref(&path),
+                &rustpy_core::CancellationToken::new(),
+            )
+            .unwrap();
+        let original = frozen.analysis().file_for_path(&path).unwrap();
+        std::fs::write(&path, "def second():\n    return 'changed'\n").unwrap();
+        db.invalidate_path(&path);
+        assert!(db.file_for_path(&path).unwrap().text.contains("second"));
+        assert!(frozen
+            .analysis()
+            .file_for_path(&path)
+            .unwrap()
+            .text
+            .contains("first"));
+        assert_eq!(frozen.analysis().module("a").unwrap().id, original.id);
+        let added = directory.path().join("new.py");
+        std::fs::write(&added, "new = 2\n").unwrap();
+        db.invalidate_path(&added);
+        assert!(db.module("new").is_some());
+        assert!(frozen.analysis().module("new").is_none());
+        assert!(!frozen.complete());
+    }
+    #[test]
+    fn frozen_relative_import_and_unicode_sources_keep_original_authority() {
+        let directory = tempdir::TempDir::new("rustpy-analysis-relative-snapshot").unwrap();
+        let package = directory.path().join("pkg");
+        std::fs::create_dir(&package).unwrap();
+        let init = package.join("__init__.py");
+        let module = package.join("π.py");
+        std::fs::write(&init, "from .π import value\n").unwrap();
+        std::fs::write(&module, "value = 1\n").unwrap();
+        let db = Analysis::for_project(directory.path());
+        let frozen = db
+            .snapshot(
+                &[init.clone(), module.clone()],
+                &rustpy_core::CancellationToken::new(),
+            )
+            .unwrap();
+        let from = frozen.analysis().file_for_path(&init).unwrap();
+        std::fs::remove_file(&module).unwrap();
+        let target = frozen.analysis().module_relative(&from, 1, "π").unwrap();
+        assert_eq!(&*target.text, "value = 1\n");
+        assert!(frozen.complete());
+        assert!(frozen
+            .analysis()
+            .current_text(&package.join("uncaptured.py"))
+            .is_none());
+        assert!(!frozen.complete());
+    }
 
     #[test]
     fn ids_survive_close_and_content_revisions_ignore_restored_metadata() {
