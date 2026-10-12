@@ -350,10 +350,26 @@ impl EditorState {
                         .iter()
                         .all(|current| carets.iter().any(|saved| current.sel == saved.sel))
             })
-            .map(|entry| entry.3.clone());
-        if let Some(positions) = saved {
-            self.set_virtual_carets_authorized(positions, true);
+            .map(|entry| (entry.2.clone(), entry.3.clone(), entry.4));
+        if let Some((carets, positions, block)) = saved {
+            self.restore_virtual_state(carets, positions, block);
         }
+    }
+
+    fn restore_virtual_state(
+        &mut self,
+        carets: Vec<Caret>,
+        positions: Vec<VirtualCaret>,
+        block: bool,
+    ) {
+        // Restore the recorded caret metadata as well as its virtual columns.
+        // Reconstructing carets from positions invents vertical goal columns,
+        // changing the pre-edit rectangle after Undo or a refused transaction.
+        self.set_carets(carets);
+        self.virtual_space.positions = positions;
+        self.virtual_space.block_positions = block;
+        self.virtual_space.stamp =
+            Some((self.doc.identity(), self.doc.version(), self.carets.clone()));
     }
 
     pub(in crate::editor) fn virtual_history_snapshot(&self) -> Option<VirtualHistory> {
@@ -464,13 +480,13 @@ impl EditorState {
         if !self.apply(edits, carets, EditGroup::Open, Some(label)) {
             self.rollback_transaction(token)
                 .expect("virtual edit owns transaction");
-            self.set_virtual_carets_authorized(positions, true);
+            self.restore_virtual_state(before.2.clone(), positions, before.4);
             return Some(false);
         }
         if !edit(self) {
             self.rollback_transaction(token)
                 .expect("virtual edit owns transaction");
-            self.set_virtual_carets_authorized(positions, true);
+            self.restore_virtual_state(before.2.clone(), positions, before.4);
             return Some(false);
         }
         self.commit_transaction(token)
