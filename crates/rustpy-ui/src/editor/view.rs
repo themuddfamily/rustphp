@@ -252,7 +252,16 @@ impl EditorView {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct GutterMarker {
+    pub offset: TextSize,
+    pub has_super: bool,
+    pub has_implementations: bool,
+}
+
 pub struct ViewConfig<'a> {
+    pub gutter_markers: &'a [GutterMarker],
+    pub gutter_quick_fixes: &'a [TextSize],
     pub code_vision: Option<&'a super::code_vision_view::Display>,
     pub scheme: &'a ColorScheme,
     pub theme: &'a UiTheme,
@@ -287,6 +296,7 @@ pub struct ViewConfig<'a> {
 /// Things the editor cannot handle itself and hands to the application.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewEvent {
+    GutterIntent(super::gutter_actions::Intent),
     CodeVisionFindUsages(super::code_vision_view::FindUsagesTarget),
     Action(Action),
     /// Idempotently open current-file Problems for this rendered editor.
@@ -566,12 +576,18 @@ pub fn show(
     } else {
         0.0
     };
+    let actions_w = if cfg.gutter_markers.is_empty() && cfg.gutter_quick_fixes.is_empty() {
+        0.0
+    } else {
+        54.0
+    };
     let gutter_w = (if cfg.settings.show_line_numbers {
         digits as f32 * char_w + 34.0
     } else {
         24.0
     }) + annotation_w
-        + color_preview_w;
+        + color_preview_w
+        + actions_w;
     let tab_size = cfg.opts.tab_size;
     // Folding: "collapse by default" settings once per file; no folds while
     // folding is off; the primary caret is never inside a hidden region.
@@ -1419,10 +1435,11 @@ pub fn show(
             }
         }
         let num_font = FontId::new(font_size * 0.95, mono_family(false, false));
+        let mut gutter_pointer = false;
         let mut fold_clicks: Vec<usize> = Vec::new();
         let gutter_hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| gutter_rect.contains(p));
         if !cfg.coverage.is_empty() {
-            let x0 = gutter_rect.left() + annotation_w + color_preview_w + 1.0;
+            let x0 = gutter_rect.left() + annotation_w + color_preview_w + actions_w + 1.0;
             for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
                 if row_sub[row] != 0 {
                     continue;
@@ -1498,6 +1515,22 @@ pub fn show(
                     }
                 }
             }
+            if !rendered_doc {
+                let marker = cfg.gutter_markers.iter().find(|m| m.offset <= state.doc.len() && state.doc.line_of(m.offset) == line);
+                let quick = cfg.gutter_quick_fixes.iter().copied().find(|offset| *offset <= state.doc.len() && state.doc.line_of(*offset) == line);
+                for (lane, offset, kind) in [
+                    (0, quick, super::gutter_actions::Kind::QuickFix),
+                    (1, marker.filter(|m| m.has_super).map(|m| m.offset), super::gutter_actions::Kind::Super),
+                    (2, marker.filter(|m| m.has_implementations).map(|m| m.offset), super::gutter_actions::Kind::Implementations),
+                ] {
+                    if let Some(offset) = offset {
+                        let rect = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + color_preview_w + 9.0 + lane as f32 * 18.0, y), Vec2::new(16.0, line_h));
+                        let output = super::gutter_actions::show(ui, rect, view.id.with(("gutter_intent", lane, offset)), super::gutter_actions::Intent { offset, kind }, cfg.theme.text);
+                        gutter_pointer |= output.consumed_pointer;
+                        if let Some(intent) = output.intent { events.push(ViewEvent::GutterIntent(intent)); }
+                    }
+                }
+            }
             if cfg.settings.show_line_numbers && !rendered_doc {
                 let is_current = line == primary_line;
                 let n = if cfg.settings.relative_line_numbers && !is_current { (line as i64 - primary_line as i64).unsigned_abs() as usize } else { line + 1 };
@@ -1505,7 +1538,7 @@ pub fn show(
                 painter.text(Pos2::new(gutter_rect.right() - 18.0, y), Align2::RIGHT_CENTER, n.to_string(), num_font.clone(), color);
             }
             if let Some((_, glyph)) = cfg.breakpoints.iter().find(|(l, _)| *l == line) {
-                let c = Pos2::new(gutter_rect.left() + annotation_w + color_preview_w + 9.0, y);
+                let c = Pos2::new(gutter_rect.left() + annotation_w + color_preview_w + actions_w + 9.0, y);
                 paint_breakpoint(&painter, c, *glyph, rgb(cfg.scheme.editor.gutter_background));
                 // The glyph takes its own clicks: click removes, right-click edits.
                 let r = ui.interact(Rect::from_center_size(c, Vec2::new(16.0, line_h)), view.id.with(("bp", line)), Sense::click());
@@ -1538,13 +1571,13 @@ pub fn show(
                 }
             }
             if cfg.exec_line == Some(line) {
-                let x = gutter_rect.left() + annotation_w + color_preview_w + 23.0;
+                let x = gutter_rect.left() + annotation_w + color_preview_w + actions_w + 23.0;
                 let tri = [Pos2::new(x - 4.0, y - 5.0), Pos2::new(x + 4.0, y), Pos2::new(x - 4.0, y + 5.0)];
                 painter.add(egui::Shape::convex_polygon(tri.to_vec(), Color32::from_rgb(0xF0, 0xD0, 0x50), Stroke::NONE));
             }
             if cfg.run_lines.contains(&line) {
                 let has_bp = cfg.breakpoints.iter().any(|(l, _)| *l == line);
-                let icon = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + color_preview_w + if has_bp { 22.0 } else { 9.0 }, y), Vec2::splat(12.0));
+                let icon = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + color_preview_w + actions_w + if has_bp { 22.0 } else { 9.0 }, y), Vec2::splat(12.0));
                 let r = ui.interact(icon, view.id.with(("run", line)), Sense::click());
                 let c = if r.hovered() { Color32::from_rgb(0x6C, 0xC6, 0x6C) } else { Color32::from_rgb(0x59, 0xA8, 0x69) };
                 let tri = [Pos2::new(icon.left() + 2.0, icon.top() + 1.0), Pos2::new(icon.right() - 1.0, icon.center().y), Pos2::new(icon.left() + 2.0, icon.bottom() - 1.0)];
@@ -1613,7 +1646,7 @@ pub fn show(
                 let Some(row) = line_row(r.first_line).filter(|row| (first_row..last_row).contains(row)) else { continue };
                 // The icon shows what is drawn: a caret inside or a fold shows the source.
                 let rendered = doc_at_line(r.first_line).is_some();
-                let x = gutter_rect.left() + annotation_w + color_preview_w + if cfg.breakpoints.iter().any(|(l, _)| *l == r.first_line) { 22.0 } else { 9.0 };
+                let x = gutter_rect.left() + annotation_w + color_preview_w + actions_w + if cfg.breakpoints.iter().any(|(l, _)| *l == r.first_line) { 22.0 } else { 9.0 };
                 let icon = Rect::from_center_size(Pos2::new(x, row_y(row) + line_h / 2.0), Vec2::new(9.0, 11.0));
                 let resp = ui.interact(icon.expand(2.0), view.id.with(("doc_toggle", r.first_line)), Sense::click());
                 if rendered || gutter_hovered || resp.hovered() {
@@ -1633,7 +1666,7 @@ pub fn show(
             }
         }
 
-        let mut stripe_consumed_pointer = widget.consumed_pointer || vision_pointer;
+        let mut stripe_consumed_pointer = widget.consumed_pointer || vision_pointer || gutter_pointer;
         let overview = Rect::from_min_max(
             Pos2::new(clip.right() - 24.0, clip.top()),
             Pos2::new(clip.right() - 4.0, clip.bottom()));
@@ -3185,6 +3218,8 @@ mod clone_caret_gesture_tests {
             exec_line: None,
             inline_values: &[],
             bookmarks: &[],
+            gutter_markers: &[],
+            gutter_quick_fixes: &[],
             code_vision: None,
             annotations: None,
             coverage: &[],
@@ -3240,6 +3275,8 @@ mod clone_caret_gesture_tests {
                 exec_line: None,
                 inline_values: &[],
                 bookmarks: &[],
+                gutter_markers: &[],
+                gutter_quick_fixes: &[],
                 code_vision: None,
                 annotations: None,
                 coverage: &[],
@@ -3325,6 +3362,8 @@ mod clone_caret_gesture_tests {
                 exec_line: None,
                 inline_values: &[],
                 bookmarks: &[],
+                gutter_markers: &[],
+                gutter_quick_fixes: &[],
                 code_vision: None,
                 annotations: None,
                 coverage: &[],
@@ -3440,6 +3479,8 @@ mod session_scroll_tests {
             exec_line: None,
             inline_values: &[],
             bookmarks: &[],
+            gutter_markers: &[],
+            gutter_quick_fixes: &[],
             code_vision: None,
             annotations: None,
             coverage: &[],
@@ -3719,3 +3760,7 @@ mod inspection_stripe_tests;
 #[cfg(test)]
 #[path = "view_code_vision_tests.rs"]
 mod code_vision_tests;
+
+#[cfg(test)]
+#[path = "view_gutter_actions_tests.rs"]
+mod gutter_actions_tests;

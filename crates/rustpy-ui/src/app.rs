@@ -3453,6 +3453,7 @@ impl IdeApp {
                             reattach = true;
                         }
                     });
+                    let (gutter_markers, gutter_quick_fixes) = self.gutter_view_inputs(i);
                     let keyboard = self.editor_keyboard();
                     let clipboard_events = {
                         let scheme = &self.scheme;
@@ -3474,6 +3475,8 @@ impl IdeApp {
                             exec_line: None,
                             inline_values: &[],
                             bookmarks: &bm_lines,
+                            gutter_markers: &gutter_markers,
+                            gutter_quick_fixes: &gutter_quick_fixes,
                             code_vision: self.code_vision.display_for(&tab.state),
                             annotations: None,
                             coverage: &[],
@@ -7867,6 +7870,7 @@ impl IdeApp {
                 .map(|(_, _, c)| c.clone())
                 .unwrap_or_default();
             let search_highlights = self.sticky_highlights_for(i);
+            let (gutter_markers, gutter_quick_fixes) = self.gutter_view_inputs(i);
             let focused_now;
             let clipboard_events;
             let keyboard = self.editor_keyboard();
@@ -7890,6 +7894,8 @@ impl IdeApp {
                     exec_line,
                     inline_values: &inline_vals,
                     bookmarks: &bm_lines,
+                    gutter_markers: &gutter_markers,
+                    gutter_quick_fixes: &gutter_quick_fixes,
                     code_vision: self.code_vision.display_for(&tab.state),
                     annotations: None,
                     coverage: &[],
@@ -8014,6 +8020,7 @@ impl IdeApp {
             .as_ref()
             .filter(|(p, _)| tab_path.as_deref() == Some(p.as_path()))
             .map(|(_, l)| l.saturating_sub(1));
+        let (gutter_markers, gutter_quick_fixes) = self.gutter_view_inputs(i);
         let events;
         let sticky_highlights = self.sticky_highlights_for(i);
         let keyboard = self.editor_keyboard();
@@ -8050,6 +8057,8 @@ impl IdeApp {
                 exec_line,
                 inline_values: &inline_vals,
                 bookmarks: &bm_lines,
+                gutter_markers: &gutter_markers,
+                gutter_quick_fixes: &gutter_quick_fixes,
                 code_vision: self.code_vision.display_for(&tab.state),
                 annotations: annotations.as_deref(),
                 coverage: &coverage,

@@ -2,13 +2,13 @@
 use egui::{Color32, Id, Rect, Sense, Ui};
 use rustpy_core::TextSize;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     Super,
     Implementations,
     QuickFix,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Intent {
+pub struct Intent {
     pub offset: TextSize,
     pub kind: Kind,
 }
