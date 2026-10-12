@@ -849,4 +849,184 @@ mod tests {
         output.drop_without_applying_deltas();
         assert_eq!(app.tabs.len(), 2);
     }
+    fn prepared_fixture(transaction: &str) -> (tempfile::TempDir, IdeApp, QuitGuard) {
+        let (dir, mut app) = fixture();
+        app.prepare_coordinated_quit(transaction);
+        app.answer_coordinated_quit(transaction, QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } =
+            app.answer_coordinated_quit(transaction, QuitAnswer::Discard)
+        else {
+            panic!("not prepared")
+        };
+        (dir, app, guard)
+    }
+    #[test]
+    fn prepared_guard_rechecks_current_workspace_domains() {
+        type Change = fn(&mut IdeApp, &Path);
+        let changes: &[(&str, Change)] = &[
+            ("tool layout", |app, _| app.layout.left_width += 31.0),
+            ("recent files", |app, root| {
+                app.recent_files.push(root.join("recent.py"))
+            }),
+            ("expanded directories", |app, root| {
+                app.project
+                    .as_mut()
+                    .unwrap()
+                    .tree
+                    .expanded
+                    .insert(root.join("expanded"));
+            }),
+            ("source roots", |app, root| {
+                app.project
+                    .as_mut()
+                    .unwrap()
+                    .tree
+                    .source_roots
+                    .insert(root.join("source"));
+            }),
+            ("test roots", |app, root| {
+                app.project
+                    .as_mut()
+                    .unwrap()
+                    .tree
+                    .test_roots
+                    .insert(root.join("tests"));
+            }),
+            ("resource roots", |app, root| {
+                app.project
+                    .as_mut()
+                    .unwrap()
+                    .tree
+                    .resource_roots
+                    .insert(root.join("resources"));
+            }),
+            ("excluded roots", |app, root| {
+                app.project
+                    .as_mut()
+                    .unwrap()
+                    .tree
+                    .excluded
+                    .insert(root.join("excluded"));
+            }),
+            ("attached roots", |app, root| {
+                app.project
+                    .as_mut()
+                    .unwrap()
+                    .tree
+                    .content_roots
+                    .push(root.join("attached"))
+            }),
+            ("bookmarks", |app, root| {
+                app.bookmarks.push(Bookmark {
+                    path: root.join("first.py"),
+                    line: 1,
+                    mnemonic: Some('Q'),
+                    description: "changed after preparation".into(),
+                })
+            }),
+            ("breakpoints", |app, root| {
+                app.breakpoints.toggle(&root.join("first.py"), 1);
+            }),
+            ("breakpoint preferences", |app, _| {
+                app.breakpoints.muted = !app.breakpoints.muted
+            }),
+            ("interpreter", |app, root| {
+                app.project.as_mut().unwrap().interpreter = Some(Interpreter {
+                    path: root.join("recorded-python"),
+                    version: "3.12".into(),
+                    prefix: root.into(),
+                    sys_path: vec![root.join("lib")],
+                    is_venv: true,
+                    platform: "fixture".into(),
+                    kind: "venv".into(),
+                })
+            }),
+        ];
+        let mut missed = Vec::new();
+        for &(name, change) in changes {
+            let (dir, mut app, guard) = prepared_fixture("domains");
+            change(&mut app, dir.path());
+            if app.validate_coordinated_quit("domains", &guard).is_ok() {
+                missed.push(name);
+            }
+            assert_eq!(app.abort_coordinated_quit("domains"), QuitProgress::Aborted);
+            assert_eq!(app.tabs.len(), 2);
+        }
+        assert!(
+            missed.is_empty(),
+            "prepared guard missed current domains: {missed:?}"
+        );
+    }
+    #[test]
+    fn settings_environment_owner_requires_consent_and_is_retained_until_verified_commit() {
+        let Some(python) = ["python3", "python"].into_iter().find_map(|name| {
+            let path = which::which(name).ok()?;
+            let interpreter = rustpy_project::interpreter::probe(&path, "system")?;
+            interpreter.version.starts_with("3.").then_some(path)
+        }) else {
+            return;
+        };
+        let (dir, mut app) = fixture();
+        assert!(matches!(
+            app.prepare_coordinated_quit("settings-owner"),
+            QuitProgress::PendingDocument { .. }
+        ));
+        let marker = dir.path().join("environment_started");
+        let setup =
+            rustpy_project::setup::Setup::new(dir.path().into(), python.clone(), Vec::new());
+        let token = setup.command_token();
+        let command = rustpy_project::setup::CommandSpec::Process { program: python, args: vec!["-c".into(), "import pathlib,sys,time; pathlib.Path(sys.argv[1]).write_text('started'); time.sleep(60)".into(), marker.to_string_lossy().into_owned()], cwd: dir.path().into() };
+        let task = rustpy_project::setup::CommandTask::spawn(command, token.clone());
+        app.settings_ui.venv_rx = Some((dir.path().join(".venv"), setup, task));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            marker.exists(),
+            "actual Settings environment task never started"
+        );
+        assert!(
+            matches!(
+                app.poll_coordinated_quit("settings-owner"),
+                QuitProgress::PendingProcesses { .. }
+            ),
+            "new Settings owner did not require consent"
+        );
+        assert_eq!(
+            app.abort_coordinated_quit("settings-owner"),
+            QuitProgress::Aborted
+        );
+        assert!(app.settings_ui.venv_rx.is_some());
+        assert!(
+            !token.is_cancelled(),
+            "Abort cancelled retained environment task"
+        );
+        assert!(matches!(
+            app.prepare_coordinated_quit("settings-commit"),
+            QuitProgress::PendingProcesses { .. }
+        ));
+        app.answer_coordinated_quit("settings-commit", QuitAnswer::Continue);
+        app.answer_coordinated_quit("settings-commit", QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } =
+            app.answer_coordinated_quit("settings-commit", QuitAnswer::Discard)
+        else {
+            panic!("not prepared")
+        };
+        assert!(app
+            .commit_coordinated_quit("settings-commit", &guard, |_, _| Err(
+                "checkpoint failure".into()
+            ))
+            .is_err());
+        assert!(app.settings_ui.venv_rx.is_some());
+        assert!(!token.is_cancelled());
+        app.commit_coordinated_quit("settings-commit", &guard, |_, _| Ok(()))
+            .unwrap();
+        assert!(app.settings_ui.venv_rx.is_none());
+        assert!(
+            token.is_cancelled(),
+            "verified commit did not cancel actual owner"
+        );
+        assert_eq!(app.tabs.len(), 2);
+    }
 }
