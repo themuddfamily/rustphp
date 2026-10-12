@@ -71,6 +71,9 @@ impl IdeShell {
                 self.registry_failure = None;
             }
             Err(error) => {
+                // set_project may have updated endpoint truth before publication failed.
+                // Even a return to the last published project needs a fresh update.
+                self.registered_project = None;
                 let error = format!("Cannot register this window's project: {error}");
                 if self.registry_failure.as_ref() != Some(&error) {
                     self.app.registry_error(error.clone());
@@ -295,8 +298,10 @@ mod tests {
     use super::*;
 
     fn registered_shell(config: &Path, project: &Path) -> IdeShell {
-        let mut settings = rustpy_settings::Settings::default();
-        settings.reopen_last_project = false;
+        let mut settings = rustpy_settings::Settings {
+            reopen_last_project: false,
+            ..Default::default()
+        };
         settings.set_open_project_in(rustpy_settings::OpenProjectIn::Ask);
         let mut shell = IdeShell {
             app: IdeApp::new(settings, Some(project.to_path_buf())),
@@ -399,6 +404,43 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_previous_project_after_failed_publication_retries_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(first.join(".rustpy")).unwrap();
+        std::fs::create_dir_all(second.join(".rustpy")).unwrap();
+        let mut shell = registered_shell(&config, &first);
+        let original = rustpy_cli::window_registry::find_project(&config, &first)
+            .unwrap()
+            .unwrap();
+        let record = config
+            .join("windows")
+            .join(&original.id)
+            .join("window.json");
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        shell.app.open_project(&second);
+        shell.sync_project_registration();
+        assert!(shell.registry_failure.is_some());
+        std::fs::remove_dir(&record).unwrap();
+        shell.app.open_project(&first);
+        shell.sync_project_registration();
+        assert!(
+            shell.registry_failure.is_none(),
+            "returning to the earlier project must retry the failed publication"
+        );
+        let restored = rustpy_cli::window_registry::find_project(&config, &first)
+            .unwrap()
+            .expect("the restored project must have a published, authenticated endpoint");
+        assert_eq!(restored.id, original.id);
+        assert!(rustpy_cli::window_registry::find_project(&config, &second)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
     fn routed_request_acknowledges_and_releases_wait_on_project_close() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
@@ -462,8 +504,10 @@ mod tests {
         let request = server
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
-        let mut settings = rustpy_settings::Settings::default();
-        settings.reopen_last_project = false;
+        let settings = rustpy_settings::Settings {
+            reopen_last_project: false,
+            ..Default::default()
+        };
         let mut shell = IdeShell {
             app: IdeApp::new(settings, Some(first.clone())),
             server: Some(server),
