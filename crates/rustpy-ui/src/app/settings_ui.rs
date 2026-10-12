@@ -448,6 +448,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::CodeStyle => {
             old.code_style != new.code_style
                 || old.copyright != new.copyright
+                || old.copyright_profiles != new.copyright_profiles
                 || (
                     a.tab_size,
                     a.indent_size,
@@ -2354,23 +2355,7 @@ impl IdeApp {
         ui.checkbox(&mut cs.format_on_save, "Reformat code on save");
         ui.checkbox(&mut cs.optimize_imports_on_save, "Optimize imports on save");
         ui.add_space(8.0);
-        ui.heading("Copyright");
-        let cp = &mut self.settings.copyright;
-        ui.checkbox(
-            &mut cp.enabled,
-            "Enable copyright notice (Code › Update Copyright)",
-        );
-        ui.checkbox(&mut cp.add_to_new_files, "Add to new Python files");
-        ui.add(
-            egui::TextEdit::multiline(&mut cp.text)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY),
-        );
-        ui.label(
-            egui::RichText::new("Variables: $today.year, $today.date, $project, $user, $file")
-                .color(self.theme.text_dim)
-                .small(),
-        );
+        self.copyright_profiles_panel(ui);
     }
 
     fn page_inlay_hints(&mut self, ui: &mut egui::Ui) {

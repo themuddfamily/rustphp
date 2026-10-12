@@ -5,6 +5,7 @@
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
 pub mod bundle;
+pub mod copyright;
 pub mod editorconfig;
 pub mod network;
 pub mod persist;
@@ -593,6 +594,7 @@ pub struct Settings {
     pub macros: Vec<(String, Vec<String>)>,
     pub code_style: CodeStyleSettings,
     pub copyright: CopyrightSettings,
+    pub copyright_profiles: copyright::CopyrightProfilesSettings,
     pub completion: CompletionPrefs,
     pub disabled_intentions: Vec<String>,
     pub refactoring: RefactoringSettings,

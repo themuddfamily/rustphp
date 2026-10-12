@@ -1,9 +1,11 @@
-//! Token-based Python highlighter with light context heuristics.
+//! Lexical Python highlighting refined by lossless syntax context.
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use rustpy_core::{TextRange, TextSize};
-use rustpy_syntax::lexer::{tokenize, Token};
+use rustpy_syntax::ast::{self, AstNode, Expr};
+use rustpy_syntax::lexer::Token;
 use rustpy_syntax::SyntaxKind::*;
+use rustpy_syntax::{Parse, SyntaxNode};
 
 use crate::{HighlightTag, Span};
 
@@ -168,11 +170,36 @@ fn builtins() -> &'static FxHashSet<&'static str> {
 /// Highlights Python source. Spans are sorted, non-overlapping and cover
 /// only non-default text (whitespace and plain identifiers are omitted).
 pub fn highlight_python(src: &str) -> Vec<Span> {
-    let (tokens, _) = tokenize(src);
-    highlight_tokens(src, &tokens)
+    let parse = rustpy_syntax::parse(src);
+    highlight_python_with_parse(src, &parse)
 }
 
+/// Highlight using the editor's cached parse, avoiding a second parse. `parse`
+/// must describe exactly `src`; lexical tokens inside recovery nodes are kept.
+pub fn highlight_python_with_parse(src: &str, parse: &Parse) -> Vec<Span> {
+    let root = parse.syntax_node();
+    let tokens: Vec<_> = root
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .map(|token| Token {
+            kind: token.kind(),
+            range: token.text_range(),
+        })
+        .collect();
+    highlight_with_context(src, &tokens, &context_tags(&root))
+}
+
+/// Highlight an existing lexer token stream, with syntax context from `src`.
 pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
+    let root = rustpy_syntax::parse(src).syntax_node();
+    highlight_with_context(src, tokens, &context_tags(&root))
+}
+
+fn highlight_with_context(
+    src: &str,
+    tokens: &[Token],
+    context: &FxHashMap<TextRange, HighlightTag>,
+) -> Vec<Span> {
     let mut out = Vec::with_capacity(tokens.len());
     let text = |t: &Token| &src[t.range];
     // Significant (non-trivia) token indices for context lookups.
@@ -182,17 +209,13 @@ pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
         .filter(|(_, t)| !t.kind.is_trivia())
         .map(|(i, _)| i)
         .collect();
-    let mut nesting = 0usize;
     let mut line_start = true; // next significant token starts a logical line
-    let mut after_def_colon_line = false; // previous logical line ended a def/class header
-    let mut prev_line_was_header = false;
-    let mut in_decorator = false;
-    // Mirrors the lexer's f-string modes so replacement-field braces can be
-    // told apart from dict/set braces inside the expression.
+                               // Mirrors the lexer's f-string modes so replacement-field braces can be
+                               // told apart from dict/set braces inside the expression.
     let mut frames: Vec<Frame> = Vec::new();
     let mut sig_pos = 0usize;
 
-    for (i, tok) in tokens.iter().enumerate() {
+    for tok in tokens {
         let kind = tok.kind;
         if kind.is_trivia() {
             if kind == COMMENT {
@@ -220,26 +243,20 @@ pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
         let tag = match kind {
             NEWLINE => {
                 line_start = true;
-                in_decorator = false;
-                after_def_colon_line = prev_line_was_header;
-                prev_line_was_header = false;
                 continue;
             }
             INDENT | DEDENT => continue,
-            DEF_KW | CLASS_KW => {
-                prev_line_was_header = true;
-                HighlightTag::Keyword
-            }
+            k if k.is_soft_keyword() => HighlightTag::SoftKeyword,
             k if k.is_keyword() => HighlightTag::Keyword,
             IDENT => {
                 let t = text(tok);
                 let after_dot = prev_sig.is_some_and(|p| p.kind == DOT);
-                if prev_sig.is_some_and(|p| p.kind == DEF_KW) {
+                if let Some(tag) = context.get(&tok.range) {
+                    *tag
+                } else if prev_sig.is_some_and(|p| p.kind == DEF_KW) {
                     HighlightTag::FunctionDefinition
                 } else if prev_sig.is_some_and(|p| p.kind == CLASS_KW) {
                     HighlightTag::ClassDefinition
-                } else if in_decorator {
-                    HighlightTag::Decorator
                 } else if starts_line
                     && is_soft_keyword_use(
                         t,
@@ -253,11 +270,6 @@ pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
                     HighlightTag::SelfParameter
                 } else if t.len() > 4 && t.starts_with("__") && t.ends_with("__") {
                     HighlightTag::Dunder
-                } else if nesting > 0
-                    && next_sig.is_some_and(|n| n.kind == EQ)
-                    && prev_sig.is_some_and(|p| matches!(p.kind, L_PAREN | COMMA))
-                {
-                    HighlightTag::KeywordArgument
                 } else if !after_dot && builtins().contains(t) {
                     HighlightTag::Builtin
                 } else if next_sig.is_some_and(|n| n.kind == L_PAREN) {
@@ -275,18 +287,15 @@ pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
                     .any(|b| b == b'b' || b == b'B');
                 if is_bytes {
                     HighlightTag::Bytes
-                } else if starts_line
-                    && (after_def_colon_line || sig_pos == 1 || starts_module_docstring(prev_sig))
-                    && next_sig.is_some_and(|n| n.kind == NEWLINE)
-                {
+                } else if context.get(&tok.range) == Some(&HighlightTag::Docstring) {
                     HighlightTag::Docstring
                 } else {
-                    push_string_with_escapes(&mut out, tok.range, t);
+                    push_string_with_escapes(&mut out, tok.range, t, is_raw_string(t));
                     continue;
                 }
             }
             FSTRING_START | TSTRING_START => {
-                frames.push(Frame::FString);
+                frames.push(Frame::FString(is_raw_string(text(tok))));
                 HighlightTag::FString
             }
             FSTRING_END | TSTRING_END => {
@@ -294,14 +303,22 @@ pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
                 HighlightTag::FString
             }
             FSTRING_MIDDLE | TSTRING_MIDDLE => {
-                push_string_with_escapes(&mut out, tok.range, text(tok));
+                let raw = frames
+                    .iter()
+                    .rev()
+                    .find_map(|frame| match frame {
+                        Frame::FString(raw) => Some(*raw),
+                        _ => None,
+                    })
+                    .unwrap_or(false);
+                push_string_with_escapes(&mut out, tok.range, text(tok), raw);
                 continue;
             }
-            L_BRACE if matches!(frames.last(), Some(Frame::FString)) => {
+            L_BRACE if matches!(frames.last(), Some(Frame::FString(_) | Frame::FormatSpec)) => {
                 frames.push(Frame::Expr(0));
                 HighlightTag::FStringBrace
             }
-            R_BRACE if matches!(frames.last(), Some(Frame::Expr(0))) => {
+            R_BRACE if matches!(frames.last(), Some(Frame::Expr(0) | Frame::FormatSpec)) => {
                 frames.pop();
                 HighlightTag::FStringBrace
             }
@@ -309,61 +326,57 @@ pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
                 if let Some(Frame::Expr(d)) = frames.last_mut() {
                     *d += 1;
                 }
-                nesting += 1;
                 HighlightTag::Brace
             }
             R_BRACE if matches!(frames.last(), Some(Frame::Expr(_))) => {
                 if let Some(Frame::Expr(d)) = frames.last_mut() {
                     *d -= 1;
                 }
-                nesting = nesting.saturating_sub(1);
                 HighlightTag::Brace
             }
-            AT if starts_line => {
-                in_decorator = true;
+            AT if context.get(&tok.range) == Some(&HighlightTag::Decorator) => {
                 HighlightTag::Decorator
             }
             L_PAREN => {
-                nesting += 1;
+                if let Some(Frame::Expr(depth)) = frames.last_mut() {
+                    *depth += 1;
+                }
                 HighlightTag::Parenthesis
             }
             L_BRACK => {
-                nesting += 1;
+                if let Some(Frame::Expr(depth)) = frames.last_mut() {
+                    *depth += 1;
+                }
                 HighlightTag::Bracket
             }
-            L_BRACE => {
-                nesting += 1;
-                HighlightTag::Brace
-            }
+            L_BRACE => HighlightTag::Brace,
             R_PAREN => {
-                nesting = nesting.saturating_sub(1);
-                if in_decorator {
-                    in_decorator = false;
+                if let Some(Frame::Expr(depth)) = frames.last_mut() {
+                    *depth = depth.saturating_sub(1);
                 }
                 HighlightTag::Parenthesis
             }
             R_BRACK => {
-                nesting = nesting.saturating_sub(1);
+                if let Some(Frame::Expr(depth)) = frames.last_mut() {
+                    *depth = depth.saturating_sub(1);
+                }
                 HighlightTag::Bracket
             }
-            R_BRACE => {
-                nesting = nesting.saturating_sub(1);
-                HighlightTag::Brace
-            }
+            R_BRACE => HighlightTag::Brace,
             COMMA => HighlightTag::Comma,
+            DOT if context.get(&tok.range) == Some(&HighlightTag::Decorator) => {
+                HighlightTag::Decorator
+            }
             DOT => HighlightTag::Dot,
             ERROR_TOKEN => HighlightTag::Error,
+            COLON if matches!(frames.last(), Some(Frame::Expr(0))) => {
+                frames.pop();
+                frames.push(Frame::FormatSpec);
+                HighlightTag::Punctuation
+            }
             COLON | SEMICOLON => HighlightTag::Punctuation,
             _ => HighlightTag::Operator,
         };
-        if kind == DOT && in_decorator {
-            out.push(Span {
-                range: tok.range,
-                tag: HighlightTag::Decorator,
-            });
-            continue;
-        }
-        let _ = i;
         out.push(Span {
             range: tok.range,
             tag,
@@ -372,11 +385,153 @@ pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
     out
 }
 
+/// Context only recolors exact lexical tokens, never punctuation/literals in an
+/// annotation expression or call arguments inside a decorator.
+fn context_tags(root: &SyntaxNode) -> FxHashMap<TextRange, HighlightTag> {
+    let mut tags = FxHashMap::default();
+    for node in root.descendants() {
+        match node.kind() {
+            PARAM | STAR_PARAM | STAR_STAR_PARAM => {
+                if let Some(name) = node
+                    .children_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .find(|token| token.kind() == IDENT)
+                {
+                    let tag = if matches!(name.text(), "self" | "cls") {
+                        HighlightTag::SelfParameter
+                    } else {
+                        HighlightTag::Parameter
+                    };
+                    tags.insert(name.text_range(), tag);
+                }
+            }
+            ANNOTATION | RETURN_ANNOTATION => {
+                for token in node
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                {
+                    if token.kind() == IDENT {
+                        tags.insert(token.text_range(), HighlightTag::TypeAnnotation);
+                    }
+                }
+            }
+            KEYWORD_ARG => {
+                if let Some(name) = ast::KeywordArg::cast(node.clone()).and_then(|arg| arg.name()) {
+                    tags.insert(name.text_range(), HighlightTag::KeywordArgument);
+                }
+            }
+            DECORATOR => {
+                for token in node
+                    .children_with_tokens()
+                    .filter_map(|element| element.into_token())
+                {
+                    if token.kind() == AT {
+                        tags.insert(token.text_range(), HighlightTag::Decorator);
+                    }
+                }
+                if let Some(expr) =
+                    ast::Decorator::cast(node.clone()).and_then(|decorator| decorator.expr())
+                {
+                    decorator_name(expr, &mut tags);
+                }
+            }
+            MODULE => {
+                if let Some(module) = ast::Module::cast(node.clone()) {
+                    docstring(module.statements().next(), &mut tags);
+                }
+            }
+            FUNC_DEF => {
+                if let Some(body) =
+                    ast::FuncDef::cast(node.clone()).and_then(|function| function.body())
+                {
+                    docstring(body.statements().next(), &mut tags);
+                }
+            }
+            CLASS_DEF => {
+                if let Some(body) = ast::ClassDef::cast(node.clone()).and_then(|class| class.body())
+                {
+                    docstring(body.statements().next(), &mut tags);
+                }
+            }
+            _ => {}
+        }
+    }
+    tags
+}
+
+fn decorator_name(expr: Expr, tags: &mut FxHashMap<TextRange, HighlightTag>) {
+    match expr.unparen() {
+        Expr::Call(call) => {
+            if let Some(callee) = call.callee() {
+                decorator_name(callee, tags);
+            }
+        }
+        Expr::Name(name) => {
+            if let Some(token) = name.name_token() {
+                tags.insert(token.text_range(), HighlightTag::Decorator);
+            }
+        }
+        Expr::Attribute(attribute) => {
+            // Only the dotted callee chain, not a factory call's arguments.
+            if let Some(value) = attribute.object() {
+                decorator_name(value, tags);
+            }
+            for token in attribute
+                .syntax()
+                .children_with_tokens()
+                .filter_map(|element| element.into_token())
+            {
+                if matches!(token.kind(), IDENT | DOT) {
+                    tags.insert(token.text_range(), HighlightTag::Decorator);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn docstring(statement: Option<ast::Stmt>, tags: &mut FxHashMap<TextRange, HighlightTag>) {
+    let Some(ast::Stmt::Expr(statement)) = statement else {
+        return;
+    };
+    let Some(expr) = statement.expr().map(Expr::unparen) else {
+        return;
+    };
+    if !matches!(expr, Expr::String(_) | Expr::ConcatString(_)) {
+        return;
+    }
+    let tokens: Vec<_> = expr
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .collect();
+    // Bytes and f-strings are expressions, never Python docstrings, including
+    // malformed mixed concatenations still represented by a recovery tree.
+    if tokens.iter().any(|token| {
+        matches!(token.kind(), FSTRING_START | TSTRING_START)
+            || (token.kind() == STRING
+                && token
+                    .text()
+                    .bytes()
+                    .take_while(u8::is_ascii_alphabetic)
+                    .any(|b| matches!(b, b'b' | b'B')))
+    }) {
+        return;
+    }
+    for token in tokens {
+        if token.kind() == STRING {
+            tags.insert(token.text_range(), HighlightTag::Docstring);
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 enum Frame {
     /// Inside the literal part of an f/t-string.
-    FString,
-    /// Inside a replacement field; counts nested dict/set braces.
+    FString(bool),
+    /// Literal format text; braces begin nested replacement fields.
+    FormatSpec,
+    /// Inside a replacement field; counts nested expression delimiters.
     Expr(usize),
 }
 
@@ -391,10 +546,6 @@ fn line_ends_with_colon(tokens: &[Token], sig: &[usize], sig_pos: usize) -> bool
         last = Some(k);
     }
     last == Some(COLON)
-}
-
-fn starts_module_docstring(prev: Option<Token>) -> bool {
-    prev.is_none()
 }
 
 fn is_todo_comment(text: &str) -> bool {
@@ -426,12 +577,14 @@ fn is_soft_keyword_use(
     }
 }
 
-fn push_string_with_escapes(out: &mut Vec<Span>, range: TextRange, text: &str) {
+fn is_raw_string(text: &str) -> bool {
+    text.bytes()
+        .take_while(u8::is_ascii_alphabetic)
+        .any(|b| matches!(b, b'r' | b'R'))
+}
+
+fn push_string_with_escapes(out: &mut Vec<Span>, range: TextRange, text: &str, raw: bool) {
     let base = u32::from(range.start());
-    let raw = text
-        .bytes()
-        .take_while(|b| b.is_ascii_alphabetic())
-        .any(|b| b == b'r' || b == b'R');
     if raw || !text.contains('\\') {
         out.push(Span {
             range,
@@ -463,6 +616,12 @@ fn push_string_with_escapes(out: &mut Vec<Span>, range: TextRange, text: &str) {
                 _ => 2,
             }
             .min(bytes.len() - i);
+            // Incomplete or unknown escapes can contain non-ASCII text. Never
+            // split that scalar into separately colored, invalid UTF-8 slices.
+            let mut esc_len = esc_len;
+            while !text.is_char_boundary(i + esc_len) {
+                esc_len += 1;
+            }
             if seg_start < i {
                 out.push(Span {
                     range: TextRange::new(
@@ -569,3 +728,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "python_tests.rs"]
+mod context_tests;

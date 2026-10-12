@@ -22,10 +22,13 @@ mod choice_popup;
 mod cli_requests;
 mod code_insight;
 mod console_exec;
+mod copyright_ui;
 mod debugger_ui;
 mod diagnostics;
 mod document_markers;
 mod editor_actions;
+#[cfg(test)]
+mod editor_transform_tests;
 mod encoding_ui;
 mod file_sync;
 mod file_templates_ui;
@@ -3214,87 +3217,9 @@ impl IdeApp {
         self.bottom = Some(BottomTool::Diagram);
     }
 
-    /// Code → Update Copyright: inserts or refreshes the copyright header comment.
+    /// Code → Update Copyright: apply the configured profile for this file.
     fn update_copyright(&mut self) {
-        if !self.settings.copyright.enabled {
-            self.set_status("Enable the copyright notice in Settings › Editor › Code Style");
-            return;
-        }
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
-            return;
-        };
-        let project = self
-            .project
-            .as_ref()
-            .map(|p| {
-                p.root
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
-        let file = tab.state.title();
-        let now = chrono::Local::now();
-        let text = self
-            .settings
-            .copyright
-            .text
-            .replace("$today.year", &now.format("%Y").to_string())
-            .replace("$today.date", &now.format("%Y-%m-%d").to_string())
-            .replace("$project", &project)
-            .replace(
-                "$user",
-                &std::env::var("USER").unwrap_or_else(|_| "user".into()),
-            )
-            .replace("$file", &file);
-        let header: String = text
-            .lines()
-            .map(|l| format!("# {l}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
-        let doc_text = tab.state.doc.text();
-        // Replace an existing header block (leading comment lines containing "Copyright").
-        let mut end = 0usize;
-        let mut has_old = false;
-        for line in doc_text.lines() {
-            if line.starts_with('#') {
-                if line.contains("Copyright") || line.contains("copyright") {
-                    has_old = true;
-                }
-                end += line.len() + 1;
-            } else {
-                break;
-            }
-        }
-        let (range, new_text) = if has_old {
-            (
-                TextRange::new(
-                    TextSize::new(0),
-                    TextSize::new(end.min(doc_text.len()) as u32),
-                ),
-                header,
-            )
-        } else {
-            (
-                TextRange::new(TextSize::new(0), TextSize::new(0)),
-                format!("{header}\n"),
-            )
-        };
-        if doc_text.get(usize::from(range.start())..usize::from(range.end()))
-            == Some(new_text.trim_end_matches('\n'))
-        {
-            self.set_status("Copyright is up to date");
-            return;
-        }
-        let carets = tab.state.carets.clone();
-        tab.state.apply(
-            vec![rustpy_text::Edit::replace(range, new_text)],
-            carets,
-            rustpy_text::EditGroup::Separate,
-            Some("Update copyright"),
-        );
-        self.set_status("Copyright updated");
+        self.update_copyright_profile();
     }
 
     /// Image viewer tab: zoom, checkerboard background, size info.

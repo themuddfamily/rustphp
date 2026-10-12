@@ -1,7 +1,8 @@
 //! RustPy IDE — syntax highlighting and color schemes (roadmap §1.1, §2.3).
 //!
-//! The first layer is purely token based (fast, works on broken code); a
-//! semantic layer refines it once the resolver exists. Besides Python, the
+//! Python keeps lexical coloring on broken code and refines declarations,
+//! annotations, decorators and docstrings with the lossless syntax tree.
+//! Besides Python, the
 //! bundled languages (JSON, YAML, TOML, INI, Markdown, HTML/XML, CSS,
 //! JavaScript/TypeScript, shell, reStructuredText, requirements.txt,
 //! Dockerfile, SQL) get token-based highlighters; `highlight_for` dispatches
@@ -33,7 +34,7 @@ pub use javascript::highlight_javascript;
 pub use jinja::highlight_jinja;
 pub use json::highlight_json;
 pub use markdown::highlight_markdown;
-pub use python::highlight_python;
+pub use python::{highlight_python, highlight_python_with_parse};
 pub use requirements::highlight_requirements;
 pub use rst::highlight_rst;
 pub use rustpy_core::TextRange;

@@ -957,29 +957,60 @@ impl EditorState {
 
     /// Ctrl+Shift+U: toggle case of selections (or word at caret).
     pub fn toggle_case(&mut self) {
-        if !self.has_selection() {
-            self.select_word_at_carets();
+        let transform = |text: &str| {
+            let all_upper = text
+                .chars()
+                .filter(|c| c.is_alphabetic())
+                .all(|c| c.is_uppercase());
+            if all_upper {
+                text.to_lowercase()
+            } else {
+                text.to_uppercase()
+            }
+        };
+        // A no-op must not disturb selections, paired-delimiter tracking or history.
+        if !self.carets.iter().any(|caret| {
+            let range = if caret.has_selection() {
+                caret.range()
+            } else {
+                self.doc
+                    .word_range_at(caret.head())
+                    .unwrap_or(caret.range())
+            };
+            let text = self.doc.slice(range);
+            transform(&text) != text
+        }) {
+            return;
         }
-        let group = self.group_for(LastOp::Other);
+        // Capture the original carets before expanding words. Read-only commands
+        // must not select text, and undo must restore the pre-command selection.
+        let token = match self.begin_transaction("Toggle Case") {
+            Ok(token) => token,
+            Err(error) => {
+                if error == rustpy_text::HistoryError::ReadOnly {
+                    self.read_only_refused = true;
+                }
+                return;
+            }
+        };
+        // Expand each empty caret, including mixed selections/carets. set_carets
+        // coalesces overlapping words before edits are constructed.
+        self.select_word_at_carets();
         let edits: Vec<Edit> = self
             .carets
             .iter()
-            .map(|k| {
+            .filter_map(|k| {
                 let t = self.doc.slice(k.range());
-                let all_upper = t
-                    .chars()
-                    .filter(|c| c.is_alphabetic())
-                    .all(|c| c.is_uppercase());
-                Edit::replace(
-                    k.range(),
-                    if all_upper {
-                        t.to_lowercase()
-                    } else {
-                        t.to_uppercase()
-                    },
-                )
+                let replacement = transform(&t);
+                (replacement != t).then(|| Edit::replace(k.range(), replacement))
             })
             .collect();
+        if edits.is_empty() {
+            self.rollback_transaction(token)
+                .expect("case command owns its transaction");
+            return;
+        }
+        let group = self.group_for(LastOp::Other);
         let edits = sorted(edits);
         let carets = self
             .carets
@@ -991,7 +1022,13 @@ impl EditorState {
                 )
             })
             .collect();
-        self.apply(edits, carets, group, Some("Toggle Case"));
+        if self.apply(edits, carets, group, Some("Toggle Case")) {
+            self.commit_transaction(token)
+                .expect("case command owns its transaction");
+        } else {
+            self.rollback_transaction(token)
+                .expect("case command owns its transaction");
+        }
     }
 
     // ===== clipboard =========================================================

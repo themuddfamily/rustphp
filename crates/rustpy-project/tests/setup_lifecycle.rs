@@ -132,11 +132,151 @@ fn package_provider_waits_and_environment_failure_preserves_only_django_fallback
 
 #[cfg(unix)]
 fn provider(dir: &Path, body: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let file = dir.join("provider with spaces");
-    std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-    file
+    provider_fixture::provision(dir, body)
+}
+
+#[cfg(unix)]
+mod provider_fixture {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const DIRECTORY: &str = "RUSTPY_SETUP_PROVIDER_CHILD_DIR";
+    const BYTES: &str = "RUSTPY_SETUP_PROVIDER_CHILD_BYTES";
+    const NONCE: &str = "RUSTPY_SETUP_PROVIDER_CHILD_NONCE";
+    const ACK: &str = "RUSTPY_SETUP_PROVIDER_ACK ";
+
+    struct OwnedChild(Child);
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn provisioning_child() {
+        let Some(directory) = std::env::var_os(DIRECTORY) else {
+            return;
+        };
+        let bytes = std::env::var(BYTES).unwrap();
+        let nonce = std::env::var(NONCE).unwrap();
+        let file = Path::new(&directory).join("provider with spaces");
+        let mut writer = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)
+            .unwrap();
+        writer.write_all(bytes.as_bytes()).unwrap();
+        let held = writer.metadata().unwrap();
+        drop(writer);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let published = std::fs::symlink_metadata(&file).unwrap();
+        assert!(published.is_file());
+        assert_eq!((held.dev(), held.ino()), (published.dev(), published.ino()));
+        assert_eq!(std::fs::read(&file).unwrap(), bytes.as_bytes());
+        eprintln!(
+            "{ACK}{}",
+            serde_json::json!({"nonce": nonce, "pid": std::process::id(),
+                "dev": published.dev(), "ino": published.ino(), "size": published.len()})
+        );
+    }
+
+    pub(super) fn provision(directory: &Path, body: &str) -> PathBuf {
+        let directory = std::fs::canonicalize(directory).unwrap();
+        let bytes = format!("#!/bin/sh\n{body}\n");
+        let nonce = directory
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let owned = directory.join("provider-child-environment");
+        std::fs::create_dir(&owned).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "provider_fixture::provisioning_child",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env(DIRECTORY, &directory)
+            .env(BYTES, &bytes)
+            .env(NONCE, &nonce)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(value) = std::env::var_os("LD_LIBRARY_PATH") {
+            command.env("LD_LIBRARY_PATH", value);
+        }
+        for (key, name) in [
+            ("RUSTPY_CONFIG_DIR", "config"),
+            ("RUSTPY_SYSTEM_DIR", "system"),
+            ("RUSTPY_LOG_DIR", "log"),
+            ("XDG_CONFIG_HOME", "xdg-config"),
+            ("XDG_CACHE_HOME", "xdg-cache"),
+            ("XDG_DATA_HOME", "xdg-data"),
+            ("XDG_STATE_HOME", "xdg-state"),
+            ("XDG_RUNTIME_DIR", "xdg-runtime"),
+        ] {
+            let location = owned.join(name);
+            std::fs::create_dir(&location).unwrap();
+            command.env(key, location);
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut child = OwnedChild(command.spawn().unwrap());
+        let original_pid = child.0.id();
+        drop(child.0.stdin.take());
+        let status = loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "owned provider writer timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let mut stdout = String::new();
+        child
+            .0
+            .stdout
+            .take()
+            .unwrap()
+            .take(4097)
+            .read_to_string(&mut stdout)
+            .unwrap();
+        let mut stderr = String::new();
+        child
+            .0
+            .stderr
+            .take()
+            .unwrap()
+            .take(4097)
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert!(stdout.len() <= 4096 && stderr.len() <= 4096);
+        eprintln!(
+            "RUSTPY_SETUP_PROVIDER_CHILD pid={original_pid} status={status}\n{stdout}{stderr}"
+        );
+        assert!(status.success(), "owned provider writer failed");
+        let records: Vec<_> = stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix(ACK))
+            .collect();
+        assert_eq!(records.len(), 1);
+        let ack: serde_json::Value = serde_json::from_str(records[0]).unwrap();
+        let file = directory.join("provider with spaces");
+        let actual = std::fs::symlink_metadata(&file).unwrap();
+        assert!(actual.is_file());
+        assert_eq!(ack["nonce"].as_str(), Some(nonce.as_str()));
+        assert_eq!(ack["pid"].as_u64(), Some(u64::from(original_pid)));
+        assert_eq!(ack["dev"].as_u64(), Some(actual.dev()));
+        assert_eq!(ack["ino"].as_u64(), Some(actual.ino()));
+        assert_eq!(ack["size"].as_u64(), Some(actual.len()));
+        assert_eq!(actual.permissions().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::read(&file).unwrap(), bytes.as_bytes());
+        file
+    }
 }
 
 #[cfg(unix)]

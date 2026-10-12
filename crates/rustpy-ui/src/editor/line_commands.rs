@@ -234,14 +234,24 @@ impl EditorState {
             .iter()
             .map(|k| self.doc.offset_to_position(k.head()))
             .collect();
-        let carets: Vec<Caret> = if had_selection {
+        let mut carets: Vec<Caret> = if had_selection {
             block_ranges
                 .iter()
                 .map(|r| {
-                    Caret::new(
-                        map_offset(&edits, r.start(), false),
-                        map_offset(&edits, r.end(), true),
-                    )
+                    let start = map_offset(&edits, r.start(), false);
+                    let end = map_offset(&edits, r.end(), true);
+                    // The primary caret comes first: when adjacent selections
+                    // coalesce into one line block, keep its direction.
+                    let backwards = self
+                        .carets
+                        .iter()
+                        .find(|k| r.start() <= k.range().start() && k.range().start() <= r.end())
+                        .is_some_and(|k| k.sel.anchor > k.sel.head);
+                    if backwards {
+                        Caret::new(end, start)
+                    } else {
+                        Caret::new(start, end)
+                    }
                 })
                 .collect()
         } else {
@@ -250,13 +260,39 @@ impl EditorState {
                 .map(|k| Caret::at(map_offset(&edits, k.head(), false)))
                 .collect()
         };
+        if had_selection {
+            let primary_start = self.primary().range().start();
+            if let Some(index) = block_ranges
+                .iter()
+                .position(|range| range.start() <= primary_start && primary_start <= range.end())
+            {
+                carets.swap(0, index);
+            }
+        }
+        let token = match self.begin_transaction(label) {
+            Ok(token) => token,
+            Err(error) => {
+                if error == rustpy_text::HistoryError::ReadOnly {
+                    self.read_only_refused = true;
+                }
+                return;
+            }
+        };
         let group = self.group_for(LastOp::Other);
-        if self.apply(edits, carets, group, Some(label)) && !had_selection {
-            let restored = positions
-                .into_iter()
-                .map(|p| Caret::at(self.doc.position_to_offset(p)))
-                .collect();
-            self.set_carets(restored);
+        if self.apply(edits, carets, group, Some(label)) {
+            if !had_selection {
+                let restored = positions
+                    .into_iter()
+                    .map(|p| Caret::at(self.doc.position_to_offset(p)))
+                    .collect();
+                self.set_carets(restored);
+            }
+            // Include the restored logical positions in the redo snapshot.
+            self.commit_transaction(token)
+                .expect("line command owns its transaction");
+        } else {
+            self.rollback_transaction(token)
+                .expect("line command owns its transaction");
         }
     }
 
@@ -277,13 +313,13 @@ impl EditorState {
     }
 
     /// Edit › Remove Duplicate Lines: keeps the first occurrence of every
-    /// non-blank line (blank lines are kept).
+    /// line, including empty lines. Whitespace-distinct lines remain distinct.
     pub fn remove_duplicate_lines(&mut self) {
         self.transform_line_blocks("Remove Duplicate Lines", |lines| {
             let mut seen = std::collections::HashSet::new();
             lines
                 .into_iter()
-                .filter(|l| l.trim().is_empty() || seen.insert(l.clone()))
+                .filter(|l| seen.insert(l.clone()))
                 .collect()
         });
     }
