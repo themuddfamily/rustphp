@@ -1059,8 +1059,55 @@ fn strip_stars(name: &str) -> &str {
     name.trim_start_matches('*')
 }
 
+/// Smart Keys options for new documentation stub fields.
+/// Type placeholders are empty editable slots, not inferred or fabricated types.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StubOptions {
+    pub type_placeholders: bool,
+}
+
+fn parameter_lines(
+    format: DocstringFormat,
+    name: &str,
+    annotation: Option<&str>,
+    options: StubOptions,
+) -> Vec<String> {
+    match format {
+        DocstringFormat::ReStructuredText | DocstringFormat::Epytext => {
+            let prefix = if format == DocstringFormat::Epytext {
+                "@"
+            } else {
+                ":"
+            };
+            let mut lines = vec![format!("{prefix}param {}: ", strip_stars(name))];
+            if options.type_placeholders {
+                lines.push(format!(
+                    "{prefix}type {}: {}",
+                    strip_stars(name),
+                    annotation.unwrap_or("")
+                ));
+            }
+            lines
+        }
+        DocstringFormat::Google => vec![match annotation {
+            Some(annotation) => format!("    {name} ({annotation}): "),
+            None if options.type_placeholders => format!("    {name} (): "),
+            None => format!("    {name}: "),
+        }],
+        DocstringFormat::NumPy => vec![
+            match annotation {
+                Some(annotation) => format!("{name} : {annotation}"),
+                None if options.type_placeholders => format!("{name} : "),
+                None => name.to_string(),
+            },
+            "    ".into(),
+        ],
+        DocstringFormat::Plain => vec![format!(":param {}: ", strip_stars(name))],
+    }
+}
+
 /// Lines (without indentation) of a docstring stub, including the quotes.
-fn stub_lines(format: DocstringFormat, facts: &FuncFacts) -> Vec<String> {
+fn stub_lines(format: DocstringFormat, facts: &FuncFacts, options: StubOptions) -> Vec<String> {
     let mut lines: Vec<String> = vec!["\"\"\"".into(), String::new()];
     match format {
         DocstringFormat::Plain => {}
@@ -1068,11 +1115,19 @@ fn stub_lines(format: DocstringFormat, facts: &FuncFacts) -> Vec<String> {
             if !facts.params.is_empty() || facts.returns.is_some() || !facts.raises.is_empty() {
                 lines.push(String::new());
             }
-            for (name, _) in &facts.params {
-                lines.push(format!(":param {}: ", strip_stars(name)));
+            for (name, annotation) in &facts.params {
+                lines.extend(parameter_lines(
+                    format,
+                    name,
+                    annotation.as_deref(),
+                    options,
+                ));
             }
-            if facts.returns.is_some() {
+            if let Some(annotation) = &facts.returns {
                 lines.push(":return: ".into());
+                if options.type_placeholders {
+                    lines.push(format!(":rtype: {}", annotation.as_deref().unwrap_or("")));
+                }
             }
             for r in &facts.raises {
                 lines.push(format!(":raises {r}: "));
@@ -1082,11 +1137,19 @@ fn stub_lines(format: DocstringFormat, facts: &FuncFacts) -> Vec<String> {
             if !facts.params.is_empty() || facts.returns.is_some() || !facts.raises.is_empty() {
                 lines.push(String::new());
             }
-            for (name, _) in &facts.params {
-                lines.push(format!("@param {}: ", strip_stars(name)));
+            for (name, annotation) in &facts.params {
+                lines.extend(parameter_lines(
+                    format,
+                    name,
+                    annotation.as_deref(),
+                    options,
+                ));
             }
-            if facts.returns.is_some() {
+            if let Some(annotation) = &facts.returns {
                 lines.push("@return: ".into());
+                if options.type_placeholders {
+                    lines.push(format!("@rtype: {}", annotation.as_deref().unwrap_or("")));
+                }
             }
             for r in &facts.raises {
                 lines.push(format!("@raise {r}: "));
@@ -1096,11 +1159,13 @@ fn stub_lines(format: DocstringFormat, facts: &FuncFacts) -> Vec<String> {
             if !facts.params.is_empty() {
                 lines.push(String::new());
                 lines.push("Args:".into());
-                for (name, ty) in &facts.params {
-                    match ty {
-                        Some(t) => lines.push(format!("    {name} ({t}): ")),
-                        None => lines.push(format!("    {name}: ")),
-                    }
+                for (name, annotation) in &facts.params {
+                    lines.extend(parameter_lines(
+                        format,
+                        name,
+                        annotation.as_deref(),
+                        options,
+                    ));
                 }
             }
             if let Some(ret) = &facts.returns {
@@ -1108,6 +1173,7 @@ fn stub_lines(format: DocstringFormat, facts: &FuncFacts) -> Vec<String> {
                 lines.push("Returns:".into());
                 match ret {
                     Some(t) => lines.push(format!("    {t}: ")),
+                    None if options.type_placeholders => lines.push("    : ".into()),
                     None => lines.push("    ".into()),
                 }
             }
@@ -1124,12 +1190,13 @@ fn stub_lines(format: DocstringFormat, facts: &FuncFacts) -> Vec<String> {
                 lines.push(String::new());
                 lines.push("Parameters".into());
                 lines.push("----------".into());
-                for (name, ty) in &facts.params {
-                    match ty {
-                        Some(t) => lines.push(format!("{name} : {t}")),
-                        None => lines.push(name.clone()),
-                    }
-                    lines.push("    ".into());
+                for (name, annotation) in &facts.params {
+                    lines.extend(parameter_lines(
+                        format,
+                        name,
+                        annotation.as_deref(),
+                        options,
+                    ));
                 }
             }
             if let Some(ret) = &facts.returns {
@@ -1166,6 +1233,17 @@ pub fn generate(
     func_offset: TextSize,
     format: DocstringFormat,
 ) -> Option<(TextRange, String)> {
+    generate_with_options(db, file, func_offset, format, StubOptions::default())
+}
+
+/// Option-aware version of [`generate`]; Plain format never receives type slots.
+pub fn generate_with_options(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    func_offset: TextSize,
+    format: DocstringFormat,
+    options: StubOptions,
+) -> Option<(TextRange, String)> {
     let func_offset = crate::clamp_offset(file, func_offset);
     let _ = db;
     let root = file.parse.syntax_node();
@@ -1187,7 +1265,7 @@ pub fn generate(
     })?;
     let at = first_tok.text_range().start();
     let indent = &facts.body_indent;
-    let lines = stub_lines(format, &facts);
+    let lines = stub_lines(format, &facts, options);
     let mut text = String::new();
     for (i, l) in lines.iter().enumerate() {
         if i > 0 {
@@ -1215,6 +1293,17 @@ pub fn update(
     file: &Arc<FileInfo>,
     func_offset: TextSize,
     format: DocstringFormat,
+) -> Option<(TextRange, String)> {
+    update_with_options(db, file, func_offset, format, StubOptions::default())
+}
+
+/// Option-aware version of [`update`]; Plain format never receives type slots.
+pub fn update_with_options(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    func_offset: TextSize,
+    format: DocstringFormat,
+    options: StubOptions,
 ) -> Option<(TextRange, String)> {
     let func_offset = crate::clamp_offset(file, func_offset);
     let _ = db;
@@ -1244,39 +1333,10 @@ pub fn update(
     let raw_lines: Vec<&str> = raw.split('\n').collect();
     let single_line = raw_lines.len() == 1;
     // Lines to insert (without indentation).
-    let new_lines: Vec<String> = match fmt {
-        DocstringFormat::ReStructuredText => missing
-            .iter()
-            .map(|(n, _)| format!(":param {}: ", strip_stars(n)))
-            .collect(),
-        DocstringFormat::Epytext => missing
-            .iter()
-            .map(|(n, _)| format!("@param {}: ", strip_stars(n)))
-            .collect(),
-        DocstringFormat::Google => missing
-            .iter()
-            .map(|(n, t)| match t {
-                Some(t) => format!("    {n} ({t}): "),
-                None => format!("    {n}: "),
-            })
-            .collect(),
-        DocstringFormat::NumPy => missing
-            .iter()
-            .flat_map(|(n, t)| {
-                vec![
-                    match t {
-                        Some(t) => format!("{n} : {t}"),
-                        None => n.clone(),
-                    },
-                    "    ".to_string(),
-                ]
-            })
-            .collect(),
-        DocstringFormat::Plain => missing
-            .iter()
-            .map(|(n, _)| format!(":param {}: ", strip_stars(n)))
-            .collect(),
-    };
+    let new_lines: Vec<String> = missing
+        .iter()
+        .flat_map(|(name, annotation)| parameter_lines(fmt, name, annotation.as_deref(), options))
+        .collect();
     if single_line {
         // `"""Summary."""` → multi-line with a field block.
         let quote_len = if raw.ends_with("\"\"\"") || raw.ends_with("'''") {
@@ -1898,5 +1958,211 @@ mod tests {
         let plain = "Just text.\n\n>>> f()\n2\n";
         let md = render_markdown(plain, DocstringFormat::ReStructuredText);
         assert!(md.contains("```python\n>>> f()\n2\n```"), "{md}");
+    }
+
+    #[test]
+    fn type_slots_generate_in_every_structured_format_without_guessing_types() {
+        let src = "class C:\n    def run(\n        self, item, count: int = 1, *args, **kwargs\n    ):\n        return item\n";
+        let (db, file) = setup(src);
+        let at = TextSize::new(src.find("def run").unwrap() as u32 + 4);
+        let options = StubOptions {
+            type_placeholders: true,
+        };
+        for format in [
+            DocstringFormat::ReStructuredText,
+            DocstringFormat::Epytext,
+            DocstringFormat::Google,
+            DocstringFormat::NumPy,
+        ] {
+            let edit = generate_with_options(&db, &file, at, format, options).unwrap();
+            let output = apply(src, &edit);
+            let (out_db, out_file) = setup(&output);
+            let function = func_at(&out_file.parse.syntax_node(), at).unwrap();
+            let parsed = parse_with(&function.docstring().unwrap().value(), format);
+            assert_eq!(
+                parsed
+                    .params
+                    .iter()
+                    .map(|param| param.0.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["item", "count", "args", "kwargs"],
+                "{format:?}: {output}"
+            );
+            assert_eq!(parsed.params[0].1, None, "unknown types stay empty");
+            assert_eq!(parsed.params[1].1.as_deref(), Some("int"));
+            assert!(generate_with_options(&out_db, &out_file, at, format, options).is_none());
+            assert!(
+                update_with_options(&out_db, &out_file, at, format, options).is_none(),
+                "generated parameters must not duplicate"
+            );
+            match format {
+                DocstringFormat::ReStructuredText => {
+                    assert!(output.contains(":type item: \n"));
+                    assert!(output.contains(":type count: int\n"));
+                    assert!(output.contains(":type args: \n"));
+                    assert!(output.contains(":type kwargs: \n"));
+                    assert!(output.contains(":rtype: \n"));
+                    assert!(!output.contains(":param self:"));
+                }
+                DocstringFormat::Epytext => {
+                    assert!(output.contains("@type item: \n"));
+                    assert!(output.contains("@type count: int\n"));
+                    assert!(output.contains("@rtype: \n"));
+                }
+                DocstringFormat::Google => {
+                    assert!(output.contains("item (): \n"));
+                    assert!(output.contains("count (int): \n"));
+                    assert!(output.contains("*args (): \n"));
+                    assert!(output.contains("**kwargs (): \n"));
+                    assert!(output.contains("Returns:\n            : \n"));
+                }
+                DocstringFormat::NumPy => {
+                    assert!(output.contains("item : \n"));
+                    assert!(output.contains("count : int\n"));
+                    assert!(output.contains("*args : \n"));
+                    assert!(output.contains("**kwargs : \n"));
+                    assert!(output.contains("Returns\n        -------\n\n            \n"));
+                }
+                DocstringFormat::Plain => unreachable!(),
+            }
+            assert!(!output.contains("TODO") && !output.contains("Any"));
+        }
+    }
+
+    #[test]
+    fn type_slot_option_preserves_default_and_plain_output_and_annotated_return() {
+        let src = "def f(value: list[str] = None) -> tuple[int, str]:\n    return 1, 'x'\n";
+        let (db, file) = setup(src);
+        let at = TextSize::new(5);
+        for format in [
+            DocstringFormat::Plain,
+            DocstringFormat::ReStructuredText,
+            DocstringFormat::Epytext,
+            DocstringFormat::Google,
+            DocstringFormat::NumPy,
+        ] {
+            assert_eq!(
+                generate(&db, &file, at, format),
+                generate_with_options(&db, &file, at, format, StubOptions::default())
+            );
+            let (_, enabled) = generate_with_options(
+                &db,
+                &file,
+                at,
+                format,
+                StubOptions {
+                    type_placeholders: true,
+                },
+            )
+            .unwrap();
+            if format == DocstringFormat::Plain {
+                assert_eq!(generate(&db, &file, at, format).unwrap().1, enabled);
+            } else {
+                assert!(enabled.contains("list[str]"), "{format:?}: {enabled}");
+                assert!(enabled.contains("tuple[int, str]"), "{format:?}: {enabled}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_return_type_slot_for_none_bare_return_or_only_nested_return() {
+        for src in [
+            "def f(value) -> None:\n    return\n",
+            "def f(value):\n    return\n",
+            "def f(value):\n    def inner():\n        return value\n    inner()\n",
+        ] {
+            let (db, file) = setup(src);
+            for format in [
+                DocstringFormat::ReStructuredText,
+                DocstringFormat::Epytext,
+                DocstringFormat::Google,
+                DocstringFormat::NumPy,
+            ] {
+                let (_, stub) = generate_with_options(
+                    &db,
+                    &file,
+                    TextSize::new(5),
+                    format,
+                    StubOptions {
+                        type_placeholders: true,
+                    },
+                )
+                .unwrap();
+                assert!(
+                    !stub.contains("rtype") && !stub.contains("Returns"),
+                    "{stub}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn updating_missing_parameters_adds_slots_without_rewriting_user_types_or_description() {
+        let src = "def f(x: int, extra):\n    \"\"\"Summary.\n\n    :param x: kept description\n    :type x: float\n    :return: kept result\n    :rtype: str\n    \"\"\"\n    return x\n";
+        let (db, file) = setup(src);
+        let edit = update_with_options(
+            &db,
+            &file,
+            TextSize::new(5),
+            DocstringFormat::Google,
+            StubOptions {
+                type_placeholders: true,
+            },
+        )
+        .unwrap();
+        let output = apply(src, &edit);
+        assert!(
+            output.contains(":param extra: \n    :type extra: \n"),
+            "{output}"
+        );
+        assert!(output.contains(":param x: kept description\n    :type x: float"));
+        assert!(output.contains(":return: kept result\n    :rtype: str"));
+        assert_eq!(output.matches(":param x:").count(), 1);
+        let (db, file) = setup(&output);
+        assert!(update_with_options(
+            &db,
+            &file,
+            TextSize::new(5),
+            DocstringFormat::Google,
+            StubOptions {
+                type_placeholders: true
+            }
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn empty_docstring_replacement_excludes_receiver_but_preserves_static_parameter() {
+        let src = "class C:\n    @classmethod\n    def f(cls, name):\n        \"\"\"\n        \"\"\"\n        return name\n";
+        let (db, file) = setup(src);
+        let at = TextSize::new(src.find("\"\"\"").unwrap() as u32 + 3);
+        let edit = generate_with_options(
+            &db,
+            &file,
+            at,
+            DocstringFormat::Google,
+            StubOptions {
+                type_placeholders: true,
+            },
+        )
+        .unwrap();
+        assert!(!edit.0.is_empty());
+        let output = apply(src, &edit);
+        assert!(output.contains("name (): "));
+        assert!(!output.contains("cls ()"));
+        assert_eq!(output.matches("\"\"\"").count(), 2);
+        let src = "class C:\n    @staticmethod\n    def f(self):\n        return self\n";
+        let (db, file) = setup(src);
+        let (_, stub) = generate_with_options(
+            &db,
+            &file,
+            TextSize::new(src.find("def f").unwrap() as u32 + 4),
+            DocstringFormat::Google,
+            StubOptions {
+                type_placeholders: true,
+            },
+        )
+        .unwrap();
+        assert!(stub.contains("self (): "));
     }
 }
