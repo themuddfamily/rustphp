@@ -2836,12 +2836,14 @@ impl IdeApp {
             Some(r) => crate::editor::Caret::new(r.start(), r.end()),
             None => crate::editor::Caret::at(end),
         };
-        tab.state.apply(
+        if !tab.state.apply(
             vec![rustpy_text::Edit::replace(replace, exp.text.clone())],
             vec![caret],
             rustpy_text::EditGroup::Separate,
             Some("Live template"),
-        );
+        ) {
+            return;
+        }
         tab.state.last_op = crate::editor::state::LastOp::Other;
         self.template_session = if vars.is_empty() {
             None
