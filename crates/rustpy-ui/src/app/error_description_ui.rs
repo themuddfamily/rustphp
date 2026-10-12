@@ -431,3 +431,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "error_navigation_visibility_tests.rs"]
+mod visibility_tests;
