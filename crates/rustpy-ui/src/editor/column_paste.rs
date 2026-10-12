@@ -1,4 +1,5 @@
-//! Rectangular clipboard insertion. Columns count Unicode scalars and expanded tabs.
+//! Rectangular clipboard insertion using the editor selection model’s Unicode scalar columns.
+//! Tabs remain literal scalars, so paste replaces exactly the highlighted ranges.
 use rustpy_core::Position;
 
 pub(super) struct Plan {
@@ -8,67 +9,24 @@ pub(super) struct Plan {
     pub carets: Vec<usize>,
 }
 
-fn width(ch: char, column: usize, tab: usize) -> usize {
-    if ch == '\t' {
-        tab - column % tab
-    } else {
-        1
+fn edges(line: &str, left: usize, right: usize) -> (String, String) {
+    let length = line.chars().count();
+    let mut before: String = line.chars().take(left).collect();
+    if length < left {
+        before.extend(std::iter::repeat_n(' ', left - length));
     }
-}
-
-fn visual_column(line: &str, column: u32, tab: usize) -> usize {
-    let mut visual = 0;
-    let mut count = 0;
-    for ch in line.chars().take(column as usize) {
-        visual += width(ch, visual, tab);
-        count += 1;
-    }
-    visual + (column as usize).saturating_sub(count)
-}
-
-// Preserve complete tabs; when a rectangle cuts through a tab retain its
-// unselected cells as spaces, rather than deleting text outside the rectangle.
-fn edges(line: &str, left: usize, right: usize, tab: usize) -> (String, String) {
-    let mut before = String::new();
-    let mut after = String::new();
-    let mut column = 0;
-    for ch in line.chars() {
-        let end = column + width(ch, column, tab);
-        if end <= left {
-            before.push(ch);
-        } else if column >= right {
-            after.push(ch);
-        } else {
-            if column < left {
-                before.extend(std::iter::repeat_n(' ', left - column));
-            }
-            if end > right {
-                after.extend(std::iter::repeat_n(' ', end - right));
-            }
-        }
-        column = end;
-    }
-    if column < left {
-        before.extend(std::iter::repeat_n(' ', left - column));
-    }
+    let after = line.chars().skip(right).collect();
     (before, after)
 }
 
-pub(super) fn plan(
-    source: &str,
-    anchor: Position,
-    head: Position,
-    clipboard: &str,
-    tab_size: usize,
-) -> Plan {
-    let tab = tab_size.max(1);
+pub(super) fn plan(source: &str, anchor: Position, head: Position, clipboard: &str) -> Plan {
     let lines: Vec<&str> = source.split('\n').collect();
     let a = anchor.line as usize;
     let h = head.line as usize;
     let first = a.min(h);
     let last = a.max(h);
-    let ac = visual_column(lines[a], anchor.column, tab);
-    let hc = visual_column(lines[h], head.column, tab);
+    let ac = anchor.column as usize;
+    let hc = head.column as usize;
     let left = ac.min(hc);
     let right = ac.max(hc);
     // A terminal newline terminates the last row; internal empty rows remain.
@@ -101,7 +59,6 @@ pub(super) fn plan(
             lines.get(line).copied().unwrap_or(""),
             left,
             if line <= last { right } else { left },
-            tab,
         );
         let row = if rows.len() == 1 {
             rows[0]
@@ -181,9 +138,9 @@ mod tests {
     }
 
     #[test]
-    fn tab_boundaries_preserve_unselected_cells() {
+    fn tabs_are_selected_and_replaced_using_the_same_scalar_columns() {
         let e = paste("abcd\n\tZ", Position::new(0, 2), Position::new(1, 0), "Q");
-        assert_eq!(e.doc.text(), "Qcd\nQ  Z");
+        assert_eq!(e.doc.text(), "Qcd\nQ");
     }
 
     #[test]
@@ -197,6 +154,21 @@ mod tests {
         e.move_primary_to(Position::new(0, 1));
         e.paste("A\nB", &EditOptions::default());
         assert_eq!(e.doc.text(), "éAβ\n B");
+    }
+
+    #[test]
+    fn pasted_tabs_match_the_actual_highlighted_ranges() {
+        let mut e = EditorState::from_text("abcd\n\tZ", Language::Python);
+        e.column_mode = true;
+        e.set_block_selection(Position::new(0, 2), Position::new(1, 1));
+        let selected: Vec<_> = e.carets.iter().map(|c| e.doc.slice(c.range())).collect();
+        assert_eq!(selected, vec!["b", "Z"]);
+        e.paste("Q", &EditOptions::default());
+        assert_eq!(e.doc.text(), "aQcd\n\tQ");
+        assert!(e.undo());
+        assert_eq!(e.doc.text(), "abcd\n\tZ");
+        let selected: Vec<_> = e.carets.iter().map(|c| e.doc.slice(c.range())).collect();
+        assert_eq!(selected, vec!["b", "Z"]);
     }
 
     #[test]

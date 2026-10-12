@@ -1091,7 +1091,7 @@ impl EditorState {
                 .block
                 .is_some_and(|(a, h)| self.block_carets(a, h) == self.carets)
         {
-            self.paste_column(&text, opts);
+            self.paste_column(&text);
             return;
         }
         let group = self.group_for(LastOp::Other);
@@ -1167,7 +1167,7 @@ impl EditorState {
         self.block = Some((anchor, head));
     }
 
-    fn paste_column(&mut self, text: &str, opts: &EditOptions) {
+    fn paste_column(&mut self, text: &str) {
         let (anchor, head) = self
             .block
             .filter(|(a, h)| self.block_carets(*a, *h) == self.carets)
@@ -1183,7 +1183,7 @@ impl EditorState {
                     self.doc.offset_to_position(last.head()),
                 )
             });
-        let plan = column_paste::plan(&self.doc.text(), anchor, head, text, opts.tab_size);
+        let plan = column_paste::plan(&self.doc.text(), anchor, head, text);
         let group = self.group_for(LastOp::Other);
         if self.apply(
             vec![Edit::replace(
