@@ -406,7 +406,12 @@ impl IdeApp {
     }
     pub fn coordinated_quit_guard_ui(&mut self, ctx: &egui::Context) {
         if self.coordinated_quit_committed {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if self.shell_defer_committed_close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.request_repaint();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             return;
         }
         if self.coordinated_quit_active() && ctx.input(|input| input.viewport().close_requested()) {

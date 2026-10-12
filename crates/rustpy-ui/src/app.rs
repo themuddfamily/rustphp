@@ -64,6 +64,7 @@ mod save_ui;
 mod scratches_ui;
 mod session_ui;
 mod settings_ui;
+mod shell_lifecycle;
 mod signature_ui;
 #[cfg(test)]
 mod source_inspection;
@@ -611,6 +612,9 @@ pub struct IdeApp {
     workspace_client: Option<workspace_ui::WorkspaceClient>,
     coordinated_quit: Option<window_lifecycle::WindowQuit>,
     coordinated_quit_committed: bool,
+    shell_managed_window: bool,
+    shell_global_quit_requested: bool,
+    shell_defer_committed_close: bool,
     external_watches: std::collections::HashSet<PathBuf>,
     /// Macro recording: steps collected since Start.
     macro_recording: Option<Vec<String>>,
@@ -811,6 +815,9 @@ impl IdeApp {
             workspace_client: None,
             coordinated_quit: None,
             coordinated_quit_committed: false,
+            shell_managed_window: false,
+            shell_global_quit_requested: false,
+            shell_defer_committed_close: false,
             external_watches: Default::default(),
             macro_recording: None,
             macro_playing: false,
@@ -5647,7 +5654,13 @@ impl IdeApp {
             NewFile => self.new_file_from_action(),
             SaveFileAsTemplate => self.save_file_as_template(),
             NewScratchFile => self.dialog = Dialog::NewScratch(String::new(), 0),
-            Exit => self.request_exit(),
+            Exit => {
+                if self.shell_managed_window {
+                    self.shell_global_quit_requested = true;
+                } else {
+                    self.request_exit();
+                }
+            }
             Settings => self.dialog = Dialog::Settings,
             Plugins => {
                 self.settings_ui.page = settings_ui::SettingsPage::Plugins;
