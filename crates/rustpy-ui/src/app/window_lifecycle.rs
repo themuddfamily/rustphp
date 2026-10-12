@@ -37,6 +37,9 @@ pub enum QuitAnswer {
 }
 pub(super) struct WindowQuit {
     transaction: String,
+    managed: bool,
+    cancel_requested: bool,
+    published: bool,
     processes: Vec<String>,
     consent: bool,
     consent_owners: String,
@@ -62,6 +65,26 @@ impl IdeApp {
         self.coordinated_quit.is_some()
     }
     pub fn prepare_coordinated_quit(&mut self, transaction: &str) -> QuitProgress {
+        self.prepare_quit_participant(transaction, false)
+    }
+    /// Coordinator-managed Cancel retains the frozen participant until explicit Abort.
+    pub fn prepare_managed_coordinated_quit(&mut self, transaction: &str) -> QuitProgress {
+        self.prepare_quit_participant(transaction, true)
+    }
+    pub fn coordinated_quit_cancel_requested(&self, transaction: &str) -> bool {
+        self.coordinated_quit.as_ref().is_some_and(|quit| {
+            quit.transaction == transaction
+                && quit.managed
+                && quit.cancel_requested
+                && !quit.published
+        })
+    }
+    pub fn coordinated_quit_published(&self, transaction: &str) -> bool {
+        self.coordinated_quit
+            .as_ref()
+            .is_some_and(|quit| quit.transaction == transaction && quit.published)
+    }
+    fn prepare_quit_participant(&mut self, transaction: &str, managed: bool) -> QuitProgress {
         if self.coordinated_quit_committed {
             return if self
                 .coordinated_quit
@@ -76,7 +99,7 @@ impl IdeApp {
             };
         }
         if let Some(quit) = &self.coordinated_quit {
-            if quit.transaction != transaction {
+            if quit.transaction != transaction || quit.managed != managed {
                 return QuitProgress::Rejected {
                     message: "Another quit transaction is active".into(),
                 };
@@ -95,6 +118,9 @@ impl IdeApp {
         let consent_owners = self.quit_process_stamp();
         self.coordinated_quit = Some(WindowQuit {
             transaction: transaction.into(),
+            managed,
+            cancel_requested: false,
+            published: false,
             consent: !self.settings.confirm_exit && processes.is_empty(),
             processes,
             consent_owners,
@@ -140,6 +166,11 @@ impl IdeApp {
         if quit.transaction != transaction {
             return QuitProgress::Rejected {
                 message: "Quit transaction mismatch".into(),
+            };
+        }
+        if quit.managed && quit.cancel_requested && !quit.published {
+            return QuitProgress::Rejected {
+                message: "Quit cancellation requested".into(),
             };
         }
         // The shell freezes normal UI/callback publication while prepared.
@@ -211,6 +242,19 @@ impl IdeApp {
         answer: QuitAnswer,
     ) -> QuitProgress {
         if answer == QuitAnswer::Cancel {
+            if let Some(quit) = &mut self.coordinated_quit {
+                if quit.transaction == transaction && quit.managed {
+                    if quit.published {
+                        return QuitProgress::Rejected {
+                            message: "Quit checkpoint has already been published".into(),
+                        };
+                    }
+                    quit.cancel_requested = true;
+                    return QuitProgress::Rejected {
+                        message: "Quit cancellation requested".into(),
+                    };
+                }
+            }
             return self.abort_coordinated_quit(transaction);
         }
         match self.poll_coordinated_quit(transaction) {
@@ -247,6 +291,8 @@ impl IdeApp {
         }
         self.poll_coordinated_quit(transaction)
     }
+    /// A managed coordinator must privately establish that no durable checkpoint
+    /// was published before calling Abort. An unknown CAS outcome is not proof.
     pub fn abort_coordinated_quit(&mut self, transaction: &str) -> QuitProgress {
         if self.coordinated_quit_committed {
             return if self
@@ -270,6 +316,16 @@ impl IdeApp {
                 message: "Quit transaction mismatch".into(),
             };
         }
+        if self
+            .coordinated_quit
+            .as_ref()
+            .is_some_and(|quit| quit.published)
+        {
+            return QuitProgress::Rejected {
+                message: "Published quit cannot be aborted".into(),
+            };
+        }
+        // The coordinator must privately prove no durable publication before Abort.
         self.coordinated_quit = None;
         QuitProgress::Aborted
     }
@@ -285,6 +341,24 @@ impl IdeApp {
         {
             return Err("Prepared window guard no longer matches".into());
         }
+        Ok(())
+    }
+    /// The callback must privately verify the exact durable transaction, complete
+    /// cohort and this guard. Unknown publication outcomes must not authorize Abort.
+    /// A publication that wins a late Cancel remains eligible for verified Commit.
+    pub fn seal_coordinated_quit(
+        &mut self,
+        transaction: &str,
+        guard: &QuitGuard,
+        verify_checkpoint: impl FnOnce(&str, &QuitGuard) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.validate_coordinated_quit(transaction, guard)?;
+        if !self.coordinated_quit.as_ref().unwrap().managed {
+            return Err("Only managed quit can be sealed".into());
+        }
+        verify_checkpoint(transaction, guard)?;
+        self.validate_coordinated_quit(transaction, guard)?;
+        self.coordinated_quit.as_mut().unwrap().published = true;
         Ok(())
     }
     /// The shell must verify the durable, transaction-bound complete cohort
@@ -346,6 +420,7 @@ impl IdeApp {
             return;
         };
         let progress = self.poll_coordinated_quit(&transaction);
+        let cancellation_enabled = !self.coordinated_quit_published(&transaction);
         let mut answer = None;
         egui::Modal::new(egui::Id::new("coordinated_quit")).show(ctx, |ui| {
             ui.heading("Quit all RustPy windows");
@@ -379,11 +454,14 @@ impl IdeApp {
                 }
                 _ => {}
             }
-            if ui.button("Cancel").clicked() {
+            if ui
+                .add_enabled(cancellation_enabled, egui::Button::new("Cancel"))
+                .clicked()
+            {
                 answer = Some(QuitAnswer::Cancel);
             }
         });
-        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        if cancellation_enabled && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             answer = Some(QuitAnswer::Cancel);
         }
         if let Some(answer) = answer {
@@ -631,6 +709,146 @@ mod tests {
             tab.state.doc.set_text("value = 2\n", &[], &[]).unwrap();
         }
         (dir, app)
+    }
+    #[test]
+    fn managed_cancel_retains_notebook_decisions_and_guard_until_central_abort() {
+        let (dir, mut app) = fixture();
+        let path = dir.path().join("managed.ipynb");
+        let bytes = serde_json::to_vec(&rustpy_notebook::new_notebook().to_json()).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        app.open_file(&path);
+        let notebook = app.tabs.last_mut().unwrap().notebook.as_mut().unwrap();
+        notebook.nb.cells[0].source = "retained intent\n".into();
+        notebook.dirty = true;
+        let model = notebook.nb.to_json();
+        assert!(matches!(
+            app.prepare_managed_coordinated_quit("managed"),
+            QuitProgress::PendingDocument { .. }
+        ));
+        app.answer_coordinated_quit("managed", QuitAnswer::Discard);
+        app.answer_coordinated_quit("managed", QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } =
+            app.answer_coordinated_quit("managed", QuitAnswer::Discard)
+        else {
+            panic!("not prepared")
+        };
+        assert!(matches!(
+            app.answer_coordinated_quit("managed", QuitAnswer::Cancel),
+            QuitProgress::Rejected { .. }
+        ));
+        assert!(app.coordinated_quit_active());
+        assert!(app.coordinated_quit_cancel_requested("managed"));
+        app.validate_coordinated_quit("managed", &guard).unwrap();
+        assert!(matches!(
+            app.poll_coordinated_quit("managed"),
+            QuitProgress::Rejected { .. }
+        ));
+        assert_eq!(
+            app.abort_coordinated_quit("other"),
+            QuitProgress::Rejected {
+                message: "Quit transaction mismatch".into()
+            }
+        );
+        assert_eq!(app.abort_coordinated_quit("managed"), QuitProgress::Aborted);
+        assert!(!app.coordinated_quit_active());
+        assert!(app.tabs[0].state.doc.is_modified());
+        assert!(app.tabs[1].state.doc.is_modified());
+        let notebook = app.tabs[2].notebook.as_ref().unwrap();
+        assert!(notebook.dirty);
+        assert_eq!(notebook.nb.to_json(), model);
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+    #[test]
+    fn managed_cancel_keeps_actual_environment_owner_until_explicit_abort() {
+        let Some(python) = ["python3", "python"].into_iter().find_map(|name| {
+            let path = which::which(name).ok()?;
+            let interpreter = rustpy_project::interpreter::probe(&path, "system")?;
+            interpreter.version.starts_with("3.").then_some(path)
+        }) else {
+            return;
+        };
+        let (dir, mut app) = fixture();
+        let setup =
+            rustpy_project::setup::Setup::new(dir.path().into(), python.clone(), Vec::new());
+        let token = setup.command_token();
+        let task = rustpy_project::setup::CommandTask::spawn(
+            rustpy_project::setup::CommandSpec::Process {
+                program: python,
+                args: vec!["-c".into(), "import time; time.sleep(60)".into()],
+                cwd: dir.path().into(),
+            },
+            token.clone(),
+        );
+        app.settings_ui.venv_rx = Some((dir.path().into(), setup, task));
+        let owners = app.quit_process_stamp();
+        assert!(matches!(
+            app.prepare_managed_coordinated_quit("owner"),
+            QuitProgress::PendingProcesses { .. }
+        ));
+        app.answer_coordinated_quit("owner", QuitAnswer::Cancel);
+        assert_eq!(app.quit_process_stamp(), owners);
+        assert!(app.coordinated_quit_active());
+        assert!(!token.is_cancelled());
+        assert_eq!(app.abort_coordinated_quit("owner"), QuitProgress::Aborted);
+        assert_eq!(app.quit_process_stamp(), owners);
+        assert!(!token.is_cancelled());
+        assert!(app.tabs.iter().all(|tab| tab.state.doc.is_modified()));
+        // Explicit fixture cleanup, never a side effect of Cancel or Abort.
+        let (_, mut setup, task) = app.settings_ui.venv_rx.take().unwrap();
+        setup.cancel();
+        task.cancel();
+    }
+    #[test]
+    fn managed_verified_seal_survives_late_cancel_and_rejects_abort_until_commit() {
+        let (_dir, mut app) = fixture();
+        app.prepare_managed_coordinated_quit("sealed");
+        app.answer_coordinated_quit("sealed", QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } =
+            app.answer_coordinated_quit("sealed", QuitAnswer::Discard)
+        else {
+            panic!("not prepared")
+        };
+        assert!(app
+            .seal_coordinated_quit("sealed", &guard, |_, _| Err(
+                "checkpoint not verified".into()
+            ))
+            .is_err());
+        assert!(!app.coordinated_quit_published("sealed"));
+        app.answer_coordinated_quit("sealed", QuitAnswer::Cancel);
+        app.validate_coordinated_quit("sealed", &guard).unwrap();
+        app.seal_coordinated_quit("sealed", &guard, |tx, actual| {
+            assert_eq!(tx, "sealed");
+            assert_eq!(actual, &guard);
+            Ok(())
+        })
+        .unwrap();
+        assert!(app.coordinated_quit_published("sealed"));
+        assert!(matches!(
+            app.answer_coordinated_quit("sealed", QuitAnswer::Cancel),
+            QuitProgress::Rejected { .. }
+        ));
+        assert!(matches!(
+            app.abort_coordinated_quit("sealed"),
+            QuitProgress::Rejected { .. }
+        ));
+        assert!(app
+            .seal_coordinated_quit("other", &guard, |_, _| panic!("mismatched verification"))
+            .is_err());
+        app.seal_coordinated_quit("sealed", &guard, |_, _| Ok(()))
+            .unwrap();
+        assert!(
+            matches!(app.poll_coordinated_quit("sealed"), QuitProgress::Prepared { guard: actual } if actual == guard)
+        );
+        assert!(app
+            .commit_coordinated_quit("sealed", &guard, |_, _| Err("retry verification".into()))
+            .is_err());
+        assert!(app.coordinated_quit_active());
+        assert!(app.tabs.iter().all(|tab| tab.state.doc.is_modified()));
+        app.commit_coordinated_quit("sealed", &guard, |_, _| Ok(()))
+            .unwrap();
+        assert!(app.exit_requested);
+        app.commit_coordinated_quit("sealed", &guard, |_, _| panic!("duplicate verification"))
+            .unwrap();
     }
     #[test]
     fn discard_then_cancel_retains_both_dirty_documents_and_lease() {
