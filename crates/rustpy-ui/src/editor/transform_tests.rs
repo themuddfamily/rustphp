@@ -130,3 +130,15 @@ fn disjoint_line_blocks_keep_primary_caret_direction_and_undo_state() {
     assert!(e.redo());
     assert_eq!(e.selections(), after);
 }
+
+#[test]
+fn adjacent_line_selections_coalesce_with_primary_direction() {
+    let mut e = EditorState::from_text("b\na\n", Language::PlainText);
+    e.set_carets(vec![Caret::new(t(0), t(1)), Caret::new(t(3), t(2))]);
+    let before = e.selections();
+    e.sort_lines();
+    assert_eq!(e.doc.text(), "a\nb\n");
+    assert!(e.primary().sel.head > e.primary().sel.anchor);
+    assert!(e.undo());
+    assert_eq!(e.selections(), before);
+}

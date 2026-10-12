@@ -240,11 +240,13 @@ impl EditorState {
                 .map(|r| {
                     let start = map_offset(&edits, r.start(), false);
                     let end = map_offset(&edits, r.end(), true);
-                    let backwards = self.carets.iter().any(|k| {
-                        k.sel.anchor > k.sel.head
-                            && k.range().start() < r.end()
-                            && k.range().end() > r.start()
-                    });
+                    // The primary caret comes first: when adjacent selections
+                    // coalesce into one line block, keep its direction.
+                    let backwards = self
+                        .carets
+                        .iter()
+                        .find(|k| r.start() <= k.range().start() && k.range().start() <= r.end())
+                        .is_some_and(|k| k.sel.anchor > k.sel.head);
                     if backwards {
                         Caret::new(end, start)
                     } else {
