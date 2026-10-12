@@ -60,8 +60,10 @@ fn existing_notice_does_not_erase_directives_or_unrelated_prefix() {
 }
 #[test]
 fn policy_add_only_update_only_and_multiple_owned_blocks() {
-    let mut profile = CopyrightProfile::default();
-    profile.policy = UpdatePolicy::AddMissingOnly;
+    let mut profile = CopyrightProfile {
+        policy: UpdatePolicy::AddMissingOnly,
+        ..Default::default()
+    };
     let source = "# Copyright original\nx=1\n";
     assert_eq!(apply(source, &profile, "a.py"), source);
     assert!(apply("x=1\n", &profile, "a.py").contains("Copyright"));
