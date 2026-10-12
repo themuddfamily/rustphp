@@ -163,7 +163,7 @@ equivalent and are listed only for completeness.
 - [~] Non-text editors: image viewer (zoom, grid, chessboard bg, info), binary/hex-ish viewer, large file viewer, SVG preview, Markdown split preview (see tools), HTML web preview, CSV table (plugin), notebook (Pro), diff editors (file/dir), decompiled/`.pyc` info? (N/A), `.pyi` stubs editing
 
 ### 1.6 Scratches, bookmarks & misc
-- [~] Scratch files (any language; stored in IDE scratches dir) and scratch buffers (numbered, reused), change language, "Scratches and Consoles" project node
+- [x] Scratch files (any language; stored in IDE scratches dir) and scratch buffers (numbered, reused), change language, "Scratches and Consoles" project node
 - [~] Bookmarks: toggle (F11), mnemonic bookmarks 0-9/A-Z (Ctrl+F11), go to numbered bookmark (Ctrl+#), bookmark descriptions, Bookmarks tool window with lists, add file/folder bookmark, show bookmarks popup (Shift+F11), gutter icons, navigate next/previous bookmark, bookmark line preview, "Bookmark Lists" grouping
 - [x] Favorites (legacy) merged into Bookmarks
 - [x] TODO patterns (`TODO`, `FIXME`, custom regex with case/colors), TODO highlighting in editor, multi-line TODO continuation
