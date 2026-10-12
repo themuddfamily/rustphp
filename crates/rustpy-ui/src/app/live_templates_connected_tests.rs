@@ -132,6 +132,51 @@ fn typed_builtin_abbreviation_tab_traverses_variables_and_finishes_in_body() {
     );
 }
 
+#[test]
+fn template_tab_finishes_variable_before_accepting_visible_completion() {
+    let (mut app, ctx) = fixture("");
+    frame(&mut app, &ctx, 0.1, vec![egui::Event::Text("iter".into())]);
+    frame(&mut app, &ctx, 0.2, plain(egui::Key::Tab));
+    frame(&mut app, &ctx, 0.3, vec![egui::Event::Text("entry".into())]);
+    frame(&mut app, &ctx, 0.4, plain(egui::Key::Tab));
+    frame(
+        &mut app,
+        &ctx,
+        0.5,
+        vec![egui::Event::Text("values".into())],
+    );
+    app.completion.items = vec![CompletionItem {
+        label: "dict_values".into(),
+        kind: CompletionKind::Class,
+        detail: String::new(),
+        insert: "dict_values".into(),
+        caret_offset: None,
+        priority: 100,
+    }];
+    app.completion.selected = 0;
+    app.completion.prefix_start =
+        TextSize::new(app.tabs[0].state.doc.text().find("values").unwrap() as u32);
+    app.completion.visible = true;
+    frame(&mut app, &ctx, 0.6, plain(egui::Key::Tab));
+    assert!(app.template_session.is_none());
+    assert!(!app.completion.visible);
+    assert_eq!(app.tabs[0].state.doc.text(), "for entry in values:\n    ");
+    assert_eq!(
+        app.tabs[0].state.primary_position(),
+        rustpy_core::Position::new(1, 4)
+    );
+    frame(
+        &mut app,
+        &ctx,
+        0.7,
+        vec![egui::Event::Text("print(entry)".into())],
+    );
+    assert_eq!(
+        app.tabs[0].state.doc.text(),
+        "for entry in values:\n    print(entry)"
+    );
+}
+
 fn surround(source: &str, abbreviation: &str) -> IdeApp {
     let (mut app, ctx) = fixture(source);
     let end = app.tabs[0].state.doc.len();
