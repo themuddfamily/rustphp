@@ -61,6 +61,7 @@ type DiffWindow = (String, String, String, SideBySide);
 #[derive(Default)]
 pub struct TestPanel {
     run: Option<TestRun>,
+    process_epoch: u64,
     tree: Vec<Node>,
     results: HashMap<String, TestResult>,
     started: HashSet<String>,
@@ -101,6 +102,20 @@ fn without_selection_filters(args: &[String], framework: Framework) -> Vec<Strin
 }
 
 impl TestPanel {
+    /// Observational identity of the retained process owner; does not poll it.
+    pub(crate) fn quit_process_state(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.process_epoch,
+                self.run.as_ref().map(|owner| owner as *const _)
+            )
+        )
+    }
+    pub(crate) fn stop_quit_process(&mut self) {
+        self.stop();
+    }
+
     pub fn is_running(&self) -> bool {
         self.run.as_ref().is_some_and(|r| r.is_running())
     }
@@ -192,6 +207,7 @@ impl TestPanel {
         ) {
             Ok(run) => {
                 self.output.push((format!("$ {}", run.command_line), false));
+                self.process_epoch = crate::app::window_lifecycle::next_process_owner();
                 self.run = Some(run);
                 self.last = Some(LastRun {
                     framework,

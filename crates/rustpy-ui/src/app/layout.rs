@@ -672,7 +672,7 @@ impl IdeApp {
     // ----- exit confirmation -------------------------------------------------
 
     /// Processes that exiting would terminate.
-    fn running_processes(&mut self) -> (Vec<String>, usize) {
+    pub(super) fn running_processes(&mut self) -> (Vec<String>, usize) {
         let mut out: Vec<String> = self
             .run_panel
             .sessions
@@ -879,7 +879,7 @@ impl IdeApp {
         }
     }
 
-    fn terminate_processes(&mut self) {
+    pub(super) fn terminate_processes(&mut self) {
         for s in self
             .run_panel
             .sessions

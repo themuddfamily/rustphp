@@ -65,9 +65,11 @@ mod save_ui;
 mod scratches_ui;
 mod session_ui;
 mod settings_ui;
+mod shell_lifecycle;
 mod signature_ui;
 #[cfg(test)]
 mod source_inspection;
+mod startup_restore;
 mod structural_ui;
 #[cfg(test)]
 mod tab_state_tests;
@@ -79,6 +81,7 @@ mod tools_ui;
 mod undo_history;
 mod updates_ui;
 mod vcs_gutter;
+pub mod window_lifecycle;
 mod workspace_ui;
 
 use find_bar::FindBar;
@@ -609,6 +612,11 @@ pub struct IdeApp {
     encoding_overrides: std::collections::HashMap<PathBuf, String>,
     encoding_generation: u64,
     workspace_client: Option<workspace_ui::WorkspaceClient>,
+    coordinated_quit: Option<window_lifecycle::WindowQuit>,
+    coordinated_quit_committed: bool,
+    shell_managed_window: bool,
+    shell_global_quit_requested: bool,
+    shell_defer_committed_close: bool,
     external_watches: std::collections::HashSet<PathBuf>,
     /// Macro recording: steps collected since Start.
     macro_recording: Option<Vec<String>>,
@@ -711,6 +719,15 @@ pub struct IdeApp {
 
 impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
+        Self::new_with_startup(settings, open, true)
+    }
+
+    /// Construct a Welcome window without opening a recent project or cwd.
+    pub(crate) fn new_welcome(settings: Settings) -> Self {
+        Self::new_with_startup(settings, None, false)
+    }
+
+    fn new_with_startup(settings: Settings, open: Option<PathBuf>, resolve_startup: bool) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme)
             .unwrap_or_else(ColorScheme::darcula);
@@ -798,6 +815,11 @@ impl IdeApp {
             encoding_overrides: Default::default(),
             encoding_generation: 0,
             workspace_client: None,
+            coordinated_quit: None,
+            coordinated_quit_committed: false,
+            shell_managed_window: false,
+            shell_global_quit_requested: false,
+            shell_defer_committed_close: false,
             external_watches: Default::default(),
             macro_recording: None,
             macro_playing: false,
@@ -864,28 +886,30 @@ impl IdeApp {
             layout: Default::default(),
             project_index: Default::default(),
         };
-        match open {
-            Some(p) if p.is_dir() => app.open_project(&p),
-            Some(p) if p.is_file() => {
-                let root = p
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| PathBuf::from("."));
-                app.open_project(&root);
-                app.open_file(&p);
-            }
-            _ => {
-                let last = app.settings.recent_projects.first().cloned();
-                match last {
-                    Some(p) if app.settings.reopen_last_project && p.is_dir() => {
-                        app.open_project(&p)
-                    }
-                    _ => {
-                        if let Some(cwd) = std::env::current_dir()
-                            .ok()
-                            .filter(|d| project_dialogs::looks_like_project(d))
-                        {
-                            app.open_project(&cwd);
+        if resolve_startup {
+            match open {
+                Some(p) if p.is_dir() => app.open_project(&p),
+                Some(p) if p.is_file() => {
+                    let root = p
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| PathBuf::from("."));
+                    app.open_project(&root);
+                    app.open_file(&p);
+                }
+                _ => {
+                    let last = app.settings.recent_projects.first().cloned();
+                    match last {
+                        Some(p) if app.settings.reopen_last_project && p.is_dir() => {
+                            app.open_project(&p)
+                        }
+                        _ => {
+                            if let Some(cwd) = std::env::current_dir()
+                                .ok()
+                                .filter(|d| project_dialogs::looks_like_project(d))
+                            {
+                                app.open_project(&cwd);
+                            }
                         }
                     }
                 }
@@ -897,6 +921,14 @@ impl IdeApp {
     // ----- project & files ---------------------------------------------------
 
     pub fn open_project(&mut self, root: &Path) {
+        self.open_project_prepared(root, None);
+    }
+
+    fn open_project_prepared(
+        &mut self,
+        root: &Path,
+        prepared: Option<startup_restore::PreparedStartupProject>,
+    ) {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         // Unsaved edits are saved first; edits that cannot be saved stop the switch.
         if !self.save_before_switching(&root) {
@@ -914,7 +946,13 @@ impl IdeApp {
         // discovery probes (executes) the project's own venvs only once it is trusted.
         let trusted =
             rustpy_settings::trust_all_from_env() || self.settings.is_project_trusted(&root);
-        let ws = self.begin_workspace(&root);
+        let (ws, prepared_model) = match prepared {
+            Some(prepared) => (
+                self.install_workspace_client(prepared.workspace),
+                Some((prepared.model, prepared.ignored_roots)),
+            ),
+            None => (self.begin_workspace(&root), None),
+        };
         self.encoding_generation = self.encoding_generation.wrapping_add(1);
         self.encoding_overrides = ws
             .file_encodings
@@ -970,7 +1008,11 @@ impl IdeApp {
                 description: b.description.clone(),
             })
             .collect();
-        self.load_project_structure(&root);
+        if let Some((model, ignored)) = prepared_model {
+            self.install_prepared_project_structure(&root, model, &ignored);
+        } else {
+            self.load_project_structure(&root);
+        }
         self.apply_interpreter_paths();
         self.recent_files = ws.recent_files.clone();
         self.tasks = Some(rustpy_settings::tasks::TaskStore::load(&root));
@@ -5614,7 +5656,13 @@ impl IdeApp {
             NewFile => self.new_file_from_action(),
             SaveFileAsTemplate => self.save_file_as_template(),
             NewScratchFile => self.dialog = Dialog::NewScratch(String::new(), 0),
-            Exit => self.request_exit(),
+            Exit => {
+                if self.shell_managed_window {
+                    self.shell_global_quit_requested = true;
+                } else {
+                    self.request_exit();
+                }
+            }
             Settings => self.dialog = Dialog::Settings,
             Plugins => {
                 self.settings_ui.page = settings_ui::SettingsPage::Plugins;
@@ -7485,7 +7533,7 @@ impl IdeApp {
                 self.status_bar_widgets(ui);
                 let tab_info = self.active.and_then(|i| self.tabs.get(i)).map(|tab| {
                     let pos = tab.state.primary_position();
-                    let sel: usize = tab.state.carets.iter().map(|k| usize::from(k.range().len())).sum();
+                    let sel = crate::status_text::selected_codepoints(&tab.state.doc, tab.state.carets.iter().map(|k| k.range()));
                     let mut pos_text = pos.to_string();
                     if sel > 0 {
                         pos_text.push_str(&format!(" ({sel} chars)"));
@@ -11532,6 +11580,12 @@ impl eframe::App for IdeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.coordinated_quit_committed || self.coordinated_quit_active() {
+            // Committed draws only Close; uncommitted rejects native close and
+            // renders the dedicated guard without ordinary publication callbacks.
+            self.coordinated_quit_guard_ui(ui.ctx());
+            return;
+        }
         self.reconcile_document_markers();
         crate::i18n::sync_language(ui.ctx(), &self.settings.appearance.language);
         // Freeze detector: this frame ends when the guard drops (end of `ui`).
@@ -12493,11 +12547,17 @@ impl eframe::App for IdeApp {
     }
 
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        if self.coordinated_quit_active() || self.coordinated_quit_committed {
+            return;
+        }
         self.save_workspace();
         let _ = self.settings_to_persist().save();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.coordinated_quit_active() || self.coordinated_quit_committed {
+            return;
+        }
         self.save_workspace();
         let _ = self.settings_to_persist().save();
     }

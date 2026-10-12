@@ -57,6 +57,64 @@ impl WorkspaceClient {
             discarded: false,
         }
     }
+    pub(super) fn open_checked(root: &Path) -> Result<Self, String> {
+        let client = Self::open(root);
+        if let Some(error) = &client.error {
+            return Err(error.clone());
+        }
+        if client.baseline.is_none() || client.lease.is_none() {
+            return Err("Another window owns this project's workspace session".into());
+        }
+        client.validate_checked()?;
+        Ok(client)
+    }
+
+    pub(super) fn validate_checked(&self) -> Result<(), String> {
+        let baseline = self
+            .baseline
+            .as_ref()
+            .ok_or("Missing prepared workspace baseline")?;
+        let lease = self
+            .lease
+            .as_ref()
+            .ok_or("Missing prepared workspace ownership")?;
+        self.store
+            .validate_session(lease)
+            .map_err(|error| error.to_string())?;
+        let current = self.store.load().map_err(|error| error.to_string())?;
+        if current.revision() != baseline.revision() {
+            return Err("Workspace changed after startup preparation".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn quit_clean_provisional(&self) -> bool {
+        self.baseline.is_none()
+            && self.pending.file_encodings.is_empty()
+            && self.pending.interpreter.is_none()
+            && self.pending.startup_tasks.is_empty()
+            && self.pending.bookmarks.is_empty()
+            && self.pending.breakpoints.is_none()
+            && self.pending.watches.is_none()
+            && self.pending.legacy_roots.is_none()
+    }
+    pub(super) fn quit_guard_state(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.store.project(),
+                &self.baseline,
+                &self.shared_baseline,
+                &self.full_baseline,
+                &self.reference,
+                &self.pending,
+                &self.lease,
+                self.lease.as_ref().map(|lease| lease as *const _),
+                &self.error,
+                self.discarded
+            )
+        )
+    }
     #[cfg(test)]
     pub(super) fn session_lease_identity(&self) -> Option<*const WorkspaceSessionLease> {
         self.lease.as_ref().map(|lease| lease as *const _)
@@ -266,7 +324,9 @@ impl IdeApp {
         Ok(())
     }
     pub(super) fn begin_workspace(&mut self, root: &Path) -> Workspace {
-        let mut client = WorkspaceClient::open(root);
+        self.install_workspace_client(WorkspaceClient::open(root))
+    }
+    pub(super) fn install_workspace_client(&mut self, mut client: WorkspaceClient) -> Workspace {
         let ws = client.effective();
         crate::breakpoints::BreakpointStore::from_workspace(&ws).write_to(&mut client.reference);
         self.workspace_client = Some(client);

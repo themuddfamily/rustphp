@@ -32,6 +32,29 @@ impl ProjectSetup {
             workspace: None,
         }
     }
+    pub(super) fn quit_guard_state(&self) -> String {
+        let running = match &self.running {
+            Some(Running::Command(task)) => format!("command:{}", task.quit_guard_state()),
+            Some(Running::Pip) => "pip".into(),
+            Some(Running::WorkspaceChoice(path)) => format!("choice:{path:?}"),
+            None => "idle".into(),
+        };
+        format!(
+            "{:?}",
+            (
+                self.service.quit_guard_state(),
+                running,
+                &self.open_when_done,
+                self.workspace
+                    .as_ref()
+                    .map(|workspace| workspace.quit_guard_state())
+            )
+        )
+    }
+    pub(super) fn stop_quit_process(&mut self) {
+        self.service.cancel();
+        self.running = None;
+    }
     pub fn waits_for_pip(&self) -> bool {
         self.service.waits_for_pip()
     }

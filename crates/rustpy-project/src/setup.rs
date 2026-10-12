@@ -331,7 +331,10 @@ impl CommandSpec {
                         write_django_skeleton(&root, &name).map_err(|error| {
                             SetupError::Failed(format!("Cannot create the Django project: {error}"))
                         })?;
-                        Err(SetupError::Failed(format!("Django is not installed in {}: created a project skeleton (install Django, then run manage.py)", python.display())))
+                        Err(SetupError::Failed(format!(
+                            "Django is not installed in {}: created a project skeleton (install Django, then run manage.py)",
+                            python.display()
+                        )))
                     }
                 }
             }
@@ -370,19 +373,41 @@ fn run_command(
 
 /// Background command ownership: polling never blocks the UI; cancellation
 /// uses the same core process termination path as other cancellable tasks.
+static NEXT_COMMAND_OWNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub struct CommandTask {
+    owner: u64,
+    command_fingerprint: rustpy_core::vfs::ContentRevision,
     token: CancellationToken,
     receiver: crossbeam_channel::Receiver<Result<(), SetupError>>,
 }
 
 impl CommandTask {
     pub fn spawn(command: CommandSpec, token: CancellationToken) -> Self {
+        let owner = NEXT_COMMAND_OWNER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let command_fingerprint =
+            rustpy_core::vfs::ContentRevision::of(format!("{command:?}").as_bytes());
         let (sender, receiver) = crossbeam_channel::unbounded();
         let worker_token = token.clone();
         std::thread::spawn(move || {
             let _ = sender.send(command.run(&worker_token));
         });
-        Self { token, receiver }
+        Self {
+            owner,
+            command_fingerprint,
+            token,
+            receiver,
+        }
+    }
+    pub fn quit_guard_state(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.owner,
+                self.command_fingerprint,
+                self.token.is_cancelled()
+            )
+        )
     }
     pub fn poll(&self) -> Option<Result<(), SetupError>> {
         match self.receiver.try_recv() {
@@ -458,6 +483,24 @@ impl Setup {
             problems: Vec::new(),
             failed: Vec::new(),
         }
+    }
+    /// Observational state used to reject a staged window quit after setup changes.
+    pub fn quit_guard_state(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                &self.root,
+                &self.base,
+                &self.steps,
+                &self.events,
+                &self.current,
+                self.token.is_cancelled(),
+                self.finished,
+                self.env_ok,
+                &self.problems,
+                &self.failed
+            )
+        )
     }
     pub fn command_token(&self) -> CancellationToken {
         self.token.child()

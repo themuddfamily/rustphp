@@ -189,6 +189,19 @@ impl IdeApp {
     /// changes). A file that cannot be read is reported; the structure stays
     /// empty and cannot be changed until the file is fixed (it is reloaded when
     /// it changes).
+    pub(super) fn install_prepared_project_structure(
+        &mut self,
+        root: &Path,
+        model: ProjectModel,
+        ignored: &[String],
+    ) {
+        self.project_index.structure_error = None;
+        self.notify_ignored_content_roots(root, ignored);
+        if let Some(project) = &mut self.project {
+            project.tree.set_model(&model);
+        }
+    }
+
     pub(super) fn load_project_structure(&mut self, root: &Path) {
         let model = match ProjectModel::try_load_reporting(root) {
             Ok((model, ignored)) => {
