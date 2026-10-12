@@ -1602,7 +1602,9 @@ pub fn show(
                         (state.doc.line_range(line).start(), "Source preview".into())
                     }
                 });
-            let response = ui.interact(stripe, view.id.with("stripe-preview"), Sense::click());
+            // The overview is a pointer navigation target. Making it a Tab
+            // focus stop steals editor indentation and template traversal.
+            let response = ui.interact(stripe, view.id.with("stripe-preview"), Sense::CLICK);
             if let Some((offset, message)) = target {
                 let preview = scrollbar_preview::context(&state.doc, offset);
                 response.clone().on_hover_ui(|ui| {
