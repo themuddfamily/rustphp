@@ -15,6 +15,8 @@ use super::state::{Caret, EditOptions, EditorState};
 use crate::actions::{Action, Keymap};
 use crate::theme::{mono_family, rgb, UiTheme};
 
+#[path = "inspection_widget.rs"]
+mod inspection_widget;
 #[path = "scrollbar_preview.rs"]
 mod scrollbar_preview;
 
@@ -283,6 +285,8 @@ pub struct ViewConfig<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewEvent {
     Action(Action),
+    /// Idempotently open current-file Problems for this rendered editor.
+    OpenProblems,
     Zoom(f32),
     /// The ▶ gutter icon of a line was clicked (files whose ▶ runs directly).
     GutterRun(usize),
@@ -1554,63 +1558,97 @@ pub fn show(
             }
         }
 
-        let mut stripe_consumed_pointer = false;
+        // The inspection summary owns a reserved header rectangle. Overview
+        // markers occupy the remaining height, so the header cannot hide a mark.
+        let summary_rect = Rect::from_min_max(
+            Pos2::new((clip.right() - 354.0).max(clip.left()), clip.top()),
+            Pos2::new((clip.right() - 28.0).max(clip.left()), (clip.top() + 24.0).min(clip.bottom())));
+        let inspected_language = matches!(state.language, super::Language::Python | super::Language::Markdown
+            | super::Language::PlainText | super::Language::Gherkin);
+        let readiness = if !inspected_language || state.is_large_file() {
+            inspection_widget::Readiness::Unavailable
+        } else if state.semantic_version == Some(state.doc.version()) {
+            inspection_widget::Readiness::Complete
+        } else if state.semantic_version == Some(u64::MAX) {
+            // App analysis_jobs::PENDING is never a document version.
+            inspection_widget::Readiness::Pending
+        } else {
+            inspection_widget::Readiness::CurrentFindings
+        };
+        let widget = inspection_widget::show(ui, summary_rect, view.id.with("inspection-summary"),
+            inspection_widget::Summary::from_diagnostics(&diagnostics), readiness,
+            cfg.theme.text, cfg.theme.panel_bg);
+        let mut stripe_consumed_pointer = widget.consumed_pointer;
+        if widget.open_problems {
+            events.push(ViewEvent::OpenProblems);
+        }
+        let overview = Rect::from_min_max(
+            Pos2::new(clip.right() - 24.0, (clip.top() + 28.0).min(clip.bottom())),
+            Pos2::new(clip.right() - 4.0, clip.bottom()));
+        let overview_y = |row: usize| overview.top()
+            + row as f32 / row_count.max(1) as f32 * (overview.height() - 4.0).max(0.0) + 2.0;
+        let vcs_markers = inspection_widget::vcs_markers(&state.doc, cfg.line_changes, &rows);
+        let vcs_rect = |marker: &inspection_widget::VcsMarker| Rect::from_min_max(
+            Pos2::new(clip.right() - 23.0, overview_y(marker.first_row)),
+            Pos2::new(clip.right() - 20.0,
+                (overview_y(marker.last_row.saturating_add(1)).max(overview_y(marker.first_row) + 2.0))
+                    .min(clip.bottom())));
         // ---- error stripe (right margin markers) ------------------------------
-        if !diagnostics.is_empty() {
-            let stripe_x = clip.right() - 16.0;
+        if overview.height() >= 4.0 {
             for d in &diagnostics {
                 let line = state.doc.line_of(d.range.start());
                 let row = session_scroll_row(line as u32, &line_to_row, &rows);
-                let y = clip.top() + (row as f32 / row_count as f32) * (clip.height() - 4.0) + 2.0;
+                let y = overview_y(row);
                 let color = if d.severity == rustpy_core::Severity::Error { rgb(cfg.scheme.editor.error_stripe_error) } else { rgb(cfg.scheme.editor.error_stripe_warning) };
-                painter.rect_filled(Rect::from_min_size(Pos2::new(stripe_x, y), Vec2::new(10.0, 3.0)), 1.0, color);
+                painter.rect_filled(Rect::from_min_size(Pos2::new(clip.right() - 16.0, y), Vec2::new(10.0, 3.0)), 1.0, color);
             }
-        }
-        // Search results (find bar matches, highlighted usages) on the stripe.
-        if !cfg.search_highlights.is_empty() {
-            let stripe_x = clip.right() - 16.0;
+            // Search results (find bar matches, highlighted usages).
             let color = if cfg.theme.dark { Color32::from_rgb(0x5F, 0xA8, 0x6E) } else { Color32::from_rgb(0x4C, 0xA8, 0x4C) };
             let mut drawn_y = f32::NEG_INFINITY;
             for r in cfg.search_highlights {
                 let row = session_scroll_row(state.doc.line_of(r.start()) as u32, &line_to_row, &rows);
-                let y = clip.top() + (row as f32 / row_count as f32) * (clip.height() - 4.0) + 2.0;
-                if (y - drawn_y).abs() < 2.0 {
-                    continue; // one mark per pixel row is enough for thousands of matches
-                }
+                let y = overview_y(row);
+                if (y - drawn_y).abs() < 2.0 { continue; }
                 drawn_y = y;
-                painter.rect_filled(Rect::from_min_size(Pos2::new(stripe_x + 2.0, y), Vec2::new(6.0, 2.0)), 0.0, color);
+                painter.rect_filled(Rect::from_min_size(Pos2::new(clip.right() - 14.0, y), Vec2::new(6.0, 2.0)), 0.0, color);
+            }
+            // A separate adjacent lane preserves diagnostic/search visibility.
+            for marker in &vcs_markers {
+                let color = match marker.kind {
+                    rustpy_vcs::ChangeKind::Added => cfg.scheme.editor.added_line,
+                    rustpy_vcs::ChangeKind::Modified => cfg.scheme.editor.modified_line,
+                    rustpy_vcs::ChangeKind::Deleted => cfg.scheme.editor.deleted_line,
+                };
+                painter.rect_filled(vcs_rect(marker), 0.0, rgb(color));
             }
         }
-
-        // Source preview/navigation overlays the existing overview stripe.
-        // Hidden diagnostic lines still map to their visible folded header;
-        // clicking navigates to the actual source location and reveals its fold.
-        if !diagnostics.is_empty() || !cfg.search_highlights.is_empty() {
-            let stripe = Rect::from_min_max(
-                Pos2::new(clip.right() - 18.0, clip.top()),
-                Pos2::new(clip.right() - 4.0, clip.bottom()));
-            let target = ui.input(|input| input.pointer.hover_pos()).filter(|point| stripe.contains(*point))
+        // Reuse bounded source preview and actual-source reveal for all lanes.
+        if overview.height() >= 4.0 && (!diagnostics.is_empty()
+            || !cfg.search_highlights.is_empty() || !vcs_markers.is_empty()) {
+            let target = ui.input(|input| input.pointer.hover_pos())
+                .filter(|point| overview.contains(*point) && !summary_rect.contains(*point))
                 .map(|point| {
-                    let nearest = diagnostics.iter().map(|diagnostic| (diagnostic.range.start(), diagnostic.message.as_str()))
+                    let findings = diagnostics.iter().map(|diagnostic| (diagnostic.range.start(), diagnostic.message.as_str()))
                         .chain(cfg.search_highlights.iter().map(|range| (range.start(), "Search result")))
                         .map(|(offset, message)| {
-                            let line = state.doc.line_of(offset);
-                            let row = session_scroll_row(line as u32, &line_to_row, &rows);
-                            let y = clip.top() + row as f32 / row_count.max(1) as f32 * (clip.height()-4.0) + 2.0;
-                            ((y-point.y).abs(), offset, message)
-                        }).min_by(|a,b| a.0.total_cmp(&b.0));
+                            let row = session_scroll_row(state.doc.line_of(offset) as u32, &line_to_row, &rows);
+                            let rect = Rect::from_min_size(Pos2::new(clip.right() - 16.0, overview_y(row)), Vec2::new(10.0, 3.0));
+                            (rect.distance_to_pos(point), offset, message)
+                        });
+                    let nearest = findings.chain(vcs_markers.iter().map(|marker|
+                        (vcs_rect(marker).distance_to_pos(point), marker.target.clamp(marker.source.start(), marker.source.end()), marker.description())))
+                        .min_by(|a,b| a.0.total_cmp(&b.0));
                     if let Some((_, offset, message)) = nearest.filter(|entry| entry.0 <= 6.0) {
                         (offset, message.to_owned())
                     } else {
-                        let fraction = ((point.y-clip.top()) / clip.height().max(1.0)).clamp(0.0,1.0);
+                        let fraction = ((point.y-overview.top()) / overview.height().max(1.0)).clamp(0.0,1.0);
                         let row = ((fraction * rows.len() as f32) as usize).min(rows.len().saturating_sub(1));
                         let line = rows.get(row).copied().unwrap_or(0);
                         (state.doc.line_range(line).start(), "Source preview".into())
                     }
                 });
-            // The overview is a pointer navigation target. Making it a Tab
-            // focus stop steals editor indentation and template traversal.
-            let response = ui.interact(stripe, view.id.with("stripe-preview"), Sense::CLICK);
+            // Pointer-only: never steal editor Tab indentation/template traversal.
+            let response = ui.interact(overview, view.id.with("stripe-preview"), Sense::CLICK);
             if let Some((offset, message)) = target {
                 let preview = scrollbar_preview::context(&state.doc, offset);
                 response.clone().on_hover_ui(|ui| {
@@ -1618,7 +1656,7 @@ pub fn show(
                     ui.monospace(preview);
                     ui.label("Click to navigate");
                 });
-                stripe_consumed_pointer = ui.input(|input|
+                stripe_consumed_pointer |= ui.input(|input|
                     input.pointer.primary_down() || input.pointer.button_released(egui::PointerButton::Primary));
                 if response.clicked() {
                     state.reveal_offset(offset);
@@ -3612,3 +3650,7 @@ mod scrollbar_tests;
 #[cfg(test)]
 #[path = "view_virtual_space_tests.rs"]
 mod virtual_space_view_tests;
+
+#[cfg(test)]
+#[path = "view_inspection_stripe_tests.rs"]
+mod inspection_stripe_tests;
