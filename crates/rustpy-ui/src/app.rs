@@ -5606,8 +5606,14 @@ impl IdeApp {
         self.macro_record_action(action);
         use Action::*;
         match action {
-            EmacsKillLine | EmacsKillWordForward | EmacsKillWordBackward | EmacsKillRegion
-            | EmacsCopyRegion | EmacsYank | EmacsYankPop | EmacsTranspose => {
+            EmacsKillLine
+            | EmacsKillWordForward
+            | EmacsKillWordBackward
+            | EmacsKillRegion
+            | EmacsCopyRegion
+            | EmacsYank
+            | EmacsYankPop
+            | EmacsTranspose => {
                 self.emacs_action(action, ctx);
             }
             ScrollToCenter => {
