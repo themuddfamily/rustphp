@@ -72,6 +72,16 @@ fn path_items(
 }
 
 impl IdeApp {
+    /// Inactive splits and detached views keep their existing clipboard handling.
+    /// Only target-bound copy actions are added; all unrelated actions stay untouched.
+    pub(super) fn record_auxiliary_editor_events(&mut self, index: usize, events: &[ViewEvent]) {
+        self.record_clipboard_events(events);
+        for event in events {
+            if let ViewEvent::Action(action @ (Action::CopyPath | Action::CopyReference)) = event {
+                self.copy_action_for_tab(*action, index);
+            }
+        }
+    }
     pub(super) fn copy_action_for_tab(&mut self, action: Action, index: usize) -> bool {
         if !matches!(action, Action::CopyPath | Action::CopyReference) {
             return false;
@@ -336,6 +346,118 @@ mod tests {
         assert_eq!(app.tabs[index].state.doc.text(), before);
         assert!(!app.tabs[index].state.doc.is_modified());
     }
+    #[test]
+    fn auxiliary_consumer_preserves_clipboard_events_and_ignores_unrelated_actions() {
+        let (_root, mut app, first, _) = app();
+        let index = app.opened_editor_index(&first).unwrap();
+        app.tabs[index].state.go_to_line(3, Some(9));
+        let active = app.active;
+        let original = app.tabs[index].state.doc.text();
+        app.record_auxiliary_editor_events(
+            index,
+            &[
+                ViewEvent::Copied("ordinary copied text".into()),
+                ViewEvent::Action(Action::SelectAll),
+                ViewEvent::Action(Action::CopyReference),
+            ],
+        );
+        assert_eq!(app.clipboard_history, vec!["ordinary copied text"]);
+        assert_eq!(app.pending_copy.as_deref(), Some("module.Sample.method"));
+        assert_eq!(app.active, active);
+        assert!(!app.tabs[index].state.primary().has_selection());
+        assert_eq!(app.tabs[index].state.doc.text(), original);
+        app.record_auxiliary_editor_events(index, &[ViewEvent::Action(Action::CopyPath)]);
+        assert_eq!(
+            value(&app.choice.as_ref().unwrap().items, "Reference").as_deref(),
+            Some("module.Sample.method")
+        );
+    }
+
+    #[test]
+    fn inactive_split_context_menu_frame_opens_clicked_editor_path_choices() {
+        let (_root, mut app, first, second) = app();
+        let index = app.opened_editor_index(&first).unwrap();
+        app.tabs[index].group = 1;
+        app.tabs[index].state.go_to_line(3, Some(9));
+        let active = app.active;
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let frame = |app: &mut IdeApp, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.group_area(ui, 1),
+            )
+        };
+        // Derive the editor location from its actual rendered caret, not fixed menu geometry.
+        let initial = frame(&mut app, vec![]);
+        initial.drop_without_applying_deltas();
+        let pointer = app.tabs[index].view.caret_screen_rect.unwrap().center();
+        let event = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(pointer),
+                event(pointer, egui::PointerButton::Secondary, true),
+            ],
+        )
+        .drop_without_applying_deltas();
+        frame(
+            &mut app,
+            vec![event(pointer, egui::PointerButton::Secondary, false)],
+        )
+        .drop_without_applying_deltas();
+        let menu = frame(&mut app, vec![]);
+        let copy_position = menu
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == Action::CopyPath.text() => {
+                    Some(text.pos + text.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .expect("actual split context menu must paint Copy Path");
+        menu.drop_without_applying_deltas();
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(copy_position),
+                event(copy_position, egui::PointerButton::Primary, true),
+            ],
+        )
+        .drop_without_applying_deltas();
+        frame(
+            &mut app,
+            vec![event(copy_position, egui::PointerButton::Primary, false)],
+        )
+        .drop_without_applying_deltas();
+        let items = &app
+            .choice
+            .as_ref()
+            .expect("actual view event reaches the App consumer")
+            .items;
+        assert_eq!(
+            value(items, "Absolute Path"),
+            Some(first.display().to_string())
+        );
+        assert!(value(items, "Reference")
+            .is_some_and(|reference| reference.starts_with("module.Sample")));
+        assert_eq!(app.active, active);
+        assert_eq!(
+            app.tabs[active.unwrap()].state.path.as_deref(),
+            Some(second.as_path())
+        );
+    }
+
     #[test]
     fn clicked_editor_action_uses_its_explicit_index_even_with_other_focus() {
         let (_root, mut app, first, second) = app();

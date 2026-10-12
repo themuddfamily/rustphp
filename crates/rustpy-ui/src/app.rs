@@ -3431,31 +3431,33 @@ impl IdeApp {
                         }
                     });
                     let keyboard = self.editor_keyboard();
-                    let scheme = &self.scheme;
-                    let settings = &self.settings.editor;
-                    let tab = &mut self.tabs[i];
-                    tab.view.clipboard_payload = self.clipboard_payload.clone();
-                    let cfg = ViewConfig {
-                        scheme,
-                        theme: &theme,
-                        settings,
-                        opts: &opts,
-                        keymap: &keymap,
-                        font_size,
-                        search_highlights: &search_highlights,
-                        request_focus: false,
-                        run_lines: &run_lines,
-                        line_changes: &[],
-                        breakpoints: &bp_lines,
-                        exec_line: None,
-                        inline_values: &[],
-                        bookmarks: &bm_lines,
-                        annotations: None,
-                        coverage: &[],
-                        keyboard,
+                    let clipboard_events = {
+                        let scheme = &self.scheme;
+                        let settings = &self.settings.editor;
+                        let tab = &mut self.tabs[i];
+                        tab.view.clipboard_payload = self.clipboard_payload.clone();
+                        let cfg = ViewConfig {
+                            scheme,
+                            theme: &theme,
+                            settings,
+                            opts: &opts,
+                            keymap: &keymap,
+                            font_size,
+                            search_highlights: &search_highlights,
+                            request_focus: false,
+                            run_lines: &run_lines,
+                            line_changes: &[],
+                            breakpoints: &bp_lines,
+                            exec_line: None,
+                            inline_values: &[],
+                            bookmarks: &bm_lines,
+                            annotations: None,
+                            coverage: &[],
+                            keyboard,
+                        };
+                        view::show(ui, &mut tab.state, &mut tab.view, &cfg)
                     };
-                    let clipboard_events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
-                    self.record_clipboard_events(&clipboard_events);
+                    self.record_auxiliary_editor_events(i, &clipboard_events);
                 });
         });
         self.reconcile_document_markers();
@@ -7817,6 +7819,7 @@ impl IdeApp {
                 .unwrap_or_default();
             let search_highlights = self.sticky_highlights_for(i);
             let focused_now;
+            let clipboard_events;
             let keyboard = self.editor_keyboard();
             {
                 let scheme = &self.scheme;
@@ -7842,10 +7845,10 @@ impl IdeApp {
                     coverage: &[],
                     keyboard,
                 };
-                let clipboard_events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                clipboard_events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
                 focused_now = tab.view.focused;
-                self.record_clipboard_events(&clipboard_events);
             }
+            self.record_auxiliary_editor_events(i, &clipboard_events);
             self.reconcile_document_markers();
             if focused_now {
                 self.active = Some(i);
