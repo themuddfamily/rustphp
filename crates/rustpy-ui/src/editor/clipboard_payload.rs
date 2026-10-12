@@ -109,7 +109,7 @@ mod tests {
         let before = dest.carets.clone();
         let opts = EditOptions {
             paste_reformat: true,
-            paste_auto_indent: false,
+            paste_indent_block: false,
             ..Default::default()
         };
         dest.paste_payload(&payload.text, Some(&payload), &opts);
