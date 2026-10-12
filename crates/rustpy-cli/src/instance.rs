@@ -47,6 +47,38 @@ fn finish(fw: Forwarded, wait: bool) -> i32 {
     }
 }
 
+/// One asynchronous Quit phase for an already authenticated window. This is
+/// transport only: discovery uncertainty, UI guards, durable checkpoint proof
+/// and retry/abort policy belong to the caller's coordinator. In particular,
+/// no empty live-window list is interpreted here as permission to restore.
+pub fn request_quit_phase(
+    window: &crate::window_registry::WindowInfo,
+    transaction_id: &str,
+    expected_state: ipc::QuitStateStamp,
+    phase: ipc::QuitControl,
+    timeout: Duration,
+) -> Result<ipc::ControlResponse, ipc::ForwardError> {
+    let timeout_ms = u64::try_from(timeout.as_millis())
+        .ok()
+        .filter(|millis| (1..=30_000).contains(millis))
+        .ok_or_else(|| {
+            ipc::ForwardError::Rejected("control timeout must be 1..30000 milliseconds".into())
+        })?;
+    let request = ipc::ControlRequest {
+        protocol: ipc::PROTOCOL,
+        token: window.endpoint.token.clone(),
+        timeout_ms,
+        expected_window: crate::window_registry::ExpectedWindow {
+            id: window.id.clone(),
+            project: window.project.clone(),
+        },
+        transaction_id: transaction_id.into(),
+        expected_state,
+        quit_control: phase,
+    };
+    ipc::control_window(window, &request, timeout)
+}
+
 /// Decides how to open `args`: forwards to the IDE running for `config_dir`,
 /// or returns the server this process should run the IDE with.
 pub fn launch(args: &OpenArgs, global: &GlobalOptions, config_dir: &Path) -> Launch {
@@ -271,6 +303,54 @@ fn spawn_and_wait(
             );
             return 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod quit_control_tests {
+    use super::*;
+    #[test]
+    fn transport_hook_preserves_full_welcome_expectation_and_requires_finite_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::start_secondary(dir.path()).unwrap();
+        let window = crate::window_registry::live_windows(dir.path())
+            .unwrap()
+            .pop()
+            .unwrap();
+        let state = ipc::QuitStateStamp {
+            owner: "logical-owner".into(),
+            generation: 0,
+            owner_revision: 0,
+        };
+        for timeout in [Duration::ZERO, Duration::from_secs(31)] {
+            assert!(matches!(
+                request_quit_phase(
+                    &window,
+                    "tx",
+                    state.clone(),
+                    ipc::QuitControl::Prepare,
+                    timeout
+                ),
+                Err(ipc::ForwardError::Rejected(_))
+            ));
+            assert!(server.try_recv_control().is_none());
+        }
+        let client = std::thread::spawn(move || {
+            request_quit_phase(
+                &window,
+                "tx",
+                state,
+                ipc::QuitControl::Prepare,
+                Duration::from_secs(2),
+            )
+            .unwrap()
+        });
+        let incoming = server.recv_control_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(incoming.request.expected_window.id, server.window_id());
+        assert_eq!(incoming.request.expected_window.project, None);
+        assert!((1..=2000).contains(&incoming.request.timeout_ms));
+        incoming.respond(ipc::ControlStatus::Pending).unwrap();
+        assert_eq!(client.join().unwrap().status, ipc::ControlStatus::Pending);
     }
 }
 

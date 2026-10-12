@@ -20,6 +20,7 @@ pub mod profile;
 pub mod report;
 pub mod style;
 pub mod window_registry;
+pub mod window_sessions;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

@@ -10,6 +10,7 @@ pub mod network;
 pub mod persist;
 pub mod tasks;
 pub mod ui_themes;
+pub mod window_session_store;
 pub mod workspace_store;
 pub use workspace_store::{
     WorkspaceBreakpoints, WorkspaceError, WorkspaceLegacyRoots, WorkspacePatch, WorkspaceSession,

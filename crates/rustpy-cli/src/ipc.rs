@@ -78,6 +78,326 @@ pub enum Response {
     },
 }
 
+/// Logical workspace ownership, not evidence of process liveness. The UI must
+/// compare this with its actual owner immediately before consuming a control.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuitStateStamp {
+    pub owner: String,
+    pub generation: u64,
+    pub owner_revision: u64,
+}
+
+/// Opaque UI guard approval. `state` covers document/notebook/workspace state;
+/// its interpretation and validation belong to the UI, not this transport.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuitGuardStamp {
+    pub nonce: String,
+    pub state: String,
+}
+
+/// Identifies a published checkpoint. This is not, by itself, a durable binding
+/// of a transaction to that checkpoint. A UI must verify the stored checkpoint,
+/// its complete cohort and transaction binding before accepting Commit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuitCommitCertificate {
+    pub transaction_id: String,
+    pub checkpoint_generation: u64,
+    pub checkpoint_revision: String,
+    pub cohort: Vec<QuitPreparedWindow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuitPreparedWindow {
+    #[serde(deserialize_with = "explicit_window")]
+    pub window: crate::window_registry::ExpectedWindow,
+    pub state: QuitStateStamp,
+    pub guard: QuitGuardStamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QuitControl {
+    Prepare,
+    PollPrepared,
+    Abort,
+    Commit {
+        guard: QuitGuardStamp,
+        certificate: QuitCommitCertificate,
+    },
+}
+
+/// Separate from OPEN requests: neither OPEN's ACK nor an enqueued control is
+/// approval to exit. `quit_control` is the explicit wire discriminator.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlRequest {
+    pub protocol: u32,
+    pub token: String,
+    /// Per-phase UI handoff budget, not a deadline for the user's entire Quit.
+    pub timeout_ms: u64,
+    #[serde(deserialize_with = "explicit_window")]
+    pub expected_window: crate::window_registry::ExpectedWindow,
+    pub transaction_id: String,
+    pub expected_state: QuitStateStamp,
+    pub quit_control: QuitControl,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ControlStatus {
+    Pending,
+    Prepared { guard: QuitGuardStamp },
+    Aborted,
+    Committed { certificate: QuitCommitCertificate },
+    Rejected { message: String },
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlResponse {
+    pub transaction_id: String,
+    pub status: ControlStatus,
+}
+
+fn control_error(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+fn bounded_identity(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+}
+fn explicit_window<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<crate::window_registry::ExpectedWindow, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.get("project").is_none() {
+        return Err(serde::de::Error::custom(
+            "expected project is required (null for Welcome)",
+        ));
+    }
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+impl ControlRequest {
+    fn validate(&self) -> io::Result<()> {
+        if self.protocol != PROTOCOL {
+            return Err(control_error("unsupported control protocol"));
+        }
+        if self.timeout_ms == 0 || self.timeout_ms > 30_000 {
+            return Err(control_error("invalid control handoff timeout"));
+        }
+        if !bounded_identity(&self.transaction_id)
+            || !bounded_identity(&self.expected_state.owner)
+            || !bounded_identity(&self.expected_window.id)
+        {
+            return Err(control_error("invalid control identity"));
+        }
+        if let QuitControl::Commit { guard, certificate } = &self.quit_control {
+            validate_guard(guard)?;
+            validate_certificate(certificate)?;
+            if certificate.transaction_id != self.transaction_id
+                || !certificate.cohort.iter().any(|entry| {
+                    entry.window == self.expected_window
+                        && entry.state == self.expected_state
+                        && &entry.guard == guard
+                })
+            {
+                return Err(control_error(
+                    "checkpoint certificate does not bind this prepared window",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+fn validate_guard(guard: &QuitGuardStamp) -> io::Result<()> {
+    if !bounded_identity(&guard.nonce) || !bounded_identity(&guard.state) {
+        return Err(control_error("invalid quit guard stamp"));
+    }
+    Ok(())
+}
+fn validate_certificate(certificate: &QuitCommitCertificate) -> io::Result<()> {
+    if !bounded_identity(&certificate.checkpoint_revision)
+        || !bounded_identity(&certificate.transaction_id)
+        || certificate.cohort.is_empty()
+        || certificate.cohort.len() > 256
+    {
+        return Err(control_error("invalid checkpoint revision"));
+    }
+    let mut windows = std::collections::HashSet::new();
+    let mut owners = std::collections::HashSet::new();
+    for entry in &certificate.cohort {
+        validate_guard(&entry.guard)?;
+        if !bounded_identity(&entry.window.id)
+            || !bounded_identity(&entry.state.owner)
+            || !windows.insert(&entry.window.id)
+            || !owners.insert(&entry.state.owner)
+            || entry.state.generation.checked_add(1) != Some(certificate.checkpoint_generation)
+        {
+            return Err(control_error("invalid or duplicate checkpoint cohort"));
+        }
+    }
+    Ok(())
+}
+fn valid_control_response(request: &ControlRequest, response: &ControlResponse) -> bool {
+    if response.transaction_id != request.transaction_id {
+        return false;
+    }
+    match (&request.quit_control, &response.status) {
+        (_, ControlStatus::Rejected { .. }) => true,
+        (QuitControl::Prepare | QuitControl::PollPrepared, ControlStatus::Pending) => true,
+        (QuitControl::Prepare | QuitControl::PollPrepared, ControlStatus::Prepared { guard }) => {
+            validate_guard(guard).is_ok()
+        }
+        (QuitControl::Abort, ControlStatus::Aborted) => true,
+        (
+            QuitControl::Commit { certificate, .. },
+            ControlStatus::Committed {
+                certificate: actual,
+            },
+        ) => certificate == actual,
+        _ => false,
+    }
+}
+
+/// A short-lived request to the UI, separate from OPEN's queue. A network
+/// timeout invalidates this request, not an already-created UI transaction.
+#[derive(Debug)]
+pub struct IncomingControl {
+    pub request: ControlRequest,
+    deadline: Instant,
+    expired: Arc<AtomicBool>,
+    reply: mpsc::Sender<ControlResponse>,
+}
+impl IncomingControl {
+    /// Check at the UI consumption boundary, including explicit Welcome None.
+    /// Checking endpoint metadata on the listener thread alone is insufficient.
+    pub fn validate_consumption(
+        &self,
+        window: &crate::window_registry::ExpectedWindow,
+        state: &QuitStateStamp,
+    ) -> io::Result<()> {
+        if self.expired.load(Ordering::SeqCst) || Instant::now() >= self.deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "control request expired",
+            ));
+        }
+        self.request.validate()?;
+        if &self.request.expected_window != window || &self.request.expected_state != state {
+            return Err(control_error(
+                "the destination window or logical owner changed",
+            ));
+        }
+        Ok(())
+    }
+    /// Answers this phase only. Approval must come from the actual UI guard;
+    /// replying Pending never releases the window or approves a checkpoint.
+    pub fn respond(self, status: ControlStatus) -> io::Result<()> {
+        if self.expired.load(Ordering::SeqCst) || Instant::now() >= self.deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "control request expired",
+            ));
+        }
+        let response = ControlResponse {
+            transaction_id: self.request.transaction_id.clone(),
+            status,
+        };
+        if !valid_control_response(&self.request, &response) {
+            return Err(control_error("response does not match the control phase"));
+        }
+        self.reply
+            .send(response)
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "control caller disconnected"))
+    }
+}
+
+/// Small UI-owned phase ledger. It never runs guards, freezes editors, verifies
+/// liveness or writes checkpoints. Those responsibilities remain with the UI.
+#[derive(Debug)]
+pub struct QuitControlSession {
+    transaction_id: String,
+    window: crate::window_registry::ExpectedWindow,
+    state: QuitStateStamp,
+    status: ControlStatus,
+}
+impl QuitControlSession {
+    pub fn begin(request: &ControlRequest) -> io::Result<Self> {
+        request.validate()?;
+        if request.quit_control != QuitControl::Prepare {
+            return Err(control_error("transaction must begin with Prepare"));
+        }
+        Ok(Self {
+            transaction_id: request.transaction_id.clone(),
+            window: request.expected_window.clone(),
+            state: request.expected_state.clone(),
+            status: ControlStatus::Pending,
+        })
+    }
+    pub fn matches(&self, request: &ControlRequest) -> bool {
+        self.transaction_id == request.transaction_id
+            && self.window == request.expected_window
+            && self.state == request.expected_state
+    }
+    pub fn status(&self) -> ControlStatus {
+        self.status.clone()
+    }
+    /// Call only after every actual local guard accepted and the UI froze the
+    /// stamped state. Repeating the exact approval is idempotent.
+    pub fn approve(&mut self, guard: QuitGuardStamp) -> io::Result<()> {
+        validate_guard(&guard)?;
+        match &self.status {
+            ControlStatus::Pending => self.status = ControlStatus::Prepared { guard },
+            ControlStatus::Prepared { guard: current } if current == &guard => {}
+            _ => return Err(control_error("quit transaction cannot be prepared")),
+        }
+        Ok(())
+    }
+    pub fn abort(&mut self, request: &ControlRequest) -> io::Result<()> {
+        if !self.matches(request) || request.quit_control != QuitControl::Abort {
+            return Err(control_error("wrong abort transaction"));
+        }
+        match self.status {
+            ControlStatus::Pending | ControlStatus::Prepared { .. } | ControlStatus::Aborted => {
+                self.status = ControlStatus::Aborted
+            }
+            _ => return Err(control_error("a published quit cannot be aborted")),
+        }
+        Ok(())
+    }
+    /// Call only AFTER verifying the actual durable checkpoint, exact cohort,
+    /// transaction binding and still-frozen UI state. Transport cannot establish
+    /// that fact. Repeated exact Commit is idempotent; conflicting ones fail.
+    pub fn commit_after_checkpoint(&mut self, request: &ControlRequest) -> io::Result<()> {
+        request.validate()?;
+        if !self.matches(request) {
+            return Err(control_error("wrong commit transaction"));
+        }
+        let QuitControl::Commit { guard, certificate } = &request.quit_control else {
+            return Err(control_error("expected Commit"));
+        };
+        if self.state.generation.checked_add(1) != Some(certificate.checkpoint_generation) {
+            return Err(control_error(
+                "checkpoint generation does not retire this owner",
+            ));
+        }
+        match &self.status {
+            ControlStatus::Prepared { guard: approved } if approved == guard => {
+                self.status = ControlStatus::Committed {
+                    certificate: certificate.clone(),
+                }
+            }
+            ControlStatus::Committed {
+                certificate: current,
+            } if current == certificate => {}
+            _ => return Err(control_error("quit was not prepared or commit conflicts")),
+        }
+        Ok(())
+    }
+}
+
 fn lock_path(config_dir: &Path) -> PathBuf {
     config_dir.join(LOCK_FILE)
 }
@@ -276,6 +596,7 @@ type Waker = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 /// The listening side, owned by the IDE that holds the instance lock.
 pub struct Server {
     rx: mpsc::Receiver<Incoming>,
+    control_rx: mpsc::Receiver<IncomingControl>,
     waker: Waker,
     port: u16,
     token: String,
@@ -323,6 +644,7 @@ impl Server {
             write_info(&config_dir, &info)?;
         }
         let (tx, rx) = mpsc::channel();
+        let (control_tx, control_rx) = mpsc::channel();
         let waker: Waker = Arc::new(Mutex::new(None));
         let shutdown = Arc::new(AtomicBool::new(false));
         {
@@ -330,7 +652,17 @@ impl Server {
             let (token, waker, shutdown) = (token.clone(), waker.clone(), shutdown.clone());
             std::thread::Builder::new()
                 .name("rustpy-ipc".into())
-                .spawn(move || accept_loop(listener, token, tx, waker, shutdown, registration))?;
+                .spawn(move || {
+                    accept_loop(
+                        listener,
+                        token,
+                        tx,
+                        control_tx,
+                        waker,
+                        shutdown,
+                        registration,
+                    )
+                })?;
         }
         log::info!(
             "single instance: listening on 127.0.0.1:{port} for {}",
@@ -338,6 +670,7 @@ impl Server {
         );
         Ok(Server {
             rx,
+            control_rx,
             waker,
             port,
             token,
@@ -383,6 +716,14 @@ impl Server {
     pub fn recv_timeout(&self, timeout: Duration) -> Option<Incoming> {
         self.rx.recv_timeout(timeout).ok()
     }
+
+    /// Typed Quit phases never appear in the OPEN queue or acknowledge files.
+    pub fn try_recv_control(&self) -> Option<IncomingControl> {
+        self.control_rx.try_recv().ok()
+    }
+    pub fn recv_control_timeout(&self, timeout: Duration) -> Option<IncomingControl> {
+        self.control_rx.recv_timeout(timeout).ok()
+    }
 }
 
 impl Drop for Server {
@@ -410,6 +751,7 @@ fn accept_loop(
     listener: TcpListener,
     token: String,
     tx: mpsc::Sender<Incoming>,
+    control_tx: mpsc::Sender<IncomingControl>,
     waker: Waker,
     shutdown: Arc<AtomicBool>,
     registration: Arc<Mutex<crate::window_registry::Registration>>,
@@ -420,11 +762,12 @@ fn accept_loop(
         }
         let Ok(stream) = stream else { continue };
         let registration = registration.clone();
-        let (token, tx, waker) = (token.clone(), tx.clone(), waker.clone());
+        let (token, tx, control_tx, waker) =
+            (token.clone(), tx.clone(), control_tx.clone(), waker.clone());
         let spawned = std::thread::Builder::new()
             .name("rustpy-ipc-client".into())
             .spawn(move || {
-                if let Err(e) = serve(stream, &token, &tx, &waker, &registration) {
+                if let Err(e) = serve(stream, &token, &tx, &control_tx, &waker, &registration) {
                     log::debug!("single instance: request failed: {e}");
                 }
             });
@@ -441,10 +784,107 @@ fn write_line(stream: &mut TcpStream, response: &Response) -> io::Result<()> {
     stream.flush()
 }
 
+fn write_control(stream: &mut TcpStream, response: &ControlResponse) -> io::Result<()> {
+    let mut line = serde_json::to_vec(response).map_err(io::Error::other)?;
+    line.push(b'\n');
+    stream.write_all(&line)?;
+    stream.flush()
+}
+
+fn serve_control(
+    stream: &mut TcpStream,
+    value: serde_json::Value,
+    token: &str,
+    tx: &mpsc::Sender<IncomingControl>,
+    waker: &Waker,
+    registration: &Arc<Mutex<crate::window_registry::Registration>>,
+) -> io::Result<()> {
+    let transaction_id = value
+        .get("transaction_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| bounded_identity(id))
+        .unwrap_or_default()
+        .to_owned();
+    let reject = |stream: &mut TcpStream, message: String| {
+        write_control(
+            stream,
+            &ControlResponse {
+                transaction_id: transaction_id.clone(),
+                status: ControlStatus::Rejected { message },
+            },
+        )
+    };
+    // Serde's Option accepts an omitted field. On controls, Welcome None must
+    // be an explicit precondition, never confused with no precondition.
+    if value
+        .get("expected_window")
+        .and_then(|window| window.get("project"))
+        .is_none()
+    {
+        return reject(
+            stream,
+            "control requires an explicit expected project (null for Welcome)".into(),
+        );
+    }
+    let request: ControlRequest = match serde_json::from_value(value) {
+        Ok(request) => request,
+        Err(error) => return reject(stream, format!("bad control request: {error}")),
+    };
+    if let Err(error) = request.validate() {
+        return reject(stream, error.to_string());
+    }
+    if !same_secret(&request.token, token) {
+        return reject(stream, "invalid token".into());
+    }
+    {
+        let registration = registration
+            .lock()
+            .map_err(|_| io::Error::other("window registry poisoned"))?;
+        if request.expected_window.id != registration.info.id
+            || request.expected_window.project != registration.info.project
+        {
+            return reject(
+                stream,
+                "the destination window changed identity or project".into(),
+            );
+        }
+    }
+    let timeout = Duration::from_millis(request.timeout_ms);
+    let (reply_tx, reply_rx) = mpsc::channel();
+    let expired = Arc::new(AtomicBool::new(false));
+    let incoming = IncomingControl {
+        request: request.clone(),
+        deadline: Instant::now() + timeout,
+        expired: Arc::clone(&expired),
+        reply: reply_tx,
+    };
+    if tx.send(incoming).is_err() {
+        return reject(stream, "the IDE is shutting down".into());
+    }
+    if let Ok(waker) = waker.lock() {
+        if let Some(wake) = waker.as_ref() {
+            wake();
+        }
+    }
+    let response = match reply_rx.recv_timeout(timeout) {
+        Ok(response) if valid_control_response(&request, &response) => response,
+        Ok(_) => {
+            expired.store(true, Ordering::SeqCst);
+            return reject(stream, "invalid UI control response".into());
+        }
+        Err(_) => {
+            expired.store(true, Ordering::SeqCst);
+            return reject(stream, "the UI did not answer this control phase".into());
+        }
+    };
+    write_control(stream, &response)
+}
+
 fn serve(
     mut stream: TcpStream,
     token: &str,
     tx: &mpsc::Sender<Incoming>,
+    control_tx: &mpsc::Sender<IncomingControl>,
     waker: &Waker,
     registration: &Arc<Mutex<crate::window_registry::Registration>>,
 ) -> io::Result<()> {
@@ -453,6 +893,24 @@ fn serve(
     let mut line = String::new();
     BufReader::new((&stream).take(MAX_REQUEST)).read_line(&mut line)?;
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+        if value.get("quit_control").is_some() {
+            if !line.ends_with('\n') || line.len() as u64 > MAX_REQUEST {
+                return write_control(
+                    &mut stream,
+                    &ControlResponse {
+                        transaction_id: value
+                            .get("transaction_id")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        status: ControlStatus::Rejected {
+                            message: "invalid control request frame".into(),
+                        },
+                    },
+                );
+            }
+            return serve_control(&mut stream, value, token, control_tx, waker, registration);
+        }
         if let Some(nonce) = value
             .get("window_nonce")
             .and_then(|nonce| nonce.as_str())
@@ -683,6 +1141,132 @@ pub fn forward_window(
     })
 }
 
+/// Send exactly one Quit phase to an authenticated endpoint. No fallback to a
+/// different window, automatic retry, OPEN ACK or EOF is treated as approval.
+/// Call this on a background worker: a UI thread must keep servicing controls.
+pub fn control_window(
+    info: &crate::window_registry::WindowInfo,
+    request: &ControlRequest,
+    timeout: Duration,
+) -> Result<ControlResponse, ForwardError> {
+    request
+        .validate()
+        .map_err(|error| ForwardError::Rejected(error.to_string()))?;
+    if request.expected_window.id != info.id
+        || request.expected_window.project != info.project
+        || !same_secret(&request.token, &info.endpoint.token)
+    {
+        return Err(ForwardError::Rejected(
+            "control does not target this authenticated window".into(),
+        ));
+    }
+    if timeout.is_zero() {
+        return Err(ForwardError::Unreachable("control deadline expired".into()));
+    }
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| ForwardError::Rejected("invalid control timeout".into()))?;
+    // Shared authenticated proof uses the remaining deadline at every socket
+    // boundary; caller timeouts include discovery, not just the phase reply.
+    let verified = crate::window_registry::verify_endpoint_until(info, deadline)
+        .map_err(|error| ForwardError::Unreachable(error.to_string()))?;
+    if verified.project != info.project {
+        return Err(ForwardError::Rejected(
+            "the destination window changed project".into(),
+        ));
+    }
+    let result = (|| -> io::Result<ControlResponse> {
+        let stream = TcpStream::connect_timeout(
+            &SocketAddr::from((Ipv4Addr::LOCALHOST, info.endpoint.port)),
+            control_remaining(deadline)?,
+        )?;
+        let mut wire = request.clone();
+        wire.timeout_ms = wire
+            .timeout_ms
+            .min(u64::try_from(control_remaining(deadline)?.as_millis()).unwrap_or(u64::MAX));
+        if wire.timeout_ms == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "control deadline expired",
+            ));
+        }
+        let mut bytes = serde_json::to_vec(&wire).map_err(io::Error::other)?;
+        bytes.push(b'\n');
+        if bytes.len() as u64 > MAX_REQUEST {
+            return Err(control_error("control request is too large"));
+        }
+        control_write(&stream, &bytes, deadline)?;
+        let line = control_read_frame(&stream, deadline)?;
+        let response: ControlResponse = serde_json::from_slice(&line).map_err(io::Error::other)?;
+        if !valid_control_response(request, &response) {
+            return Err(control_error(
+                "control response transaction or phase mismatch",
+            ));
+        }
+        Ok(response)
+    })();
+    result.map_err(|error| ForwardError::Unreachable(error.to_string()))
+}
+
+fn control_remaining(deadline: Instant) -> io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|duration| !duration.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "control deadline expired"))
+}
+
+/// Socket timeouts apply per syscall, not per frame. Recompute the remaining
+/// absolute budget before EVERY write/read so a trickling peer cannot renew it.
+fn control_write(mut stream: &TcpStream, mut bytes: &[u8], deadline: Instant) -> io::Result<()> {
+    while !bytes.is_empty() {
+        stream.set_write_timeout(Some(control_remaining(deadline)?))?;
+        match stream.write(&bytes[..bytes.len().min(8192)]) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "control connection stopped accepting data",
+                ))
+            }
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+        control_remaining(deadline)?;
+    }
+    Ok(())
+}
+
+fn control_read_frame(mut stream: &TcpStream, deadline: Instant) -> io::Result<Vec<u8>> {
+    let mut frame = Vec::new();
+    let mut buffer = [0; 4096];
+    loop {
+        stream.set_read_timeout(Some(control_remaining(deadline)?))?;
+        let count = match stream.read(&mut buffer) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "control connection closed without a complete response",
+                ))
+            }
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        control_remaining(deadline)?;
+        let count = buffer[..count]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(count, |at| at + 1);
+        if frame.len() as u64 + count as u64 > MAX_REQUEST {
+            return Err(control_error("control response frame is too large"));
+        }
+        frame.extend_from_slice(&buffer[..count]);
+        if frame.last() == Some(&b'\n') {
+            return Ok(frame);
+        }
+    }
+}
+
 /// Sends `targets` to the IDE running for `config_dir`, retrying for up to
 /// `timeout` while it starts (or replaces a stale `instance.json`).
 pub fn forward(
@@ -743,6 +1327,457 @@ pub fn absolute_targets(targets: &[OpenTarget], cwd: &Path) -> Vec<OpenTarget> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    /// A real authenticated TCP peer whose second connection is the control.
+    /// The stop channel and finite accept/IO deadlines close every owned socket
+    /// and join the peer even when the client rejects its response early.
+    fn response_peer(
+        payload: Vec<u8>,
+        interval: Duration,
+    ) -> (
+        crate::window_registry::WindowInfo,
+        mpsc::Sender<()>,
+        std::thread::JoinHandle<io::Result<()>>,
+    ) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let window = crate::window_registry::WindowInfo {
+            id: new_token().unwrap(),
+            project: None,
+            endpoint: InstanceInfo {
+                pid: std::process::id(),
+                port: listener.local_addr().unwrap().port(),
+                token: new_token().unwrap(),
+                version: "test-peer".into(),
+            },
+        };
+        let info = window.clone();
+        let (stop, stopped) = mpsc::channel();
+        let peer = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let accept = || -> io::Result<TcpStream> {
+                loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => return Ok(stream),
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            control_remaining(deadline)?;
+                            if stopped.recv_timeout(Duration::from_millis(5)).is_ok() {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::Interrupted,
+                                    "peer stopped",
+                                ));
+                            }
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            };
+            let proof_socket = accept()?;
+            let challenge: serde_json::Value =
+                serde_json::from_slice(&control_read_frame(&proof_socket, deadline)?)
+                    .map_err(io::Error::other)?;
+            let nonce = challenge["window_nonce"]
+                .as_str()
+                .ok_or_else(|| control_error("missing nonce challenge"))?;
+            let proof = crate::window_registry::proof(&info, nonce.to_owned())?;
+            let mut bytes = serde_json::to_vec(&proof).map_err(io::Error::other)?;
+            bytes.push(b'\n');
+            control_write(&proof_socket, &bytes, deadline)?;
+            drop(proof_socket);
+            let phase_socket = accept()?;
+            let actual: ControlRequest =
+                serde_json::from_slice(&control_read_frame(&phase_socket, deadline)?)
+                    .map_err(io::Error::other)?;
+            if actual.token != info.endpoint.token || actual.transaction_id != "quit-transaction" {
+                return Err(control_error("unexpected phase request"));
+            }
+            if interval.is_zero() {
+                // Early rejection can close the client while a large response
+                // is in flight; that is an expected peer-side outcome.
+                let _ = control_write(&phase_socket, &payload, deadline);
+            } else {
+                for byte in payload {
+                    if control_write(&phase_socket, &[byte], deadline).is_err() {
+                        break;
+                    }
+                    if stopped.recv_timeout(interval).is_ok() {
+                        break;
+                    }
+                }
+            }
+            Ok(())
+        });
+        (window, stop, peer)
+    }
+
+    fn state() -> QuitStateStamp {
+        QuitStateStamp {
+            owner: "logical-owner".into(),
+            generation: 4,
+            owner_revision: 9,
+        }
+    }
+    fn guard() -> QuitGuardStamp {
+        QuitGuardStamp {
+            nonce: "guard-nonce".into(),
+            state: "documents-notebook-workspace-fingerprint".into(),
+        }
+    }
+    fn request(window: &crate::window_registry::WindowInfo, phase: QuitControl) -> ControlRequest {
+        ControlRequest {
+            protocol: PROTOCOL,
+            token: window.endpoint.token.clone(),
+            timeout_ms: 1000,
+            expected_window: crate::window_registry::ExpectedWindow {
+                id: window.id.clone(),
+                project: window.project.clone(),
+            },
+            transaction_id: "quit-transaction".into(),
+            expected_state: state(),
+            quit_control: phase,
+        }
+    }
+    fn fixture() -> (
+        tempfile::TempDir,
+        Server,
+        crate::window_registry::WindowInfo,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::start_secondary(dir.path()).unwrap();
+        let window = server.registration.lock().unwrap().info.clone();
+        (dir, server, window)
+    }
+    fn certificate(request: &ControlRequest) -> QuitCommitCertificate {
+        QuitCommitCertificate {
+            transaction_id: request.transaction_id.clone(),
+            checkpoint_generation: 5,
+            checkpoint_revision: "durable-exact-content-revision".into(),
+            cohort: vec![QuitPreparedWindow {
+                window: request.expected_window.clone(),
+                state: request.expected_state.clone(),
+                guard: guard(),
+            }],
+        }
+    }
+    fn raw(
+        window: &crate::window_registry::WindowInfo,
+        value: &serde_json::Value,
+    ) -> ControlResponse {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, window.endpoint.port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        writeln!(stream, "{value}").unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn control_round_trip_is_separate_from_open_ack_and_retains_welcome_expectation() {
+        let (_dir, server, window) = fixture();
+        let req = request(&window, QuitControl::Prepare);
+        let remote_window = window.clone();
+        let remote_req = req.clone();
+        let client = std::thread::spawn(move || {
+            control_window(&remote_window, &remote_req, Duration::from_secs(2)).unwrap()
+        });
+        let incoming = server.recv_control_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            server.try_recv().is_none(),
+            "controls must not enter OPEN's queue"
+        );
+        assert_eq!(incoming.request.expected_window.project, None);
+        incoming
+            .validate_consumption(&req.expected_window, &state())
+            .unwrap();
+        incoming.respond(ControlStatus::Pending).unwrap();
+        assert_eq!(
+            client.join().unwrap(),
+            ControlResponse {
+                transaction_id: req.transaction_id,
+                status: ControlStatus::Pending
+            }
+        );
+        // The pre-existing OPEN path still reports opened files and --wait's
+        // final close independently, after a control used the same endpoint.
+        let client = std::thread::spawn(move || {
+            let opened = forward_window(
+                &window,
+                &[OpenTarget::new(PathBuf::from("/owned/file.py"))],
+                true,
+                None,
+            )
+            .unwrap();
+            assert_eq!(opened.opened, vec![PathBuf::from("/owned/file.py")]);
+            opened.wait_closed().unwrap();
+        });
+        let open = server.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(server.try_recv_control().is_none());
+        open.accept(vec![PathBuf::from("/owned/file.py")])
+            .unwrap()
+            .finish();
+        client.join().unwrap();
+    }
+
+    #[test]
+    fn listener_rejects_wrong_token_identity_project_and_omitted_welcome_precondition() {
+        let (_dir, server, window) = fixture();
+        let valid = serde_json::to_value(request(&window, QuitControl::Prepare)).unwrap();
+        let mut invalid = Vec::new();
+        let mut wrong = valid.clone();
+        wrong["token"] = "wrong".into();
+        invalid.push(wrong);
+        let mut wrong = valid.clone();
+        wrong["expected_window"]["id"] = "other-window".into();
+        invalid.push(wrong);
+        let mut wrong = valid.clone();
+        wrong["expected_window"]["project"] = "/other-project".into();
+        invalid.push(wrong);
+        let mut wrong = valid.clone();
+        wrong["expected_window"]
+            .as_object_mut()
+            .unwrap()
+            .remove("project");
+        invalid.push(wrong);
+        let mut wrong = valid;
+        wrong["targets"] = serde_json::json!([]);
+        invalid.push(wrong);
+        for value in invalid {
+            assert!(matches!(
+                raw(&window, &value).status,
+                ControlStatus::Rejected { .. }
+            ));
+            assert!(server.try_recv().is_none() && server.try_recv_control().is_none());
+        }
+    }
+
+    #[test]
+    fn consumption_rechecks_identity_project_welcome_and_logical_revision_after_enqueue() {
+        let (_dir, server, window) = fixture();
+        let req = request(&window, QuitControl::Prepare);
+        let client_window = window.clone();
+        let client_req = req.clone();
+        let client = std::thread::spawn(move || {
+            control_window(&client_window, &client_req, Duration::from_secs(2)).unwrap()
+        });
+        let incoming = server.recv_control_timeout(Duration::from_secs(2)).unwrap();
+        let mut changed = req.expected_window.clone();
+        changed.project = Some(PathBuf::from("/now-open"));
+        assert!(incoming.validate_consumption(&changed, &state()).is_err());
+        changed = req.expected_window.clone();
+        changed.id = "changed".into();
+        assert!(incoming.validate_consumption(&changed, &state()).is_err());
+        let mut changed_state = state();
+        changed_state.owner_revision += 1;
+        assert!(incoming
+            .validate_consumption(&req.expected_window, &changed_state)
+            .is_err());
+        changed_state = state();
+        changed_state.generation += 1;
+        assert!(incoming
+            .validate_consumption(&req.expected_window, &changed_state)
+            .is_err());
+        incoming
+            .respond(ControlStatus::Rejected {
+                message: "actual UI state changed".into(),
+            })
+            .unwrap();
+        assert!(matches!(
+            client.join().unwrap().status,
+            ControlStatus::Rejected { .. }
+        ));
+    }
+
+    #[test]
+    fn expired_control_cannot_later_be_consumed_or_answered_prepared() {
+        let (_dir, server, window) = fixture();
+        let mut req = request(&window, QuitControl::Prepare);
+        req.timeout_ms = 20;
+        let client_window = window.clone();
+        let client_req = req.clone();
+        let client = std::thread::spawn(move || {
+            raw(&client_window, &serde_json::to_value(client_req).unwrap())
+        });
+        let incoming = server.recv_control_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            client.join().unwrap().status,
+            ControlStatus::Rejected { .. }
+        ));
+        assert_eq!(
+            incoming
+                .validate_consumption(&req.expected_window, &state())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            incoming
+                .respond(ControlStatus::Prepared { guard: guard() })
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn phase_ledger_requires_explicit_approval_and_exact_certificate_and_is_idempotent() {
+        let (_dir, _server, window) = fixture();
+        let prepare = request(&window, QuitControl::Prepare);
+        let mut session = QuitControlSession::begin(&prepare).unwrap();
+        assert_eq!(
+            session.status(),
+            ControlStatus::Pending,
+            "enqueue/begin is not guard approval"
+        );
+        let commit = request(
+            &window,
+            QuitControl::Commit {
+                guard: guard(),
+                certificate: certificate(&prepare),
+            },
+        );
+        assert!(session.commit_after_checkpoint(&commit).is_err());
+        session.approve(guard()).unwrap();
+        session.approve(guard()).unwrap();
+        assert!(session.matches(&request(&window, QuitControl::PollPrepared)));
+        let mut wrong = commit.clone();
+        wrong.transaction_id = "other-transaction".into();
+        assert!(session.commit_after_checkpoint(&wrong).is_err());
+        let mut wrong = commit.clone();
+        wrong.expected_state.owner_revision += 1;
+        assert!(session.commit_after_checkpoint(&wrong).is_err());
+        let mut wrong = commit.clone();
+        if let QuitControl::Commit { certificate, .. } = &mut wrong.quit_control {
+            certificate.cohort[0].guard.state = "changed-notebook".into();
+        }
+        assert!(session.commit_after_checkpoint(&wrong).is_err());
+        // This unit test supplies an assumed durable proof; the real caller must
+        // verify publication and the complete frozen cohort before this hook.
+        session.commit_after_checkpoint(&commit).unwrap();
+        session.commit_after_checkpoint(&commit).unwrap();
+        assert!(session
+            .abort(&request(&window, QuitControl::Abort))
+            .is_err());
+        let mut aborted = QuitControlSession::begin(&prepare).unwrap();
+        aborted
+            .abort(&request(&window, QuitControl::Abort))
+            .unwrap();
+        aborted
+            .abort(&request(&window, QuitControl::Abort))
+            .unwrap();
+        assert!(aborted.approve(guard()).is_err());
+        assert!(aborted.commit_after_checkpoint(&commit).is_err());
+    }
+
+    #[test]
+    fn phase_response_mismatch_and_foreign_or_duplicate_cohorts_are_rejected() {
+        let (_dir, server, window) = fixture();
+        let req = request(&window, QuitControl::Prepare);
+        let other = window.clone();
+        let client_req = req.clone();
+        let client = std::thread::spawn(move || {
+            control_window(&other, &client_req, Duration::from_secs(2)).unwrap()
+        });
+        let incoming = server.recv_control_timeout(Duration::from_secs(2)).unwrap();
+        assert!(incoming
+            .respond(ControlStatus::Committed {
+                certificate: certificate(&req)
+            })
+            .is_err());
+        assert!(matches!(
+            client.join().unwrap().status,
+            ControlStatus::Rejected { .. }
+        ));
+        let mut cert = certificate(&req);
+        cert.cohort.push(cert.cohort[0].clone());
+        assert!(validate_certificate(&cert).is_err());
+        let mut cert = certificate(&req);
+        cert.transaction_id = "foreign".into();
+        assert!(request(
+            &window,
+            QuitControl::Commit {
+                guard: guard(),
+                certificate: cert
+            }
+        )
+        .validate()
+        .is_err());
+        assert!(!valid_control_response(
+            &req,
+            &ControlResponse {
+                transaction_id: "foreign".into(),
+                status: ControlStatus::Pending
+            }
+        ));
+    }
+
+    #[test]
+    fn authenticated_peer_trickle_cannot_extend_the_overarching_control_deadline() {
+        let response = ControlResponse {
+            transaction_id: "quit-transaction".into(),
+            status: ControlStatus::Pending,
+        };
+        let mut payload = serde_json::to_vec(&response).unwrap();
+        payload.push(b'\n');
+        let (window, stop, peer) = response_peer(payload, Duration::from_millis(20));
+        let started = Instant::now();
+        let result = control_window(
+            &window,
+            &request(&window, QuitControl::Prepare),
+            Duration::from_millis(120),
+        );
+        let elapsed = started.elapsed();
+        let _ = stop.send(());
+        peer.join().unwrap().unwrap();
+        assert!(
+            matches!(result, Err(ForwardError::Unreachable(_))),
+            "partial response is never approval: {result:?}"
+        );
+        // The old read_line renewed its 120ms syscall timeout on every byte and
+        // took over a second to finish this valid response. Allow scheduling
+        // headroom while rejecting that specific trickle behavior.
+        assert!(
+            elapsed < Duration::from_millis(700),
+            "overall deadline extended by trickle: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn authenticated_peer_eof_malformed_oversize_and_foreign_response_never_approve() {
+        let foreign = serde_json::to_vec(&ControlResponse {
+            transaction_id: "other-transaction".into(),
+            status: ControlStatus::Pending,
+        })
+        .unwrap();
+        let mut foreign = foreign;
+        foreign.push(b'\n');
+        for payload in [
+            Vec::new(),
+            b"{\"status\":\"pending\"}".to_vec(),
+            b"\xff\n".to_vec(),
+            vec![b'x'; MAX_REQUEST as usize + 1],
+            foreign,
+        ] {
+            let (window, stop, peer) = response_peer(payload, Duration::ZERO);
+            let result = control_window(
+                &window,
+                &request(&window, QuitControl::Prepare),
+                Duration::from_secs(2),
+            );
+            let _ = stop.send(());
+            peer.join().unwrap().unwrap();
+            assert!(
+                matches!(result, Err(ForwardError::Unreachable(_))),
+                "invalid peer frame approved: {result:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
