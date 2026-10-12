@@ -120,6 +120,16 @@ fn actual_alt_overload_keys_respect_dialog_and_find_field_ownership() {
         key(egui::Key::ArrowUp, egui::Modifiers::ALT),
     );
     assert_eq!(app.param_info.as_ref().unwrap().active_signature, selected);
+    app.close_find_bar();
+    app.handle_action(Action::JumpToNavigationBar, &ctx);
+    frame(&mut app, &ctx, 0.14, vec![]);
+    frame(
+        &mut app,
+        &ctx,
+        0.16,
+        key(egui::Key::ArrowUp, egui::Modifiers::ALT),
+    );
+    assert_eq!(app.param_info.as_ref().unwrap().active_signature, selected);
 }
 #[test]
 fn actual_parenthesis_comma_typing_tracks_current_argument_and_manual_choice() {
