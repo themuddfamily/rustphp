@@ -1749,7 +1749,7 @@ pub fn show(
             let top = row_y(line_row(line)?);
             Some((p, pointer - p.content_origin(text_origin.x, top, line_h)))
         };
-        let pos_from_pointer = |pointer: Pos2| -> Position {
+        let pos_from_pointer = |state: &EditorState, pointer: Pos2| -> Position {
             let row = (((pointer.y - text_origin.y) / line_h).floor().max(0.0) as usize).min(rows.len().saturating_sub(1));
             let line = rows.get(row).copied().unwrap_or(0);
             if let Some(p) = doc_at_line(line) {
@@ -1794,7 +1794,7 @@ pub fn show(
         if resp.hovered() && hover_doc.is_none() {
             if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
                 if pointer.x >= text_origin.x {
-                    let hp = pos_from_pointer(pointer);
+                    let hp = pos_from_pointer(state, pointer);
                     let line_len = state.doc.line_text(hp.line as usize).chars().count() as u32;
                     if hp.column < line_len {
                         view.hovered_offset = Some(state.doc.position_to_offset(hp));
@@ -1805,7 +1805,7 @@ pub fn show(
         if resp.hovered() && hover_doc.is_none() && !diagnostics.is_empty() {
             if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
                 if pointer.x >= text_origin.x {
-                    let off = state.doc.position_to_offset(pos_from_pointer(pointer));
+                    let off = state.doc.position_to_offset(pos_from_pointer(state, pointer));
                     let hovered: Vec<String> = diagnostics.iter().filter(|d| d.range.contains_inclusive(off) && (d.range.len() > TextSize::new(0) || d.range.start() == off)).map(|d| d.message.clone()).collect();
                     if !hovered.is_empty() {
                         resp.clone().on_hover_ui_at_pointer(|ui| {
@@ -1824,7 +1824,7 @@ pub fn show(
         if resp.secondary_clicked() {
             if let Some(pointer) = resp.interact_pointer_pos() {
                 if pointer.x >= text_origin.x - 2.0 && doc_hit(pointer).is_none() {
-                    let off = state.doc.position_to_offset(pos_from_pointer(pointer));
+                    let off = state.doc.position_to_offset(pos_from_pointer(state, pointer));
                     let inside = state.carets.iter().any(|c| c.has_selection() && c.range().contains_inclusive(off));
                     if !inside {
                         state.set_carets(vec![Caret::at(off)]);
@@ -1897,7 +1897,7 @@ pub fn show(
         if resp.drag_started_by(egui::PointerButton::Primary) && !view.sticky_consumed_click && !stripe_consumed_pointer && !mods.shift && !mods.alt && !state.column_mode && state.carets.len() == 1 && state.primary().has_selection() {
             if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
                 if origin.x >= text_origin.x - 2.0 {
-                    let off = state.doc.position_to_offset(pos_from_pointer(origin));
+                    let off = state.doc.position_to_offset(pos_from_pointer(state, origin));
                     let r = state.primary().range();
                     if off > r.start() && off < r.end() {
                         view.dnd = Some(r);
@@ -1919,7 +1919,7 @@ pub fn show(
         let doc_gutter_click = press_pointer.is_some_and(|p| p.x < text_origin.x - 6.0 && line_at_pointer(p).is_some_and(|l| doc_at_line(l).is_some()));
         if doc_link_click.is_none() && !doc_gutter_click && !view.sticky_consumed_click && !stripe_consumed_pointer && view.dnd.is_none() && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary)) {
             if let Some(pointer) = press_pointer {
-                let pos = pos_from_pointer(pointer);
+                let pos = pos_from_pointer(state, pointer);
                 // A click on a rendered docstring edits its source, at the clicked part's line.
                 let doc = doc_hit(pointer).map(|(p, _)| &p.region);
                 let off = match doc {
@@ -1990,7 +1990,7 @@ pub fn show(
         }
         if let Some(src) = view.dnd {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                view.dnd_target = Some(state.doc.position_to_offset(pos_from_pointer(pointer)));
+                view.dnd_target = Some(state.doc.position_to_offset(pos_from_pointer(state, pointer)));
                 ui.ctx().set_cursor_icon(if mods.ctrl || mods.command { egui::CursorIcon::Copy } else { egui::CursorIcon::Grabbing });
             }
             if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
@@ -2018,7 +2018,7 @@ pub fn show(
         }
         if resp.dragged_by(egui::PointerButton::Primary) && !stripe_consumed_pointer && view.click_count <= 1 && view.dnd.is_none() {
             if let (Some(anchor), Some(pointer)) = (view.drag_anchor, ui.input(|i| i.pointer.interact_pos())) {
-                let pos = pos_from_pointer(pointer);
+                let pos = pos_from_pointer(state, pointer);
                 if state.column_mode || mods.alt {
                     // Block selection: one caret per line between the anchor and the pointer.
                     let a = view.drag_virtual_anchor.unwrap_or_else(|| state.doc.offset_to_position(anchor));

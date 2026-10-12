@@ -1,4 +1,4 @@
-use super::super::{Caret, Language};
+use super::super::Language;
 use super::*;
 fn context() -> egui::Context {
     let ctx = egui::Context::default();
