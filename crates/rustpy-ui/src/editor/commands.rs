@@ -1175,7 +1175,11 @@ impl EditorState {
         self.paste_pieces(&pieces, opts, reindent);
     }
 
-    fn paste_reformat_options(&self, opts: &EditOptions) -> Option<rustpy_format::FormatOptions> {
+    fn paste_reformat_options(
+        &mut self,
+        opts: &EditOptions,
+    ) -> Option<rustpy_format::FormatOptions> {
+        let carets_before = self.carets.clone();
         // Cython's normal editor syntax cache is empty; use Python tokens only
         // for conservative literal detection, never to change its language mode.
         let cython_parse = (opts.paste_reformat
@@ -1185,7 +1189,7 @@ impl EditorState {
         let reformat = opts.paste_reformat
             && self.language.is_pythonic()
             && !self.is_large_file()
-            && !self.carets.iter().any(|caret| {
+            && !carets_before.iter().any(|caret| {
                 let parse = match cython_parse.as_ref() {
                     Some(parse) => parse,
                     None => self.syntax(),
