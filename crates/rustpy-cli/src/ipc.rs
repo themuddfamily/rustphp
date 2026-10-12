@@ -335,7 +335,29 @@ pub struct IncomingControl {
     pub request: ControlRequest,
     deadline: Instant,
     expired: Arc<AtomicBool>,
-    reply: mpsc::Sender<ControlResponse>,
+    reply: mpsc::Sender<ControlReply>,
+}
+struct ControlReply {
+    response: ControlResponse,
+    delivered: Option<mpsc::Sender<io::Result<()>>>,
+}
+/// Completion of the server's actual response write and flush. This is not
+/// evidence that the coordinator received or approved the response.
+#[derive(Debug)]
+pub struct ControlDelivery {
+    result: mpsc::Receiver<io::Result<()>>,
+}
+impl ControlDelivery {
+    pub fn try_result(&self) -> Option<io::Result<()>> {
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "control delivery was not completed",
+            ))),
+        }
+    }
 }
 impl IncomingControl {
     /// Check at the UI consumption boundary, including explicit Welcome None.
@@ -362,6 +384,20 @@ impl IncomingControl {
     /// Answers this phase only. Approval must come from the actual UI guard;
     /// replying Pending never releases the window or approves a checkpoint.
     pub fn respond(self, status: ControlStatus) -> io::Result<()> {
+        self.respond_inner(status, None)
+    }
+    /// Enqueue a UI answer and retain separate observation of actual delivery.
+    /// The returned handle starts pending; queue acceptance is not delivery.
+    pub fn respond_tracked(self, status: ControlStatus) -> io::Result<ControlDelivery> {
+        let (sender, result) = mpsc::channel();
+        self.respond_inner(status, Some(sender))?;
+        Ok(ControlDelivery { result })
+    }
+    fn respond_inner(
+        self,
+        status: ControlStatus,
+        delivered: Option<mpsc::Sender<io::Result<()>>>,
+    ) -> io::Result<()> {
         if self.expired.load(Ordering::SeqCst) || Instant::now() >= self.deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -376,7 +412,10 @@ impl IncomingControl {
             return Err(control_error("response does not match the control phase"));
         }
         self.reply
-            .send(response)
+            .send(ControlReply {
+                response,
+                delivered,
+            })
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "control caller disconnected"))
     }
 }
@@ -987,7 +1026,7 @@ fn serve_control(
         }
     }
     let response = match reply_rx.recv_timeout(timeout) {
-        Ok(response) if valid_control_response(&request, &response) => response,
+        Ok(reply) if valid_control_response(&request, &reply.response) => reply,
         Ok(_) => {
             expired.store(true, Ordering::SeqCst);
             return reject(stream, "invalid UI control response".into());
@@ -997,7 +1036,19 @@ fn serve_control(
             return reject(stream, "the UI did not answer this control phase".into());
         }
     };
-    write_control(stream, &response)
+    deliver_control_reply(stream, response)
+}
+
+fn deliver_control_reply(stream: &mut TcpStream, reply: ControlReply) -> io::Result<()> {
+    let result = write_control(stream, &reply.response);
+    if let Some(delivered) = reply.delivered {
+        let observed = result
+            .as_ref()
+            .map(|_| ())
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()));
+        let _ = delivered.send(observed);
+    }
+    result
 }
 
 fn serve(
@@ -1097,7 +1148,7 @@ fn serve(
                 &Response::Error {
                     message: format!("bad request: {e}"),
                 },
-            )
+            );
         }
     };
     if request.protocol != PROTOCOL {
@@ -1391,7 +1442,7 @@ fn control_write(mut stream: &TcpStream, mut bytes: &[u8], deadline: Instant) ->
                 return Err(io::Error::new(
                     io::ErrorKind::WriteZero,
                     "control connection stopped accepting data",
-                ))
+                ));
             }
             Ok(written) => bytes = &bytes[written..],
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -1412,7 +1463,7 @@ fn control_read_frame(mut stream: &TcpStream, deadline: Instant) -> io::Result<V
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "control connection closed without a complete response",
-                ))
+                ));
             }
             Ok(count) => count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -1495,6 +1546,52 @@ pub fn absolute_targets(targets: &[OpenTarget], cwd: &Path) -> Vec<OpenTarget> {
 
 #[cfg(test)]
 mod control_tests {
+    #[test]
+    fn tracked_response_waits_for_real_write_and_reports_closed_socket_failure() {
+        use super::*;
+        let (_dir, _server, window) = fixture();
+        let request = request(&window, QuitControl::Prepare);
+        let (sender, receiver) = mpsc::channel();
+        let incoming = IncomingControl {
+            request,
+            deadline: Instant::now() + Duration::from_secs(2),
+            expired: Arc::new(AtomicBool::new(false)),
+            reply: sender,
+        };
+        let delivery = incoming.respond_tracked(ControlStatus::Pending).unwrap();
+        assert!(delivery.try_result().is_none());
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.shutdown(std::net::Shutdown::Both).unwrap();
+        assert!(deliver_control_reply(&mut socket, receiver.recv().unwrap()).is_err());
+        assert!(delivery.try_result().unwrap().is_err());
+    }
+    #[test]
+    fn tracked_tcp_reply_reports_actual_emission_separately_from_ui_queue() {
+        use super::*;
+        let (_dir, server, window) = fixture();
+        let request = request(&window, QuitControl::Prepare);
+        let client = std::thread::spawn(move || {
+            control_window(&window, &request, Duration::from_secs(2)).unwrap()
+        });
+        let incoming = server.recv_control_timeout(Duration::from_secs(2)).unwrap();
+        let delivery = incoming.respond_tracked(ControlStatus::Pending).unwrap();
+        assert!(matches!(
+            client.join().unwrap().status,
+            ControlStatus::Pending
+        ));
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(result) = delivery.try_result() {
+                result.unwrap();
+                break;
+            }
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+    }
+
     use super::*;
 
     /// A real authenticated TCP peer whose second connection is the control.
@@ -1739,14 +1836,18 @@ mod control_tests {
         assert!(incoming.validate_consumption(&changed, &state()).is_err());
         let mut changed_state = state();
         changed_state.owner_revision += 1;
-        assert!(incoming
-            .validate_consumption(&req.expected_window, &changed_state)
-            .is_err());
+        assert!(
+            incoming
+                .validate_consumption(&req.expected_window, &changed_state)
+                .is_err()
+        );
         changed_state = state();
         changed_state.generation += 1;
-        assert!(incoming
-            .validate_consumption(&req.expected_window, &changed_state)
-            .is_err());
+        assert!(
+            incoming
+                .validate_consumption(&req.expected_window, &changed_state)
+                .is_err()
+        );
         incoming
             .respond(ControlStatus::Rejected {
                 message: "actual UI state changed".into(),
@@ -1825,9 +1926,11 @@ mod control_tests {
         // verify publication and the complete frozen cohort before this hook.
         session.commit_after_checkpoint(&commit).unwrap();
         session.commit_after_checkpoint(&commit).unwrap();
-        assert!(session
-            .abort(&request(&window, QuitControl::Abort))
-            .is_err());
+        assert!(
+            session
+                .abort(&request(&window, QuitControl::Abort))
+                .is_err()
+        );
         let mut aborted = QuitControlSession::begin(&prepare).unwrap();
         aborted
             .abort(&request(&window, QuitControl::Abort))
@@ -1849,11 +1952,13 @@ mod control_tests {
             control_window(&other, &client_req, Duration::from_secs(2)).unwrap()
         });
         let incoming = server.recv_control_timeout(Duration::from_secs(2)).unwrap();
-        assert!(incoming
-            .respond(ControlStatus::Committed {
-                certificate: certificate(&req)
-            })
-            .is_err());
+        assert!(
+            incoming
+                .respond(ControlStatus::Committed {
+                    certificate: certificate(&req)
+                })
+                .is_err()
+        );
         assert!(matches!(
             client.join().unwrap().status,
             ControlStatus::Rejected { .. }
@@ -1863,15 +1968,17 @@ mod control_tests {
         assert!(validate_certificate(&cert).is_err());
         let mut cert = certificate(&req);
         cert.transaction_id = "foreign".into();
-        assert!(request(
-            &window,
-            QuitControl::Commit {
-                guard: guard(),
-                certificate: cert
-            }
-        )
-        .validate()
-        .is_err());
+        assert!(
+            request(
+                &window,
+                QuitControl::Commit {
+                    guard: guard(),
+                    certificate: cert
+                }
+            )
+            .validate()
+            .is_err()
+        );
         assert!(!valid_control_response(
             &req,
             &ControlResponse {
