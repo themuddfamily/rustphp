@@ -169,6 +169,8 @@ struct FindJob {
 }
 /// Root adds one Default Runtime field and temporarily takes it when calling
 /// App methods. No source scans/blame/HEAD reads occur on the UI thread.
+type CachedFiles = (u64, Arc<Vec<PathBuf>>, Arc<[PathBuf]>);
+
 #[derive(Default)]
 pub(super) struct Runtime {
     scheduler: Scheduler,
@@ -178,7 +180,7 @@ pub(super) struct Runtime {
     display: Option<Display>,
     find: Option<FindJob>,
     queued_find: Option<(Request, FindUsagesTarget)>,
-    files: Option<(u64, Arc<Vec<PathBuf>>, Arc<[PathBuf]>)>,
+    files: Option<CachedFiles>,
 }
 impl Drop for Runtime {
     fn drop(&mut self) {

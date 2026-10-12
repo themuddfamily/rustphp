@@ -464,7 +464,8 @@ mod tests {
                 request: request.clone(),
                 handle,
             }),
-            ..Default::default()
+            queued: None,
+            accepted: None,
         };
         let original_id = scheduler.job.as_ref().unwrap().handle.id();
         let mut newest = request.clone();

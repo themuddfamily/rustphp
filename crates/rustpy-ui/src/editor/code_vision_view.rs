@@ -148,6 +148,10 @@ fn author_tooltip(author: &AuthorLens, head: Option<&str>) -> String {
 /// Called inside the same ScrollArea content UI as the source. `origin` is
 /// text_origin; `line_h` and the reserved row numbers are the real View values.
 /// Returns an exact document/version/declaration target; never moves a caret.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Use the editor's actual source, row map and paint geometry together"
+)]
 pub fn paint(
     ui: &mut egui::Ui,
     state: &EditorState,
