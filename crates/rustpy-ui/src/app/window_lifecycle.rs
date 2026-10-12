@@ -725,6 +725,15 @@ mod tests {
     }
     #[test]
     fn save_started_watcher_requires_fresh_process_consent_and_cancel_keeps_it_owned() {
+        // Use the same PATH candidates and actual probe as interpreter discovery.
+        // Hosts without Python retain the repository's optional-provider test policy.
+        let Some(python) = ["python3", "python"].into_iter().find_map(|name| {
+            let path = which::which(name).ok()?;
+            let interpreter = rustpy_project::interpreter::probe(&path, "system")?;
+            interpreter.version.starts_with("3.").then_some(path)
+        }) else {
+            return;
+        };
         let (dir, mut app) = fixture();
         let provider = dir.path().join("owned_watcher.py");
         let started = dir.path().join("watcher_started");
@@ -734,8 +743,8 @@ mod tests {
             .push(rustpy_settings::FileWatcher {
                 name: "owned watcher".into(),
                 pattern: "*.py".into(),
-                program: "/usr/bin/python3".into(),
-                arguments: format!("{} {}", provider.display(), started.display()),
+                program: python.to_string_lossy().into_owned(),
+                arguments: format!("\"{}\" \"{}\"", provider.display(), started.display()),
                 enabled: true,
             });
         assert!(app.run_panel.sessions.is_empty());
