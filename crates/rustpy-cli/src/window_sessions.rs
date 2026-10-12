@@ -1989,7 +1989,8 @@ mod tests {
         assert_eq!(first.issues.iter().filter(|issue| matches!(issue, RestoreIssue::Deferred(_))).count(), 2);
         let journal = load_journal(&store).unwrap();
         let attempts = &journal.state.as_ref().unwrap().attempts;
-        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts.get(fixture.round.primary().owner()).unwrap().outcome, Outcome::Confirmed);
         assert_eq!(attempts.get(&owners[0]).unwrap().outcome, Outcome::Unknown);
         assert!(owners[1..].iter().all(|owner| !attempts.contains_key(owner)));
 
