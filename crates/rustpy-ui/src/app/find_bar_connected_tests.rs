@@ -52,6 +52,8 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
                     bookmarks: &[],
                     annotations: None,
                     code_vision: None,
+                    gutter_markers: &[],
+                    gutter_quick_fixes: &[],
                     coverage: &[],
                     keyboard: app.editor_keyboard(),
                 };
