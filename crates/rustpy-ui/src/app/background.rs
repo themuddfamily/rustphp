@@ -1485,9 +1485,7 @@ fn git_refusal(op: GitOp, running: GitOp) -> String {
 /// What large-file mode means for a file of `size` bytes.
 pub(super) fn large_file_explanation(size: u64) -> String {
     let limit = format_size(LARGE_FILE_GATE_BYTES);
-    let base = format!(
-        "Files larger than {limit} are not opened automatically. In large-file mode syntax highlighting, folding and code insight are off"
-    );
+    let base = format!("Files larger than {limit} are not opened automatically. In large-file mode syntax highlighting, folding and code insight are off");
     if size > READ_ONLY_FILE_BYTES {
         format!(
             "{base}, and files larger than {} are read-only.",

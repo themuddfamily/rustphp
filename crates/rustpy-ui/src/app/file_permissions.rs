@@ -583,11 +583,13 @@ mod tests {
             FilePermissionState::open(&mut super::tests::editor(&link), Protection::Editable)
                 .is_err()
         );
-        assert!(FilePermissionState::open(
-            &mut super::tests::editor(directory.path()),
-            Protection::Editable
-        )
-        .is_err());
+        assert!(
+            FilePermissionState::open(
+                &mut super::tests::editor(directory.path()),
+                Protection::Editable
+            )
+            .is_err()
+        );
     }
 }
 

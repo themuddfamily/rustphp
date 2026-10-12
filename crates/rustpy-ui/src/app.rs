@@ -2533,14 +2533,7 @@ impl IdeApp {
         let import_scope =
             index_ui::import_completion_scope(explicit, second_press, items.is_empty(), prefix);
         if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
-            log::info!(
-                "debug-completion: open explicit={explicit} prefix={prefix:?} prefix_start={prefix_start} caret={caret:?} first={:?}",
-                items
-                    .iter()
-                    .take(3)
-                    .map(|i| (i.label.to_string(), i.insert.clone()))
-                    .collect::<Vec<_>>()
-            );
+            log::info!("debug-completion: open explicit={explicit} prefix={prefix:?} prefix_start={prefix_start} caret={caret:?} first={:?}", items.iter().take(3).map(|i| (i.label.to_string(), i.insert.clone())).collect::<Vec<_>>());
         }
         self.completion = CompletionPopup {
             visible: !items.is_empty(),
@@ -4893,10 +4886,7 @@ impl IdeApp {
                     .iter()
                     .map(|f| format!("{f}={{self.{f}!r}}"))
                     .collect();
-                format!(
-                    "{ind}def __repr__(self) -> str:\n{ind}    return f\"{{type(self).__name__}}({})\"\n",
-                    parts.join(", ")
-                )
+                format!("{ind}def __repr__(self) -> str:\n{ind}    return f\"{{type(self).__name__}}({})\"\n", parts.join(", "))
             }
             "__str__" => format!("{ind}def __str__(self) -> str:\n{ind}    return repr(self)\n"),
             "__eq__" => {
@@ -4910,14 +4900,7 @@ impl IdeApp {
                 } else {
                     cmp.join(" and ")
                 };
-                format!(
-                    "{ind}def __eq__(self, other: object) -> bool:\n{ind}    if not isinstance(other, type(self)):\n{ind}        return NotImplemented\n{ind}    return {cmp_expr}\n\n{ind}def __hash__(self) -> int:\n{ind}    return hash(({}))\n",
-                    if hash.is_empty() {
-                        "()".to_string()
-                    } else {
-                        format!("{},", hash.join(", "))
-                    }
-                )
+                format!("{ind}def __eq__(self, other: object) -> bool:\n{ind}    if not isinstance(other, type(self)):\n{ind}        return NotImplemented\n{ind}    return {cmp_expr}\n\n{ind}def __hash__(self) -> int:\n{ind}    return hash(({}))\n", if hash.is_empty() { "()".to_string() } else { format!("{},", hash.join(", ")) })
             }
             "__lt__" => {
                 let key_expr = if fields.is_empty() {
@@ -4946,9 +4929,7 @@ impl IdeApp {
             }
             "property" => {
                 let name = fields.first().cloned().unwrap_or_else(|| "value".into());
-                format!(
-                    "{ind}@property\n{ind}def {name}(self):\n{ind}    return self._{name}\n\n{ind}@{name}.setter\n{ind}def {name}(self, value) -> None:\n{ind}    self._{name} = value\n"
-                )
+                format!("{ind}@property\n{ind}def {name}(self):\n{ind}    return self._{name}\n\n{ind}@{name}.setter\n{ind}def {name}(self, value) -> None:\n{ind}    self._{name} = value\n")
             }
             _ => {
                 format!("{ind}def test_something(self) -> None:\n{ind}    self.assertTrue(True)\n")
@@ -8080,10 +8061,7 @@ impl IdeApp {
                     .all(rustpy_core::is_ident_continue))
         {
             if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
-                log::info!(
-                    "debug-completion: lookup closed focused={focused} on_lookup={on_lookup} caret={caret:?} prefix_start={:?}",
-                    self.completion.prefix_start
-                );
+                log::info!("debug-completion: lookup closed focused={focused} on_lookup={on_lookup} caret={caret:?} prefix_start={:?}", self.completion.prefix_start);
             }
             self.completion.visible = false;
             self.import_completion = None;
@@ -11141,26 +11119,9 @@ impl IdeApp {
                         python.trim().to_string()
                     };
                     let script = match kind.as_str() {
-                        "ssh" => format!(
-                            "#!/bin/sh\nexec ssh -o BatchMode=yes {} {} \"$@\"\n",
-                            target.trim(),
-                            py
-                        ),
-                        "docker" => format!(
-                            "#!/bin/sh\nexec docker run --rm -i -v {}:/work -w /work {} {} \"$@\"\n",
-                            root.display(),
-                            target.trim(),
-                            py
-                        ),
-                        _ => format!(
-                            "#!/bin/sh\nexec wsl.exe {} {} \"$@\"\n",
-                            if target.trim().is_empty() {
-                                String::new()
-                            } else {
-                                format!("-d {}", target.trim())
-                            },
-                            py
-                        ),
+                        "ssh" => format!("#!/bin/sh\nexec ssh -o BatchMode=yes {} {} \"$@\"\n", target.trim(), py),
+                        "docker" => format!("#!/bin/sh\nexec docker run --rm -i -v {}:/work -w /work {} {} \"$@\"\n", root.display(), target.trim(), py),
+                        _ => format!("#!/bin/sh\nexec wsl.exe {} {} \"$@\"\n", if target.trim().is_empty() { String::new() } else { format!("-d {}", target.trim()) }, py),
                     };
                     let dir = Settings::config_dir().join("interpreters");
                     let _ = std::fs::create_dir_all(&dir);
@@ -12695,15 +12656,9 @@ fn file_template(kind: &str, file_name: &str) -> String {
         .collect();
     let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     match kind {
-        "python" => format!(
-            "\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"
-        ),
-        "unittest" => format!(
-            "import unittest\n\n\nclass {class_name}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
-        ),
-        "pytest" => {
-            "import pytest\n\n\ndef test_something() -> None:\n    assert True\n".to_string()
-        }
+        "python" => format!("\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"),
+        "unittest" => format!("import unittest\n\n\nclass {class_name}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"),
+        "pytest" => "import pytest\n\n\ndef test_something() -> None:\n    assert True\n".to_string(),
         "stub" => "from typing import Any\n\ndef function(arg: Any) -> Any: ...\n".to_string(),
         "markdown" => format!("# {stem}\n\n"),
         "json" => "{\n}\n".to_string(),
