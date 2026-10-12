@@ -421,8 +421,11 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 (
                     e.inlay_parameter_hints,
                     e.inlay_type_hints,
+                    e.inlay_return_hints,
+                    e.code_vision_usages,
+                    e.code_vision_author,
                     e.rainbow_brackets,
-                ) = (false, false, false);
+                ) = (false, false, false, false, false, false);
                 e.reader_mode = Default::default();
                 e
             };
@@ -469,8 +472,19 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 )
         }
         SettingsPage::InlayHints => {
-            (a.inlay_parameter_hints, a.inlay_type_hints)
-                != (b.inlay_parameter_hints, b.inlay_type_hints)
+            (
+                a.inlay_parameter_hints,
+                a.inlay_type_hints,
+                a.inlay_return_hints,
+                a.code_vision_usages,
+                a.code_vision_author,
+            ) != (
+                b.inlay_parameter_hints,
+                b.inlay_type_hints,
+                b.inlay_return_hints,
+                b.code_vision_usages,
+                b.code_vision_author,
+            )
         }
         SettingsPage::ReaderMode => a.reader_mode != b.reader_mode,
         SettingsPage::Inspections => old.inspections != new.inspections,
@@ -2423,6 +2437,20 @@ impl IdeApp {
             &mut self.settings.editor.inlay_type_hints,
             "Inferred types of local variables",
         );
+        ui.checkbox(
+            &mut self.settings.editor.inlay_return_hints,
+            "Inferred function return types",
+        );
+        ui.separator();
+        ui.heading("Code Vision");
+        ui.checkbox(
+            &mut self.settings.editor.code_vision_usages,
+            "Resolved usages above declarations",
+        );
+        ui.checkbox(
+            &mut self.settings.editor.code_vision_author,
+            "Git authors above declarations",
+        );
         if before
             != (
                 self.settings.editor.inlay_parameter_hints,
@@ -3121,6 +3149,22 @@ mod tests {
             styles = scaled_text_styles(size);
         }
         assert_eq!(styles, defaults);
+    }
+
+    #[test]
+    fn code_vision_switches_belong_to_inlay_settings_page() {
+        let old = Settings::default();
+        for option in 0..3 {
+            let mut new = old.clone();
+            match option {
+                0 => new.editor.inlay_return_hints = true,
+                1 => new.editor.code_vision_usages = true,
+                _ => new.editor.code_vision_author = true,
+            }
+            assert!(page_modified(SettingsPage::InlayHints, &old, &new));
+            assert!(!page_modified(SettingsPage::EditorGeneral, &old, &new));
+            assert!(!page_modified(SettingsPage::EditorFont, &old, &new));
+        }
     }
 
     #[test]

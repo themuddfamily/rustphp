@@ -2,6 +2,7 @@
 //! egui view. Roadmap §1.
 
 pub mod caret;
+pub mod code_vision_view;
 pub mod color_preview;
 pub mod commands;
 pub mod console_code;
