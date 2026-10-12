@@ -108,10 +108,18 @@ impl GitRepo {
 
     /// Annotates the working-tree content of `path`; lines not in HEAD are flagged uncommitted.
     pub fn blame(&self, path: &Path) -> anyhow::Result<Vec<BlameLine>> {
+        self.rel(path)
+            .ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
+        let content = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        self.blame_contents(path, &content)
+    }
+
+    /// Blame an actual editor buffer, including unsaved/uncommitted lines. The
+    /// repository's committed history supplies authors; buffer bytes supply rows.
+    pub fn blame_contents(&self, path: &Path, content: &[u8]) -> anyhow::Result<Vec<BlameLine>> {
         let rel = self
             .rel(path)
             .ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
-        let content = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let line_count = content.iter().filter(|b| **b == b'\n').count()
             + usize::from(!content.is_empty() && !content.ends_with(b"\n"));
         let uncommitted = |line: usize| BlameLine {
@@ -131,7 +139,7 @@ impl GitRepo {
             }
             Err(e) => return Err(e.into()),
         };
-        let blame = committed.blame_buffer(&content)?;
+        let blame = committed.blame_buffer(content)?;
         let mut cache: HashMap<Oid, (String, i64, String)> = HashMap::new();
         let mut out: Vec<BlameLine> = Vec::with_capacity(line_count);
         for hunk in blame.iter() {
