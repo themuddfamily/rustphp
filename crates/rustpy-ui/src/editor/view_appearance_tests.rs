@@ -1,0 +1,374 @@
+//! Actual view regressions for caret painting and source-aligned whitespace.
+use super::super::{Caret, Language};
+use super::*;
+use rustpy_settings::CaretShape;
+
+struct Frame {
+    shapes: Vec<egui::epaint::ClippedShape>,
+    ime: Option<egui::output::IMEOutput>,
+}
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    ctx
+}
+fn paint(
+    ctx: &egui::Context,
+    state: &mut EditorState,
+    view: &mut EditorView,
+    settings: &EditorSettings,
+    time: f64,
+    focus: bool,
+    keyboard: bool,
+) -> Frame {
+    paint_events(ctx, state, view, settings, time, focus, keyboard, vec![])
+}
+fn paint_events(
+    ctx: &egui::Context,
+    state: &mut EditorState,
+    view: &mut EditorView,
+    settings: &EditorSettings,
+    time: f64,
+    focus: bool,
+    keyboard: bool,
+    events: Vec<egui::Event>,
+) -> Frame {
+    let scheme = ColorScheme::darcula();
+    let theme = UiTheme::dark();
+    let opts = EditOptions::from_settings(settings);
+    let keymap = Keymap::default_keymap();
+    let cfg = ViewConfig {
+        scheme: &scheme,
+        theme: &theme,
+        settings,
+        opts: &opts,
+        keymap: &keymap,
+        font_size: 14.0,
+        search_highlights: &[],
+        request_focus: focus,
+        run_lines: &[],
+        line_changes: &[],
+        breakpoints: &[],
+        exec_line: None,
+        inline_values: &[],
+        bookmarks: &[],
+        annotations: None,
+        coverage: &[],
+        keyboard,
+    };
+    let output = ctx.run_ui(
+        egui::RawInput {
+            time: Some(time),
+            events,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))),
+            ..Default::default()
+        },
+        |ui| {
+            show(ui, state, view, &cfg);
+        },
+    );
+    let result = Frame {
+        shapes: output.shapes.clone(),
+        ime: output.platform_output.ime.clone(),
+    };
+    output.drop_without_applying_deltas();
+    result
+}
+fn carets(frame: &Frame) -> Vec<Rect> {
+    let color = rgb(ColorScheme::darcula().editor.caret);
+    frame
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == color => Some(r.rect),
+            _ => None,
+        })
+        .collect()
+}
+fn dots(frame: &Frame) -> Vec<Pos2> {
+    let color = rgb(ColorScheme::darcula().editor.whitespace);
+    frame
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Circle(c) if c.fill == color && c.radius == 1.0 => Some(c.center),
+            _ => None,
+        })
+        .collect()
+}
+fn ending_marks(frame: &Frame) -> usize {
+    frame
+        .shapes
+        .iter()
+        .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "↵"))
+        .count()
+}
+
+#[test]
+fn actual_thin_and_underscore_shapes_match_ime_geometry() {
+    let ctx = context();
+    let mut state = EditorState::from_text("hello", Language::PlainText);
+    let mut view = EditorView::new(egui::Id::new("appearance-shapes"));
+    let mut settings = EditorSettings {
+        caret_blinking: false,
+        caret_width: 5,
+        ..Default::default()
+    };
+    let thin = paint(&ctx, &mut state, &mut view, &settings, 0.0, true, true);
+    let rect = view.caret_screen_rect.unwrap();
+    assert_eq!(carets(&thin), vec![rect]);
+    assert_eq!(thin.ime.unwrap().cursor_rect, rect);
+    assert!((rect.width() - 5.0).abs() < 0.01);
+    settings.caret_shape = CaretShape::Underscore;
+    let underscore = paint(&ctx, &mut state, &mut view, &settings, 0.1, false, true);
+    let bottom = view.caret_screen_rect.unwrap();
+    assert_eq!(carets(&underscore), vec![bottom]);
+    assert_eq!(underscore.ime.unwrap().cursor_rect, bottom);
+    assert!((bottom.height() - 5.0).abs() < 0.01);
+    assert!((bottom.bottom() - rect.bottom()).abs() < 0.01);
+    assert!(bottom.width() > rect.width());
+}
+
+#[test]
+fn actual_blink_off_keeps_ime_and_focus_reentry_resets_on_phase() {
+    let ctx = context();
+    let mut state = EditorState::from_text("x", Language::PlainText);
+    let mut view = EditorView::new(egui::Id::new("appearance-blink"));
+    let settings = EditorSettings::default();
+    let on = paint(&ctx, &mut state, &mut view, &settings, 10.0, true, true);
+    assert_eq!(carets(&on).len(), 1);
+    let rect = view.caret_screen_rect.unwrap();
+    let off = paint(&ctx, &mut state, &mut view, &settings, 10.6, false, true);
+    assert!(carets(&off).is_empty());
+    assert_eq!(view.caret_screen_rect, Some(rect));
+    assert_eq!(off.ime.unwrap().cursor_rect, rect);
+    paint(&ctx, &mut state, &mut view, &settings, 10.65, false, false);
+    assert!(!view.focused);
+    let reacquired = paint(&ctx, &mut state, &mut view, &settings, 10.7, true, true);
+    assert!(view.focused);
+    assert_eq!(carets(&reacquired).len(), 1);
+    let later = paint(&ctx, &mut state, &mut view, &settings, 11.21, false, true);
+    assert!(
+        carets(&later).is_empty(),
+        "ordinary frames must not restart blink"
+    );
+}
+
+#[test]
+fn actual_overwrite_blocks_use_wide_unicode_and_tab_glyph_geometry() {
+    for source in ["界x", "\tx"] {
+        let ctx = context();
+        let mut state = EditorState::from_text(source, Language::PlainText);
+        state.overwrite_mode = true;
+        let mut view = EditorView::new(egui::Id::new("appearance-overwrite"));
+        let settings = EditorSettings {
+            caret_blinking: false,
+            caret_shape: CaretShape::Underscore,
+            ..Default::default()
+        };
+        let frame = paint(&ctx, &mut state, &mut view, &settings, 0.0, true, true);
+        let rect = view.caret_screen_rect.unwrap();
+        assert_eq!(carets(&frame), vec![rect]);
+        let expected = ctx
+            .fonts_mut(|fonts| {
+                fonts.layout_no_wrap(
+                    if source.starts_with('\t') {
+                        "    ".into()
+                    } else {
+                        "界".into()
+                    },
+                    FontId::new(14.0, mono_family(false, false)),
+                    Color32::WHITE,
+                )
+            })
+            .size()
+            .x;
+        assert!(
+            (rect.width() - expected).abs() < 0.1,
+            "{source:?}: {rect:?} versus {expected}"
+        );
+        assert!(
+            rect.height() > 10.0,
+            "overwrite overrides underscore thickness"
+        );
+    }
+}
+
+#[test]
+fn actual_whitespace_categories_and_no_phantom_terminal_ending() {
+    let ctx = context();
+    let mut state = EditorState::from_text("  a b  \nlast", Language::PlainText);
+    let mut view = EditorView::new(egui::Id::new("appearance-categories"));
+    let mut settings = EditorSettings {
+        show_whitespaces: true,
+        show_line_separators: true,
+        show_leading_whitespaces: true,
+        show_inner_whitespaces: false,
+        show_trailing_whitespaces: false,
+        ..Default::default()
+    };
+    let leading = paint(&ctx, &mut state, &mut view, &settings, 0.0, false, false);
+    assert_eq!(dots(&leading).len(), 2);
+    assert_eq!(ending_marks(&leading), 1);
+    settings.show_leading_whitespaces = false;
+    settings.show_inner_whitespaces = true;
+    let inner = paint(&ctx, &mut state, &mut view, &settings, 0.1, false, false);
+    assert_eq!(dots(&inner).len(), 1);
+    settings.show_inner_whitespaces = false;
+    settings.show_trailing_whitespaces = true;
+    let trailing = paint(&ctx, &mut state, &mut view, &settings, 0.2, false, false);
+    assert_eq!(dots(&trailing).len(), 2);
+    settings.show_whitespaces = false;
+    settings.show_line_separators = false;
+    let hidden = paint(&ctx, &mut state, &mut view, &settings, 0.3, false, false);
+    assert!(dots(&hidden).is_empty());
+    assert_eq!(ending_marks(&hidden), 0);
+}
+
+#[test]
+fn actual_marker_at_same_offset_hint_is_after_hint_glyphs() {
+    let ctx = context();
+    let mut state = EditorState::from_text("a b", Language::PlainText);
+    let mut view = EditorView::new(egui::Id::new("appearance-inlay"));
+    let settings = EditorSettings {
+        show_whitespaces: true,
+        ..Default::default()
+    };
+    let baseline = paint(&ctx, &mut state, &mut view, &settings, 0.0, false, false);
+    let before = dots(&baseline);
+    assert_eq!(before.len(), 1);
+    state.inlay_hints = vec![rustpy_semantic::features::InlayHint {
+        offset: TextSize::new(1),
+        label: "hint".into(),
+        kind: rustpy_semantic::features::InlayKind::Type,
+    }];
+    let hinted = paint(&ctx, &mut state, &mut view, &settings, 0.1, false, false);
+    let after = dots(&hinted);
+    assert_eq!(after.len(), 1);
+    assert!(
+        after[0].x > before[0].x + 20.0,
+        "source-space dot must not occupy hint"
+    );
+    assert!((after[0].y - before[0].y).abs() < 0.1);
+}
+
+#[test]
+fn actual_hidden_reader_comments_do_not_publish_whitespace_markers() {
+    let ctx = context();
+    let source = "value = 1  # hidden comment spaces  \nnext = 2\n";
+    let mut state = EditorState::from_text(source, Language::Python);
+    state.doc.set_read_only(true);
+    state.set_carets(vec![Caret::at(state.doc.line_range(1).start())]);
+    let mut view = EditorView::new(egui::Id::new("appearance-reader-marks"));
+    let settings = EditorSettings {
+        show_whitespaces: true,
+        ..Default::default()
+    };
+    let hidden = paint(&ctx, &mut state, &mut view, &settings, 0.0, false, false);
+    let hidden_count = dots(&hidden).len();
+    state.set_carets(vec![Caret::at(TextSize::new(0))]);
+    let revealed = paint(&ctx, &mut state, &mut view, &settings, 0.1, false, false);
+    assert_eq!(
+        dots(&revealed).len(),
+        hidden_count + 5,
+        "all comment spaces reappear on caret source line"
+    );
+    assert_eq!(state.doc.text(), source);
+    assert!(!state.doc.is_modified());
+}
+
+#[test]
+fn actual_wrapped_galley_groups_tab_glyphs_by_visual_row_and_places_boundary_space() {
+    let ctx = context();
+    let mut state = EditorState::from_text("x", Language::PlainText);
+    let mut view = EditorView::new(egui::Id::new("appearance-galley"));
+    paint(
+        &ctx,
+        &mut state,
+        &mut view,
+        &EditorSettings::default(),
+        0.0,
+        false,
+        false,
+    );
+    let font = FontId::new(14.0, mono_family(false, false));
+    let galley =
+        ctx.fonts_mut(|fonts| fonts.layout("abcd    z".into(), font, Color32::WHITE, 25.0));
+    assert!(galley.rows.len() > 1);
+    let ll = LineLayout {
+        line: 0,
+        galley,
+        origin: Pos2::ZERO,
+        map: None,
+        hints: vec![],
+    };
+    let rects = glyph_span_rects(
+        &ll,
+        source_glyph_index(&ll, "abcd\tz", 4, 4),
+        source_glyph_len("abcd\tz", 4, 4),
+    );
+    assert!(!rects.is_empty());
+    assert!(rects.iter().all(|r| r.width() > 0.0 && r.height() > 0.0));
+    for rect in &rects {
+        assert!(ll
+            .galley
+            .rows
+            .iter()
+            .any(|row| (row.pos.y - rect.top()).abs() < 0.01));
+    }
+    // Pin an actual row boundary and ensure source glyphs choose that next row,
+    // unlike cursor-boundary placement preferring the previous row.
+    let boundary = ll.galley.rows[0].glyphs.len();
+    let glyph = glyph_span_rects(&ll, boundary, 1);
+    assert_eq!(glyph.len(), 1);
+    assert!((glyph[0].top() - ll.galley.rows[1].pos.y).abs() < 0.01);
+}
+
+#[test]
+fn actual_typing_restarts_blink_and_insert_dispatch_preserves_unicode_undo() {
+    let ctx = context();
+    let mut state = EditorState::from_text("界x\nnext", Language::PlainText);
+    let mut view = EditorView::new(egui::Id::new("appearance-input"));
+    let settings = EditorSettings::default();
+    paint(&ctx, &mut state, &mut view, &settings, 20.0, true, true);
+    let off = paint(&ctx, &mut state, &mut view, &settings, 20.6, false, true);
+    assert!(carets(&off).is_empty());
+    let modifiers = egui::Modifiers::default();
+    paint_events(
+        &ctx,
+        &mut state,
+        &mut view,
+        &settings,
+        20.65,
+        false,
+        true,
+        vec![egui::Event::Key {
+            key: egui::Key::Insert,
+            physical_key: Some(egui::Key::Insert),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }],
+    );
+    assert!(
+        state.overwrite_mode,
+        "real editor Insert action must toggle overwrite"
+    );
+    paint_events(
+        &ctx,
+        &mut state,
+        &mut view,
+        &settings,
+        20.7,
+        false,
+        true,
+        vec![egui::Event::Text("é".into())],
+    );
+    assert_eq!(state.doc.text(), "éx\nnext");
+    // Input is handled after painting; the following frame sees the activity clock.
+    let after = paint(&ctx, &mut state, &mut view, &settings, 20.71, false, true);
+    assert_eq!(carets(&after).len(), 1);
+    assert!(state.undo());
+    assert_eq!(state.doc.text(), "界x\nnext");
+    assert_eq!(state.primary().head(), TextSize::new(0));
+}
