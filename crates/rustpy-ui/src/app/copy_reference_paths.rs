@@ -550,17 +550,16 @@ mod tests {
         ctx: &egui::Context,
         events: Vec<egui::Event>,
     ) -> Vec<String> {
-        let output = ctx.run_ui(
-            egui::RawInput {
-                events,
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
-                ..Default::default()
-            },
-            |ui| {
-                app.global_shortcuts(ui);
-                app.flush_pending_copy(ui.ctx());
-            },
-        );
+        let mut raw = egui::RawInput {
+            events,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+            ..Default::default()
+        };
+        <IdeApp as eframe::App>::raw_input_hook(app, ctx, &mut raw);
+        let output = ctx.run_ui(raw, |ui| {
+            app.global_shortcuts(ui);
+            app.flush_pending_copy(ui.ctx());
+        });
         let copied = output
             .platform_output
             .commands
@@ -573,6 +572,32 @@ mod tests {
         output.drop_without_applying_deltas();
         copied
     }
+    #[test]
+    fn desktop_copy_transport_preserves_modified_reference_shortcut() {
+        let (_root, mut app, first, _) = app();
+        let index = installed_index(&app, &first);
+        app.active = Some(index);
+        app.tabs[index].state.go_to_line(3, Some(9));
+        let original = app.tabs[index].state.doc.text().to_string();
+        let ctx = egui::Context::default();
+        let modifiers = egui::Modifiers::CTRL | egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+        // egui-winit emits Copy for every command+C chord. A release can be
+        // coalesced into this frame, leaving RawInput.modifiers empty.
+        let copied = clipboard_frame(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Copy,
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ],
+        );
+        assert_eq!(copied, vec!["module.Sample.method"]);
+        assert!(app.choice.is_none());
+        assert_eq!(app.active, Some(index));
+        assert_eq!(app.tabs[index].state.doc.text().to_string(), original);
+    }
+
     #[test]
     fn actual_shortcut_frame_writes_qualified_reference_to_platform_clipboard() {
         let (_root, mut app, first, _) = app();
