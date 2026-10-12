@@ -156,7 +156,7 @@ impl EditorState {
             Some((self.doc.identity(), self.doc.version(), self.carets.clone()));
     }
 
-    pub(super) fn move_virtual_horizontal(&mut self, delta: i32, select: bool) -> bool {
+    pub(in crate::editor) fn move_virtual_horizontal(&mut self, delta: i32, select: bool) -> bool {
         if !self.virtual_space.enabled {
             return false;
         }
@@ -198,13 +198,13 @@ impl EditorState {
         true
     }
 
-    pub(super) fn virtual_excess(&self, index: usize) -> u32 {
+    pub(in crate::editor) fn virtual_excess(&self, index: usize) -> u32 {
         let head = self.virtual_caret(index).head;
         head.column
             .saturating_sub(self.doc.line_text(head.line as usize).chars().count() as u32)
     }
 
-    pub(super) fn restore_virtual_gaps(&mut self, carets: &[Caret], gaps: &[u32]) {
+    pub(in crate::editor) fn restore_virtual_gaps(&mut self, carets: &[Caret], gaps: &[u32]) {
         if !self.virtual_space.enabled {
             return;
         }
@@ -220,7 +220,7 @@ impl EditorState {
         self.set_virtual_carets(positions);
     }
 
-    pub(super) fn selected_caret_text(&self, index: usize) -> String {
+    pub(in crate::editor) fn selected_caret_text(&self, index: usize) -> String {
         let position = self.virtual_caret(index);
         let (start, end) = if (position.anchor.line, position.anchor.column)
             <= (position.head.line, position.head.column)
@@ -260,7 +260,7 @@ impl EditorState {
         true
     }
 
-    pub(super) fn restore_virtual_history(&mut self) {
+    pub(in crate::editor) fn restore_virtual_history(&mut self) {
         if !self.virtual_space.enabled {
             return;
         }
@@ -286,7 +286,7 @@ impl EditorState {
         }
     }
 
-    pub(super) fn virtual_history_snapshot(&self) -> Option<VirtualHistory> {
+    pub(in crate::editor) fn virtual_history_snapshot(&self) -> Option<VirtualHistory> {
         self.has_virtual_padding().then(|| {
             (
                 self.doc.identity(),
@@ -298,7 +298,7 @@ impl EditorState {
             )
         })
     }
-    pub(super) fn remember_virtual_history(&mut self, snapshot: Option<VirtualHistory>) {
+    pub(in crate::editor) fn remember_virtual_history(&mut self, snapshot: Option<VirtualHistory>) {
         if let Some(snapshot) = snapshot {
             self.virtual_space.history.push_back(snapshot);
             while self.virtual_space.history.len() > 128 {
@@ -307,12 +307,12 @@ impl EditorState {
         }
     }
 
-    pub(super) fn clear_virtual_history(&mut self) {
+    pub(in crate::editor) fn clear_virtual_history(&mut self) {
         self.virtual_space.history.clear();
         self.virtual_space.stamp = None;
     }
 
-    pub(super) fn has_virtual_padding(&self) -> bool {
+    pub(in crate::editor) fn has_virtual_padding(&self) -> bool {
         self.virtual_space.enabled
             && (0..self.carets.len()).any(|i| {
                 let p = self.virtual_caret(i);
@@ -324,7 +324,7 @@ impl EditorState {
 
     /// Materialize once per line, inside the same undo transaction as the actual
     /// command. Multiple carets on a short line share one padding insertion.
-    pub(super) fn edit_in_virtual_space(
+    pub(in crate::editor) fn edit_in_virtual_space(
         &mut self,
         label: &str,
         edit: impl FnOnce(&mut Self),
