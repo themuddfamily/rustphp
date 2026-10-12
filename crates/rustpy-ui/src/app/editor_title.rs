@@ -221,7 +221,7 @@ mod tests {
                 }
                 _ => None,
             })
-            .last()
+            .next_back()
             .expect("ancestor submenu must paint Select In");
         output.drop_without_applying_deltas();
         frame(&ctx, Some(path), click(select, true), 0.22)
