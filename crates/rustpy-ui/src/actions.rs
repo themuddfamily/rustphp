@@ -48,6 +48,8 @@ actions! {
     GetFromVcs => ("Vcs.Checkout", "Get from Version Control…", []),
     Save => ("SaveDocument", "Save", ["Ctrl+S"]),
     SaveAll => ("SaveAll", "Save All", ["Ctrl+Shift+S"]),
+    ToggleReadOnly => ("ToggleReadOnlyAttribute", "Toggle Read-Only Attribute", []),
+    MakeWritable => ("MakeFileWritable", "Make Writable…", []),
     CloseEditor => ("CloseContent", "Close Tab", ["Ctrl+F4"]),
     CloseAllEditors => ("CloseAllEditors", "Close All Tabs", []),
     CloseOtherEditors => ("CloseAllEditorsButActive", "Close Other Tabs", []),
