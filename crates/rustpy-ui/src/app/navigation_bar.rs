@@ -19,6 +19,9 @@ struct BarState {
     popup: bool,
     crumb: usize,
     selected: usize,
+    // One-shot reveal requests; idle drawing never overrides manual scrolling.
+    reveal_choice: bool,
+    reveal_crumb: bool,
     query: String,
     browse: Option<PathBuf>,
     entries: Vec<NavEntry>,
@@ -120,7 +123,11 @@ impl IdeApp {
     /// The registered Jump to Navigation Bar action (default Alt+Home) calls this.
     /// When the permanent bar is hidden, the same navigator appears temporarily.
     pub(super) fn focus_navigation_bar(&mut self, ctx: &egui::Context) {
-        if self.project.is_none() || !self.shows_chrome() {
+        if self.project.is_none()
+            || !self.shows_chrome()
+            || !matches!(self.dialog, Dialog::None)
+            || self.layout.exit_prompt.is_some()
+        {
             return;
         }
         let mut state = self.nav_bar_state(ctx);
@@ -129,6 +136,7 @@ impl IdeApp {
         state.browse = None;
         state.query.clear();
         state.crumb = self.nav_bar_crumbs(&state).len().saturating_sub(1);
+        state.reveal_crumb = true;
         state.anchor = ctx.content_rect().center_top() + egui::vec2(-180.0, 80.0);
         ctx.memory_mut(|m| m.request_focus(focus_id()));
         self.focus_editor = false;
@@ -189,6 +197,7 @@ impl IdeApp {
             .unwrap_or(0);
         state.query.clear();
         state.popup = true;
+        state.reveal_choice = true;
     }
 
     fn nav_bar_choose(&mut self, state: &mut BarState, entry: NavEntry) {
@@ -198,6 +207,7 @@ impl IdeApp {
             }
             state.browse = Some(entry.path);
             state.crumb = self.nav_bar_crumbs(state).len().saturating_sub(1);
+            state.reveal_crumb = true;
             self.nav_bar_choices(state);
         } else {
             self.mark_nav_jump();
@@ -217,9 +227,14 @@ impl IdeApp {
     /// Returns true while the navigator owns keyboard input.
     pub(super) fn navigation_bar_keys(&mut self, ctx: &egui::Context) -> bool {
         let mut state = self.nav_bar_state(ctx);
-        if self.project.is_none() || !self.shows_chrome() {
+        if self.project.is_none()
+            || !self.shows_chrome()
+            || !matches!(self.dialog, Dialog::None)
+            || self.layout.exit_prompt.is_some()
+        {
             state.focused = false;
             state.popup = false;
+            ctx.memory_mut(|m| m.surrender_focus(focus_id()));
             state.save(ctx);
             return false;
         }
@@ -270,6 +285,7 @@ impl IdeApp {
                     } else {
                         (state.crumb + 1).min(count.saturating_sub(1))
                     };
+                    state.reveal_crumb = true;
                     if state.popup {
                         self.nav_bar_choices(&mut state);
                     }
@@ -285,14 +301,22 @@ impl IdeApp {
                             } else {
                                 (state.selected + count - 1) % count
                             };
+                            state.reveal_choice = true;
                         }
                     }
                 }
-                egui::Key::Home => state.selected = 0,
-                egui::Key::End => state.selected = state.matches().len().saturating_sub(1),
+                egui::Key::Home => {
+                    state.selected = 0;
+                    state.reveal_choice = true;
+                }
+                egui::Key::End => {
+                    state.selected = state.matches().len().saturating_sub(1);
+                    state.reveal_choice = true;
+                }
                 egui::Key::Backspace => {
                     state.query.pop();
                     state.selected = 0;
+                    state.reveal_choice = true;
                 }
                 egui::Key::Enter => {
                     if state.popup {
@@ -315,6 +339,7 @@ impl IdeApp {
             }
             state.query.push_str(&text);
             state.selected = 0;
+            state.reveal_choice = true;
         }
         state.save(ctx);
         true
@@ -326,6 +351,10 @@ impl IdeApp {
         let mut state = self.nav_bar_state(&ctx);
         if self.project.is_none() || !self.shows_chrome() {
             return;
+        }
+        if !matches!(self.dialog, Dialog::None) || self.layout.exit_prompt.is_some() {
+            state.focused = false;
+            state.popup = false;
         }
         let mut regions = Vec::new();
         if self.settings.appearance.show_navigation_bar {
@@ -346,6 +375,7 @@ impl IdeApp {
             }
         }
         if state.focused && state.popup {
+            let reveal_choice = std::mem::take(&mut state.reveal_choice);
             let mut open = true;
             let window = egui::Window::new("Navigate to…")
                 .id(egui::Id::new("navigation_bar_choices"))
@@ -378,7 +408,7 @@ impl IdeApp {
                                     let response = ui
                                         .selectable_label(index == state.selected, label)
                                         .on_hover_text(entry.path.display().to_string());
-                                    if index == state.selected {
+                                    if reveal_choice && index == state.selected {
                                         response.scroll_to_me(Some(egui::Align::Center));
                                     }
                                     #[cfg(test)]
@@ -437,8 +467,12 @@ impl IdeApp {
     }
 
     fn navigation_bar_segments(&mut self, ui: &mut egui::Ui, state: &mut BarState) {
+        if !matches!(self.dialog, Dialog::None) || self.layout.exit_prompt.is_some() {
+            ui.disable();
+        }
         let crumbs = self.nav_bar_crumbs(state);
         state.crumb = state.crumb.min(crumbs.len().saturating_sub(1));
+        let reveal_crumb = std::mem::take(&mut state.reveal_crumb);
         egui::ScrollArea::horizontal()
             .id_salt("navigation_bar_horizontal_scroll")
             .auto_shrink([false, true])
@@ -453,7 +487,7 @@ impl IdeApp {
                             .on_hover_text(crumb.path.display().to_string());
                         #[cfg(test)]
                         remember_nav_hit(ui.ctx(), crumb.path.clone(), true, response.rect);
-                        if state.focused && state.crumb == index {
+                        if reveal_crumb && state.focused && state.crumb == index {
                             response.scroll_to_me(Some(egui::Align::Center));
                         }
                         if response.clicked() {
@@ -787,6 +821,32 @@ mod tests {
             viewport.intersects(row),
             "keyboard-selected row must be visible"
         );
+    }
+
+    #[test]
+    fn settings_modal_releases_navigation_keyboard_without_consuming_text() {
+        let dir = Scratch::new();
+        let mut app = dir.app();
+        let ctx = egui::Context::default();
+        app.focus_navigation_bar(&ctx);
+        app.dialog = Dialog::Settings;
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Text("settings search".into())],
+                ..Default::default()
+            },
+            |ui| {
+                assert!(!app.navigation_bar_keys(ui.ctx()));
+                assert!(ui
+                    .input(|i| i.events.iter().any(
+                        |e| matches!(e, egui::Event::Text(text) if text == "settings search")
+                    )));
+            },
+        )
+        .drop_without_applying_deltas();
+        assert!(!app.nav_bar_state(&ctx).focused);
+        app.focus_navigation_bar(&ctx);
+        assert!(!app.nav_bar_state(&ctx).focused);
     }
 
     #[test]
