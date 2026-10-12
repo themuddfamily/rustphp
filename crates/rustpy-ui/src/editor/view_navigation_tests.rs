@@ -228,3 +228,40 @@ fn center_request_is_owned_by_one_split_view() {
     assert_eq!(right.center_request.take_offset(0.0, 1.0, 1.0, 1.0), None);
     assert_eq!(state.primary().head(), at(&state, 60, 3));
 }
+
+#[test]
+fn default_ctrl_m_dispatch_centers_without_changing_selection_or_history() {
+    let ctx = context();
+    let mut state = long_state();
+    let caret = Caret::new(at(&state, 59, 2), at(&state, 60, 3));
+    state.set_carets(vec![caret]);
+    // Start with the caret offscreen so ordinary initial caret reveal cannot
+    // substitute for the shortcut's explicit center request.
+    state.scroll_to_caret = false;
+    let mut view = EditorView::new(egui::Id::new("navigation-default-ctrl-m"));
+    frame(&ctx, &mut state, &mut view, 0.0, 180.0, vec![]);
+    frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        0.1,
+        180.0,
+        vec![egui::Event::Key {
+            key: egui::Key::M,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        }],
+    );
+    frame(&ctx, &mut state, &mut view, 0.15, 180.0, vec![]);
+    let painted = frame(&ctx, &mut state, &mut view, 0.2, 180.0, vec![]);
+    centered(&painted, &view);
+    assert_eq!(state.primary(), caret);
+    assert_eq!(state.doc.text(), "αβ界 suffix long enough\n".repeat(100));
+    assert!(!state.doc.can_undo());
+    assert_eq!(view.center_request.take_offset(0.0, 1.0, 1.0, 1.0), None);
+}
