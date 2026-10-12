@@ -125,7 +125,7 @@ fn dropping_instance_lock_releases_it_while_real_child_is_gated_before_exec() {
     assert!(matches!(probe(directory.path()).unwrap(), Probe::Running));
     // CLOEXEC protects exec, not the actual fork-before-exec interval.
     // SAFETY: descriptor is owned and alive throughout this observation.
-    let flags = unsafe { libc::fcntl(lock._file.as_raw_fd(), libc::F_GETFD) };
+    let flags = unsafe { libc::fcntl(lock._file._file.as_raw_fd(), libc::F_GETFD) };
     assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
     let (announcement_read, announcement_write) = pipe();
     let (release_read, release_write) = pipe();

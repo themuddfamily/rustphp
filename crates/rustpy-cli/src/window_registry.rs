@@ -1,6 +1,5 @@
 //! Authenticated discovery of every IDE window, including secondary processes.
 //! Metadata is only a hint: an OS lease and a fresh endpoint proof are required.
-use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -31,7 +30,7 @@ pub struct ExpectedWindow {
 #[derive(Debug)]
 pub(crate) struct Registration {
     directory: PathBuf,
-    lease: Option<File>,
+    lease: Option<ipc::FileLease>,
     pub info: WindowInfo,
 }
 impl Registration {

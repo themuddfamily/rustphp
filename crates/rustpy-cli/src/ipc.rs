@@ -86,10 +86,28 @@ fn info_path(config_dir: &Path) -> PathBuf {
     config_dir.join(INFO_FILE)
 }
 
+/// Owns a successfully acquired lease; failed contenders never construct this guard.
+/// Deliberately non-cloneable: one owner releases this open file description.
+#[derive(Debug)]
+pub(crate) struct FileLease {
+    _file: File,
+}
+
+#[cfg(unix)]
+impl Drop for FileLease {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        // Closing alone does not release flock while a forked child still holds
+        // the same open file description. Unlock that description before close.
+        // SAFETY: this guard owns the live descriptor until Drop returns.
+        let _ = unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 /// The lock of the IDE instance for a configuration directory, held until dropped.
 #[derive(Debug)]
 pub struct InstanceLock {
-    _file: File,
+    _file: FileLease,
     config_dir: PathBuf,
 }
 
@@ -120,16 +138,16 @@ pub fn probe(config_dir: &Path) -> io::Result<Probe> {
     })
 }
 
-pub(crate) fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
+pub(crate) fn try_lock_file(path: &Path) -> io::Result<Option<FileLease>> {
     lock_file(path, true)
 }
 /// Discovery never creates a lease on behalf of a starting window.
-pub(crate) fn try_existing_lock_file(path: &Path) -> io::Result<Option<File>> {
+pub(crate) fn try_existing_lock_file(path: &Path) -> io::Result<Option<FileLease>> {
     lock_file(path, false)
 }
 
 #[cfg(unix)]
-fn lock_file(path: &Path, create: bool) -> io::Result<Option<File>> {
+fn lock_file(path: &Path, create: bool) -> io::Result<Option<FileLease>> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
     let file = OpenOptions::new()
@@ -149,7 +167,7 @@ fn lock_file(path: &Path, create: bool) -> io::Result<Option<File>> {
     // SAFETY: `flock` only reads the descriptor, which `file` keeps open.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if rc == 0 {
-        return Ok(Some(file));
+        return Ok(Some(FileLease { _file: file }));
     }
     let err = io::Error::last_os_error();
     if err.kind() == io::ErrorKind::WouldBlock {
@@ -160,7 +178,7 @@ fn lock_file(path: &Path, create: bool) -> io::Result<Option<File>> {
 }
 
 #[cfg(windows)]
-fn lock_file(path: &Path, create: bool) -> io::Result<Option<File>> {
+fn lock_file(path: &Path, create: bool) -> io::Result<Option<FileLease>> {
     use std::os::windows::fs::OpenOptionsExt;
     // An unshared handle: other opens fail until this process closes it or ends.
     match OpenOptions::new()
@@ -171,7 +189,7 @@ fn lock_file(path: &Path, create: bool) -> io::Result<Option<File>> {
         .share_mode(0)
         .open(path)
     {
-        Ok(f) => Ok(Some(f)),
+        Ok(file) => Ok(Some(FileLease { _file: file })),
         // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
         Err(e) if matches!(e.raw_os_error(), Some(32) | Some(33)) => Ok(None),
         Err(e) => Err(e),
@@ -179,14 +197,14 @@ fn lock_file(path: &Path, create: bool) -> io::Result<Option<File>> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn lock_file(path: &Path, create: bool) -> io::Result<Option<File>> {
+fn lock_file(path: &Path, create: bool) -> io::Result<Option<FileLease>> {
     OpenOptions::new()
         .read(true)
         .write(true)
         .create(create)
         .truncate(false)
         .open(path)
-        .map(Some)
+        .map(|file| Some(FileLease { _file: file }))
 }
 
 /// A new random token (64 hex digits).
@@ -1047,3 +1065,6 @@ mod tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod lock_fork_tests;
+
+#[cfg(all(test, unix))]
+mod file_lease_tests;
