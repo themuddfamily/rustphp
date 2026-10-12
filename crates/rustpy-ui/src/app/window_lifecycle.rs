@@ -658,7 +658,8 @@ mod tests {
         let (dir, mut app) = fixture();
         let path = dir.path().join("model.ipynb");
         let notebook = rustpy_notebook::new_notebook();
-        std::fs::write(&path, notebook.to_json()).unwrap();
+        let original_bytes = serde_json::to_vec(&notebook.to_json()).unwrap();
+        std::fs::write(&path, &original_bytes).unwrap();
         app.open_file(&path);
         for tab in &mut app.tabs {
             tab.state.doc.mark_saved();
@@ -688,7 +689,7 @@ mod tests {
         assert!(!tab.state.doc.is_modified());
         assert!(tab.notebook.as_ref().unwrap().dirty);
         assert_eq!(tab.notebook.as_ref().unwrap().nb.to_json(), before);
-        assert_eq!(std::fs::read_to_string(path).unwrap(), notebook.to_json());
+        assert_eq!(std::fs::read(path).unwrap(), original_bytes);
     }
     #[test]
     fn damaged_workspace_prepares_only_without_explicit_pending_intent() {
