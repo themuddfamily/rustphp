@@ -1916,11 +1916,7 @@ impl IdeApp {
             ui.add(egui::Slider::new(&mut e.caret_width, 1..=10));
         });
         ui.heading("Scrolling");
-        ui.add_enabled(
-            false,
-            egui::Checkbox::new(&mut e.smooth_scrolling, "Smooth scrolling"),
-        )
-        .on_disabled_hover_text("Not supported yet");
+        ui.checkbox(&mut e.smooth_scrolling, "Smooth scrolling");
         ui.checkbox(
             &mut e.scroll_beyond_end,
             "Scroll beyond the end of the file",
