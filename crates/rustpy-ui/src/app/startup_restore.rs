@@ -65,6 +65,43 @@ mod tests {
     }
 
     #[test]
+    fn changed_prepared_workspace_or_model_is_rejected_before_installation() {
+        for file in ["workspace.json", "project.json"] {
+            let root = tempfile::tempdir().unwrap();
+            let prepared = IdeApp::prepare_startup_project(root.path()).unwrap();
+            let path = root.path().join(".rustpy").join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let bytes = b"changed after preparation";
+            std::fs::write(&path, bytes).unwrap();
+            let mut app = IdeApp::new_welcome(Settings::default());
+            assert!(app.install_startup_project(prepared).is_err(), "{file}");
+            assert!(app.project.is_none());
+            assert!(app.tabs.is_empty());
+            assert!(app.workspace_client.is_none());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert!(rustpy_settings::WorkspaceStore::new(root.path())
+                .try_acquire_session()
+                .unwrap()
+                .is_some());
+        }
+    }
+
+    #[test]
+    fn removed_prepared_directory_is_rejected_before_installation() {
+        let container = tempfile::tempdir().unwrap();
+        let root = container.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let prepared = IdeApp::prepare_startup_project(&root).unwrap();
+        std::fs::rename(&root, container.path().join("moved")).unwrap();
+        let mut app = IdeApp::new_welcome(Settings::default());
+        assert!(app.install_startup_project(prepared).is_err());
+        assert!(app.project.is_none());
+        assert!(app.tabs.is_empty());
+        assert!(app.workspace_client.is_none());
+        assert!(!root.exists());
+    }
+
+    #[test]
     fn installation_retains_the_prepared_workspace_session() {
         let root = tempfile::tempdir().unwrap();
         let prepared = IdeApp::prepare_startup_project(root.path()).unwrap();
