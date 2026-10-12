@@ -70,13 +70,17 @@ fn external_listener_after_handoff_cannot_break_owned_debug_session() {
         eprintln!("python3 missing; skipping debugpy integration fixture");
         return;
     };
-    let available = Command::new(&python)
+    let mut probe = Command::new(&python)
         .args(["-c", "import debugpy"])
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
-        .stdin(Stdio::null())
-        .output()
-        .expect("probe debugpy interpreter");
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn debugpy interpreter probe");
+    drop(probe.stdin.take());
+    let available = probe.wait_with_output().expect("probe debugpy interpreter");
     if !available.status.success() {
         eprintln!("debugpy not installed; skipping integration fixture");
         return;
