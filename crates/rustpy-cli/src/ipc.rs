@@ -339,6 +339,7 @@ pub struct IncomingControl {
 }
 struct ControlReply {
     response: ControlResponse,
+    deadline: Instant,
     delivered: Option<mpsc::Sender<io::Result<()>>>,
 }
 /// Completion of the server's actual response write and flush. This is not
@@ -414,6 +415,7 @@ impl IncomingControl {
         self.reply
             .send(ControlReply {
                 response,
+                deadline: self.deadline,
                 delivered,
             })
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "control caller disconnected"))
@@ -1009,11 +1011,12 @@ fn serve_control(
         }
     }
     let timeout = Duration::from_millis(request.timeout_ms);
+    let deadline = Instant::now() + timeout;
     let (reply_tx, reply_rx) = mpsc::channel();
     let expired = Arc::new(AtomicBool::new(false));
     let incoming = IncomingControl {
         request: request.clone(),
-        deadline: Instant::now() + timeout,
+        deadline,
         expired: Arc::clone(&expired),
         reply: reply_tx,
     };
@@ -1025,7 +1028,7 @@ fn serve_control(
             wake();
         }
     }
-    let response = match reply_rx.recv_timeout(timeout) {
+    let response = match reply_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(reply) if valid_control_response(&request, &reply.response) => reply,
         Ok(_) => {
             expired.store(true, Ordering::SeqCst);
@@ -1040,7 +1043,16 @@ fn serve_control(
 }
 
 fn deliver_control_reply(stream: &mut TcpStream, reply: ControlReply) -> io::Result<()> {
-    let result = write_control(stream, &reply.response);
+    let result = (|| {
+        control_remaining(reply.deadline)?;
+        let mut line = serde_json::to_vec(&reply.response).map_err(io::Error::other)?;
+        line.push(b'\n');
+        control_write(stream, &line, reply.deadline)?;
+        stream.set_write_timeout(Some(control_remaining(reply.deadline)?))?;
+        stream.flush()?;
+        control_remaining(reply.deadline)?;
+        Ok(())
+    })();
     if let Some(delivered) = reply.delivered {
         let observed = result
             .as_ref()
