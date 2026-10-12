@@ -88,6 +88,33 @@ impl WorkspaceClient {
         Ok(())
     }
 
+    pub(super) fn quit_clean_provisional(&self) -> bool {
+        self.baseline.is_none()
+            && self.pending.file_encodings.is_empty()
+            && self.pending.interpreter.is_none()
+            && self.pending.startup_tasks.is_empty()
+            && self.pending.bookmarks.is_empty()
+            && self.pending.breakpoints.is_none()
+            && self.pending.watches.is_none()
+            && self.pending.legacy_roots.is_none()
+    }
+    pub(super) fn quit_guard_state(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.store.project(),
+                &self.baseline,
+                &self.shared_baseline,
+                &self.full_baseline,
+                &self.reference,
+                &self.pending,
+                &self.lease,
+                self.lease.as_ref().map(|lease| lease as *const _),
+                &self.error,
+                self.discarded
+            )
+        )
+    }
     #[cfg(test)]
     pub(super) fn session_lease_identity(&self) -> Option<*const WorkspaceSessionLease> {
         self.lease.as_ref().map(|lease| lease as *const _)

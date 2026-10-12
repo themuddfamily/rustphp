@@ -78,6 +78,7 @@ mod tools_ui;
 mod undo_history;
 mod updates_ui;
 mod vcs_gutter;
+pub mod window_lifecycle;
 mod workspace_ui;
 
 use find_bar::FindBar;
@@ -608,6 +609,8 @@ pub struct IdeApp {
     encoding_overrides: std::collections::HashMap<PathBuf, String>,
     encoding_generation: u64,
     workspace_client: Option<workspace_ui::WorkspaceClient>,
+    coordinated_quit: Option<window_lifecycle::WindowQuit>,
+    coordinated_quit_committed: bool,
     external_watches: std::collections::HashSet<PathBuf>,
     /// Macro recording: steps collected since Start.
     macro_recording: Option<Vec<String>>,
@@ -806,6 +809,8 @@ impl IdeApp {
             encoding_overrides: Default::default(),
             encoding_generation: 0,
             workspace_client: None,
+            coordinated_quit: None,
+            coordinated_quit_committed: false,
             external_watches: Default::default(),
             macro_recording: None,
             macro_playing: false,
@@ -11556,6 +11561,12 @@ impl eframe::App for IdeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.coordinated_quit_committed || self.coordinated_quit_active() {
+            // Committed draws only Close; uncommitted rejects native close and
+            // renders the dedicated guard without ordinary publication callbacks.
+            self.coordinated_quit_guard_ui(ui.ctx());
+            return;
+        }
         self.reconcile_document_markers();
         crate::i18n::sync_language(ui.ctx(), &self.settings.appearance.language);
         // Freeze detector: this frame ends when the guard drops (end of `ui`).
@@ -12513,11 +12524,17 @@ impl eframe::App for IdeApp {
     }
 
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        if self.coordinated_quit_active() || self.coordinated_quit_committed {
+            return;
+        }
         self.save_workspace();
         let _ = self.settings_to_persist().save();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.coordinated_quit_active() || self.coordinated_quit_committed {
+            return;
+        }
         self.save_workspace();
         let _ = self.settings_to_persist().save();
     }
