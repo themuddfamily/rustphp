@@ -250,7 +250,18 @@ mod tests {
     #[test]
     fn cancellation_drops_actual_private_listener_without_publishing_endpoint() {
         let bootstrap = Bootstrap::new().unwrap();
+        // Observe the owned kernel socket, not its reusable numeric address.
+        // Another parallel test can bind that address after our listener closes.
+        #[cfg(not(target_os = "linux"))]
         let address = bootstrap.address().unwrap();
+        #[cfg(target_os = "linux")]
+        let (descriptor_path, original_socket) = {
+            use std::os::fd::AsRawFd;
+            let path = format!("/proc/self/fd/{}", bootstrap.listener.as_raw_fd());
+            let socket = std::fs::read_link(&path).unwrap();
+            assert!(socket.to_string_lossy().starts_with("socket:["));
+            (path, socket)
+        };
         let pending = bootstrap.receive(123).unwrap();
         let incoming = pending.incoming.clone();
         drop(pending);
@@ -258,6 +269,15 @@ mod tests {
             incoming.recv_timeout(Duration::from_secs(2)),
             Err(crossbeam_channel::RecvTimeoutError::Disconnected)
         ));
+        #[cfg(target_os = "linux")]
+        match std::fs::read_link(descriptor_path) {
+            Ok(current) => assert_ne!(
+                current, original_socket,
+                "the exact owned listener must be released before disconnection"
+            ),
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+        }
+        #[cfg(not(target_os = "linux"))]
         assert!(TcpStream::connect(&address).is_err());
     }
     #[test]
