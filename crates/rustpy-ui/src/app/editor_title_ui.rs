@@ -70,6 +70,15 @@ impl IdeApp {
                     self.set_status("No project view is available for this path");
                     return;
                 };
+                // Match ProjectTree::top_of without probing disk. Ancestors
+                // outside every displayed root cannot be selected by that tree.
+                if !std::iter::once(&project.tree.root)
+                    .chain(project.tree.content_roots.iter())
+                    .any(|root| path.starts_with(root))
+                {
+                    self.set_status("This path is outside the project view's content roots");
+                    return;
+                }
                 project.tree.reveal(&path);
                 project.tree.request_focus();
                 self.left_tool = LeftTool::Project;
@@ -283,5 +292,43 @@ mod tests {
         assert_eq!(app.active, Some(1));
         assert!(!app.tabs[0].state.doc.can_undo());
         output.drop_without_applying_deltas();
+    }
+    #[test]
+    fn unavailable_ancestor_preserves_project_selection_and_tool_visibility() {
+        let mut app = app();
+        let root = PathBuf::from("/owned project");
+        let selected = root.join("old.py");
+        let mut tree = ProjectTree::new(root.clone());
+        tree.selected = Some(selected.clone());
+        app.project = Some(Project {
+            root: root.clone(),
+            tree,
+            analysis: Arc::new(Analysis::for_project(&root)),
+            run_configs: RunConfigStore::default(),
+            interpreters: vec![],
+            interpreter: None,
+            interpreter_rx: None,
+            git: None,
+            git_refreshed: -100.0,
+            git_branch: None,
+        });
+        app.left_tool = LeftTool::Structure;
+        app.layout.left_visible = false;
+        let target = Target {
+            document: app.tabs[0].state.doc.identity(),
+            path: app.tabs[0].state.path.clone().unwrap(),
+        };
+        app.consume_editor_title(target, editor_title::Intent::SelectIn(PathBuf::from("/")));
+        assert_eq!(
+            app.project.as_ref().unwrap().tree.selected.as_ref(),
+            Some(&selected)
+        );
+        assert_eq!(app.left_tool, LeftTool::Structure);
+        assert!(!app.layout.left_visible);
+        assert!(app
+            .status
+            .as_ref()
+            .is_some_and(|(message, _)| message.contains("outside")));
+        assert!(!app.tabs[0].state.doc.can_undo());
     }
 }
