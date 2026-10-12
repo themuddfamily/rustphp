@@ -51,6 +51,7 @@ pub mod scratches;
 pub mod search_ui;
 pub mod services_panel;
 pub mod switcher;
+mod status_text;
 pub mod symbol_index;
 pub mod terminal_panel;
 pub mod test_panel;

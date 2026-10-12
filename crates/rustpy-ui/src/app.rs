@@ -7514,7 +7514,7 @@ impl IdeApp {
                 self.status_bar_widgets(ui);
                 let tab_info = self.active.and_then(|i| self.tabs.get(i)).map(|tab| {
                     let pos = tab.state.primary_position();
-                    let sel: usize = tab.state.carets.iter().map(|k| usize::from(k.range().len())).sum();
+                    let sel = crate::status_text::selected_codepoints(&tab.state.doc, tab.state.carets.iter().map(|k| k.range()));
                     let mut pos_text = pos.to_string();
                     if sel > 0 {
                         pos_text.push_str(&format!(" ({sel} chars)"));
