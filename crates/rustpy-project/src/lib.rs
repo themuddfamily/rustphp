@@ -4,6 +4,8 @@ pub mod config;
 pub mod env;
 pub mod files;
 pub mod interpreter;
+#[cfg(all(test, unix))]
+mod interpreter_provider_fixture;
 pub mod probe;
 pub mod project;
 pub mod scope;

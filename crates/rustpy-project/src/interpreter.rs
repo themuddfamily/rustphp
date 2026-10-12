@@ -594,11 +594,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn recorded_external_provider_keeps_symlink_identity_and_falls_back_when_invalid() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::symlink;
         let dir = tempfile::tempdir().unwrap();
         let provider = dir.path().join("provider");
-        std::fs::write(&provider, "#!/bin/sh\nprintf '%s\n' '{\"version\":\"3.12.1\",\"prefix\":\"/external/env\",\"base_prefix\":\"/usr\",\"path\":[],\"platform\":\"linux\"}'\n").unwrap();
-        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::interpreter_provider_fixture::provision(dir.path());
         let recorded = dir.path().join("venv-python");
         symlink(&provider, &recorded).unwrap();
         let candidates = vec![(provider.clone(), "system".to_string())];
@@ -617,8 +616,6 @@ mod tests {
             provider
         );
         let malformed = dir.path().join("malformed");
-        std::fs::write(&malformed, "#!/bin/sh\necho malformed\n").unwrap();
-        std::fs::set_permissions(&malformed, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(
             discover_candidates(candidates, Some(&malformed), probe)[0].path,
             provider
