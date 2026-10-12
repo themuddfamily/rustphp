@@ -6845,18 +6845,18 @@ impl IdeApp {
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
         if matches!(self.dialog, Dialog::StringPaste(_)) {
-            self.launcher.reset_ctrl_gesture();
+            self.run_panel.launcher.reset_ctrl_gesture();
             return;
         }
         self.emacs_observe_frame(ui);
         // Settings › Keymap recording a shortcut owns every key (it is recorded, not run).
         if self.capture_shortcut_keys(ui.ctx()) {
-            self.launcher.reset_ctrl_gesture();
+            self.run_panel.launcher.reset_ctrl_gesture();
             self.search_everywhere_gesture.reset();
             return;
         }
         if self.navigation_bar_keys(ui.ctx()) {
-            self.launcher.reset_ctrl_gesture();
+            self.run_panel.launcher.reset_ctrl_gesture();
             self.search_everywhere_gesture.reset();
             return;
         }
@@ -11718,7 +11718,7 @@ impl eframe::App for IdeApp {
         }
         self.permissions_window_focused = focused;
         if self.coordinated_quit_committed || self.coordinated_quit_active() {
-            self.launcher.reset_ctrl_gesture();
+            self.run_panel.launcher.reset_ctrl_gesture();
             self.emacs_editing.interrupt();
             // Committed draws only Close; uncommitted rejects native close and
             // renders the dedicated guard without ordinary publication callbacks.
