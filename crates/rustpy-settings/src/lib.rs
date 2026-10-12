@@ -839,6 +839,12 @@ pub struct Workspace {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub file_encodings: Vec<FileEncodingOverride>,
     pub active_file: Option<PathBuf>,
+    /// Optional two-group editor layout. Older flat sessions omit this field.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_editor_layout"
+    )]
+    pub editor_layout: Option<EditorLayout>,
     pub expanded_dirs: Vec<PathBuf>,
     pub tool_windows: ToolWindowLayout,
     pub interpreter: Option<PathBuf>,
@@ -1010,6 +1016,208 @@ pub struct OpenFileState {
     pub pinned: bool,
 }
 
+/// Physical editor placement; these names describe the visible panes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EditorSplit {
+    SideBySide,
+    Stacked,
+}
+
+/// One file's group membership, keyed by its path rather than a runtime tab ID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditorGroupMember {
+    pub path: PathBuf,
+    pub group: u8,
+}
+
+/// Outer window origin and inner client size in logical screen coordinates.
+/// Negative positions support monitors
+/// left of or above the primary display. Invalid bounds are discarded on load.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LogicalScreenBounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+impl LogicalScreenBounds {
+    fn is_valid(self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.x.abs() <= 1_000_000.0
+            && self.y.abs() <= 1_000_000.0
+            && self.width.is_finite()
+            && self.height.is_finite()
+            && (64.0..=16_384.0).contains(&self.width)
+            && (64.0..=16_384.0).contains(&self.height)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DetachedEditorState {
+    pub path: PathBuf,
+    pub bounds: Option<LogicalScreenBounds>,
+}
+
+/// Optional session placement. Membership is reconciled in open-file order,
+/// and an unusable split becomes one group without dropping valid files.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct EditorLayout {
+    pub groups: Vec<EditorGroupMember>,
+    pub split: Option<EditorSplit>,
+    pub split_fraction: f32,
+    pub group_active: [Option<PathBuf>; 2],
+    pub detached: Option<DetachedEditorState>,
+}
+impl Default for EditorLayout {
+    fn default() -> Self {
+        Self {
+            groups: Vec::new(),
+            split: None,
+            split_fraction: 0.5,
+            group_active: [None, None],
+            detached: None,
+        }
+    }
+}
+impl EditorLayout {
+    /// Normalize metadata only; opening/decoding files remains the caller's job.
+    /// Missing group records mean group zero; the first duplicate record wins.
+    pub fn normalize(&mut self, open_files: &[OpenFileState], active_file: Option<&Path>) {
+        if !self.split_fraction.is_finite() || !(0.1..=0.9).contains(&self.split_fraction) {
+            self.split_fraction = 0.5;
+        }
+        let mut groups = Vec::new();
+        for file in open_files {
+            if groups.iter().any(|member: &EditorGroupMember| {
+                rustpy_core::vfs::normalize_path(&member.path)
+                    == rustpy_core::vfs::normalize_path(&file.path)
+            }) {
+                continue;
+            }
+            let group = self
+                .groups
+                .iter()
+                .find(|member| {
+                    rustpy_core::vfs::normalize_path(&member.path)
+                        == rustpy_core::vfs::normalize_path(&file.path)
+                })
+                .map(|member| if member.group == 1 { 1 } else { 0 })
+                .unwrap_or(0);
+            groups.push(EditorGroupMember {
+                path: file.path.clone(),
+                group,
+            });
+        }
+        if self.split.is_none()
+            || !groups.iter().any(|member| member.group == 0)
+            || !groups.iter().any(|member| member.group == 1)
+        {
+            self.split = None;
+            for member in &mut groups {
+                member.group = 0;
+            }
+        }
+        for group in 0..2 {
+            let find = |path: &Path| {
+                groups
+                    .iter()
+                    .find(|member| {
+                        member.group as usize == group
+                            && rustpy_core::vfs::normalize_path(&member.path)
+                                == rustpy_core::vfs::normalize_path(path)
+                    })
+                    .map(|member| member.path.clone())
+            };
+            self.group_active[group] = self.group_active[group]
+                .as_deref()
+                .and_then(find)
+                .or_else(|| active_file.and_then(find))
+                .or_else(|| {
+                    groups
+                        .iter()
+                        .find(|member| member.group as usize == group)
+                        .map(|member| member.path.clone())
+                });
+        }
+        if let Some(detached) = &mut self.detached {
+            if let Some(member) = groups.iter().find(|member| {
+                rustpy_core::vfs::normalize_path(&member.path)
+                    == rustpy_core::vfs::normalize_path(&detached.path)
+            }) {
+                detached.path = member.path.clone();
+                if detached.bounds.is_some_and(|bounds| !bounds.is_valid()) {
+                    detached.bounds = None;
+                }
+            } else {
+                self.detached = None;
+            }
+        }
+        self.groups = groups;
+    }
+}
+impl<'de> Deserialize<'de> for EditorLayout {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let mut layout = Self::default();
+        let path =
+            |value: &serde_json::Value| serde_json::from_value::<PathBuf>(value.clone()).ok();
+        if let Some(groups) = value.get("groups").and_then(serde_json::Value::as_array) {
+            layout.groups = groups
+                .iter()
+                .filter_map(|member| {
+                    Some(EditorGroupMember {
+                        path: path(member.get("path")?)?,
+                        group: if member.get("group").and_then(serde_json::Value::as_u64) == Some(1)
+                        {
+                            1
+                        } else {
+                            0
+                        },
+                    })
+                })
+                .collect();
+        }
+        layout.split = value
+            .get("split")
+            .and_then(|value| serde_json::from_value(value.clone()).ok());
+        layout.split_fraction = value
+            .get("split_fraction")
+            .and_then(serde_json::Value::as_f64)
+            .map(|n| n as f32)
+            .filter(|n| n.is_finite() && (0.1..=0.9).contains(n))
+            .unwrap_or(0.5);
+        if let Some(active) = value
+            .get("group_active")
+            .and_then(serde_json::Value::as_array)
+        {
+            for (index, value) in active.iter().take(2).enumerate() {
+                layout.group_active[index] = path(value);
+            }
+        }
+        layout.detached = value.get("detached").and_then(|value| {
+            let path = path(value.get("path")?)?;
+            let bounds = value
+                .get("bounds")
+                .and_then(|value| serde_json::from_value::<LogicalScreenBounds>(value.clone()).ok())
+                .filter(|bounds| bounds.is_valid());
+            Some(DetachedEditorState { path, bounds })
+        });
+        Ok(layout)
+    }
+}
+/// Invalid layout fields must not invalidate unrelated, valid flat session data.
+pub(crate) fn deserialize_editor_layout<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<EditorLayout>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if !value.is_object() {
+        return Ok(None);
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
 /// Which tool windows a project shows, restored when it opens again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1091,6 +1299,27 @@ impl Workspace {
                 None => p.starts_with(project).then(|| p.to_path_buf()),
             }
         });
+        self.normalize_editor_layout();
+    }
+
+    pub(crate) fn normalize_editor_layout(&mut self) {
+        if let Some(layout) = &mut self.editor_layout {
+            layout.normalize(&self.open_files, self.active_file.as_deref());
+            self.active_file = self
+                .active_file
+                .as_deref()
+                .and_then(|path| {
+                    self.open_files
+                        .iter()
+                        .find(|file| {
+                            rustpy_core::vfs::normalize_path(&file.path)
+                                == rustpy_core::vfs::normalize_path(path)
+                        })
+                        .map(|file| file.path.clone())
+                })
+                .or_else(|| layout.group_active[0].clone())
+                .or_else(|| layout.group_active[1].clone());
+        }
     }
 
     /// Checked atomic compatibility replacement. For concurrent edits use
@@ -1152,6 +1381,26 @@ impl Workspace {
         self.recent_files = self.recent_files.iter().filter_map(|p| f(p)).collect();
         self.source_roots = self.source_roots.iter().filter_map(|p| f(p)).collect();
         self.excluded_dirs = self.excluded_dirs.iter().filter_map(|p| f(p)).collect();
+        if let Some(layout) = &mut self.editor_layout {
+            layout.groups = std::mem::take(&mut layout.groups)
+                .into_iter()
+                .filter_map(|mut member| {
+                    f(&member.path).map(|path| {
+                        member.path = path;
+                        member
+                    })
+                })
+                .collect();
+            for active in &mut layout.group_active {
+                *active = active.as_deref().and_then(&f);
+            }
+            layout.detached = layout.detached.take().and_then(|mut detached| {
+                f(&detached.path).map(|path| {
+                    detached.path = path;
+                    detached
+                })
+            });
+        }
     }
 }
 

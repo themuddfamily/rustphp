@@ -240,13 +240,17 @@ impl IdeApp {
         self.sync_external_file_watches();
         self.active = None;
         self.detached = None;
+        self.detached_bounds = None;
+        self.detached_bounds_pending = false;
+        self.split = None;
+        self.split_fraction = 0.5;
         self.closed_tabs.clear();
         self.group_active = [None, None];
     }
 
     /// Keeps pinned tabs first (stable within each group) and the active /
     /// detached tab indices pointing at the same editors.
-    fn sort_pinned_first(&mut self) {
+    pub(super) fn sort_pinned_first(&mut self) {
         let active = self
             .active
             .and_then(|i| self.tabs.get(i))
