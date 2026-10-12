@@ -809,9 +809,7 @@ mod tests {
         }
         let mut app = dir.app();
         let ctx = egui::Context::default();
-        ctx.data_mut(|d| {
-            d.insert_temp(egui::Id::new("nav_bar_test_wheel_diagnostics"), true)
-        });
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("nav_bar_test_wheel_diagnostics"), true));
         app.focus_navigation_bar(&ctx);
         key(&mut app, &ctx, egui::Key::ArrowDown);
         for _ in 0..20 {
