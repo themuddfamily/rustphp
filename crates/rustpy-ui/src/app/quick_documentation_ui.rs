@@ -4,7 +4,7 @@ use super::*;
 use rustpy_semantic::Inferer;
 use rustpy_text::DocumentId;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Entry {
     info: HoverInfo,
     external: Option<String>,
@@ -46,12 +46,11 @@ impl Default for DocumentationUi {
 }
 impl DocumentationUi {
     fn push(&mut self, entry: Entry) {
-        if self.history.get(self.index).is_some_and(|old| {
-            old.path == entry.path
-                && old.offset == entry.offset
-                && old.info.signature == entry.info.signature
-                && old.info.docstring == entry.info.docstring
-        }) {
+        if self
+            .history
+            .get(self.index)
+            .is_some_and(|old| old == &entry)
+        {
             return;
         }
         self.history.truncate(self.index.saturating_add(1));
@@ -747,6 +746,44 @@ mod tests {
             app.quick_doc.is_some(),
             "same symbol can reopen after leaving closed popup"
         );
+    }
+    #[test]
+    fn shared_definition_equal_offsets_keep_new_captured_context_and_display_authority() {
+        let mut state = DocumentationUi::default();
+        let first = Entry {
+            info: HoverInfo {
+                signature: "shared()".into(),
+                docstring: Some("[local](python:local)".into()),
+                origin: Some("library".into()),
+                kind: Some("function"),
+            },
+            external: Some("https://first.example/docs".into()),
+            path: PathBuf::from("/library/shared.py"),
+            offset: TextSize::new(10),
+            context: PathBuf::from("/project/first.py"),
+            peps: vec![],
+        };
+        state.push(first.clone());
+        state.push(first.clone());
+        assert_eq!(state.history.len(), 1);
+        let second = Entry {
+            context: PathBuf::from("/project/second.py"),
+            ..first
+        };
+        state.push(second.clone());
+        assert_eq!(state.history.len(), 2);
+        assert_eq!(state.current().unwrap().context, second.context);
+        state.push(Entry {
+            external: Some("https://second.example/docs".into()),
+            peps: vec![634],
+            ..second
+        });
+        assert_eq!(state.history.len(), 3);
+        assert_eq!(
+            state.current().unwrap().external.as_deref(),
+            Some("https://second.example/docs")
+        );
+        assert_eq!(state.current().unwrap().peps, vec![634]);
     }
     #[test]
     fn markdown_formats_unicode_and_link_schemes_are_bounded_and_preserved() {
