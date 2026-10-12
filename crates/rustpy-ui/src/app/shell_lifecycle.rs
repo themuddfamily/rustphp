@@ -2,6 +2,11 @@
 //! global orchestration; standalone apps keep their existing local close guards.
 use super::IdeApp;
 impl IdeApp {
+    #[cfg(test)]
+    pub(crate) fn testing_edit_active_document(&mut self, text: &str) {
+        let active = self.active.expect("test requires an active editor");
+        self.tabs[active].state.doc.insert(0, text);
+    }
     pub(crate) fn manage_shell_lifecycle(&mut self) {
         self.shell_managed_window = true;
     }

@@ -1043,7 +1043,7 @@ fn serve_control(
 }
 
 fn deliver_control_reply(stream: &mut TcpStream, reply: ControlReply) -> io::Result<()> {
-    let result = (|| {
+    let result: io::Result<()> = (|| {
         control_remaining(reply.deadline)?;
         let mut line = serde_json::to_vec(&reply.response).map_err(io::Error::other)?;
         line.push(b'\n');
