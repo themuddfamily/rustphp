@@ -303,7 +303,7 @@ impl IdeApp {
         self.terminate_processes();
         self.test_panel.stop_quit_process();
         self.py_console.stop_quit_process();
-        self.pkg_panel.stop_quit_process();
+        self.packages_panel.stop_quit_process();
         for tab in &mut self.tabs {
             if let Some(notebook) = &mut tab.notebook {
                 notebook.stop_quit_process();
@@ -432,7 +432,7 @@ impl IdeApp {
         if self.pending_venv.is_some() {
             labels.push("Project setup".into());
         }
-        if self.pkg_panel.is_running() {
+        if self.packages_panel.is_running() {
             labels.push("Package operation".into());
         }
         for tab in &self.tabs {
@@ -470,7 +470,7 @@ impl IdeApp {
                     .map(|setup| setup.quit_guard_state()),
                 self.test_panel.quit_process_state(),
                 self.py_console.quit_process_state(),
-                self.pkg_panel.quit_process_state(),
+                self.packages_panel.quit_process_state(),
                 self.tabs
                     .iter()
                     .filter_map(|tab| tab
