@@ -16,11 +16,11 @@ use crate::actions::{Action, Keymap};
 use crate::theme::{mono_family, rgb, UiTheme};
 
 type ColorCache = (
-        rustpy_text::DocumentId,
-        u64,
-        super::Language,
-        bool,
-        std::sync::Arc<Vec<super::color_preview::ColorPreview>>,
+    rustpy_text::DocumentId,
+    u64,
+    super::Language,
+    bool,
+    std::sync::Arc<Vec<super::color_preview::ColorPreview>>,
 );
 
 /// Per-tab view state that is not part of the document model.
