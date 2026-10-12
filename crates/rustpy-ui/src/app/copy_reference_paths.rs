@@ -313,8 +313,10 @@ mod tests {
         let project = app.project.as_mut().unwrap();
         project.tree.content_roots.push(outer.clone());
         project.tree.source_roots.insert(source.clone());
-        project.analysis.resolver =
-            code_insight::resolver_for(vec![project.root.clone(), outer, source], None);
+        project.analysis = Arc::new(Analysis::new(code_insight::resolver_for(
+            vec![project.root.clone(), outer, source],
+            None,
+        )));
         app.open_file(&file);
         let index = app.opened_editor_index(&file).unwrap();
         app.tabs[index].state.go_to_line(3, Some(9));

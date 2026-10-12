@@ -304,7 +304,7 @@ fn hidden_fold_marker_click_reveals_actual_source_without_a_text_click_or_edit()
     let source = "def f():\n    hidden = 'π😀'\n    return hidden\n\noutside = 1\n";
     let ctx = context();
     let mut state = EditorState::from_text(source, Language::Python);
-    state.collapse_all();
+    state.collapse_all_folds();
     assert!(!state.hidden_line_ranges().is_empty());
     let offset = state.doc.line_range(1).start() + TextSize::new(4);
     let highlights = [TextRange::empty(offset)];
