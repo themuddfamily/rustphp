@@ -3691,3 +3691,7 @@ mod virtual_space_view_tests;
 #[cfg(test)]
 #[path = "view_inspection_stripe_tests.rs"]
 mod inspection_stripe_tests;
+
+#[cfg(test)]
+#[path = "view_code_vision_tests.rs"]
+mod code_vision_tests;

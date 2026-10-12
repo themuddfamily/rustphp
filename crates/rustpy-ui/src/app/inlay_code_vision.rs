@@ -219,11 +219,12 @@ fn declaration_lines(snapshot: &AnalysisSnapshot, path: &std::path::Path) -> Vec
             let start = usize::from(range.start());
             let end = usize::from(range.end());
             let first = text[..start].bytes().filter(|byte| *byte == b'\n').count();
-            // Exclude the next empty line when the AST ends immediately after LF.
-            let last_byte = end.saturating_sub(1).max(start);
-            let end_line = text[..last_byte]
-                .bytes()
-                .filter(|byte| *byte == b'\n')
+            // Parser ranges retain trailing trivia. Author coverage ends at
+            // the declaration's last non-whitespace byte, not following blanks.
+            let end = start + text[start..end].trim_end().len();
+            let end_line = text.as_bytes()[..end]
+                .iter()
+                .filter(|byte| **byte == b'\n')
                 .count()
                 + 1;
             Some(first..end_line)
@@ -481,6 +482,24 @@ mod tests {
         };
         assert_eq!(usages[0].usages, 1);
         assert!(scheduler.published.as_ref().unwrap().0.matches(&newest));
+    }
+    #[test]
+    fn declaration_author_ranges_handle_unicode_eof_and_multiple_trailing_blanks() {
+        for text in [
+            "def π():\n    return '🙂'",
+            "def π():\n    return '🙂'\n\n\t \n",
+            "def π():\n    return '🙂'\r\n\r\n",
+        ] {
+            let (_directory, request) = fixture();
+            request.analysis.set_file_text(&request.stamp.path, text);
+            let snapshot = request
+                .analysis
+                .snapshot(&request.stamp.project.files, &CancellationToken::new())
+                .unwrap();
+            let ranges = declaration_lines(&snapshot, &request.stamp.path);
+            assert_eq!(ranges.len(), 1);
+            assert_eq!(ranges[0], 0..2, "{text:?}");
+        }
     }
     #[test]
     fn declaration_author_ranges_are_unicode_safe_and_exclude_following_empty_line() {
