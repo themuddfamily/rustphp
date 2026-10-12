@@ -457,6 +457,10 @@ pub fn show(
     } else {
         Vec::new()
     };
+    let hidden = super::doc_render::merge_hidden(
+        &hidden,
+        super::doc_render::hidden_comment_lines(state),
+    );
     let avail_pre = ui.available_rect_before_wrap();
     let soft_wrap = cfg.settings.soft_wrap;
     let wrap_cols = if soft_wrap {
@@ -888,8 +892,10 @@ pub fn show(
         // ---- indent guides & right margin ----------------------------------
         if cfg.settings.show_right_margin {
             // The file's margin: EditorConfig `max_line_length` overrides the setting.
-            let x = text_origin.x + cfg.opts.right_margin as f32 * char_w;
-            painter.line_segment([Pos2::new(x, clip.top()), Pos2::new(x, clip.bottom())], Stroke::new(1.0, rgb(cfg.scheme.editor.right_margin)));
+            for column in super::hard_wrap::visual_guide_columns(cfg.opts.right_margin, &cfg.settings.visual_guides) {
+                let x = text_origin.x + column as f32 * char_w;
+                painter.line_segment([Pos2::new(x, clip.top()), Pos2::new(x, clip.bottom())], Stroke::new(1.0, rgb(cfg.scheme.editor.right_margin)));
+            }
         }
         if cfg.settings.show_indent_guides {
             let guide = Stroke::new(1.0, rgb(cfg.scheme.editor.indent_guide));
@@ -2648,6 +2654,64 @@ mod clone_caret_gesture_tests {
             super::super::doc_render::shown_regions(&mut state, &[]).len(),
             1
         );
+    }
+
+    #[test]
+    fn actual_view_draws_distinct_file_margin_and_auxiliary_guides() {
+        let mut state = EditorState::from_text("value = 1\n", super::super::Language::Python);
+        let mut settings = EditorSettings {
+            right_margin: 120,
+            visual_guides: vec![120, 79, 80, 80, 0],
+            ..Default::default()
+        };
+        let scheme = ColorScheme::darcula();
+        let theme = UiTheme::dark();
+        let opts = EditOptions { right_margin: 79, ..Default::default() };
+        let keymap = Keymap::default_keymap();
+        let mut view = EditorView::new(egui::Id::new("reader-fold-test"));
+        let cfg = |settings| ViewConfig {
+            scheme: &scheme,
+            theme: &theme,
+            settings,
+            opts: &opts,
+            keymap: &keymap,
+            font_size: 14.0,
+            search_highlights: &[],
+            request_focus: false,
+            run_lines: &[],
+            line_changes: &[],
+            breakpoints: &[],
+            exec_line: None,
+            inline_values: &[],
+            bookmarks: &[],
+            annotations: None,
+            coverage: &[],
+            keyboard: false,
+        };
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let guide_xs = |settings: &EditorSettings, state: &mut EditorState, view: &mut EditorView| {
+            let output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 600.0))),
+                ..Default::default()
+            }, |ui| { show(ui, state, view, &cfg(settings)); });
+            let mut xs = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::LineSegment { points, stroke }
+                    if stroke.color == rgb(scheme.editor.right_margin)
+                        && points[0].x == points[1].x && points[1].y - points[0].y > 100.0 => Some(points[0].x),
+                _ => None,
+            }).collect::<Vec<_>>();
+            xs.sort_by(f32::total_cmp);
+            output.drop_without_applying_deltas();
+            xs
+        };
+        let xs = guide_xs(&settings, &mut state, &mut view);
+        assert_eq!(xs.len(), 3, "zero and duplicate columns must not draw extra guides");
+        let char_w = ctx.fonts_mut(|fonts| fonts.glyph_width(&FontId::new(14.0, mono_family(false, false)), 'M'));
+        assert!((xs[1] - xs[0] - char_w).abs() < 0.1, "79 and 80 are adjacent columns");
+        assert!((xs[2] - xs[1] - 40.0 * char_w).abs() < 0.1, "configured 120 remains an auxiliary guide");
+        settings.show_right_margin = false;
+        assert!(guide_xs(&settings, &mut state, &mut view).is_empty());
     }
 
     #[test]

@@ -417,6 +417,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                     e.detect_indents,
                 ) = (0, 0, false, 0, false);
                 e.visual_guides.clear();
+                e.wrap_on_typing = false;
                 (
                     e.inlay_parameter_hints,
                     e.inlay_type_hints,
@@ -454,6 +455,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                     a.indent_size,
                     a.use_tab_character,
                     a.right_margin,
+                    a.wrap_on_typing,
                     &a.visual_guides,
                     a.detect_indents,
                 ) != (
@@ -461,6 +463,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                     b.indent_size,
                     b.use_tab_character,
                     b.right_margin,
+                    b.wrap_on_typing,
                     &b.visual_guides,
                     b.detect_indents,
                 )
@@ -2286,6 +2289,8 @@ impl IdeApp {
         });
         ui.checkbox(&mut e.detect_indents, "Detect and use existing file indents for editing").on_hover_text("A file that is consistently indented with tabs or another number of spaces keeps its indentation (an .editorconfig or the status-bar Indent widget still wins).");
         ui.heading("Wrapping and Braces");
+        ui.checkbox(&mut e.wrap_on_typing, "Wrap text at right margin while typing")
+            .on_hover_text("Wraps plain text, Python comments and bracket continuations. Preserves long words, string literals and statements that require explicit continuation.");
         ui.horizontal(|ui| {
             ui.label("Hard wrap at (columns)");
             ui.add(egui::Slider::new(&mut e.right_margin, 40..=200));
@@ -3083,6 +3088,10 @@ mod tests {
             !page_modified(SettingsPage::EditorGeneral, &old, &new),
             "font fields belong to the Font page"
         );
+        let mut wrapping = old.clone();
+        wrapping.editor.wrap_on_typing = true;
+        assert!(page_modified(SettingsPage::CodeStyle, &old, &wrapping));
+        assert!(!page_modified(SettingsPage::EditorGeneral, &old, &wrapping));
         new.editor.tab_size = 2;
         assert!(page_modified(SettingsPage::CodeStyle, &old, &new));
         new.editor.show_line_numbers = !new.editor.show_line_numbers;
