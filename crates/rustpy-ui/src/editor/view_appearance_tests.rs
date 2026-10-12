@@ -517,7 +517,7 @@ fn actual_definition_and_color_caches_invalidate_on_equal_version_document_swap(
 fn actual_dense_color_line_uses_readable_swatches_and_explicit_overflow() {
     let source = format!(
         "a {{ background: linear-gradient({}); }}",
-        vec!["#123456"; 120].join(", ")
+        ["#123456"; 120].join(", ")
     );
     let mut state = EditorState::from_text(&source, Language::Css);
     let mut view = EditorView::new(egui::Id::new("dense-color-preview"));
