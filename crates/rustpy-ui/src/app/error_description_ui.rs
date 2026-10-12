@@ -383,12 +383,21 @@ mod tests {
         for owner in 0..4 {
             let (mut app, root) = app();
             if owner == 3 {
+                let diagnostics = app.tabs[0].state.extra_diagnostics.clone();
                 app.open_project(root.path());
+                app.open_file(&root.path().join("problems.py"));
+                let state = &mut app.tabs[0].state;
+                state.semantic_version = Some(state.doc.version());
+                state.extra_diagnostics = diagnostics;
             }
             app.tabs[0]
                 .state
                 .set_carets(vec![Caret::at(TextSize::new(8))]);
             app.show_error_description();
+            assert!(
+                app.error_description.popup.is_some(),
+                "owner {owner} needs a live description"
+            );
             let ctx = egui::Context::default();
             match owner {
                 0 => app.everywhere.visible = true,
