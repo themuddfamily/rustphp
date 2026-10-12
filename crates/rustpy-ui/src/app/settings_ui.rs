@@ -37,6 +37,7 @@ pub(super) enum SettingsPage {
     LiveTemplates,
     FileTemplates,
     TextMateBundles,
+    Todo,
     Interpreter,
     ProjectStructure,
     Terminal,
@@ -78,6 +79,7 @@ impl SettingsPage {
             SettingsPage::LiveTemplates => "Editor › Live Templates",
             SettingsPage::FileTemplates => "Editor › File and Code Templates",
             SettingsPage::TextMateBundles => "Editor › TextMate Bundles",
+            SettingsPage::Todo => "Editor › TODO",
             SettingsPage::Interpreter => "Project › Python Interpreter",
             SettingsPage::ProjectStructure => "Project › Project Structure",
             SettingsPage::Terminal => "Tools › Terminal",
@@ -121,6 +123,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Inspections", SettingsPage::Inspections),
             ("Live Templates", SettingsPage::LiveTemplates),
             ("TextMate Bundles", SettingsPage::TextMateBundles),
+            ("TODO", SettingsPage::Todo),
             ("Reader Mode", SettingsPage::ReaderMode),
             ("File and Code Templates", SettingsPage::FileTemplates),
         ],
@@ -388,6 +391,7 @@ fn take_recorder_presses(input: &mut egui::InputState) -> Vec<(egui::Key, egui::
 pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) -> bool {
     let (a, b) = (&old.editor, &new.editor);
     match page {
+        SettingsPage::Todo => old.todo != new.todo,
         SettingsPage::Appearance => {
             old.appearance != new.appearance
                 || old.reopen_last_project != new.reopen_last_project
@@ -1313,6 +1317,7 @@ impl IdeApp {
                     SettingsPage::LiveTemplates => self.page_live_templates(ui),
                     SettingsPage::FileTemplates => self.page_file_templates(ui),
                     SettingsPage::TextMateBundles => self.page_textmate_bundles(ui),
+                    SettingsPage::Todo => self.todo_settings(ui),
                     SettingsPage::Interpreter => self.page_interpreter(ui),
                     SettingsPage::ProjectStructure => self.page_project_structure(ui),
                     SettingsPage::Notifications => self.page_notifications(ui),
@@ -3405,3 +3410,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "todo_settings_connected_tests.rs"]
+mod todo_settings_connected_tests;
