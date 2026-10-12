@@ -169,24 +169,42 @@ fn actual_overwrite_blocks_use_wide_unicode_and_tab_glyph_geometry() {
         let frame = paint(&ctx, &mut state, &mut view, &settings, 0.0, true, true);
         let rect = view.caret_screen_rect.unwrap();
         assert_eq!(carets(&frame), vec![rect]);
-        let expected = ctx
-            .fonts_mut(|fonts| {
-                fonts.layout_no_wrap(
-                    if source.starts_with('\t') {
-                        "    ".into()
-                    } else {
-                        "界".into()
-                    },
-                    FontId::new(14.0, mono_family(false, false)),
-                    Color32::WHITE,
-                )
+        // Galley::size is pixel-rounded overall layout bounds, not the
+        // measured source-cell advances used for the painted caret. Inspect
+        // the actual text primitive and independently sum its source glyphs.
+        let displayed = if source.starts_with('\t') {
+            "    x"
+        } else {
+            "界x"
+        };
+        let text = frame
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == displayed => Some(text),
+                _ => None,
             })
-            .size()
-            .x;
+            .expect("the source text must actually be painted");
+        let count = if source.starts_with('\t') { 4 } else { 1 };
+        let row = &text.galley.rows[0];
         assert!(
-            (rect.width() - expected).abs() < 0.1,
-            "{source:?}: {rect:?} versus {expected}"
+            row.glyphs.len() > count,
+            "following source glyph must remain outside caret"
         );
+        let expected: f32 = row.glyphs[..count]
+            .iter()
+            .map(|glyph| glyph.advance_width)
+            .sum();
+        assert!(
+            (rect.width() - expected).abs() < 0.01,
+            "{source:?}: {rect:?} versus actual source glyph advances {expected}"
+        );
+        if source.starts_with('\t') {
+            assert!(
+                rect.width() > 3.9 * row.glyphs[0].advance_width,
+                "tab overwrite must cover all four expanded source cells"
+            );
+        }
         assert!(
             rect.height() > 10.0,
             "overwrite overrides underscore thickness"
