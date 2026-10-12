@@ -135,8 +135,12 @@ fn completion(app: &mut IdeApp, kind: CompletionKind, label: &str) {
         label: label.into(),
         kind,
         detail: String::new(),
-        insert: label.into(),
-        caret_offset: None,
+        insert: if kind == CompletionKind::Function {
+            format!("{label}()").into()
+        } else {
+            label.into()
+        },
+        caret_offset: (kind == CompletionKind::Function).then_some(label.len() + 1),
         priority: 100,
     }];
     app.completion.selected = 0;
