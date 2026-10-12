@@ -1174,6 +1174,52 @@ mod rerun_tests {
         app
     }
 
+    #[test]
+    fn actual_launcher_frames_ignore_dirty_clipboard_ctrl_chords() {
+        let dir = scratch("clipboard-ctrl");
+        let ctx = egui::Context::default();
+        let mut app = app_with_project(&dir.0);
+        let ctrl = |pressed| egui::Event::Key {
+            key: egui::Key::ControlLeft,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: if pressed {
+                egui::Modifiers::CTRL
+            } else {
+                egui::Modifiers::NONE
+            },
+        };
+        for (time, events) in [
+            (1.0, vec![ctrl(true), egui::Event::Copy, ctrl(false)]),
+            (
+                1.1,
+                vec![
+                    ctrl(true),
+                    egui::Event::Paste("clipboard".into()),
+                    ctrl(false),
+                ],
+            ),
+        ] {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(!app.launcher_shortcuts(ui));
+                    assert!(!app.run_panel.launcher.is_open());
+                },
+            );
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join("srv.py")).unwrap(),
+            "print('serving')\n"
+        );
+    }
+
     /// A running Run session started from `cfg` (a long `sleep` stands in for its process).
     fn running(app: &mut IdeApp, cfg: &RunConfig) -> u64 {
         let id = app.next_session_id;

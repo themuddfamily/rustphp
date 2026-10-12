@@ -1123,6 +1123,111 @@ mod tests {
     use super::*;
     use crate::run_context::tests::ScratchDir;
 
+    fn ctrl(pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::ControlLeft,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: if pressed {
+                egui::Modifiers::CTRL
+            } else {
+                egui::Modifiers::NONE
+            },
+        }
+    }
+    fn gesture_frame(
+        ctx: &egui::Context,
+        launcher: &mut Launcher,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> bool {
+        let mut fired = false;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                fired = launcher.double_ctrl(ui);
+            },
+        );
+        output.drop_without_applying_deltas();
+        fired
+    }
+    #[test]
+    fn run_anything_requires_two_completed_clean_ctrl_taps() {
+        let ctx = egui::Context::default();
+        let mut launcher = Launcher::default();
+        assert!(!gesture_frame(&ctx, &mut launcher, 1.0, vec![ctrl(true)]));
+        assert!(!gesture_frame(&ctx, &mut launcher, 1.02, vec![ctrl(false)]));
+        assert!(
+            !gesture_frame(&ctx, &mut launcher, 1.10, vec![ctrl(true)]),
+            "second Ctrl press must stay available for held caret cloning"
+        );
+        assert!(gesture_frame(&ctx, &mut launcher, 1.369, vec![ctrl(false)]));
+        assert!(!gesture_frame(
+            &ctx,
+            &mut launcher,
+            2.0,
+            vec![ctrl(true), ctrl(false)]
+        ));
+        assert!(!gesture_frame(
+            &ctx,
+            &mut launcher,
+            2.351,
+            vec![ctrl(true), ctrl(false)]
+        ));
+    }
+    #[test]
+    fn clipboard_transport_interrupts_run_anything_ctrl_taps() {
+        for event in [
+            egui::Event::Copy,
+            egui::Event::Cut,
+            egui::Event::Paste("π😀".into()),
+        ] {
+            let ctx = egui::Context::default();
+            let mut launcher = Launcher::default();
+            assert!(!gesture_frame(
+                &ctx,
+                &mut launcher,
+                1.0,
+                vec![ctrl(true), event, ctrl(false)]
+            ));
+            assert!(
+                !gesture_frame(&ctx, &mut launcher, 1.1, vec![ctrl(true)]),
+                "clipboard chord cannot prime the Run Anything launcher"
+            );
+            assert!(!gesture_frame(&ctx, &mut launcher, 1.12, vec![ctrl(false)]));
+        }
+    }
+    #[test]
+    fn held_second_ctrl_arrow_is_dirty_and_does_not_launch_on_release() {
+        let ctx = egui::Context::default();
+        let mut launcher = Launcher::default();
+        assert!(!gesture_frame(
+            &ctx,
+            &mut launcher,
+            1.0,
+            vec![ctrl(true), ctrl(false)]
+        ));
+        assert!(!gesture_frame(&ctx, &mut launcher, 1.1, vec![ctrl(true)]));
+        assert!(!gesture_frame(
+            &ctx,
+            &mut launcher,
+            1.12,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowDown,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }]
+        ));
+        assert!(!gesture_frame(&ctx, &mut launcher, 1.14, vec![ctrl(false)]));
+    }
+
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
     }
