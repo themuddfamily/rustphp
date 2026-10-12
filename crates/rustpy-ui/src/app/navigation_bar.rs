@@ -395,6 +395,26 @@ impl IdeApp {
                     if entries.is_empty() {
                         ui.label("No matching files or folders");
                     }
+                    #[cfg(test)]
+                    let wheel_diagnostics = ctx.data(|d| {
+                        d.get_temp::<bool>(egui::Id::new("nav_bar_test_wheel_diagnostics"))
+                            .unwrap_or(false)
+                    });
+                    #[cfg(test)]
+                    if wheel_diagnostics {
+                        let pointer = ctx.input(|i| i.pointer.interact_pos());
+                        let pointer_layer = pointer.and_then(|pos| ctx.layer_id_at(pos));
+                        eprintln!(
+                            "NAV_WHEEL before time={} chooser_layer={:?} pointer={:?} pointer_layer={:?} smooth_delta={:?} reveal_choice={} selected={}",
+                            ctx.input(|i| i.time),
+                            ui.layer_id(),
+                            pointer,
+                            pointer_layer,
+                            ctx.input(|i| i.smooth_scroll_delta()),
+                            reveal_choice,
+                            state.selected,
+                        );
+                    }
                     let chooser_scroll =
                         egui::ScrollArea::vertical()
                             .max_height(350.0)
@@ -423,6 +443,21 @@ impl IdeApp {
                                     }
                                 }
                             });
+                    #[cfg(test)]
+                    if wheel_diagnostics {
+                        eprintln!(
+                            "NAV_WHEEL after time={} chooser_layer={:?} scroll_id={:?} offset={:?} inner_rect={:?} content_size={:?} owns_pointer={} center_layer={:?} smooth_delta={:?}",
+                            ctx.input(|i| i.time),
+                            ui.layer_id(),
+                            chooser_scroll.id,
+                            chooser_scroll.state.offset,
+                            chooser_scroll.inner_rect,
+                            chooser_scroll.content_size,
+                            ui.rect_contains_pointer(chooser_scroll.inner_rect),
+                            ctx.layer_id_at(chooser_scroll.inner_rect.center()),
+                            ctx.input(|i| i.smooth_scroll_delta()),
+                        );
+                    }
                     #[cfg(test)]
                     ctx.data_mut(|d| {
                         d.insert_temp(
@@ -774,6 +809,9 @@ mod tests {
         }
         let mut app = dir.app();
         let ctx = egui::Context::default();
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new("nav_bar_test_wheel_diagnostics"), true)
+        });
         app.focus_navigation_bar(&ctx);
         key(&mut app, &ctx, egui::Key::ArrowDown);
         for _ in 0..20 {
