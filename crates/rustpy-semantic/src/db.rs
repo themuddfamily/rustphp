@@ -737,6 +737,12 @@ impl Analysis {
             .cloned()
     }
 
+    /// Cached parse for an exact canonical path. Never normalizes, loads,
+    /// refreshes disk metadata, or parses; callers must validate source identity.
+    pub fn cached_file_for_path(&self, path: &Path) -> Option<Arc<FileInfo>> {
+        self.cached(path)
+    }
+
     /// File for a path, loading it from disk if it is not open. A cached
     /// disk copy is re-read when the file changed on disk since it was read,
     /// and forgotten when the file was deleted.
