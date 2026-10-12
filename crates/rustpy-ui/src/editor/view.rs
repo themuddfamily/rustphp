@@ -725,6 +725,50 @@ pub fn show(
         diagnostics.retain(|d| d.severity == rustpy_core::Severity::Error);
     }
 
+    // Keep the inspection summary in a separate toolbar row, outside source
+    // hit targets and Code Vision headers, including in narrow editor splits.
+    let (summary_header, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+    let summary_rect = Rect::from_min_max(
+        Pos2::new(
+            (summary_header.right() - 354.0).max(summary_header.left()),
+            summary_header.top(),
+        ),
+        Pos2::new(
+            (summary_header.right() - 28.0).max(summary_header.left()),
+            summary_header.bottom(),
+        ),
+    );
+    let inspected_language = matches!(
+        state.language,
+        super::Language::Python
+            | super::Language::Markdown
+            | super::Language::PlainText
+            | super::Language::Gherkin
+    );
+    let readiness = if !inspected_language || state.is_large_file() {
+        inspection_widget::Readiness::Unavailable
+    } else if state.semantic_version == Some(state.doc.version()) {
+        inspection_widget::Readiness::Complete
+    } else if state.semantic_version == Some(u64::MAX) {
+        // App analysis_jobs::PENDING is never a document version.
+        inspection_widget::Readiness::Pending
+    } else {
+        inspection_widget::Readiness::CurrentFindings
+    };
+    let widget = inspection_widget::show(
+        ui,
+        summary_rect,
+        view.id.with("inspection-summary"),
+        inspection_widget::Summary::from_diagnostics(&diagnostics),
+        readiness,
+        cfg.theme.text,
+        cfg.theme.panel_bg,
+    );
+    if widget.open_problems {
+        events.push(ViewEvent::OpenProblems);
+    }
+
     let bg = rgb(cfg.scheme.editor.background);
     let avail = ui.available_rect_before_wrap();
     ui.painter().rect_filled(avail, 0.0, bg);
@@ -1589,32 +1633,9 @@ pub fn show(
             }
         }
 
-        // The inspection summary owns a reserved header rectangle. Overview
-        // markers occupy the remaining height, so the header cannot hide a mark.
-        let summary_rect = Rect::from_min_max(
-            Pos2::new((clip.right() - 354.0).max(clip.left()), clip.top()),
-            Pos2::new((clip.right() - 28.0).max(clip.left()), (clip.top() + 24.0).min(clip.bottom())));
-        let inspected_language = matches!(state.language, super::Language::Python | super::Language::Markdown
-            | super::Language::PlainText | super::Language::Gherkin);
-        let readiness = if !inspected_language || state.is_large_file() {
-            inspection_widget::Readiness::Unavailable
-        } else if state.semantic_version == Some(state.doc.version()) {
-            inspection_widget::Readiness::Complete
-        } else if state.semantic_version == Some(u64::MAX) {
-            // App analysis_jobs::PENDING is never a document version.
-            inspection_widget::Readiness::Pending
-        } else {
-            inspection_widget::Readiness::CurrentFindings
-        };
-        let widget = inspection_widget::show(ui, summary_rect, view.id.with("inspection-summary"),
-            inspection_widget::Summary::from_diagnostics(&diagnostics), readiness,
-            cfg.theme.text, cfg.theme.panel_bg);
         let mut stripe_consumed_pointer = widget.consumed_pointer || vision_pointer;
-        if widget.open_problems {
-            events.push(ViewEvent::OpenProblems);
-        }
         let overview = Rect::from_min_max(
-            Pos2::new(clip.right() - 24.0, (clip.top() + 28.0).min(clip.bottom())),
+            Pos2::new(clip.right() - 24.0, clip.top()),
             Pos2::new(clip.right() - 4.0, clip.bottom()));
         let overview_y = |row: usize| overview.top()
             + row as f32 / row_count.max(1) as f32 * (overview.height() - 4.0).max(0.0) + 2.0;

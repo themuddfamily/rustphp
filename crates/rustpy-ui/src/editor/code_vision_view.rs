@@ -194,8 +194,6 @@ pub fn paint(
                 )),
                 Sense::CLICK,
             );
-            #[cfg(test)]
-            eprintln!("CODEVISION DEBUG rect={rect:?} pointer={:?} hovered={} clicked={} contains={} enabled={} clip={:?}", ui.input(|i| i.pointer.interact_pos()), response.hovered(), response.clicked(), response.contains_pointer(), response.enabled(), ui.clip_rect());
             ui.painter().galley(rect.min, galley, color);
             let response = response.on_hover_text(format!(
                 "Resolver-backed project usages of {}\nClick to find usages of this declaration",
