@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn modifiers_survive_frames_but_focus_loss_clears_them() {
         let mut state = ClipboardShortcuts::default();
-        let modifiers = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+        let modifiers = egui::Modifiers::CTRL | egui::Modifiers::SHIFT | egui::Modifiers::COMMAND;
         let mut raw = egui::RawInput {
             events: vec![egui::Event::ModifiersChanged(modifiers)],
             ..Default::default()

@@ -580,7 +580,10 @@ mod tests {
         app.tabs[index].state.go_to_line(3, Some(9));
         let original = app.tabs[index].state.doc.text().to_string();
         let ctx = egui::Context::default();
-        let modifiers = egui::Modifiers::CTRL | egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+        let modifiers = egui::Modifiers::CTRL
+            | egui::Modifiers::ALT
+            | egui::Modifiers::SHIFT
+            | egui::Modifiers::COMMAND;
         // egui-winit emits Copy for every command+C chord. A release can be
         // coalesced into this frame, leaving RawInput.modifiers empty.
         let copied = clipboard_frame(
