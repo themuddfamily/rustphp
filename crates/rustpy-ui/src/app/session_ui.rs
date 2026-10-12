@@ -3,6 +3,117 @@ use super::*;
 use crate::editor::session::SessionPosition;
 
 impl IdeApp {
+    pub(super) fn detached_viewport_id(&self, index: usize) -> egui::ViewportId {
+        egui::ViewportId::from_hash_of(("detached", self.tabs[index].view.id))
+    }
+    pub(super) fn editor_split_panel_id(&self, stacked: bool) -> egui::Id {
+        egui::Id::new(("editor_split", self.editor_layout_generation, stacked))
+    }
+    pub(super) fn seed_editor_split_panel(&mut self, ctx: &egui::Context, id: egui::Id) {
+        if self.editor_layout_seed_pending {
+            ctx.data_mut(|data| data.remove::<egui::containers::panel::PanelState>(id));
+            self.editor_layout_seed_pending = false;
+        }
+    }
+    pub(super) fn capture_editor_layout(&self) -> rustpy_settings::EditorLayout {
+        let mut layout = rustpy_settings::EditorLayout {
+            groups: self
+                .tabs
+                .iter()
+                .filter_map(|tab| {
+                    tab.state
+                        .path
+                        .clone()
+                        .map(|path| rustpy_settings::EditorGroupMember {
+                            path,
+                            group: tab.group,
+                        })
+                })
+                .collect(),
+            split: self.split.map(|split| match split {
+                SplitDir::Horizontal => rustpy_settings::EditorSplit::SideBySide,
+                SplitDir::Vertical => rustpy_settings::EditorSplit::Stacked,
+            }),
+            split_fraction: self.split_fraction,
+            group_active: std::array::from_fn(|group| {
+                self.group_active_tab(group as u8)
+                    .and_then(|index| self.tabs[index].state.path.clone())
+            }),
+            detached: self
+                .detached
+                .and_then(|index| self.tabs.get(index))
+                .and_then(|tab| tab.state.path.clone())
+                .map(|path| rustpy_settings::DetachedEditorState {
+                    path,
+                    bounds: self.detached_bounds,
+                }),
+        };
+        let files = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                tab.state.path.clone().map(|path| {
+                    tab.view
+                        .session_position(&tab.state)
+                        .into_open_file_state(path, tab.pinned)
+                })
+            })
+            .collect::<Vec<_>>();
+        let active = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .and_then(|tab| tab.state.path.as_deref());
+        layout.normalize(&files, active);
+        layout
+    }
+    pub(super) fn restore_editor_layout(&mut self, saved: Option<&rustpy_settings::EditorLayout>) {
+        self.editor_layout_generation = self.editor_layout_generation.wrapping_add(1);
+        self.editor_layout_seed_pending = true;
+        let mut layout = saved.cloned().unwrap_or_default();
+        let files = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                tab.state.path.clone().map(|path| {
+                    tab.view
+                        .session_position(&tab.state)
+                        .into_open_file_state(path, tab.pinned)
+                })
+            })
+            .collect::<Vec<_>>();
+        layout.normalize(&files, None);
+        for tab in &mut self.tabs {
+            tab.group = layout
+                .groups
+                .iter()
+                .find(|member| tab.state.path.as_deref() == Some(member.path.as_path()))
+                .map(|member| member.group)
+                .unwrap_or(0);
+        }
+        self.split = layout.split.map(|split| match split {
+            rustpy_settings::EditorSplit::SideBySide => SplitDir::Horizontal,
+            rustpy_settings::EditorSplit::Stacked => SplitDir::Vertical,
+        });
+        self.split_fraction = layout.split_fraction;
+        self.group_active = std::array::from_fn(|group| {
+            layout.group_active[group]
+                .as_deref()
+                .and_then(|path| {
+                    self.tabs
+                        .iter()
+                        .find(|tab| tab.state.path.as_deref() == Some(path))
+                })
+                .map(|tab| tab.view.id)
+        });
+        self.detached = layout.detached.as_ref().and_then(|detached| {
+            self.tabs
+                .iter()
+                .position(|tab| tab.state.path.as_deref() == Some(detached.path.as_path()))
+        });
+        self.detached_bounds = layout.detached.and_then(|detached| detached.bounds);
+        self.detached_bounds_pending = self.detached.is_some();
+    }
+
     /// Navigation proceeds only in the requested editor after a successful open.
     pub(super) fn opened_editor_index(&self, path: &Path) -> Option<usize> {
         let normalized = if path.starts_with("<typeshed>") {
@@ -701,6 +812,263 @@ mod workspace_recovery_tests {
         assert_eq!(
             Workspace::try_load(root.path()).unwrap().file_encodings,
             repaired.file_encodings
+        );
+    }
+}
+
+#[cfg(test)]
+mod editor_layout_tests {
+    use super::*;
+    fn owned_app(root: &Path) -> IdeApp {
+        let mut settings = Settings::default();
+        settings.trust_project(root);
+        IdeApp::new(settings, Some(root.to_path_buf()))
+    }
+    fn files(root: &Path) -> Vec<PathBuf> {
+        ["one.txt", "two.txt", "three.txt"]
+            .iter()
+            .map(|name| {
+                let path = root.join(name);
+                std::fs::write(
+                    &path,
+                    (0..100).map(|n| format!("row_{n}\n")).collect::<String>(),
+                )
+                .unwrap();
+                path
+            })
+            .collect()
+    }
+    #[test]
+    fn actual_save_and_fresh_app_restore_order_groups_focus_ratio_and_detached_bounds() {
+        for split in [SplitDir::Horizontal, SplitDir::Vertical] {
+            let root = tempfile::tempdir().unwrap();
+            let paths = files(root.path());
+            let mut app = owned_app(root.path());
+            for path in &paths {
+                app.open_file(path);
+            }
+            app.tabs[0].pinned = true;
+            app.tabs[1].group = 1;
+            app.tabs[2].group = 1;
+            app.split = Some(split);
+            app.split_fraction = 0.37;
+            app.group_active = [Some(app.tabs[0].view.id), Some(app.tabs[1].view.id)];
+            app.active = Some(0);
+            app.detached = Some(2);
+            app.detached_bounds = Some(rustpy_settings::LogicalScreenBounds {
+                x: -100.0,
+                y: 50.0,
+                width: 800.0,
+                height: 500.0,
+            });
+            let saved = rustpy_settings::OpenFileState {
+                path: paths[1].clone(),
+                caret_line: 3,
+                caret_column: 2,
+                scroll_line: 45,
+                pinned: false,
+            };
+            app.restore_editor_session(&saved);
+            app.active = Some(0);
+            let expected = app.capture_editor_layout();
+            assert!(app.save_workspace());
+            app.close_project();
+            assert!(app.project.is_none());
+            let restored = owned_app(root.path());
+            assert_eq!(
+                restored
+                    .tabs
+                    .iter()
+                    .map(|tab| tab.state.path.clone().unwrap())
+                    .collect::<Vec<_>>(),
+                paths
+            );
+            assert!(restored.tabs[0].pinned);
+            assert_eq!(restored.capture_editor_layout(), expected);
+            assert_eq!(restored.active, Some(0));
+            assert_eq!(restored.group_active_tab(1), Some(1));
+            assert_eq!(
+                restored.tabs[1]
+                    .view
+                    .session_position(&restored.tabs[1].state),
+                SessionPosition::from(&saved)
+            );
+        }
+    }
+    #[test]
+    fn actual_split_layout_seeds_workspace_ratio_over_stale_egui_panel_state() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = files(root.path());
+        let mut app = owned_app(root.path());
+        app.open_file(&paths[0]);
+        app.open_file(&paths[1]);
+        app.tabs[1].group = 1;
+        app.split = Some(SplitDir::Horizontal);
+        app.split_fraction = 0.37;
+        let layout = app.capture_editor_layout();
+        app.restore_editor_layout(Some(&layout));
+        let ctx = egui::Context::default();
+        let id = app.editor_split_panel_id(false);
+        ctx.data_mut(|data| {
+            data.insert_persisted(
+                id,
+                egui::containers::panel::PanelState {
+                    outer_rect: egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 800.0),
+                    ),
+                },
+            )
+        });
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.editor_area(ui),
+        )
+        .drop_without_applying_deltas();
+        assert!(
+            (app.split_fraction - 0.37).abs() < 0.05,
+            "rendered ratio {}",
+            app.split_fraction
+        );
+        assert!(!app.editor_layout_seed_pending);
+    }
+    #[test]
+    fn old_session_and_missing_split_member_restore_valid_files_without_empty_group() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = files(root.path());
+        let mut app = owned_app(root.path());
+        app.open_file(&paths[0]);
+        app.open_file(&paths[1]);
+        app.split = Some(SplitDir::Horizontal);
+        app.tabs[1].group = 1;
+        app.detached = Some(1);
+        assert!(app.save_workspace());
+        app.close_project();
+        std::fs::remove_file(&paths[1]).unwrap();
+        let mut restored = owned_app(root.path());
+        assert_eq!(restored.tabs.len(), 1);
+        assert!(restored.split.is_none());
+        assert!(restored.detached.is_none());
+        assert_eq!(restored.tabs[0].group, 0);
+        restored.close_project();
+        let path = Workspace::path_for(root.path());
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("editor_layout");
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        let old = owned_app(root.path());
+        assert_eq!(old.tabs.len(), 1);
+        assert!(old.split.is_none());
+        assert_eq!(old.split_fraction, 0.5);
+    }
+    #[test]
+    fn copied_project_layout_resolves_into_new_root_and_detached_id_survives_reorder() {
+        let original = tempfile::tempdir().unwrap();
+        let paths = files(original.path());
+        let mut app = owned_app(original.path());
+        for path in &paths {
+            app.open_file(path);
+        }
+        app.split = Some(SplitDir::Vertical);
+        app.tabs[1].group = 1;
+        app.detached = Some(2);
+        assert!(app.save_workspace());
+        app.close_project();
+        let copy = tempfile::tempdir().unwrap();
+        for path in &paths {
+            std::fs::copy(path, copy.path().join(path.file_name().unwrap())).unwrap();
+        }
+        let target = Workspace::path_for(copy.path());
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(Workspace::path_for(original.path()), target).unwrap();
+        let mut restored = owned_app(copy.path());
+        assert!(restored.tabs.iter().all(|tab| tab
+            .state
+            .path
+            .as_ref()
+            .unwrap()
+            .starts_with(copy.path())));
+        let detached = restored.detached.unwrap();
+        let id = restored.detached_viewport_id(detached);
+        let detached_path = restored.tabs[detached].state.path.clone();
+        restored.tabs[detached].pinned = true;
+        restored.sort_pinned_first();
+        assert_eq!(
+            restored.tabs[restored.detached.unwrap()].state.path,
+            detached_path
+        );
+        assert_eq!(
+            restored.detached_viewport_id(restored.detached.unwrap()),
+            id
+        );
+    }
+    #[test]
+    fn large_placeholder_keeps_saved_layout_and_positions_through_delayed_completion() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = files(root.path());
+        let large = root.path().join("large.txt");
+        let file = std::fs::File::create(&large).unwrap();
+        file.set_len(super::super::background::LARGE_FILE_GATE_BYTES + 1)
+            .unwrap();
+        let saved = rustpy_settings::OpenFileState {
+            path: large.clone(),
+            caret_line: 3,
+            caret_column: 2,
+            scroll_line: 45,
+            pinned: true,
+        };
+        let workspace = Workspace {
+            open_files: vec![
+                rustpy_settings::OpenFileState {
+                    path: paths[0].clone(),
+                    caret_line: 0,
+                    caret_column: 0,
+                    scroll_line: 0,
+                    pinned: false,
+                },
+                saved.clone(),
+            ],
+            active_file: Some(large.clone()),
+            editor_layout: Some(rustpy_settings::EditorLayout {
+                groups: vec![rustpy_settings::EditorGroupMember {
+                    path: large.clone(),
+                    group: 1,
+                }],
+                split: Some(rustpy_settings::EditorSplit::SideBySide),
+                split_fraction: 0.62,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        workspace.save(root.path()).unwrap();
+        let mut app = owned_app(root.path());
+        let index = app
+            .tabs
+            .iter()
+            .position(|tab| tab.state.path.as_deref() == Some(large.as_path()))
+            .unwrap();
+        assert!(app.is_large_file_placeholder(index));
+        assert_eq!(app.tabs[index].group, 1);
+        assert_eq!(app.split_fraction, 0.62);
+        let id = app.tabs[index].view.id;
+        app.tabs[index].state = EditorState::from_text(
+            &(0..100).map(|n| format!("row_{n}\n")).collect::<String>(),
+            Language::PlainText,
+        );
+        app.tabs[index].state.path = Some(large);
+        let tab = &mut app.tabs[index];
+        tab.view.complete_session_load(&mut tab.state);
+        assert_eq!(tab.view.id, id);
+        assert_eq!(tab.group, 1);
+        assert_eq!(
+            tab.view.session_position(&tab.state),
+            SessionPosition::from(&saved)
         );
     }
 }

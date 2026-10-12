@@ -240,6 +240,10 @@ impl IdeApp {
         self.sync_external_file_watches();
         self.active = None;
         self.detached = None;
+        self.detached_bounds = None;
+        self.detached_bounds_pending = false;
+        self.split = None;
+        self.split_fraction = 0.5;
         self.closed_tabs.clear();
         self.group_active = [None, None];
     }

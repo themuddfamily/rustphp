@@ -557,6 +557,11 @@ pub struct IdeApp {
     db_panel: DbPanel,
     diagram_panel: DiagramPanel,
     split: Option<SplitDir>,
+    split_fraction: f32,
+    editor_layout_generation: u64,
+    editor_layout_seed_pending: bool,
+    detached_bounds: Option<rustpy_settings::LogicalScreenBounds>,
+    detached_bounds_pending: bool,
     settings_ui: settings_ui::SettingsUi,
     shortcuts_applied: bool,
     /// Remembered active tab (view id) per editor group.
@@ -753,6 +758,11 @@ impl IdeApp {
             db_panel: DbPanel::default(),
             diagram_panel: DiagramPanel::default(),
             split: None,
+            split_fraction: 0.5,
+            editor_layout_generation: 0,
+            editor_layout_seed_pending: true,
+            detached_bounds: None,
+            detached_bounds_pending: false,
             group_active: [None, None],
             settings_ui: settings_ui::SettingsUi::default(),
             shortcuts_applied: false,
@@ -976,6 +986,7 @@ impl IdeApp {
             // Reopening the tabs moved each to the front: keep the saved most-recently-used order.
             self.recent_files = ws.recent_files.clone();
         }
+        self.restore_editor_layout(ws.editor_layout.as_ref());
         if let Some(active) = ws.active_file {
             if let Some(i) = self
                 .tabs
@@ -3340,61 +3351,76 @@ impl IdeApp {
         let run_lines = self.run_lines(i);
         let search_highlights = self.sticky_highlights_for(i);
         let mut reattach = false;
-        let vp_id = egui::ViewportId::from_hash_of(("detached", i));
-        ctx.show_viewport_immediate(
-            vp_id,
-            egui::ViewportBuilder::default()
-                .with_title(title)
-                .with_inner_size([900.0, 600.0]),
-            |ctx, _class| {
-                if ctx.input(|i| i.viewport().close_requested()) {
-                    reattach = true;
-                }
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(rgb(self.scheme.editor.background)))
-                    .show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(
-                                    tab_path
-                                        .as_ref()
-                                        .map(|p| p.display().to_string())
-                                        .unwrap_or_default(),
-                                )
-                                .color(theme.text_dim)
-                                .small(),
-                            );
-                            if ui.small_button("Reattach").clicked() {
-                                reattach = true;
-                            }
-                        });
-                        let keyboard = self.editor_keyboard();
-                        let scheme = &self.scheme;
-                        let settings = &self.settings.editor;
-                        let tab = &mut self.tabs[i];
-                        let cfg = ViewConfig {
-                            scheme,
-                            theme: &theme,
-                            settings,
-                            opts: &opts,
-                            keymap: &keymap,
-                            font_size,
-                            search_highlights: &search_highlights,
-                            request_focus: false,
-                            run_lines: &run_lines,
-                            line_changes: &[],
-                            breakpoints: &bp_lines,
-                            exec_line: None,
-                            inline_values: &[],
-                            bookmarks: &bm_lines,
-                            annotations: None,
-                            coverage: &[],
-                            keyboard,
-                        };
-                        let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+        let vp_id = self.detached_viewport_id(i);
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size([900.0, 600.0]);
+        if let Some(bounds) = self.detached_bounds {
+            builder = builder.with_inner_size([bounds.width, bounds.height]);
+            if self.detached_bounds_pending {
+                builder = builder.with_position([bounds.x, bounds.y]);
+            }
+        }
+        self.detached_bounds_pending = false;
+        ctx.show_viewport_immediate(vp_id, builder, |ctx, class| {
+            if let Some(rect) = ctx
+                .input(|input| input.viewport().inner_rect)
+                .filter(|_| class != egui::ViewportClass::EmbeddedWindow)
+            {
+                self.detached_bounds = Some(rustpy_settings::LogicalScreenBounds {
+                    x: rect.min.x,
+                    y: rect.min.y,
+                    width: rect.width(),
+                    height: rect.height(),
+                });
+            }
+            if ctx.input(|i| i.viewport().close_requested()) {
+                reattach = true;
+            }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(rgb(self.scheme.editor.background)))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(
+                                tab_path
+                                    .as_ref()
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_default(),
+                            )
+                            .color(theme.text_dim)
+                            .small(),
+                        );
+                        if ui.small_button("Reattach").clicked() {
+                            reattach = true;
+                        }
                     });
-            },
-        );
+                    let keyboard = self.editor_keyboard();
+                    let scheme = &self.scheme;
+                    let settings = &self.settings.editor;
+                    let tab = &mut self.tabs[i];
+                    let cfg = ViewConfig {
+                        scheme,
+                        theme: &theme,
+                        settings,
+                        opts: &opts,
+                        keymap: &keymap,
+                        font_size,
+                        search_highlights: &search_highlights,
+                        request_focus: false,
+                        run_lines: &run_lines,
+                        line_changes: &[],
+                        breakpoints: &bp_lines,
+                        exec_line: None,
+                        inline_values: &[],
+                        bookmarks: &bm_lines,
+                        annotations: None,
+                        coverage: &[],
+                        keyboard,
+                    };
+                    let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                });
+        });
         self.reconcile_document_markers();
         if reattach {
             self.detached = None;
@@ -5454,6 +5480,7 @@ impl IdeApp {
                 .active
                 .and_then(|i| self.tabs.get(i))
                 .and_then(|t| t.state.path.clone()),
+            editor_layout: Some(self.capture_editor_layout()),
             expanded_dirs: p.tree.expanded.iter().cloned().collect(),
             tool_windows: self.tool_window_layout(),
             // Keep the recorded choice while discovery runs and in safe mode (which
@@ -7606,22 +7633,32 @@ impl IdeApp {
         match self.split {
             Some(SplitDir::Horizontal) => {
                 let avail = ui.available_width();
-                egui::Panel::left("editor_split_right")
+                let id = self.editor_split_panel_id(false);
+                self.seed_editor_split_panel(ui.ctx(), id);
+                let response = egui::Panel::left(id)
                     .resizable(true)
-                    .default_size(avail / 2.0)
+                    .default_size(avail * self.split_fraction)
                     .min_size(120.0)
                     .max_size((avail - 120.0).max(120.0))
                     .show(ui, |ui| self.group_area(ui, 0));
+                if avail > 0.0 {
+                    self.split_fraction = (response.response.rect.width() / avail).clamp(0.1, 0.9);
+                }
                 self.group_area(ui, 1);
             }
             Some(SplitDir::Vertical) => {
                 let avail = ui.available_height();
-                egui::Panel::top("editor_split_down")
+                let id = self.editor_split_panel_id(true);
+                self.seed_editor_split_panel(ui.ctx(), id);
+                let response = egui::Panel::top(id)
                     .resizable(true)
-                    .default_size(avail / 2.0)
+                    .default_size(avail * self.split_fraction)
                     .min_size(80.0)
                     .max_size((avail - 80.0).max(80.0))
                     .show(ui, |ui| self.group_area(ui, 0));
+                if avail > 0.0 {
+                    self.split_fraction = (response.response.rect.height() / avail).clamp(0.1, 0.9);
+                }
                 self.group_area(ui, 1);
             }
             None => self.group_area(ui, 0),
