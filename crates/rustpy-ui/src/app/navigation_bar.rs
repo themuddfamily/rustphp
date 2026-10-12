@@ -956,6 +956,132 @@ mod tests {
     }
 
     #[test]
+    fn registered_navigation_focus_persists_and_real_editor_ignores_owned_keys() {
+        fn editor_frame(
+            app: &mut IdeApp,
+            ctx: &egui::Context,
+            events: Vec<egui::Event>,
+            modifiers: egui::Modifiers,
+        ) -> Vec<crate::editor::view::ViewEvent> {
+            let mut editor_events = Vec::new();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 720.0),
+                    )),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.global_shortcuts(ui);
+                    app.navigation_bar(ui);
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let opts = crate::editor::state::EditOptions::default();
+                        let request_focus = std::mem::take(&mut app.focus_editor);
+                        let cfg = crate::editor::view::ViewConfig {
+                            scheme: &app.scheme,
+                            theme: &app.theme,
+                            settings: &app.settings.editor,
+                            opts: &opts,
+                            keymap: &app.keymap,
+                            font_size: 14.0,
+                            search_highlights: &[],
+                            request_focus,
+                            run_lines: &[],
+                            line_changes: &[],
+                            breakpoints: &[],
+                            exec_line: None,
+                            inline_values: &[],
+                            bookmarks: &[],
+                            annotations: None,
+                            coverage: &[],
+                            // Keep normal editor keyboard processing enabled: the
+                            // registered navigator must own focus itself.
+                            keyboard: true,
+                        };
+                        let tab = &mut app.tabs[app.active.unwrap()];
+                        editor_events =
+                            crate::editor::view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+            editor_events
+        }
+        fn event(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            }
+        }
+        let dir = Scratch::new();
+        let mut app = dir.app();
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        editor_frame(&mut app, &ctx, vec![], egui::Modifiers::NONE);
+        assert!(
+            app.tabs[app.active.unwrap()].view.focused,
+            "fixture must begin with a focused real editor"
+        );
+        let before = app.tabs[app.active.unwrap()].state.doc.text();
+        let caret_before = app.tabs[app.active.unwrap()].state.primary_position();
+        let events = editor_frame(
+            &mut app,
+            &ctx,
+            vec![event(egui::Key::Home, true, egui::Modifiers::ALT)],
+            egui::Modifiers::ALT,
+        );
+        assert!(events.is_empty());
+        editor_frame(
+            &mut app,
+            &ctx,
+            vec![event(egui::Key::Home, false, egui::Modifiers::ALT)],
+            egui::Modifiers::ALT,
+        );
+        for _ in 0..6 {
+            assert!(editor_frame(&mut app, &ctx, vec![], egui::Modifiers::NONE).is_empty());
+            assert_eq!(
+                ctx.memory(|m| m.focused()),
+                Some(focus_id()),
+                "navigation widget must remain registered after end_pass"
+            );
+            assert!(!app.tabs[app.active.unwrap()].view.focused);
+        }
+        for (key, modifiers) in [
+            (egui::Key::Delete, egui::Modifiers::NONE),
+            (egui::Key::Tab, egui::Modifiers::NONE),
+            (egui::Key::Delete, egui::Modifiers::CTRL),
+            (egui::Key::A, egui::Modifiers::CTRL),
+            (egui::Key::ArrowRight, egui::Modifiers::SHIFT),
+            (egui::Key::Enter, egui::Modifiers::CTRL),
+        ] {
+            for pressed in [true, false] {
+                let routed = editor_frame(
+                    &mut app,
+                    &ctx,
+                    vec![event(key, pressed, modifiers)],
+                    modifiers,
+                );
+                assert!(
+                    routed.is_empty(),
+                    "owned {key:?}/{modifiers:?} must not route editor events: {routed:?}"
+                );
+                assert_eq!(ctx.memory(|m| m.focused()), Some(focus_id()));
+                let tab = &app.tabs[app.active.unwrap()];
+                assert!(!tab.view.focused);
+                assert_eq!(tab.state.doc.text(), before);
+                assert_eq!(tab.state.primary_position(), caret_before);
+                assert!(!tab.state.has_selection());
+            }
+        }
+    }
+
+    #[test]
     fn unreadable_directory_reports_error_and_project_switch_resets_state() {
         let dir = Scratch::new();
         let mut app = dir.app();
