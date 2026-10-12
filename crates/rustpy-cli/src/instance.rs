@@ -82,6 +82,38 @@ pub fn request_quit_phase(
 /// Decides how to open `args`: forwards to the IDE running for `config_dir`,
 /// or returns the server this process should run the IDE with.
 pub fn launch(args: &OpenArgs, global: &GlobalOptions, config_dir: &Path) -> Launch {
+    launch_inner(args, global, config_dir, &mut None)
+}
+/// The GUI launcher holds admission before endpoint creation. Forwarded --wait
+/// commands release it after OPEN acceptance, before waiting for tab closure;
+/// retaining it through --wait would prevent guarded Quit from obtaining exclusivity.
+pub fn launch_admitted(
+    args: &OpenArgs,
+    global: &GlobalOptions,
+    config_dir: &Path,
+    admission: crate::window_admission::AdmissionLease,
+) -> (Launch, Option<crate::window_admission::AdmissionLease>) {
+    let mut admission = Some(admission);
+    let launch = launch_inner(args, global, config_dir, &mut admission);
+    if matches!(launch, Launch::Done(_)) {
+        admission.take();
+    }
+    (launch, admission)
+}
+fn finish_admitted(
+    forwarded: Forwarded,
+    wait: bool,
+    admission: &mut Option<crate::window_admission::AdmissionLease>,
+) -> i32 {
+    admission.take();
+    finish(forwarded, wait)
+}
+fn launch_inner(
+    args: &OpenArgs,
+    global: &GlobalOptions,
+    config_dir: &Path,
+    admission: &mut Option<crate::window_admission::AdmissionLease>,
+) -> Launch {
     if args.new_window {
         return match Server::start_secondary(config_dir) {
             Ok(server) => Launch::Start(Some(server)),
@@ -103,7 +135,7 @@ pub fn launch(args: &OpenArgs, global: &GlobalOptions, config_dir: &Path) -> Lau
         match crate::window_registry::find_project(config_dir, &target.path) {
             Ok(Some(window)) => {
                 return match ipc::forward_window(&window, &targets, args.wait, Some(&cwd)) {
-                    Ok(forwarded) => Launch::Done(finish(forwarded, args.wait)),
+                    Ok(forwarded) => Launch::Done(finish_admitted(forwarded, args.wait, admission)),
                     Err(error) => {
                         eprintln!("rustpy: {error}");
                         Launch::Done(1)
@@ -128,7 +160,7 @@ pub fn launch(args: &OpenArgs, global: &GlobalOptions, config_dir: &Path) -> Lau
         }
         Ok(Probe::Running) => {
             match ipc::forward(config_dir, &targets, args.wait, Some(&cwd), FORWARD_TIMEOUT) {
-                Ok(fw) => Launch::Done(finish(fw, args.wait)),
+                Ok(fw) => Launch::Done(finish_admitted(fw, args.wait, admission)),
                 Err(e) => {
                     eprintln!("rustpy: {e}; opening a separate window");
                     log::warn!("single instance: {e}");
@@ -140,6 +172,7 @@ pub fn launch(args: &OpenArgs, global: &GlobalOptions, config_dir: &Path) -> Lau
             // The IDE must outlive this command: start it on its own, then wait
             // for the files like any other launcher.
             drop(lock);
+            admission.take();
             Launch::Done(spawn_and_wait(global, args, &targets, &cwd, config_dir))
         }
         Ok(Probe::Free(lock)) => match Server::start(lock) {
@@ -356,6 +389,41 @@ mod quit_control_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn forwarded_wait_releases_admission_before_tab_closure() {
+        use crate::window_admission::WindowAdmission;
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().to_path_buf();
+        let server = match ipc::probe(&config).unwrap() {
+            Probe::Free(lock) => Server::start(lock).unwrap(),
+            _ => panic!("fresh configuration must be free"),
+        };
+        let admission = WindowAdmission::new(&config)
+            .unwrap()
+            .acquire_shared(Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        let args = OpenArgs {
+            wait: true,
+            ..Default::default()
+        };
+        let client = std::thread::spawn(move || {
+            launch_admitted(&args, &GlobalOptions::default(), &config, admission)
+        });
+        let incoming = server.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(incoming.wait);
+        let waiter = incoming.accept(Vec::new()).unwrap();
+        let exclusive = WindowAdmission::new(dir.path())
+            .unwrap()
+            .acquire_quit(Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        assert!(!client.is_finished(), "--wait returned before tab closure");
+        drop(exclusive);
+        waiter.finish();
+        let (result, remaining) = client.join().unwrap();
+        assert!(matches!(result, Launch::Done(0)));
+        assert!(remaining.is_none());
+    }
+
     use super::*;
 
     #[test]
