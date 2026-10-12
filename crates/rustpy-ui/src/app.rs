@@ -40,6 +40,8 @@ mod install_package;
 mod layout;
 mod local_history;
 #[cfg(test)]
+mod editor_transform_tests;
+#[cfg(test)]
 mod menu_tests;
 mod navigation;
 mod navigation_bar;

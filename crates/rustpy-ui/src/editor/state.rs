@@ -762,9 +762,9 @@ impl EditorState {
                 }
                 Language::Python => {
                     let text = self.doc.text();
-                    let mut spans = rustpy_highlight::highlight_python(&text);
-                    // Language injections: regex patterns inside `re.*` calls.
                     let parse = self.syntax().clone();
+                    let mut spans = rustpy_highlight::highlight_python_with_parse(&text, &parse);
+                    // Language injections: regex patterns inside `re.*` calls.
                     if self.semantic_highlighting {
                         spans = apply_overlay(spans, Self::rainbow_spans(&parse));
                     }
