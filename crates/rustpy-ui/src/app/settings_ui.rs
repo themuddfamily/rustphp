@@ -1216,24 +1216,17 @@ impl IdeApp {
                     SettingsPage::StartupTasks => {
                         ui.heading("Startup Tasks");
                         ui.label(egui::RichText::new("Run configurations started when this project opens.").color(self.theme.text_dim).small());
-                        if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
-                            let mut ws = Workspace::load(&root);
+                        if self.project.is_some() {
+                            let ws = self.effective_workspace();
                             let names: Vec<String> = self.project.as_ref().map(|p| p.run_configs.configs.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
-                            let mut changed = false;
+                            let mut changes = Vec::new();
                             for n in names {
                                 let mut on = ws.startup_tasks.contains(&n);
                                 if ui.checkbox(&mut on, &n).changed() {
-                                    if on {
-                                        ws.startup_tasks.push(n.clone());
-                                    } else {
-                                        ws.startup_tasks.retain(|t| t != &n);
-                                    }
-                                    changed = true;
+                                    changes.push((n, on));
                                 }
                             }
-                            if changed {
-                                let _ = ws.save(&root);
-                            }
+                            for (name, selected) in changes { self.set_startup_task(&name, selected); }
                         } else {
                             ui.label("Open a project first.");
                         }

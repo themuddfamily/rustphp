@@ -8,12 +8,14 @@ use rustpy_project::setup::{CommandTask, Setup, SetupAction, SetupError, SetupEv
 enum Running {
     Command(CommandTask),
     Pip,
+    WorkspaceChoice(PathBuf),
 }
 
 pub(super) struct ProjectSetup {
     service: Setup,
     running: Option<Running>,
     open_when_done: Vec<PathBuf>,
+    workspace: Option<workspace_ui::WorkspaceClient>,
 }
 
 impl ProjectSetup {
@@ -27,6 +29,7 @@ impl ProjectSetup {
             service: Setup::new(root, base, steps),
             running: None,
             open_when_done,
+            workspace: None,
         }
     }
     pub fn waits_for_pip(&self) -> bool {
@@ -68,6 +71,10 @@ impl IdeApp {
         };
         loop {
             match setup.running.take() {
+                Some(Running::WorkspaceChoice(interpreter)) => {
+                    setup.running = Some(Running::WorkspaceChoice(interpreter));
+                    break;
+                }
                 Some(Running::Command(task)) => match task.poll() {
                     Some(result) => setup.service.complete(result),
                     None => {
@@ -144,11 +151,15 @@ impl IdeApp {
                             }
                         }
                         SetupAction::SelectEnvironment { interpreter } => {
-                            let root = &setup.service.root;
-                            let mut workspace = Workspace::load(root);
-                            workspace.interpreter = Some(interpreter);
-                            let _ = workspace.save(root);
-                            if self.project.as_ref().is_some_and(|p| &p.root == root) {
+                            let root = setup.service.root.clone();
+                            if let Err(error) =
+                                self.save_setup_workspace_choice(&mut setup, &interpreter)
+                            {
+                                setup.running = Some(Running::WorkspaceChoice(interpreter));
+                                self.notify(crate::notifications::NotificationKind::Error, "Project Setup", "Cannot save the interpreter choice", error, vec![("Retry".into(), crate::notifications::NotificationAction::RetrySetupWorkspace)]);
+                                break;
+                            }
+                            if self.project.as_ref().is_some_and(|p| p.root == root) {
                                 self.rediscover_interpreters();
                             }
                             setup.service.complete(Ok(()));
@@ -177,6 +188,80 @@ impl IdeApp {
         }
         self.pending_venv = Some(setup);
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+
+    fn save_setup_workspace_choice(
+        &mut self,
+        setup: &mut ProjectSetup,
+        interpreter: &Path,
+    ) -> Result<(), String> {
+        if self
+            .project
+            .as_ref()
+            .is_some_and(|p| p.root == setup.service.root)
+        {
+            self.record_interpreter_choice(interpreter);
+            self.workspace_client
+                .as_ref()
+                .and_then(|client| client.error.clone())
+                .map_or(Ok(()), Err)
+        } else {
+            let client = setup
+                .workspace
+                .get_or_insert_with(|| workspace_ui::WorkspaceClient::open(&setup.service.root));
+            client.pending.interpreter = Some(Some(interpreter.to_path_buf()));
+            let result = client.commit(&client.effective(), false);
+            if let Err(error) = &result {
+                client.error = Some(error.clone());
+            }
+            result
+        }
+    }
+    pub(super) fn setup_workspace_choice_error(&self) -> Option<String> {
+        let setup = self.pending_venv.as_ref()?;
+        setup
+            .workspace
+            .as_ref()
+            .and_then(|client| client.error.clone())
+    }
+    pub(super) fn setup_workspace_choice_pending(&self) -> bool {
+        self.pending_venv
+            .as_ref()
+            .is_some_and(|setup| matches!(setup.running, Some(Running::WorkspaceChoice(_))))
+    }
+    pub(super) fn discard_setup_workspace_choice(&mut self) {
+        if self.setup_workspace_choice_pending() {
+            self.pending_venv = None;
+        }
+    }
+    pub(super) fn retry_setup_workspace_choice(&mut self) -> bool {
+        let Some(mut setup) = self.pending_venv.take() else {
+            return true;
+        };
+        let Some(Running::WorkspaceChoice(interpreter)) = setup.running.take() else {
+            self.pending_venv = Some(setup);
+            return true;
+        };
+        let recovery = if let Some(client) = &mut setup.workspace {
+            client.recover_baseline()
+        } else {
+            self.recover_workspace_baseline()
+        };
+        let result =
+            recovery.and_then(|()| self.save_setup_workspace_choice(&mut setup, &interpreter));
+        match result {
+            Ok(()) => {
+                setup.service.complete(Ok(()));
+                self.pending_venv = Some(setup);
+                true
+            }
+            Err(error) => {
+                setup.running = Some(Running::WorkspaceChoice(interpreter));
+                self.pending_venv = Some(setup);
+                self.notify_error("Project Setup", "Cannot save the interpreter choice", error);
+                false
+            }
+        }
     }
 
     fn finish_setup(&mut self, setup: &ProjectSetup) {
@@ -333,5 +418,47 @@ mod tests {
             .unwrap()
             .0
             .contains(&target.display().to_string()));
+    }
+}
+
+#[cfg(test)]
+mod workspace_choice_tests {
+    use super::*;
+    #[test]
+    fn actual_setup_poll_retains_off_project_choice_until_explicit_retry() {
+        let current = tempfile::tempdir().unwrap();
+        let setup_root = tempfile::tempdir().unwrap();
+        let path = Workspace::path_for(setup_root.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"damaged setup workspace").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(current.path());
+        let mut app = IdeApp::new(settings, Some(current.path().to_path_buf()));
+        let mut setup = ProjectSetup::new(
+            setup_root.path().to_path_buf(),
+            PathBuf::from("/usr/bin/python3"),
+            vec![Step::SelectEnv],
+            Vec::new(),
+        );
+        setup.service.env_ok = true;
+        app.pending_venv = Some(Box::new(setup));
+        let ctx = egui::Context::default();
+        app.poll_pending_venv(&ctx);
+        assert!(app.setup_workspace_choice_pending());
+        assert_eq!(std::fs::read(&path).unwrap(), b"damaged setup workspace");
+        assert!(app
+            .notifications
+            .items()
+            .iter()
+            .any(|n| n.title == "Cannot save the interpreter choice"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(app.retry_setup_workspace_choice());
+        app.poll_pending_venv(&ctx);
+        assert!(!app.setup_workspace_choice_pending());
+        assert_eq!(
+            Workspace::try_load(setup_root.path()).unwrap().interpreter,
+            Some(rustpy_project::setup::venv_python(setup_root.path()))
+        );
+        assert_eq!(app.project.as_ref().unwrap().root, current.path());
     }
 }

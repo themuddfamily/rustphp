@@ -249,22 +249,22 @@ pub fn mask_matches(masks: &[String], root: &Path, path: &Path) -> bool {
 }
 
 /// Folders marked Excluded in the project that contains `dir`.
-fn excluded_dirs(dir: &Path) -> Vec<PathBuf> {
+fn excluded_dirs(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut d = Some(dir);
     while let Some(p) = d {
         if p.join(rustpy_settings::PROJECT_DIR_NAME).is_dir() {
-            return rustpy_settings::Workspace::load(p).excluded_dirs;
+            return rustpy_project::ProjectModel::try_load(p).map(|model| model.excluded);
         }
         d = p.parent();
     }
-    Vec::new()
+    Ok(Vec::new())
 }
 
 /// The files to look at under `dir`.
-fn walk(dir: &Path, recursive: bool, resolver: &mut StyleResolver) -> Vec<PathBuf> {
+fn walk(dir: &Path, recursive: bool, resolver: &mut StyleResolver) -> Result<Vec<PathBuf>, String> {
     let mut files = if recursive {
         let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-        let excluded = excluded_dirs(&canonical);
+        let excluded = excluded_dirs(&canonical)?;
         rustpy_search::project_files_excluding(dir, &excluded)
             .into_iter()
             .filter(|f| {
@@ -302,7 +302,7 @@ fn walk(dir: &Path, recursive: bool, resolver: &mut StyleResolver) -> Vec<PathBu
         });
     }
     files.sort();
-    files
+    Ok(files)
 }
 
 /// Counts for the summary.
@@ -365,11 +365,17 @@ pub fn run(args: &FormatArgs, settings: Settings, out: &mut dyn Write, err: &mut
     let verb = if args.dry { "Checking" } else { "Formatting" };
     for arg in &args.paths {
         let files: Vec<(PathBuf, bool)> = if arg.is_dir() {
-            walk(arg, args.recursive, &mut resolver)
-                .into_iter()
-                .filter(|f| mask_matches(&masks, arg, f))
-                .map(|f| (f, false))
-                .collect()
+            match walk(arg, args.recursive, &mut resolver) {
+                Ok(files) => files,
+                Err(error) => {
+                    let _ = writeln!(err, "rustpy format: {error}");
+                    return 1;
+                }
+            }
+            .into_iter()
+            .filter(|f| mask_matches(&masks, arg, f))
+            .map(|f| (f, false))
+            .collect()
         } else if arg.is_file() {
             vec![(arg.clone(), true)]
         } else {
@@ -850,5 +856,73 @@ mod tests {
         assert!(m(&["bin/*"], "/p/bin/tool"));
         assert!(m(&["bin/*"], "/p/sub/bin/tool"));
         assert!(!m(&["bin/*"], "/p/lib/tool"));
+    }
+}
+
+#[cfg(test)]
+mod checked_workspace_format_tests {
+    use super::*;
+    #[test]
+    fn actual_format_command_refuses_corrupt_exclusion_workspace_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("owned.py");
+        std::fs::write(&file, b"x=1\n").unwrap();
+        let path = rustpy_settings::Workspace::path_for(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"broken exclusions").unwrap();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run(
+            &FormatArgs {
+                paths: vec![dir.path().to_path_buf()],
+                recursive: true,
+                allow_defaults: true,
+                ..Default::default()
+            },
+            Settings::default(),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 1);
+        assert!(String::from_utf8(err).unwrap().contains("workspace.json"));
+        assert_eq!(std::fs::read(file).unwrap(), b"x=1\n");
+        assert_eq!(std::fs::read(path).unwrap(), b"broken exclusions");
+    }
+}
+
+#[cfg(test)]
+mod shared_project_exclusion_tests {
+    use super::*;
+    #[test]
+    fn actual_format_command_obeys_modern_shared_project_excluded_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let excluded = dir.path().join("excluded");
+        std::fs::create_dir(&excluded).unwrap();
+        let hidden = excluded.join("owned.py");
+        let visible = dir.path().join("visible.py");
+        std::fs::write(&hidden, b"hidden=1\n").unwrap();
+        std::fs::write(&visible, b"visible=2\n").unwrap();
+        rustpy_project::ProjectModel {
+            excluded: vec![excluded],
+            ..Default::default()
+        }
+        .save(dir.path())
+        .unwrap();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run(
+            &FormatArgs {
+                paths: vec![dir.path().to_path_buf()],
+                recursive: true,
+                allow_defaults: true,
+                ..Default::default()
+            },
+            Settings::default(),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        assert_eq!(std::fs::read(hidden).unwrap(), b"hidden=1\n");
+        assert_eq!(std::fs::read(visible).unwrap(), b"visible = 2\n");
     }
 }

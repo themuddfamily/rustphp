@@ -120,7 +120,7 @@ impl ProjectModel {
             Ok(bytes) => serde_json::from_slice::<ProjectModel>(&bytes)
                 .map(|m| m.resolved(project))
                 .map_err(|e| format!("{} is not valid: {e}", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::from_workspace(project),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::from_workspace(project)?,
             Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
         };
         let problems: Vec<String> = model
@@ -160,14 +160,14 @@ impl ProjectModel {
         }
     }
 
-    fn from_workspace(project: &Path) -> ProjectModel {
-        let ws = Workspace::load(project);
-        ProjectModel {
+    fn from_workspace(project: &Path) -> Result<ProjectModel, String> {
+        let ws = Workspace::try_load(project).map_err(|error| error.to_string())?;
+        Ok(ProjectModel {
             source_roots: ws.source_roots,
             excluded: ws.excluded_dirs,
             ..Default::default()
         }
-        .resolved(project)
+        .resolved(project))
     }
 
     /// Writes `project.json` (relative, sorted paths). The first time it also adds a
@@ -658,5 +658,21 @@ mod tests {
                 .unwrap()
                 .contains("contains the project"));
         }
+    }
+}
+
+#[cfg(test)]
+mod checked_workspace_migration_tests {
+    use super::*;
+    #[test]
+    fn corrupt_legacy_workspace_cannot_silently_default_project_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Workspace::path_for(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"broken legacy roots").unwrap();
+        let error = ProjectModel::try_load_reporting(dir.path()).unwrap_err();
+        assert!(error.contains("workspace.json"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"broken legacy roots");
+        assert!(!ProjectModel::path_for(dir.path()).exists());
     }
 }
