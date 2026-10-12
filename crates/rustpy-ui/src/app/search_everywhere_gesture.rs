@@ -67,7 +67,7 @@ impl SearchEverywhereGesture {
                         }
                         let second = self.clean_press.take().is_some_and(|first| {
                             let elapsed = now - first;
-                            elapsed >= 0.0 && elapsed < DOUBLE_SHIFT_SECONDS
+                            (0.0..DOUBLE_SHIFT_SECONDS).contains(&elapsed)
                         });
                         self.pending = Some(Tap {
                             key: *key,
