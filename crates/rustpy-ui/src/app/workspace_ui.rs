@@ -65,7 +65,27 @@ impl WorkspaceClient {
         if client.baseline.is_none() || client.lease.is_none() {
             return Err("Another window owns this project's workspace session".into());
         }
+        client.validate_checked()?;
         Ok(client)
+    }
+
+    pub(super) fn validate_checked(&self) -> Result<(), String> {
+        let baseline = self
+            .baseline
+            .as_ref()
+            .ok_or("Missing prepared workspace baseline")?;
+        let lease = self
+            .lease
+            .as_ref()
+            .ok_or("Missing prepared workspace ownership")?;
+        self.store
+            .validate_session(lease)
+            .map_err(|error| error.to_string())?;
+        let current = self.store.load().map_err(|error| error.to_string())?;
+        if current.revision() != baseline.revision() {
+            return Err("Workspace changed after startup preparation".into());
+        }
+        Ok(())
     }
 
     #[cfg(test)]

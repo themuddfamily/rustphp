@@ -4046,6 +4046,7 @@ dependencies = [
  "fontdb",
  "ignore",
  "image",
+ "libc",
  "log",
  "notify",
  "objc2 0.6.5",

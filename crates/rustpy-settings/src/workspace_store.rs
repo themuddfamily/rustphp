@@ -228,6 +228,19 @@ impl WorkspaceStore {
             }),
         )
     }
+    /// Validate the retained session without writing or refreshing its baseline.
+    pub fn validate_session(&self, lease: &WorkspaceSessionLease) -> Result<(), WorkspaceError> {
+        if lease.project != self.project || !Arc::ptr_eq(&lease.owner, &self.owner) {
+            return Err(WorkspaceError::WrongStore);
+        }
+        if !same_lock(
+            &self.project.join(".rustpy/workspace.session.lock"),
+            &lease._lock,
+        )? {
+            return Err(WorkspaceError::SessionRequired);
+        }
+        Ok(())
+    }
     pub fn commit(
         &self,
         baseline: &WorkspaceSnapshot,
