@@ -218,6 +218,76 @@ mod tests {
         query_window_owner(&window, Duration::from_secs(2))
     }
     #[test]
+    fn foreign_endpoint_validation_failure_does_not_clear_foreign_owner() {
+        let config = tempfile::tempdir().unwrap();
+        let admission = lease(config.path());
+        let owned = Server::start_secondary(config.path()).unwrap();
+        let foreign = Server::start_secondary(config.path()).unwrap();
+        let mut first =
+            WindowOwnerLifetime::accept(config.path(), &owned, None, &admission).unwrap();
+        let mut second =
+            WindowOwnerLifetime::accept(config.path(), &foreign, None, &admission).unwrap();
+        first.sync(&owned, None, &admission).unwrap();
+        second.sync(&foreign, None, &admission).unwrap();
+        let foreign_stamp = probe(config.path(), &foreign).unwrap();
+        assert!(first.sync(&foreign, None, &admission).is_err());
+        assert_eq!(probe(config.path(), &foreign).unwrap(), foreign_stamp);
+        assert!(first.retire(&foreign, &admission).is_err());
+        assert_eq!(probe(config.path(), &foreign).unwrap(), foreign_stamp);
+    }
+    #[test]
+    fn wrong_configuration_lease_invalidates_only_bound_endpoint_probe() {
+        let config = tempfile::tempdir().unwrap();
+        let wrong = tempfile::tempdir().unwrap();
+        let admission = lease(config.path());
+        let wrong_admission = lease(wrong.path());
+        let server = Server::start_secondary(config.path()).unwrap();
+        let mut lifetime =
+            WindowOwnerLifetime::accept(config.path(), &server, None, &admission).unwrap();
+        lifetime.sync(&server, None, &admission).unwrap();
+        let token = lifetime.token().clone();
+        assert!(lifetime
+            .sync(&server, Some(config.path()), &wrong_admission)
+            .is_err());
+        assert_eq!(lifetime.token(), &token);
+        assert_eq!(lifetime.project(), None);
+        assert_eq!(
+            lifetime.store().load().unwrap().live_windows()[0].token,
+            token
+        );
+        assert!(
+            probe(config.path(), &server).is_err(),
+            "bound endpoint must not expose old ownership after rejected sync"
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn replaced_admission_identity_invalidates_bound_endpoint_probe() {
+        let config = tempfile::tempdir().unwrap();
+        let admission = lease(config.path());
+        let server = Server::start_secondary(config.path()).unwrap();
+        let mut lifetime =
+            WindowOwnerLifetime::accept(config.path(), &server, None, &admission).unwrap();
+        lifetime.sync(&server, None, &admission).unwrap();
+        let token = lifetime.token().clone();
+        let lock = config.path().join("window-admission.lock");
+        std::fs::rename(&lock, config.path().join("original-admission.lock")).unwrap();
+        std::fs::write(&lock, b"").unwrap();
+        assert!(lifetime
+            .sync(&server, Some(config.path()), &admission)
+            .is_err());
+        assert_eq!(lifetime.token(), &token);
+        assert_eq!(lifetime.project(), None);
+        assert_eq!(
+            lifetime.store().load().unwrap().live_windows()[0].token,
+            token
+        );
+        assert!(
+            probe(config.path(), &server).is_err(),
+            "replaced lease must invalidate known owned endpoint"
+        );
+    }
+    #[test]
     fn welcomes_switch_and_ordinary_close_keep_distinct_exact_owners() {
         let config = tempfile::tempdir().unwrap();
         let admission = lease(config.path());
