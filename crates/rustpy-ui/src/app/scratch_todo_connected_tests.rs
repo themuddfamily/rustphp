@@ -72,7 +72,7 @@ fn owned_routes_child() {
     let identity = app.tabs[first].view.id;
     app.tabs[first]
         .state
-        .type_text("buffer λ🙂", &Default::default());
+        .insert_text("buffer λ🙂", &Default::default());
     for _ in 0..crate::scratches::BUFFER_COUNT {
         app.handle_action(Action::NewScratchBuffer, &ctx);
     }

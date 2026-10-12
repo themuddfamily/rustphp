@@ -5,11 +5,12 @@ use rustpy_settings::todo::TodoSettings;
 use rustpy_text::{Document, DocumentId};
 
 #[derive(Clone, Debug)]
-pub(super) struct Paint {
+pub(in crate::editor) struct Paint {
     pub range: TextRange,
     pub color: [u8; 3],
 }
 
+#[derive(Debug)]
 pub(super) struct Cache {
     settings: TodoSettings,
     patterns: Option<crate::todo_patterns::Patterns>,
@@ -89,7 +90,10 @@ impl Cache {
 
 /// Split a source segment at configured color boundaries. Later source markers
 /// own their suffix; configuration priority already resolves same-offset ties.
-pub(super) fn segments(paint: &[Paint], range: TextRange) -> Vec<(TextRange, Option<[u8; 3]>)> {
+pub(in crate::editor) fn segments(
+    paint: &[Paint],
+    range: TextRange,
+) -> Vec<(TextRange, Option<[u8; 3]>)> {
     let relevant: Vec<_> = paint
         .iter()
         .filter(|paint| paint.range.start() < range.end() && paint.range.end() > range.start())
@@ -114,7 +118,7 @@ pub(super) fn segments(paint: &[Paint], range: TextRange) -> Vec<(TextRange, Opt
         .collect()
 }
 
-pub(super) fn source_range(start: usize, a: usize, b: usize) -> TextRange {
+pub(in crate::editor) fn source_range(start: usize, a: usize, b: usize) -> TextRange {
     TextRange::new(
         TextSize::new((start + a) as u32),
         TextSize::new((start + b) as u32),

@@ -22,7 +22,8 @@ fn painted(output: &egui::FullOutput, needle: &str, color: Color32) -> bool {
     output.shapes.iter().any(|shape| match &shape.shape {
         egui::Shape::Text(text) => text.galley.job.sections.iter().any(|section| {
             section.format.color == color
-                && text.galley.job.text[section.byte_range.clone()].contains(needle)
+                && text.galley.job.text[section.byte_range.start.0..section.byte_range.end.0]
+                    .contains(needle)
         }),
         _ => false,
     })

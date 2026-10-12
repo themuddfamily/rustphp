@@ -9,6 +9,7 @@ pub(crate) struct Item {
     pub text: String,
     pub color: [u8; 3],
 }
+#[derive(Debug)]
 pub(crate) struct Patterns {
     regex: Vec<(Regex, [u8; 3])>,
     multiline: bool,
