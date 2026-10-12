@@ -1018,7 +1018,7 @@ impl Analysis {
             // no publication touches either live or snapshot VFS.
             FileId(
                 self.snapshot_next_id
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                     .ok()?,
             )
         } else {
