@@ -9,16 +9,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use rustpy_project::{Interpreter, RunConfig};
 use rustpy_run::{OutputChunk, OutputKind};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::dap::{DapClient, Message};
 pub use crate::model::{
-    apply_completion, breakpoint_rejection, completion_position, dap_breakpoints, debug_command,
-    identifier_start, log_expression, Breakpoint, ColumnEncoding, CompletionItem, Completions,
-    DebugOptions, ExceptionBreakpoints, ExceptionClassBreakpoint, StepInTarget,
+    Breakpoint, ColumnEncoding, CompletionItem, Completions, DebugOptions, ExceptionBreakpoints,
+    ExceptionClassBreakpoint, StepInTarget, apply_completion, breakpoint_rejection,
+    completion_position, dap_breakpoints, debug_command, identifier_start, log_expression,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,6 +218,7 @@ pub struct DebugSession {
     completion_seq: u64,
     /// "Process finished with exit code N" was printed.
     exit_reported: bool,
+    endpoint: Option<crate::bootstrap::PendingEndpoint>,
     // Last field: release after transport/child fields and explicit teardown.
     _port_lease: DebugPortLease,
 }
@@ -249,17 +250,30 @@ impl DebugSession {
         setup: LaunchSetup,
         mut port_lease: DebugPortLease,
     ) -> anyhow::Result<DebugSession> {
-        let port = port_lease.port();
         let (program, debug_args, cwd, env) =
-            debug_command(cfg, interpreter, project_root, port, &setup.options)?;
+            debug_command(cfg, interpreter, project_root, 0, &setup.options)?;
+        let bootstrap = crate::bootstrap::Bootstrap::new()?;
+        // debug_command remains the canonical CLI/target builder. Replace only
+        // its debugpy module entrypoint with a one-shot endpoint-publishing shim.
+        let module = debug_args
+            .windows(2)
+            .position(|pair| pair == ["-m", "debugpy"])
+            .ok_or_else(|| anyhow::anyhow!("Missing debugpy command entrypoint"))?;
+        let mut actual_args = debug_args.clone();
+        actual_args.splice(
+            module..module + 2,
+            ["-c".into(), crate::bootstrap::PYTHON.into()],
+        );
         let (tx, rx) = unbounded();
         let mut cmd = Command::new(&program);
         // A "Redirect input from" file replaces the console's input pipe.
         let stdin =
             rustpy_run::process::config_stdin(cfg, project_root).unwrap_or_else(Stdio::piped);
-        cmd.args(&debug_args)
+        cmd.args(&actual_args)
             .current_dir(&cwd)
             .envs(&env)
+            .env("RUSTPY_DEBUG_BOOTSTRAP_ADDRESS", bootstrap.address()?)
+            .env("RUSTPY_DEBUG_BOOTSTRAP_TOKEN", bootstrap.token())
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -326,24 +340,12 @@ impl DebugSession {
             errors: Vec::new(),
             completion_seq: 0,
             exit_reported: false,
+            endpoint: None,
             _port_lease: port_lease,
         };
-        match DapClient::connect(&format!("127.0.0.1:{port}"), Duration::from_secs(20)) {
-            Ok(mut client) => {
-                let seq = client.request("initialize", json!({ "clientID": "rustpy", "clientName": "RustPy", "adapterID": "debugpy", "pathFormat": "path", "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true, "supportsVariablePaging": false, "supportsRunInTerminalRequest": false, "locale": "en" }))?;
-                session.pending.insert(seq, Pending::Initialize);
-                session.client = Some(client);
-            }
-            Err(e) => {
-                session.state = DebugState::Failed(e.to_string());
-                session.output.push(OutputChunk {
-                    kind: OutputKind::Stderr,
-                    text: format!(
-                        "{e}\nIs debugpy installed for this interpreter? (pip install debugpy)\n"
-                    ),
-                });
-            }
-        }
+        // Build the session before starting the receiver so a worker spawn
+        // failure still uses session Drop to kill and reap the owned child.
+        session.endpoint = Some(bootstrap.receive(session.child.as_ref().unwrap().id())?);
         Ok(session)
     }
 
@@ -409,10 +411,59 @@ impl DebugSession {
             push_chunk(&mut self.output, chunk);
             changed = true;
         }
+        if let Some(result) =
+            self.endpoint
+                .as_ref()
+                .and_then(|endpoint| match endpoint.incoming.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(crossbeam_channel::TryRecvError::Empty) => None,
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => Some(Err(
+                        "Owned debugpy endpoint receiver closed unexpectedly".into(),
+                    )),
+                })
+        {
+            self.endpoint = None;
+            if self.state == DebugState::Starting {
+                // Do not connect to an endpoint whose publishing child has
+                // already exited; preserve its original startup diagnostics.
+                let result = match self.child.as_mut().map(|child| child.try_wait()) {
+                    Some(Ok(None)) => result,
+                    Some(Ok(Some(status))) => {
+                        self.fail_before_connecting(status.code());
+                        return true;
+                    }
+                    Some(Err(error)) => Err(format!("Cannot verify owned debugger child: {error}")),
+                    None => {
+                        Err("Owned debugger child disappeared before endpoint connection".into())
+                    }
+                };
+                let client = result.map_err(anyhow::Error::msg).and_then(|address| {
+                    let remaining = Duration::from_secs(20).saturating_sub(self.started.elapsed());
+                    let mut client = DapClient::connect(&address, remaining)?;
+                    let seq = client.request("initialize", json!({ "clientID": "rustpy", "clientName": "RustPy", "adapterID": "debugpy", "pathFormat": "path", "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true, "supportsVariablePaging": false, "supportsRunInTerminalRequest": false, "locale": "en" }))?;
+                    self.pending.insert(seq, Pending::Initialize);
+                    Ok(client)
+                });
+                match client {
+                    Ok(client) => self.client = Some(client),
+                    Err(error) => {
+                        self.state = DebugState::Failed(error.to_string());
+                        self.output.push(OutputChunk {
+                            kind: OutputKind::Stderr,
+                            text: format!("{error}\n"),
+                        });
+                        if let Some(child) = &mut self.child {
+                            let _ = child.kill();
+                        }
+                    }
+                }
+                changed = true;
+            }
+        }
         // debugpy ended before the debugger could connect (an option it does not
         // accept, debugpy not installed…): say why now, not when connecting times out.
         if self.state == DebugState::Starting
-            && self.client.as_ref().is_some_and(|c| !c.is_connected())
+            && self.client.as_ref().is_none_or(|c| !c.is_connected())
         {
             if let Some(status) = self
                 .child
@@ -1633,6 +1684,7 @@ impl DebugSession {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
+        self.endpoint = None;
         if let Some(child) = &mut self.child {
             let _ = child.kill();
         }
@@ -1677,11 +1729,13 @@ impl DebugSession {
         self.state = DebugState::Failed(message);
         // No adapter is coming: stop connecting.
         self.client = None;
+        self.endpoint = None;
     }
 }
 
 impl Drop for DebugSession {
     fn drop(&mut self) {
+        self.endpoint = None;
         self.client = None;
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
@@ -1915,7 +1969,10 @@ mod console_io_tests {
             "/usr/bin/python3: No module named debugpy\n",
         )];
         let (message, hint) = startup_failure(Some(1), &missing);
-        assert_eq!(message, "debugpy exited with code 1 before the debugger connected: /usr/bin/python3: No module named debugpy");
+        assert_eq!(
+            message,
+            "debugpy exited with code 1 before the debugger connected: /usr/bin/python3: No module named debugpy"
+        );
         assert!(hint.is_some_and(|h| h.contains("pip install debugpy")));
         assert_eq!(
             startup_failure(None, &[]).0,
@@ -1947,15 +2004,17 @@ mod tests {
         let port = lease.port();
         let mut cfg = RunConfig::for_script(&dir.path().join("main.py"));
         cfg.interpreter = Some(dir.path().join("missing-interpreter"));
-        assert!(DebugSession::launch_on_port(
-            9000,
-            &cfg,
-            None,
-            dir.path(),
-            LaunchSetup::default(),
-            lease
-        )
-        .is_err());
+        assert!(
+            DebugSession::launch_on_port(
+                9000,
+                &cfg,
+                None,
+                dir.path(),
+                LaunchSetup::default(),
+                lease
+            )
+            .is_err()
+        );
         assert!(!crate::port::is_leased(port));
     }
 
@@ -3130,3 +3189,6 @@ mod tests {
 
 #[cfg(test)]
 mod port_handoff_tests;
+
+#[cfg(test)]
+mod bootstrap_tests;
