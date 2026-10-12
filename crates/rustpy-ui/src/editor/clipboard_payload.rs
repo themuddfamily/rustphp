@@ -90,4 +90,38 @@ mod tests {
             "é\nβ"
         );
     }
+
+    #[test]
+    fn rich_clipboard_reformat_preserves_empty_fragment_and_one_undo() {
+        let mut source = EditorState::from_text("x=1+2\nmarker", Language::Python);
+        source.set_carets(vec![
+            Caret::new(TextSize::new(0), TextSize::new(6)),
+            Caret::at(source.doc.len()),
+        ]);
+        let payload = source.copy_payload();
+        assert_eq!(payload.pieces.as_ref().unwrap(), &["x=1+2\n", ""]);
+        let original = "before = 0\n\nafter = 9\n";
+        let mut dest = EditorState::from_text(original, Language::Python);
+        dest.set_carets(vec![
+            Caret::at(dest.doc.line_range(1).start()),
+            Caret::at(dest.doc.len()),
+        ]);
+        let before = dest.carets.clone();
+        let opts = EditOptions {
+            paste_reformat: true,
+            paste_auto_indent: false,
+            ..Default::default()
+        };
+        dest.paste_payload(&payload.text, Some(&payload), &opts);
+        let formatted = "before = 0\nx = 1 + 2\n\nafter = 9\n";
+        assert_eq!(dest.doc.text(), formatted);
+        let after = dest.carets.clone();
+        assert!(dest.undo());
+        assert_eq!(dest.doc.text(), original);
+        assert_eq!(dest.carets, before);
+        assert!(!dest.doc.can_undo());
+        assert!(dest.redo());
+        assert_eq!(dest.doc.text(), formatted);
+        assert_eq!(dest.carets, after);
+    }
 }
