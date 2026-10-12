@@ -15,6 +15,8 @@ use super::state::{Caret, EditOptions, EditorState};
 use crate::actions::{Action, Keymap};
 use crate::theme::{mono_family, rgb, UiTheme};
 
+#[path = "inspection_widget.rs"]
+mod inspection_widget;
 #[path = "scrollbar_preview.rs"]
 mod scrollbar_preview;
 
@@ -62,6 +64,7 @@ pub struct EditorView {
     pub sticky_consumed_click: bool,
     /// Soft-wrap cache: (doc version, wrap columns, visual rows per line).
     pub wrap_cache: Option<(u64, usize, Vec<u32>)>,
+    wrap_hints: Vec<rustpy_semantic::features::InlayHint>,
     /// Drag-and-drop of the selection in progress: the dragged source range.
     dnd: Option<TextRange>,
     /// Where the dragged text would be dropped.
@@ -130,6 +133,7 @@ impl EditorView {
             typed: String::new(),
             sticky_consumed_click: false,
             wrap_cache: None,
+            wrap_hints: Vec::new(),
             dnd: None,
             dnd_target: None,
             change_popup: None,
@@ -249,6 +253,7 @@ impl EditorView {
 }
 
 pub struct ViewConfig<'a> {
+    pub code_vision: Option<&'a super::code_vision_view::Display>,
     pub scheme: &'a ColorScheme,
     pub theme: &'a UiTheme,
     pub settings: &'a EditorSettings,
@@ -282,7 +287,10 @@ pub struct ViewConfig<'a> {
 /// Things the editor cannot handle itself and hands to the application.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewEvent {
+    CodeVisionFindUsages(super::code_vision_view::FindUsagesTarget),
     Action(Action),
+    /// Idempotently open current-file Problems for this rendered editor.
+    OpenProblems,
     Zoom(f32),
     /// The ▶ gutter icon of a line was clicked (files whose ▶ runs directly).
     GutterRun(usize),
@@ -598,6 +606,14 @@ pub fn show(
         cols: wrap_cols,
         tab_size,
     });
+    let all_hints = cfg
+        .code_vision
+        .map(|display| display.merged_hints(state))
+        .unwrap_or_else(|| state.inlay_hints.clone());
+    if view.wrap_hints != all_hints {
+        view.wrap_cache = None;
+        view.wrap_hints.clone_from(&all_hints);
+    }
     let rows_per_line: Option<Vec<u32>> = if soft_wrap {
         let version = state.doc.version();
         let cached = view
@@ -606,7 +622,7 @@ pub fn show(
             .filter(|(v, c, _)| *v == version && *c == wrap_cols)
             .map(|(_, _, r)| r.clone());
         Some(cached.unwrap_or_else(|| {
-            let r = compute_rows_per_line(state, tab_size, wrap_cols);
+            let r = compute_rows_per_line(state, tab_size, wrap_cols, &all_hints);
             view.wrap_cache = Some((version, wrap_cols, r.clone()));
             r
         }))
@@ -651,7 +667,15 @@ pub fn show(
             .ok()
             .map(|i| &doc_placements[i])
     };
-    let (rows, row_sub, line_to_row) = build_rows(line_count, &hidden, rows_per_line.as_deref());
+    let (mut rows, mut row_sub, mut line_to_row) =
+        build_rows(line_count, &hidden, rows_per_line.as_deref());
+    let vision_rows = super::code_vision_view::reserve_rows(
+        state,
+        cfg.code_vision,
+        &mut rows,
+        &mut row_sub,
+        &mut line_to_row,
+    );
     let row_count = rows.len().max(1);
     let wrap_px = if soft_wrap {
         wrap_cols as f32 * char_w + 0.5
@@ -699,6 +723,50 @@ pub fn show(
     if reader_mode && !cfg.settings.reader_mode.show_warnings {
         // Reader mode shows errors only.
         diagnostics.retain(|d| d.severity == rustpy_core::Severity::Error);
+    }
+
+    // Keep the inspection summary in a separate toolbar row, outside source
+    // hit targets and Code Vision headers, including in narrow editor splits.
+    let (summary_header, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+    let summary_rect = Rect::from_min_max(
+        Pos2::new(
+            (summary_header.right() - 354.0).max(summary_header.left()),
+            summary_header.top(),
+        ),
+        Pos2::new(
+            (summary_header.right() - 28.0).max(summary_header.left()),
+            summary_header.bottom(),
+        ),
+    );
+    let inspected_language = matches!(
+        state.language,
+        super::Language::Python
+            | super::Language::Markdown
+            | super::Language::PlainText
+            | super::Language::Gherkin
+    );
+    let readiness = if !inspected_language || state.is_large_file() {
+        inspection_widget::Readiness::Unavailable
+    } else if state.semantic_version == Some(state.doc.version()) {
+        inspection_widget::Readiness::Complete
+    } else if state.semantic_version == Some(u64::MAX) {
+        // App analysis_jobs::PENDING is never a document version.
+        inspection_widget::Readiness::Pending
+    } else {
+        inspection_widget::Readiness::CurrentFindings
+    };
+    let widget = inspection_widget::show(
+        ui,
+        summary_rect,
+        view.id.with("inspection-summary"),
+        inspection_widget::Summary::from_diagnostics(&diagnostics),
+        readiness,
+        cfg.theme.text,
+        cfg.theme.panel_bg,
+    );
+    if widget.open_problems {
+        events.push(ViewEvent::OpenProblems);
     }
 
     let bg = rgb(cfg.scheme.editor.background);
@@ -839,6 +907,11 @@ pub fn show(
         let row_y = |row: usize| text_origin.y + row as f32 * line_h;
         let line_row = |line: usize| line_to_row.get(line).copied().flatten();
 
+        let vision_pointer = ui.input(|input| input.pointer.press_origin().or(input.pointer.interact_pos()))
+            .is_some_and(|pointer| pointer.x >= text_origin.x - 2.0
+                && pointer.y >= text_origin.y
+                && vision_rows.is_header(((pointer.y - text_origin.y) / line_h).floor() as usize));
+
         // Interaction surface covering the whole content.
         if cfg.keyboard && ui.memory(|m| m.has_focus(view.id)) {
             // A newly focused editor cannot install egui's focus filter until
@@ -864,6 +937,12 @@ pub fn show(
         if focused {
             ui.memory_mut(|m| m.set_focus_lock_filter(view.id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         }
+
+        // Register header controls after the editor surface so their smaller
+        // pointer targets own a click where the rectangles overlap.
+        events.extend(super::code_vision_view::paint(ui, state, cfg.code_vision, &vision_rows,
+            text_origin, line_h, font_id.clone(), cfg.theme.text_dim)
+            .into_iter().map(ViewEvent::CodeVisionFindUsages));
 
         // ---- current line & selection backgrounds -----------------------
         let primary_line = state.doc.line_of(state.primary().head());
@@ -913,8 +992,8 @@ pub fn show(
         let hidden_comments: std::collections::HashMap<_, _> = rows.iter().take(last_row).skip(first_row)
             .map(|&line| (line, super::doc_render::hidden_inline_comment_start(state, line)))
             .collect();
-        let all_hints = &state.inlay_hints;
         for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
+            if vision_rows.is_header(row) { continue; }
             if (row_sub[row] != 0 && layouts.last().is_some_and(|l| l.line == line)) || doc_at_line(line).is_some() {
                 continue;
             }
@@ -1554,63 +1633,74 @@ pub fn show(
             }
         }
 
-        let mut stripe_consumed_pointer = false;
+        let mut stripe_consumed_pointer = widget.consumed_pointer || vision_pointer;
+        let overview = Rect::from_min_max(
+            Pos2::new(clip.right() - 24.0, clip.top()),
+            Pos2::new(clip.right() - 4.0, clip.bottom()));
+        let overview_y = |row: usize| overview.top()
+            + row as f32 / row_count.max(1) as f32 * (overview.height() - 4.0).max(0.0) + 2.0;
+        let vcs_markers = inspection_widget::vcs_markers(&state.doc, cfg.line_changes, &rows);
+        let vcs_rect = |marker: &inspection_widget::VcsMarker| Rect::from_min_max(
+            Pos2::new(clip.right() - 23.0, overview_y(marker.first_row)),
+            Pos2::new(clip.right() - 20.0,
+                (overview_y(marker.last_row.saturating_add(1)).max(overview_y(marker.first_row) + 2.0))
+                    .min(clip.bottom())));
         // ---- error stripe (right margin markers) ------------------------------
-        if !diagnostics.is_empty() {
-            let stripe_x = clip.right() - 16.0;
+        if overview.height() >= 4.0 {
             for d in &diagnostics {
                 let line = state.doc.line_of(d.range.start());
                 let row = session_scroll_row(line as u32, &line_to_row, &rows);
-                let y = clip.top() + (row as f32 / row_count as f32) * (clip.height() - 4.0) + 2.0;
+                let y = overview_y(row);
                 let color = if d.severity == rustpy_core::Severity::Error { rgb(cfg.scheme.editor.error_stripe_error) } else { rgb(cfg.scheme.editor.error_stripe_warning) };
-                painter.rect_filled(Rect::from_min_size(Pos2::new(stripe_x, y), Vec2::new(10.0, 3.0)), 1.0, color);
+                painter.rect_filled(Rect::from_min_size(Pos2::new(clip.right() - 16.0, y), Vec2::new(10.0, 3.0)), 1.0, color);
             }
-        }
-        // Search results (find bar matches, highlighted usages) on the stripe.
-        if !cfg.search_highlights.is_empty() {
-            let stripe_x = clip.right() - 16.0;
+            // Search results (find bar matches, highlighted usages).
             let color = if cfg.theme.dark { Color32::from_rgb(0x5F, 0xA8, 0x6E) } else { Color32::from_rgb(0x4C, 0xA8, 0x4C) };
             let mut drawn_y = f32::NEG_INFINITY;
             for r in cfg.search_highlights {
                 let row = session_scroll_row(state.doc.line_of(r.start()) as u32, &line_to_row, &rows);
-                let y = clip.top() + (row as f32 / row_count as f32) * (clip.height() - 4.0) + 2.0;
-                if (y - drawn_y).abs() < 2.0 {
-                    continue; // one mark per pixel row is enough for thousands of matches
-                }
+                let y = overview_y(row);
+                if (y - drawn_y).abs() < 2.0 { continue; }
                 drawn_y = y;
-                painter.rect_filled(Rect::from_min_size(Pos2::new(stripe_x + 2.0, y), Vec2::new(6.0, 2.0)), 0.0, color);
+                painter.rect_filled(Rect::from_min_size(Pos2::new(clip.right() - 14.0, y), Vec2::new(6.0, 2.0)), 0.0, color);
+            }
+            // A separate adjacent lane preserves diagnostic/search visibility.
+            for marker in &vcs_markers {
+                let color = match marker.kind {
+                    rustpy_vcs::ChangeKind::Added => cfg.scheme.editor.added_line,
+                    rustpy_vcs::ChangeKind::Modified => cfg.scheme.editor.modified_line,
+                    rustpy_vcs::ChangeKind::Deleted => cfg.scheme.editor.deleted_line,
+                };
+                painter.rect_filled(vcs_rect(marker), 0.0, rgb(color));
             }
         }
-
-        // Source preview/navigation overlays the existing overview stripe.
-        // Hidden diagnostic lines still map to their visible folded header;
-        // clicking navigates to the actual source location and reveals its fold.
-        if !diagnostics.is_empty() || !cfg.search_highlights.is_empty() {
-            let stripe = Rect::from_min_max(
-                Pos2::new(clip.right() - 18.0, clip.top()),
-                Pos2::new(clip.right() - 4.0, clip.bottom()));
-            let target = ui.input(|input| input.pointer.hover_pos()).filter(|point| stripe.contains(*point))
+        // Reuse bounded source preview and actual-source reveal for all lanes.
+        if overview.height() >= 4.0 && (!diagnostics.is_empty()
+            || !cfg.search_highlights.is_empty() || !vcs_markers.is_empty()) {
+            let target = ui.input(|input| input.pointer.hover_pos())
+                .filter(|point| overview.contains(*point) && !summary_rect.contains(*point))
                 .map(|point| {
-                    let nearest = diagnostics.iter().map(|diagnostic| (diagnostic.range.start(), diagnostic.message.as_str()))
+                    let findings = diagnostics.iter().map(|diagnostic| (diagnostic.range.start(), diagnostic.message.as_str()))
                         .chain(cfg.search_highlights.iter().map(|range| (range.start(), "Search result")))
                         .map(|(offset, message)| {
-                            let line = state.doc.line_of(offset);
-                            let row = session_scroll_row(line as u32, &line_to_row, &rows);
-                            let y = clip.top() + row as f32 / row_count.max(1) as f32 * (clip.height()-4.0) + 2.0;
-                            ((y-point.y).abs(), offset, message)
-                        }).min_by(|a,b| a.0.total_cmp(&b.0));
+                            let row = session_scroll_row(state.doc.line_of(offset) as u32, &line_to_row, &rows);
+                            let rect = Rect::from_min_size(Pos2::new(clip.right() - 16.0, overview_y(row)), Vec2::new(10.0, 3.0));
+                            (rect.distance_to_pos(point), offset, message)
+                        });
+                    let nearest = findings.chain(vcs_markers.iter().map(|marker|
+                        (vcs_rect(marker).distance_to_pos(point), marker.target.clamp(marker.source.start(), marker.source.end()), marker.description())))
+                        .min_by(|a,b| a.0.total_cmp(&b.0));
                     if let Some((_, offset, message)) = nearest.filter(|entry| entry.0 <= 6.0) {
                         (offset, message.to_owned())
                     } else {
-                        let fraction = ((point.y-clip.top()) / clip.height().max(1.0)).clamp(0.0,1.0);
+                        let fraction = ((point.y-overview.top()) / overview.height().max(1.0)).clamp(0.0,1.0);
                         let row = ((fraction * rows.len() as f32) as usize).min(rows.len().saturating_sub(1));
                         let line = rows.get(row).copied().unwrap_or(0);
                         (state.doc.line_range(line).start(), "Source preview".into())
                     }
                 });
-            // The overview is a pointer navigation target. Making it a Tab
-            // focus stop steals editor indentation and template traversal.
-            let response = ui.interact(stripe, view.id.with("stripe-preview"), Sense::CLICK);
+            // Pointer-only: never steal editor Tab indentation/template traversal.
+            let response = ui.interact(overview, view.id.with("stripe-preview"), Sense::CLICK);
             if let Some((offset, message)) = target {
                 let preview = scrollbar_preview::context(&state.doc, offset);
                 response.clone().on_hover_ui(|ui| {
@@ -1618,7 +1708,7 @@ pub fn show(
                     ui.monospace(preview);
                     ui.label("Click to navigate");
                 });
-                stripe_consumed_pointer = ui.input(|input|
+                stripe_consumed_pointer |= ui.input(|input|
                     input.pointer.primary_down() || input.pointer.button_released(egui::PointerButton::Primary));
                 if response.clicked() {
                     state.reveal_offset(offset);
@@ -1788,7 +1878,7 @@ pub fn show(
         };
 
         // Hovered offset (for hover documentation) and diagnostic tooltips.
-        let hover_doc = if resp.hovered() { ui.input(|i| i.pointer.hover_pos()).and_then(doc_hit) } else { None };
+        let hover_doc = if resp.hovered() && !vision_pointer { ui.input(|i| i.pointer.hover_pos()).and_then(doc_hit) } else { None };
         if let Some((p, rel)) = hover_doc {
             // Rendered documentation: links open in the browser, other text edits the source.
             match p.doc.link_at(ui.ctx(), rel) {
@@ -1799,7 +1889,7 @@ pub fn show(
                 None => ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Default),
             }
         }
-        if resp.hovered() && hover_doc.is_none() {
+        if resp.hovered() && !vision_pointer && hover_doc.is_none() {
             if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
                 if pointer.x >= text_origin.x {
                     let hp = pos_from_pointer(state, pointer);
@@ -1810,7 +1900,7 @@ pub fn show(
                 }
             }
         }
-        if resp.hovered() && hover_doc.is_none() && !diagnostics.is_empty() {
+        if resp.hovered() && !vision_pointer && hover_doc.is_none() && !diagnostics.is_empty() {
             if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
                 if pointer.x >= text_origin.x {
                     let off = state.doc.position_to_offset(pos_from_pointer(state, pointer));
@@ -1829,7 +1919,7 @@ pub fn show(
         let mods = ui.input(|i| i.modifiers);
         // Right-click: move the caret there unless the click lands in the selection
         // (or on a rendered docstring, which keeps showing rendered under the menu).
-        if resp.secondary_clicked() {
+        if resp.secondary_clicked() && !vision_pointer {
             if let Some(pointer) = resp.interact_pointer_pos() {
                 if pointer.x >= text_origin.x - 2.0 && doc_hit(pointer).is_none() {
                     let off = state.doc.position_to_offset(pos_from_pointer(state, pointer));
@@ -1841,7 +1931,7 @@ pub fn show(
             }
         }
         let is_python = state.language == super::Language::Python;
-        resp.context_menu(|ui| {
+        if !vision_pointer { resp.context_menu(|ui| {
             let has_cells = is_python && state.doc.rope().lines().any(|l| l.chars().next() == Some('#') && super::console_code::is_cell_marker(&l.to_string()));
             // Translates the submenu titles (action texts translate themselves).
             let ui = &mut crate::i18n::LocalizedUi::new(ui);
@@ -1900,7 +1990,7 @@ pub fn show(
             run(ui, Action::Annotate);
             run(ui, Action::CompareWithClipboard);
             crate::external_tools::context_submenu(ui, state.path.as_deref());
-        });
+        }); }
         // Drag-and-drop: a drag that starts inside the (single) selection moves it (Ctrl copies).
         if resp.drag_started_by(egui::PointerButton::Primary) && !view.sticky_consumed_click && !stripe_consumed_pointer && !mods.shift && !mods.alt && !state.column_mode && state.carets.len() == 1 && state.primary().has_selection() {
             if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
@@ -2148,6 +2238,7 @@ pub fn show(
                 let row = line_row(pos.line as usize).unwrap_or(0) + sub_row;
                 let target_row = if row < first_visible { Some(first_visible) } else if row > last_visible { Some(last_visible) } else { None };
                 if let Some(r) = target_row {
+                    let r = if vision_rows.is_header(r) { line_row(rows[r]).unwrap_or(r) } else { r };
                     let off = state.offset_at_visual_row(rows[r], row_sub[r] as usize, goal as usize).unwrap_or_else(|| state.doc.position_to_offset(Position::new(rows[r] as u32, goal)));
                     state.set_carets(vec![Caret { sel: rustpy_text::Selection::caret(off), goal_column: Some(goal) }]);
                 }
@@ -2669,10 +2760,14 @@ fn build_rows(
 }
 
 /// Visual rows each line needs at `cols` columns (tabs expanded, inlay hints included).
-fn compute_rows_per_line(state: &EditorState, tab_size: usize, cols: usize) -> Vec<u32> {
+fn compute_rows_per_line(
+    state: &EditorState,
+    tab_size: usize,
+    cols: usize,
+    hints: &[rustpy_semantic::features::InlayHint],
+) -> Vec<u32> {
     let n = state.doc.line_count();
     let mut out = Vec::with_capacity(n);
-    let hints = &state.inlay_hints;
     let mut hi = 0usize;
     for line in 0..n {
         let lr = state.doc.line_range(line);
@@ -3090,6 +3185,7 @@ mod clone_caret_gesture_tests {
             exec_line: None,
             inline_values: &[],
             bookmarks: &[],
+            code_vision: None,
             annotations: None,
             coverage: &[],
             keyboard: false,
@@ -3144,6 +3240,7 @@ mod clone_caret_gesture_tests {
                 exec_line: None,
                 inline_values: &[],
                 bookmarks: &[],
+                code_vision: None,
                 annotations: None,
                 coverage: &[],
                 keyboard: false,
@@ -3228,6 +3325,7 @@ mod clone_caret_gesture_tests {
                 exec_line: None,
                 inline_values: &[],
                 bookmarks: &[],
+                code_vision: None,
                 annotations: None,
                 coverage: &[],
                 keyboard: false,
@@ -3342,6 +3440,7 @@ mod session_scroll_tests {
             exec_line: None,
             inline_values: &[],
             bookmarks: &[],
+            code_vision: None,
             annotations: None,
             coverage: &[],
             keyboard: false,
@@ -3612,3 +3711,11 @@ mod scrollbar_tests;
 #[cfg(test)]
 #[path = "view_virtual_space_tests.rs"]
 mod virtual_space_view_tests;
+
+#[cfg(test)]
+#[path = "view_inspection_stripe_tests.rs"]
+mod inspection_stripe_tests;
+
+#[cfg(test)]
+#[path = "view_code_vision_tests.rs"]
+mod code_vision_tests;

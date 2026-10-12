@@ -143,7 +143,12 @@ pub fn source_defines(db: &Analysis, module: &str, name: &str) -> bool {
     let Some(path) = db.resolver.resolve_source(module) else {
         return false;
     };
-    let Some(parse) = parsed_source(&path) else {
+    let parse = if db.is_snapshot() {
+        db.file_for_path(&path).map(|file| file.parse.clone())
+    } else {
+        parsed_source(&path)
+    };
+    let Some(parse) = parse else {
         return false;
     };
     let scopes = crate::scope::build(&parse);
@@ -154,7 +159,11 @@ pub fn source_defines(db: &Analysis, module: &str, name: &str) -> bool {
 /// `module` found on the interpreter's search paths.
 pub fn source_docstring(db: &Analysis, module: &str, qualname: &[String]) -> Option<String> {
     let path = db.resolver.resolve_source(module)?;
-    let parse = parsed_source(&path)?;
+    let parse = if db.is_snapshot() {
+        db.file_for_path(&path)?.parse.clone()
+    } else {
+        parsed_source(&path)?
+    };
     let root = ast::Module::cast(parse.syntax_node())?;
     if qualname.is_empty() {
         return root.docstring().map(|d| d.value());

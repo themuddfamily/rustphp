@@ -34,6 +34,7 @@ fn frame(
         exec_line: None,
         inline_values: &[],
         bookmarks: &[],
+        code_vision: None,
         annotations: None,
         coverage: &[],
         keyboard: true,

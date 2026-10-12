@@ -1070,6 +1070,7 @@ mod tests {
                             exec_line: None,
                             inline_values: &[],
                             bookmarks: &[],
+                            code_vision: None,
                             annotations: None,
                             coverage: &[],
                             // Keep normal editor keyboard processing enabled: the

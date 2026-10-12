@@ -46,6 +46,8 @@ mod git_ops;
 mod git_workflows;
 mod indent_status;
 mod index_ui;
+mod inlay_code_vision;
+mod inlay_code_vision_ui;
 mod inplace_rename;
 mod install_package;
 mod layout;
@@ -756,6 +758,7 @@ pub struct IdeApp {
     layout: layout::LayoutState,
     /// Project file index (excluded folders, content roots) and background scans.
     project_index: project_index::ProjectIndex,
+    code_vision: inlay_code_vision_ui::Runtime,
 }
 
 impl IdeApp {
@@ -934,6 +937,7 @@ impl IdeApp {
             notifications: Default::default(),
             layout: Default::default(),
             project_index: Default::default(),
+            code_vision: Default::default(),
         };
         if resolve_startup {
             match open {
@@ -3466,6 +3470,7 @@ impl IdeApp {
                             exec_line: None,
                             inline_values: &[],
                             bookmarks: &bm_lines,
+                            code_vision: self.code_vision.display_for(&tab.state),
                             annotations: None,
                             coverage: &[],
                             keyboard,
@@ -3474,6 +3479,9 @@ impl IdeApp {
                     };
                     self.record_auxiliary_editor_events(i, &clipboard_events);
                     self.string_paste_events(i, &clipboard_events);
+                    for event in &clipboard_events {
+                        self.code_vision_editor_event(i, event);
+                    }
                 });
         });
         self.reconcile_document_markers();
@@ -7878,6 +7886,7 @@ impl IdeApp {
                     exec_line,
                     inline_values: &inline_vals,
                     bookmarks: &bm_lines,
+                    code_vision: self.code_vision.display_for(&tab.state),
                     annotations: None,
                     coverage: &[],
                     keyboard,
@@ -7887,6 +7896,9 @@ impl IdeApp {
             }
             self.record_auxiliary_editor_events(i, &clipboard_events);
             self.string_paste_events(i, &clipboard_events);
+            for event in &clipboard_events {
+                self.code_vision_editor_event(i, event);
+            }
             self.reconcile_document_markers();
             if focused_now {
                 self.active = Some(i);
@@ -8034,6 +8046,7 @@ impl IdeApp {
                 exec_line,
                 inline_values: &inline_vals,
                 bookmarks: &bm_lines,
+                code_vision: self.code_vision.display_for(&tab.state),
                 annotations: annotations.as_deref(),
                 coverage: &coverage,
                 keyboard,
@@ -8051,6 +8064,12 @@ impl IdeApp {
                     } else if !self.copy_action_for_tab(a, i) {
                         self.handle_action(a, &ctx);
                     }
+                }
+                ViewEvent::CodeVisionFindUsages(target) => {
+                    self.code_vision_editor_event(i, &ViewEvent::CodeVisionFindUsages(target));
+                }
+                ViewEvent::OpenProblems => {
+                    self.code_vision_editor_event(i, &ViewEvent::OpenProblems);
                 }
                 ViewEvent::Zoom(d) => self.zoom += d,
                 ViewEvent::LargePaste(text) => self.dialog = Dialog::ConfirmPaste(text),
@@ -8089,6 +8108,30 @@ impl IdeApp {
         self.change_popup_ui(ui, i);
         self.inplace_rename_follow(i);
         self.after_editor(ui, i);
+    }
+
+    /// Pointer-only lenses/widgets belong to the rendered tab, including a
+    /// passive split. Opening Problems is idempotent rather than a toggle.
+    fn code_vision_editor_event(&mut self, i: usize, event: &ViewEvent) {
+        if self.tabs.get(i).is_none() {
+            return;
+        }
+        match event {
+            ViewEvent::OpenProblems => {
+                self.active = Some(i);
+                self.group_active[self.tabs[i].group as usize] = Some(self.tabs[i].view.id);
+                self.bottom = Some(BottomTool::Problems);
+            }
+            ViewEvent::CodeVisionFindUsages(target) => {
+                if self.tabs[i].state.doc.identity() != target.document {
+                    return;
+                }
+                let mut runtime = std::mem::take(&mut self.code_vision);
+                self.code_vision_find_usages(&mut runtime, target.clone());
+                self.code_vision = runtime;
+            }
+            _ => {}
+        }
     }
 
     /// Semantic interactions after the editor was drawn: Ctrl+click navigation,
@@ -12099,6 +12142,11 @@ impl eframe::App for IdeApp {
         self.sync_runtime_types(now);
         self.poll_runtime_docs();
         self.sync_analysis(now);
+        // Existing annotation lifecycle owns parsing; lenses only capture a
+        // matching cached FileInfo and wait while that lifecycle catches up.
+        let mut code_vision = std::mem::take(&mut self.code_vision);
+        self.code_vision_tick(&mut code_vision, &ctx);
+        self.code_vision = code_vision;
 
         if self.shows_menu_bar() {
             egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
@@ -13120,5 +13168,29 @@ mod usage_rank_tests {
             .map(|i| i.label.to_string())
             .collect();
         assert_eq!(ranked, vec!["pa", "path", "pathsep", "pardir"]);
+    }
+}
+
+#[cfg(test)]
+mod code_vision_event_bridge_tests {
+    use super::*;
+
+    #[test]
+    fn problems_click_is_idempotent_and_belongs_to_rendered_split() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.push_tab(EditorState::from_text("first = 1\n", Language::Python));
+        app.push_tab(EditorState::from_text("second = 2\n", Language::Python));
+        app.tabs[0].group = 0;
+        app.tabs[1].group = 1;
+        app.split = Some(SplitDir::Horizontal);
+        app.active = Some(1);
+        app.bottom = Some(BottomTool::Find);
+        app.code_vision_editor_event(0, &ViewEvent::OpenProblems);
+        assert_eq!(app.active, Some(0));
+        assert_eq!(app.group_active[0], Some(app.tabs[0].view.id));
+        assert!(matches!(app.bottom, Some(BottomTool::Problems)));
+        app.code_vision_editor_event(0, &ViewEvent::OpenProblems);
+        assert!(matches!(app.bottom, Some(BottomTool::Problems)));
+        assert_eq!(app.active, Some(0));
     }
 }

@@ -86,7 +86,7 @@ impl IdeApp {
     /// for exactly this scope, no rebuild is running or due (files came or went,
     /// the window was switched back to) and the watcher covers every walked
     /// folder. Otherwise a change may be missing from it.
-    fn cached_list_is_current(&self, scope: &ProjectScope) -> bool {
+    pub(super) fn cached_list_is_current(&self, scope: &ProjectScope) -> bool {
         let idx = &self.project_index;
         self.fs_watcher.is_some()
             && idx.unwatched.is_empty()
@@ -125,6 +125,7 @@ impl IdeApp {
     /// Refresh: reads `project.json` again, retries watching the content roots
     /// and rebuilds the file list (for changes the watcher missed).
     pub(super) fn refresh_project_files(&mut self) {
+        self.code_vision.note_rescan();
         self.queue_open_file_reconciliation();
         self.reconcile_external_changes();
         let root = self.project.as_ref().map(|p| p.root.clone());

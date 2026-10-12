@@ -158,6 +158,9 @@ pub struct EditorSettings {
     pub soft_wrap: bool,
     pub inlay_parameter_hints: bool,
     pub inlay_type_hints: bool,
+    pub inlay_return_hints: bool,
+    pub code_vision_usages: bool,
+    pub code_vision_author: bool,
     pub caret_blinking: bool,
     pub caret_blink_period_ms: u64,
     /// Legacy preference: true continues to force a block insertion caret.
@@ -293,6 +296,9 @@ impl Default for EditorSettings {
             soft_wrap: false,
             inlay_parameter_hints: true,
             inlay_type_hints: true,
+            inlay_return_hints: false,
+            code_vision_usages: false,
+            code_vision_author: false,
             caret_blinking: true,
             caret_blink_period_ms: 500,
             block_caret: false,
@@ -1450,6 +1456,37 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_inlay_code_vision_flags_preserve_legacy_and_round_trip() {
+        let legacy: EditorSettings = serde_json::from_str("{}").unwrap();
+        assert!(
+            !legacy.inlay_return_hints && !legacy.code_vision_usages && !legacy.code_vision_author
+        );
+        for flags in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (true, true, true),
+        ] {
+            let settings = EditorSettings {
+                inlay_return_hints: flags.0,
+                code_vision_usages: flags.1,
+                code_vision_author: flags.2,
+                ..Default::default()
+            };
+            let restored: EditorSettings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(
+                (
+                    restored.inlay_return_hints,
+                    restored.code_vision_usages,
+                    restored.code_vision_author
+                ),
+                flags
+            );
+        }
+    }
 
     #[test]
     fn each_keymap_preset_keeps_its_own_changes() {

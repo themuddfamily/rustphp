@@ -46,6 +46,7 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
                     exec_line: None,
                     inline_values: &[],
                     bookmarks: &[],
+                    code_vision: None,
                     annotations: None,
                     coverage: &[],
                     keyboard: app.editor_keyboard(),

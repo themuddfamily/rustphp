@@ -166,6 +166,7 @@ impl IdeApp {
     /// Re-reads everything the analysis loaded from disk (after Replace in
     /// Files, VCS operations, File › Synchronize).
     pub(super) fn reload_analysis_from_disk(&mut self) {
+        self.code_vision.note_rescan();
         if let Some(a) = self.analysis_handle() {
             a.invalidate_disk_files();
             self.reinspect_open_tabs();

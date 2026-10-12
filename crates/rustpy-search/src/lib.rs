@@ -6,6 +6,7 @@
 //! up to date on a background thread so popups never walk the disk on the
 //! UI thread.
 
+pub mod code_vision;
 mod index;
 pub mod structural;
 pub mod usages;

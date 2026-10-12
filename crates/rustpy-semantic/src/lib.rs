@@ -21,6 +21,7 @@ pub mod imports;
 pub mod infer;
 pub mod module;
 pub mod narrow;
+pub mod return_hints;
 pub mod runtime_docs;
 pub mod runtime_types;
 pub mod scope;
