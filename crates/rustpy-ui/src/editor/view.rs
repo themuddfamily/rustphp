@@ -1417,7 +1417,10 @@ pub fn show(
         view.caret_screen_rect = primary_caret_rect;
         if let Some(rect) = primary_caret_rect {
             if state.scroll_to_caret {
-                ui.scroll_to_rect(rect.expand2(Vec2::new(char_w * 2.0, line_h)), None);
+                // The fixed gutter is painted over the viewport's left edge.
+                // Include its width so a revealed caret cannot remain underneath it.
+                let reveal = rect.union(rect.translate(Vec2::new(-gutter_w, 0.0)));
+                ui.scroll_to_rect(reveal.expand2(Vec2::new(char_w * 2.0, line_h)), None);
                 state.scroll_to_caret = false;
             }
             if focused {
