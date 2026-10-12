@@ -1919,6 +1919,75 @@ mod tests {
     fn actual_newborn_unknown_is_polled_without_resubmission() {
         assert_eq!(actual_transport(1, true).len(), 1);
     }
+    // A short drive must not strand the remaining logical owners after the
+    // first real OS child spends the budget in unpublished registry presence.
+    #[cfg(unix)]
+    #[test]
+    fn actual_bounded_restore_resumes_deferred_logical_owners_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let projects: Vec<_> = (0..4).map(|index| dir.path().join(format!("project-{index}"))).collect();
+        for project in &projects {
+            std::fs::create_dir(project).unwrap();
+        }
+        let expected: Vec<_> = projects.iter().cloned().map(Some).collect();
+        let store = checkpoint(dir.path(), &expected);
+        let own = ipc::Server::start_secondary(dir.path()).unwrap();
+        let round = round(dir.path(), &own);
+        publish_primary(&round, &own);
+        let owners: Vec<_> = round.children.iter().map(|plan| plan.owner().clone()).collect();
+        assert_eq!(owners.len(), 3);
+        let release = dir.path().join("release");
+        let mut fixture = TransportFixture { round, release: release.clone() };
+        let arguments_base = dir.path().join("child-arguments");
+        let launches = dir.path().join("launches");
+        let script = dir.path().join("child-launcher");
+        let exe = std::env::current_exe().unwrap();
+        let script_text = format!(
+            "#!/usr/bin/python3\nimport json,os,sys\nowner=json.loads(sys.argv[sys.argv.index('--restore-child')+1])['owner']\npath={}+'-'+owner+'.json'\nwith open({},'a') as f: f.write(owner+'\\n')\nwith open(path,'w') as f: json.dump(sys.argv[1:],f)\nos.environ['RUSTPY_RESTORE_TEST_ARGUMENTS']=path\nos.environ['RUSTPY_RESTORE_TEST_RELEASE']={}\nos.environ.pop('DISPLAY',None)\nos.environ.pop('WAYLAND_DISPLAY',None)\nos.execv({},[{},'--exact','window_sessions::tests::authenticated_child_process_helper','--nocapture'])\n",
+            serde_json::to_string(&arguments_base).unwrap(),
+            serde_json::to_string(&launches).unwrap(),
+            serde_json::to_string(&release).unwrap(),
+            serde_json::to_string(&exe).unwrap(),
+            serde_json::to_string(&exe).unwrap());
+        std::fs::write(&script, script_text).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let first = fixture.round.restore_children(
+            &own, &script, &GlobalOptions::default(), dir.path(), Duration::from_millis(300),
+        ).unwrap();
+        assert_eq!(first.pending, 1);
+        assert!(first.confirmed.is_empty());
+        assert_eq!(first.issues.iter().filter(|issue| matches!(issue, RestoreIssue::Deferred(_))).count(), 2);
+        let journal = load_journal(&store).unwrap();
+        let attempts = &journal.state.as_ref().unwrap().attempts;
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts.get(&owners[0]).unwrap().outcome, Outcome::Unknown);
+        assert!(owners[1..].iter().all(|owner| !attempts.contains_key(owner)));
+
+        // Existing production drive: this authenticates the first child, but
+        // leaves the two Deferred owners unsubmitted. The final cohort checks
+        // below are the causal regression assertion before scheduler repair.
+        let later = fixture.round.poll_children(Duration::from_secs(10));
+        let journal = load_journal(&store).unwrap();
+        let live = store.load().unwrap().live_windows().to_vec();
+        let submitted: Vec<_> = std::fs::read_to_string(&launches).unwrap()
+            .lines().map(str::to_owned).collect();
+        let statuses = fixture.finish().unwrap();
+        assert_eq!(later.unwrap().pending, 0);
+        assert_eq!(submitted, owners.iter().map(|owner| owner.as_str().to_owned()).collect::<Vec<_>>());
+        assert_eq!(statuses.len(), 3);
+        assert!(statuses.iter().all(|status| status.success()));
+        assert_eq!(fixture.round.confirmed_endpoints.len(), 3);
+        assert_eq!(live.len(), 4);
+        for owner in &owners {
+            assert_eq!(journal.state.as_ref().unwrap().attempts.get(owner).unwrap().outcome, Outcome::Confirmed);
+            let member = live.iter().find(|window| window.token.owner() == owner).unwrap();
+            let checkpoint_member = store.load().unwrap().checkpoint().unwrap().windows
+                .iter().find(|window| &window.owner == owner).unwrap().clone();
+            assert_eq!(member.project, checkpoint_member.project);
+        }
+    }
+
     #[test]
     fn checked_attempt_publication_retains_unknown_fields_and_rejects_stale_bytes() {
         let dir = tempfile::tempdir().unwrap();
