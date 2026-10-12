@@ -74,6 +74,7 @@ fn frame_with_popup(
                     .resizable(false)
                     .show(ui.ctx(), |ui| {
                         popup_offset = egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
                             .id_salt("foreground-wheel-scroll")
                             .show(ui, |ui| {
                                 for line in 0..100 {
@@ -262,13 +263,24 @@ fn overview_hover_renders_unicode_source_preview_and_click_navigates_readonly_lo
         vec![egui::Event::PointerMoved(point)],
         &highlights,
     );
-    let hover = frame(
+    // Leave the pointer still through the hover delay and size the tooltip.
+    frame(
         &ctx,
         &mut state,
         &mut view,
         &settings,
         1.0,
-        vec![egui::Event::PointerMoved(point)],
+        vec![],
+        &highlights,
+    );
+
+    let hover = frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &settings,
+        1.016,
+        vec![],
         &highlights,
     );
     assert!(hover

@@ -1586,6 +1586,7 @@ pub fn show(
                 stripe_consumed_pointer = ui.input(|input|
                     input.pointer.primary_down() || input.pointer.button_released(egui::PointerButton::Primary));
                 if response.clicked() {
+                    state.reveal_offset(offset);
                     let position = state.doc.offset_to_position(offset);
                     state.go_to_line(position.line as usize + 1, Some(position.column as usize + 1));
                     view.blink.reset(ui.input(|input| input.time));
