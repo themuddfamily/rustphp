@@ -3444,3 +3444,7 @@ mod session_scroll_tests {
 #[cfg(test)]
 #[path = "view_appearance_tests.rs"]
 mod appearance_tests;
+
+#[cfg(test)]
+#[path = "view_navigation_tests.rs"]
+mod navigation_tests;
