@@ -1140,6 +1140,25 @@ impl EditorState {
         // Reformat on paste (Python): shift the block to the caret's indentation.
         let reindent = self.reindents_paste(&text, opts);
         let carets_before = self.carets.clone();
+        let reformat = opts.paste_reformat
+            && self.language.is_pythonic()
+            && !self.is_large_file()
+            && !carets_before.iter().any(|caret| {
+                self.syntax()
+                    .syntax_node()
+                    .token_at_offset(caret.head())
+                    .any(|token| {
+                        matches!(
+                            token.kind(),
+                            rustpy_syntax::SyntaxKind::STRING
+                                | rustpy_syntax::SyntaxKind::FSTRING_MIDDLE
+                                | rustpy_syntax::SyntaxKind::TSTRING_MIDDLE
+                        )
+                    })
+            });
+        let mut format_options = opts.paste_format_options.clone();
+        format_options.indent = opts.indent_size.max(1);
+        format_options.max_line_length = opts.right_margin.max(40);
         if whole_lines {
             // Line-wise paste goes above the caret line (like PyCharm copying whole lines).
             let edits: Vec<Edit> = carets_before
@@ -1155,6 +1174,11 @@ impl EditorState {
                 })
                 .collect();
             let edits = sorted(edits);
+            let edits = if reformat {
+                super::paste_format::reformat_replacements(&self.doc.text(), edits, &format_options)
+            } else {
+                edits
+            };
             let carets = carets_before
                 .iter()
                 .map(|k| Caret::at(map_offset(&edits, k.head(), true)))
@@ -1197,6 +1221,13 @@ impl EditorState {
                     .zip(pieces)
                     .map(|(k, p)| Edit::replace(k.range(), p.clone()))
                     .collect(),
+            );
+        }
+        if reformat {
+            edits = super::paste_format::reformat_replacements(
+                &self.doc.text(),
+                edits,
+                &format_options,
             );
         }
         let carets = carets_before
@@ -1577,15 +1608,19 @@ impl EditorState {
     /// Ctrl+W: word → syntax node levels (expression, statement, block,
     /// definition) → whole document; plain text falls back to line levels.
     pub fn extend_selection(&mut self) {
+        self.extend_selection_with_opts(&EditOptions::default());
+    }
+
+    pub fn extend_selection_with_opts(&mut self, opts: &EditOptions) {
         // Moving the caret since the last Ctrl+W starts a new history.
         if self.selection_extended.as_ref() != Some(&self.carets) {
             self.selection_history.clear();
         }
-        self.extend_selection_once();
+        self.extend_selection_once(opts);
         self.selection_extended = Some(self.carets.clone());
     }
 
-    fn extend_selection_once(&mut self) {
+    fn extend_selection_once(&mut self, opts: &EditOptions) {
         self.selection_history.push(self.carets.clone());
         if self.language == super::Language::Python {
             let parse = self.syntax().clone();
@@ -1596,7 +1631,7 @@ impl EditorState {
                 .map(|k| {
                     let r = k.range();
                     if !k.has_selection() {
-                        if let Some(w) = self.doc.word_range_at(k.head()) {
+                        if let Some(w) = self.word_range_with_opts(k.head(), opts) {
                             return Caret::new(w.start(), w.end());
                         }
                     }
@@ -1616,7 +1651,7 @@ impl EditorState {
             .map(|k| {
                 let r = k.range();
                 if !k.has_selection() {
-                    if let Some(w) = self.doc.word_range_at(k.head()) {
+                    if let Some(w) = self.word_range_with_opts(k.head(), opts) {
                         return Caret::new(w.start(), w.end());
                     }
                 }

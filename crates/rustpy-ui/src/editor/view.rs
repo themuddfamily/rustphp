@@ -1831,7 +1831,7 @@ pub fn show(
                 match view.click_count {
                     2 => {
                         state.set_carets(vec![Caret::at(off)]);
-                        state.select_word_at_carets();
+                        state.select_word_with_opts(cfg.opts);
                     }
                     n if n >= 3 => {
                         let lr = state.doc.line_range_with_newline(pos.line as usize);
@@ -2227,9 +2227,9 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         SelectWordLeft => state.move_word_left(true, opts),
         SelectWordRight => state.move_word_right(true, opts),
         CaretLineStart => state.move_line_start(false, opts),
-        CaretLineEnd => state.move_line_end(false),
+        CaretLineEnd => state.move_line_end_with_opts(false, opts),
         SelectLineStart => state.move_line_start(true, opts),
-        SelectLineEnd => state.move_line_end(true),
+        SelectLineEnd => state.move_line_end_with_opts(true, opts),
         CaretPageUp => state.page(false, false, opts),
         CaretPageDown => state.page(true, false, opts),
         SelectPageUp => state.page(false, true, opts),
@@ -2247,7 +2247,7 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         UnindentSelection => state.unindent_lines(opts),
         Escape => state.collapse_to_primary(),
         SelectAll => state.select_all(),
-        ExtendSelection => state.extend_selection(),
+        ExtendSelection => state.extend_selection_with_opts(opts),
         ShrinkSelection => state.shrink_selection(),
         AddSelectionForNextOccurrence => state.add_selection_for_next_occurrence(),
         UnselectOccurrence => state.unselect_occurrence(),
@@ -3453,3 +3453,7 @@ mod column_tests;
 #[cfg(test)]
 #[path = "view_multicaret_tests.rs"]
 mod multicaret_tests;
+
+#[cfg(test)]
+#[path = "view_smartkeys_tests.rs"]
+mod smartkeys_tests;

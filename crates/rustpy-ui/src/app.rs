@@ -84,6 +84,8 @@ mod settings_ui;
 mod shell_lifecycle;
 mod signature_ui;
 #[cfg(test)]
+mod smartkeys_tests;
+#[cfg(test)]
 mod source_inspection;
 mod startup_restore;
 mod structural_ui;
@@ -3531,8 +3533,18 @@ impl IdeApp {
         };
         let caret = self.tabs[i].state.primary().head();
         let fmt = self.docstring_format();
-        let result = rustpy_semantic::docstrings::generate(&analysis, &file, caret, fmt)
-            .or_else(|| rustpy_semantic::docstrings::update(&analysis, &file, caret, fmt));
+        let options = rustpy_semantic::docstrings::StubOptions {
+            type_placeholders: self
+                .settings
+                .editor
+                .insert_type_placeholders_in_docstring_stub,
+        };
+        let result = rustpy_semantic::docstrings::generate_with_options(
+            &analysis, &file, caret, fmt, options,
+        )
+        .or_else(|| {
+            rustpy_semantic::docstrings::update_with_options(&analysis, &file, caret, fmt, options)
+        });
         match result {
             Some((range, text)) => {
                 let start = range.start();

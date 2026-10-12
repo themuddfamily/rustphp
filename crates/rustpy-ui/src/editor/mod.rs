@@ -14,11 +14,13 @@ pub mod indent_options;
 pub mod line_commands;
 pub mod method_separators;
 pub mod navigation_scroll;
+mod paste_format;
 pub mod paste_indent;
 pub mod python_indent;
 pub mod rich_copy;
 pub mod save_actions;
 pub mod session;
+pub mod smart_end;
 pub mod smart_keys;
 pub mod soft_wrap;
 pub mod state;
@@ -32,6 +34,7 @@ pub mod textmate;
 mod transform_tests;
 pub mod view;
 pub mod whitespace_marks;
+pub mod word_selection;
 
 pub use state::{Caret, EditOptions, EditorState, Language};
 
