@@ -10,6 +10,7 @@ pub mod editorconfig;
 pub mod network;
 pub mod persist;
 pub mod tasks;
+pub mod todo;
 pub mod ui_themes;
 pub mod window_session_store;
 pub mod workspace_store;
@@ -642,6 +643,7 @@ pub struct Settings {
     pub code_style: CodeStyleSettings,
     pub copyright: CopyrightSettings,
     pub copyright_profiles: copyright::CopyrightProfilesSettings,
+    pub todo: todo::TodoSettings,
     pub completion: CompletionPrefs,
     pub disabled_intentions: Vec<String>,
     pub refactoring: RefactoringSettings,

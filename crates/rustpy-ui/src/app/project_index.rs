@@ -15,7 +15,14 @@ pub(super) type TodoList = Vec<(PathBuf, usize, String)>;
 #[derive(Default)]
 pub(super) struct ProjectIndex {
     pub files: FileIndex,
-    todos_rx: Option<crossbeam_channel::Receiver<TodoList>>,
+    todos_rx: Option<
+        crossbeam_channel::Receiver<(
+            TodoList,
+            rustpy_settings::todo::TodoSettings,
+            Option<ProjectScope>,
+        )>,
+    >,
+    todo_settings: Option<rustpy_settings::todo::TodoSettings>,
     /// A file or folder was created, removed or renamed since the last rebuild.
     pub structure_changed: bool,
     /// `.rustpy/project.json` changed on disk (a pull, an edit): reload the structure.
@@ -246,6 +253,10 @@ impl IdeApp {
 
     /// TODO tool window: rescans on a worker thread at most every 15 s while it is shown.
     pub(super) fn request_todo_scan(&mut self, now: f64) {
+        if self.project_index.todo_settings.as_ref() != Some(&self.settings.todo) {
+            self.todo_refreshed = -100.0;
+            self.todo_items.clear();
+        }
         if self.project_index.todos_rx.is_some() || now - self.todo_refreshed <= 15.0 {
             return;
         }
@@ -253,8 +264,12 @@ impl IdeApp {
             return;
         };
         let (tx, rx) = crossbeam_channel::bounded(1);
+        let settings = self.settings.todo.clone();
+        let scope = self.project_scope();
+        self.project_index.todo_settings = Some(settings.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(scan_todos(&files()));
+            let items = scan_todos_with_settings(&files(), &settings);
+            let _ = tx.send((items, settings, scope));
         });
         self.project_index.todos_rx = Some(rx);
         self.todo_refreshed = now;
@@ -284,8 +299,12 @@ impl IdeApp {
         }
         if let Some(rx) = &self.project_index.todos_rx {
             match rx.try_recv() {
-                Ok(items) => {
-                    self.todo_items = items;
+                Ok((items, settings, scope)) => {
+                    if settings == self.settings.todo && scope == self.project_scope() {
+                        self.todo_items = items;
+                    } else {
+                        self.todo_refreshed = -100.0;
+                    }
                     self.project_index.todos_rx = None;
                 }
                 Err(crossbeam_channel::TryRecvError::Empty) => {
@@ -308,28 +327,22 @@ impl IdeApp {
     }
 }
 
-/// Byte offset of the first TODO marker in `line` that stands as a word
-/// (case-insensitive): not inside `Mastodon`, `debug` or `HackerNews`.
-fn todo_marker(line: &str) -> Option<usize> {
-    let upper = line.to_ascii_uppercase();
-    let b = upper.as_bytes();
-    ["TODO", "FIXME", "XXX", "HACK"]
-        .iter()
-        .filter_map(|m| {
-            upper.match_indices(m).map(|(p, _)| p).find(|&p| {
-                (p == 0 || !b[p - 1].is_ascii_alphanumeric())
-                    && b.get(p + m.len())
-                        .is_none_or(|c| !c.is_ascii_alphanumeric())
-            })
-        })
-        .min()
-}
-
-/// TODO / FIXME / XXX / HACK comments in the text files among `files`.
+/// Legacy entry point retained for old fixtures; production captures actual settings.
+#[cfg(test)]
 pub(super) fn scan_todos(files: &[PathBuf]) -> TodoList {
+    scan_todos_with_settings(files, &rustpy_settings::todo::TodoSettings::default())
+}
+fn scan_todos_with_settings(
+    files: &[PathBuf],
+    settings: &rustpy_settings::todo::TodoSettings,
+) -> TodoList {
+    let Ok(patterns) = crate::todo_patterns::Patterns::compile(settings) else {
+        return Vec::new();
+    };
+    let vfs = rustpy_core::vfs::Vfs::new();
     let mut out = Vec::new();
     for path in files {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
         if !matches!(
             ext,
             "py" | "pyi"
@@ -349,22 +362,43 @@ pub(super) fn scan_todos(files: &[PathBuf]) -> TodoList {
         ) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(snapshot) = vfs.read(
+            path,
+            rustpy_core::vfs::ReadLimits {
+                max_file_bytes: 1024 * 1024,
+                max_cached_bytes: 0,
+                max_cached_files: 0,
+            },
+        ) else {
             continue;
         };
-        for (i, line) in text.lines().enumerate() {
-            if let Some(pos) = todo_marker(line) {
-                let before = &line[..pos];
-                if before.contains('#')
-                    || before.contains("//")
-                    || before.contains("<!--")
-                    || ext != "py"
-                {
-                    out.push((path.to_path_buf(), i, line[pos..].trim().to_string()));
-                }
+        let Ok(text) = std::str::from_utf8(&snapshot.bytes) else {
+            continue;
+        };
+        let comments = if matches!(ext, "py" | "pyi") {
+            crate::todo_patterns::python_comments(text)
+        } else {
+            // Existing tool scans prose/text as well as comments; editor always
+            // supplies lexical comment spans, never this prose fallback.
+            let mut offset = 0;
+            text.split_inclusive('\n')
+                .map(|line| {
+                    let range = TextRange::new(
+                        TextSize::new(offset),
+                        TextSize::new(offset + line.len() as u32),
+                    );
+                    offset += line.len() as u32;
+                    range
+                })
+                .collect()
+        };
+        for item in patterns.scan(text, &comments) {
+            out.push((path.clone(), item.line, item.text));
+            if out.len() >= 5000 {
+                break;
             }
         }
-        if out.len() > 5000 {
+        if out.len() >= 5000 {
             break;
         }
     }
@@ -706,5 +740,28 @@ mod tests {
             PathBuf::from("/p/.rustpy/project.json")
         ]));
         assert!(idx.project_file_changed);
+    }
+    #[test]
+    fn configured_todo_scan_uses_case_and_continuation_without_string_false_positive()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom.py");
+        std::fs::write(
+            &path,
+            "x='# REVIEW fake'\n# REVIEW π\n#  more 😀\n# review lower\n",
+        )
+        .unwrap();
+        let settings = rustpy_settings::todo::TodoSettings {
+            patterns: vec![rustpy_settings::todo::TodoPattern {
+                regex: r"\bREVIEW\b".into(),
+                case_sensitive: true,
+                color: [1, 2, 3],
+            }],
+            multiline: true,
+        };
+        assert_eq!(
+            scan_todos_with_settings(std::slice::from_ref(&path), &settings),
+            vec![(path, 1, "REVIEW π\nmore 😀".into())]
+        );
     }
 }
