@@ -5,7 +5,27 @@ impl IdeApp {
     #[cfg(test)]
     pub(crate) fn testing_edit_active_document(&mut self, text: &str) {
         let active = self.active.expect("test requires an active editor");
-        self.tabs[active].state.doc.insert(0, text);
+        let document = &mut self.tabs[active].state.doc;
+        let content = format!("{text}{}", document.text());
+        document.set_text(&content, &[], &[]).unwrap();
+    }
+    pub(crate) fn request_startup_window_close(&mut self) {
+        self.request_exit();
+    }
+    /// A pending startup may close locally without enabling project mutations.
+    /// The shell holds shared admission while these existing local guards run.
+    pub(crate) fn startup_close_ui(&mut self, ctx: &egui::Context) {
+        if ctx.input(|input| input.viewport().close_requested()) && !self.intercept_close(ctx) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.dialogs(ctx);
+        self.draw_exit_prompt(ctx);
+        if self.exit_requested {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+    pub(crate) fn lifecycle_error(&mut self, title: &str, message: String) {
+        self.notify_error("Project", title, message);
     }
     pub(crate) fn manage_shell_lifecycle(&mut self) {
         self.shell_managed_window = true;
@@ -29,7 +49,7 @@ mod tests {
         std::fs::write(&path, "original").unwrap();
         let mut app = IdeApp::new_welcome(rustpy_settings::Settings::default());
         app.open_file(&path);
-        app.tabs[0].state.doc.insert(0, "dirty ");
+        app.testing_edit_active_document("dirty ");
         app.manage_shell_lifecycle();
         let ctx = egui::Context::default();
         app.handle_action(Action::Exit, &ctx);

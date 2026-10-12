@@ -7,12 +7,20 @@
 //! files' tabs are closed.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rustpy_cli::args::{GlobalOptions, OpenArgs, OpenTarget};
 use rustpy_cli::instance::{self, Launch};
 use rustpy_cli::ipc::{Server, WaitHandle};
+use rustpy_cli::window_admission::{AdmissionLease, WindowAdmission};
 
 use crate::app::IdeApp;
+
+mod global_quit;
+mod startup;
+mod window_owner;
+use global_quit::GlobalQuit;
+use window_owner::WindowOwnerLifetime;
 
 /// Folders whose presence marks an IDE project root.
 const IDE_PROJECT_MARKERS: &[&str] = &[".rustpy", ".idea"];
@@ -53,68 +61,150 @@ struct IdeShell {
     waits: Vec<(Vec<PathBuf>, WaitHandle)>,
     registered_project: Option<Option<PathBuf>>,
     registry_failure: Option<String>,
+    config: PathBuf,
+    admission: WindowAdmission,
+    owner: Option<WindowOwnerLifetime>,
+    quit: GlobalQuit,
+    quit_failure: Option<String>,
+    startup: startup::StartupState,
+    startup_warning: Option<String>,
 }
 
 impl IdeShell {
+    fn frozen(&self) -> bool {
+        self.quit.active()
+            || self.app.coordinated_quit_active()
+            || self.startup.awaiting_confirmation()
+    }
+    fn drive_quit(&mut self) {
+        if let (Some(server), Some(owner)) = (&self.server, &self.owner) {
+            self.quit.drive(&mut self.app, server, owner.token());
+        }
+        self.app
+            .defer_coordinated_close(!self.quit.ready_to_close());
+        if let Some(error) = self.quit.error().map(str::to_owned) {
+            if self.quit_failure.as_ref() != Some(&error) {
+                self.app
+                    .lifecycle_error("Cannot quit all windows", error.clone());
+                self.quit_failure = Some(error);
+            }
+        }
+    }
+    fn request_global_quit(&mut self) {
+        if !self.app.take_global_quit_request() {
+            return;
+        }
+        if self.startup.unresolved() {
+            self.app.lifecycle_error("Previous windows are still starting", "The previous-window restore has not confirmed its complete outcome. Close this window locally or wait for confirmation before quitting all windows.".into());
+            return;
+        }
+        if let Some(server) = &self.server {
+            if let Err(error) = self.quit.request(&self.config, &server.window_id()) {
+                self.app.lifecycle_error("Cannot quit all windows", error);
+            } else {
+                self.quit_failure = None;
+            }
+        }
+    }
     fn sync_project_registration(&mut self) {
-        let Some(server) = &self.server else { return };
+        if self.quit.active() || self.app.coordinated_quit_active() {
+            return;
+        }
+        let Ok(lease) = self
+            .admission
+            .acquire_shared(Instant::now() + Duration::from_millis(5))
+        else {
+            return;
+        };
+        self.sync_project_registration_with_lease(&lease);
+    }
+    fn sync_project_registration_with_lease(&mut self, lease: &AdmissionLease) -> bool {
+        let Some(server) = &self.server else {
+            return false;
+        };
         let project = self
             .app
             .actual_current_project_root()
             .map(Path::to_path_buf);
-        if self.registered_project.as_ref() == Some(&project) {
-            return;
-        }
-        match server.set_project(project.as_deref()) {
+        let result = (|| -> std::io::Result<()> {
+            lease
+                .validate_identity()
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            if self.owner.is_none() {
+                self.owner = Some(WindowOwnerLifetime::accept(
+                    &self.config,
+                    server,
+                    project.as_deref(),
+                    lease,
+                )?);
+            }
+            if self.registered_project.as_ref() != Some(&project) {
+                self.owner
+                    .as_mut()
+                    .unwrap()
+                    .sync(server, project.as_deref(), lease)?;
+            }
+            Ok(())
+        })();
+        match result {
             Ok(()) => {
                 self.registered_project = Some(project);
                 self.registry_failure = None;
+                if let (Some(server), Some(owner)) = (&self.server, &self.owner) {
+                    if let Err(error) = self.startup.confirm(server, owner, lease) {
+                        self.startup.report_warning(error);
+                    }
+                }
+                true
             }
             Err(error) => {
-                // set_project may have updated endpoint truth before publication failed.
-                // Even a return to the last published project needs a fresh update.
                 self.registered_project = None;
                 let error = format!("Cannot register this window's project: {error}");
                 if self.registry_failure.as_ref() != Some(&error) {
                     self.app.registry_error(error.clone());
                 }
                 self.registry_failure = Some(error);
+                false
             }
         }
     }
-
     fn accept_request(&mut self, request: rustpy_cli::ipc::Incoming) -> bool {
+        if self.frozen() {
+            request.reject("Busy: this window is preparing a coordinated Quit or startup");
+            return false;
+        }
+        let Ok(lease) = self
+            .admission
+            .acquire_shared(Instant::now() + Duration::from_millis(5))
+        else {
+            request.reject("Busy: another window holds application admission");
+            return false;
+        };
         if request
             .expected_project
             .as_deref()
             .is_some_and(|expected| self.app.actual_current_project_root() != Some(expected))
         {
-            log::warn!("refusing a queued request for a project this window no longer owns");
+            request.reject("This window no longer owns the requested project");
             return false;
         }
         let opened = self.app.open_cli_targets(&request.targets, false);
+        if !self.sync_project_registration_with_lease(&lease) {
+            request.reject("This window could not publish its accepted project");
+            return false;
+        }
         if let Some(handle) = request.accept(opened.clone()) {
             self.waits.push((opened, handle));
         }
         true
     }
-
     fn serve(&mut self, ctx: &egui::Context) {
+        // Controls continue outside shared admission, including our own worker's
+        // Prepare/Commit while it holds the exclusive configuration-wide lease.
+        self.drive_quit();
         self.sync_project_registration();
-        if self.server.is_none() {
-            return;
-        }
         let mut raise = false;
         while let Some(request) = self.server.as_ref().and_then(Server::try_recv) {
-            log::info!(
-                "single instance: open {:?} (wait: {})",
-                request
-                    .targets
-                    .iter()
-                    .map(|t| t.path.display().to_string())
-                    .collect::<Vec<_>>(),
-                request.wait
-            );
             raise |= self.accept_request(request);
         }
         if raise {
@@ -122,48 +212,134 @@ impl IdeShell {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             ctx.request_repaint();
         }
+        // Waiting launchers survive Prepare and Abort. Only actual tab closure
+        // or actual native exit releases them.
         let mut i = 0;
         while i < self.waits.len() {
             if self.waits[i]
                 .0
                 .iter()
-                .any(|p| self.app.cli_target_is_open(p))
+                .any(|path| self.app.cli_target_is_open(path))
             {
                 i += 1;
             } else {
-                let (paths, handle) = self.waits.remove(i);
-                log::info!(
-                    "single instance: {} closed, releasing a --wait launcher",
-                    paths
-                        .iter()
-                        .map(|p| p.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
+                let (_, handle) = self.waits.remove(i);
                 handle.finish();
             }
         }
+        if !self.quit.active() && !self.app.coordinated_quit_active() {
+            self.startup.drive(&self.config, &mut self.server);
+            if let Some(warning) = self.startup.warning().map(str::to_owned) {
+                if self.startup_warning.as_ref() != Some(&warning) {
+                    self.app
+                        .lifecycle_error("Previous windows", warning.clone());
+                    self.startup_warning = Some(warning);
+                }
+            }
+        }
+        if self.quit.active() || self.startup.unresolved() {
+            ctx.request_repaint_after(Duration::from_millis(20));
+        }
+    }
+    fn waiting_ui(&mut self, ui: &mut egui::Ui) {
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        ui.vertical_centered(|ui| {
+            ui.spinner();
+            if self.quit.active() {
+                ui.label("Preparing to quit all RustPy windows…");
+                if let Some(progress) = self.quit.progress() {
+                    if let Some(detail) = &progress.detail {
+                        ui.label(detail);
+                    }
+                }
+                if ui.button("Cancel Quit").clicked() {
+                    self.quit.cancel();
+                }
+            } else {
+                ui.label("Confirming previous windows…");
+                if let Some(warning) = self.startup.warning() {
+                    ui.label(warning);
+                }
+                if self.server.is_some()
+                    && self.startup.awaiting_confirmation()
+                    && ui.button("Close this window").clicked()
+                {
+                    self.app.request_startup_window_close();
+                }
+            }
+        });
+        if !self.quit.active() && self.server.is_some() && self.startup.awaiting_confirmation() {
+            if let Ok(_lease) = self
+                .admission
+                .acquire_shared(Instant::now() + Duration::from_millis(5))
+            {
+                self.app.startup_close_ui(ui.ctx());
+            }
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(20));
     }
 }
 
 impl eframe::App for IdeShell {
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.serve(ctx);
-        self.app.logic(ctx, frame);
-        self.sync_project_registration();
+        self.request_global_quit();
     }
-
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.app.ui(ui, frame);
-        self.sync_project_registration();
+        self.drive_quit();
+        if self.app.coordinated_quit_active() {
+            self.app.ui(ui, frame);
+        } else if self.quit.active()
+            || self.startup.awaiting_confirmation()
+            || self.server.is_none()
+        {
+            self.waiting_ui(ui);
+        } else {
+            match self
+                .admission
+                .acquire_shared(Instant::now() + Duration::from_millis(5))
+            {
+                Ok(lease) => {
+                    self.app.ui(ui, frame);
+                    self.sync_project_registration_with_lease(&lease);
+                }
+                Err(_) => self.waiting_ui(ui),
+            }
+        }
+        self.request_global_quit();
     }
-
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        self.app.save(storage);
+        if self.frozen() || self.server.is_none() {
+            return;
+        }
+        if let Ok(_lease) = self
+            .admission
+            .acquire_shared(Instant::now() + Duration::from_millis(5))
+        {
+            self.app.save(storage);
+        }
     }
-
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
-        self.app.on_exit(gl);
+        if self.quit.committed() {
+            // Guarded publication already retired the exact cohort atomically.
+            self.app.on_exit(gl);
+        } else {
+            match self
+                .admission
+                .acquire_shared(Instant::now() + Duration::from_secs(5))
+            {
+                Ok(lease) => {
+                    self.app.on_exit(gl);
+                    if let (Some(server), Some(owner)) = (&self.server, &mut self.owner) {
+                        if let Err(error) = owner.retire(server, &lease) {
+                            log::error!("window owner retirement is uncertain: {error}");
+                        }
+                    }
+                }
+                Err(error) => log::error!("window exit admission is uncertain: {error}"),
+            }
+        }
         for (_, handle) in self.waits.drain(..) {
             handle.finish();
         }
@@ -193,10 +369,19 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
         eprintln!("rustpy: {w}");
     }
     let config_dir = rustpy_settings::Settings::config_dir();
-    let server = match instance::launch(&args, global, &config_dir) {
+    let admission = WindowAdmission::new(&config_dir)?;
+    let startup_lease = admission.acquire_shared(Instant::now() + Duration::from_secs(15))?;
+    let (launch, startup_lease) =
+        instance::launch_admitted(&args, global, &config_dir, startup_lease);
+    let server = match launch {
         Launch::Done(code) => return Ok(code),
-        Launch::Start(server) => server,
+        Launch::Start(server) => match server {
+            Some(server) => server,
+            None => Server::start_secondary(&config_dir)?,
+        },
     };
+    let startup_lease = startup_lease.expect("new native window retains startup admission");
+    let global = global.clone();
     let mut settings = rustpy_settings::Settings::load();
     // Proxy, trusted certificates and the password safe, before anything connects.
     crate::netsec::configure(&mut settings, &config_dir);
@@ -229,29 +414,21 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
             // through its own Increase/Decrease Font Size actions instead.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             crate::netsec::install_certificate_prompts(&cc.egui_ctx);
-            let reopen = settings.reopen_last_project;
-            let quiet_start = args.dont_reopen_projects && project_dir.is_none();
-            let mut initial = settings;
-            if quiet_start {
-                initial.reopen_last_project = false;
-            }
-            let mut app = if quiet_start || args.welcome {
-                IdeApp::new_welcome(initial)
-            } else {
-                IdeApp::new(initial, project_dir.clone())
-            };
-            if quiet_start {
-                app.set_reopen_last_project(reopen);
-            }
-            app.open_cli_targets(&args.targets, true);
-            if let Some(f) = &args.open_file {
-                // Relative paths are resolved against the opened project first.
-                let f = match &project_dir {
-                    Some(dir) if f.is_relative() && !f.exists() => dir.join(f),
-                    _ => f.clone(),
-                };
-                app.open_file(&f);
-            }
+            let startup::StartupWindow {
+                mut app,
+                owner,
+                restore,
+            } = startup::initialize(
+                settings,
+                &args,
+                project_dir.clone(),
+                &config_dir,
+                &server,
+                &startup_lease,
+                &global,
+            )
+            .map_err(std::io::Error::other)?;
+            app.manage_shell_lifecycle();
             app.screenshot_path = args.screenshot.clone();
             app.run_on_start = args.run;
             app.terminal_on_start = args.terminal.clone();
@@ -269,18 +446,24 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
                     Err(e) => log::error!("input script {}: {e}", path.display()),
                 }
             }
-            if let Some(server) = &server {
-                let ctx = cc.egui_ctx.clone();
-                server.set_waker(move || ctx.request_repaint());
-            }
+            let ctx = cc.egui_ctx.clone();
+            server.set_waker(move || ctx.request_repaint());
             let mut shell = IdeShell {
                 app,
-                server,
+                server: Some(server),
                 waits: Vec::new(),
                 registered_project: None,
                 registry_failure: None,
+                config: config_dir.clone(),
+                admission,
+                owner: Some(owner),
+                quit: GlobalQuit::with_configuration(&config_dir),
+                quit_failure: None,
+                startup: restore,
+                startup_warning: None,
             };
-            shell.sync_project_registration();
+            shell.sync_project_registration_with_lease(&startup_lease);
+            drop(startup_lease);
             Ok(Box::new(shell))
         }),
     )
@@ -309,7 +492,15 @@ mod tests {
             waits: Vec::new(),
             registered_project: None,
             registry_failure: None,
+            config: config.to_path_buf(),
+            admission: WindowAdmission::new(config).unwrap(),
+            owner: None,
+            quit: GlobalQuit::with_configuration(config),
+            quit_failure: None,
+            startup: startup::StartupState::empty(&GlobalOptions::default()),
+            startup_warning: None,
         };
+        shell.app.manage_shell_lifecycle();
         shell.sync_project_registration();
         shell
     }

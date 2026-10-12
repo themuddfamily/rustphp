@@ -93,6 +93,12 @@ pub fn launch_admitted(
     config_dir: &Path,
     admission: crate::window_admission::AdmissionLease,
 ) -> (Launch, Option<crate::window_admission::AdmissionLease>) {
+    if admission.validate_identity().is_err()
+        || std::fs::canonicalize(config_dir).ok().as_deref() != Some(admission.configuration())
+    {
+        eprintln!("rustpy: startup admission does not match this configuration");
+        return (Launch::Done(1), None);
+    }
     let mut admission = Some(admission);
     let launch = launch_inner(args, global, config_dir, &mut admission);
     if matches!(launch, Launch::Done(_)) {
