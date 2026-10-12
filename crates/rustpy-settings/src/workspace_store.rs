@@ -141,6 +141,25 @@ pub struct WorkspaceSessionLease {
     owner: Arc<()>,
     _lock: File,
 }
+impl Drop for WorkspaceSessionLease {
+    fn drop(&mut self) {
+        os_lock::unlock(&self._lock);
+    }
+}
+
+/// Closing one handle is insufficient when its open-file description is shared.
+struct CommitLock(File);
+impl std::ops::Deref for CommitLock {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+impl Drop for CommitLock {
+    fn drop(&mut self) {
+        os_lock::unlock(&self.0);
+    }
+}
 #[derive(Clone, Debug)]
 /// Clones deliberately share one window identity; separately constructed stores
 /// cannot borrow one another's session lease.
@@ -239,7 +258,7 @@ impl WorkspaceStore {
         let deadline = Instant::now() + Duration::from_secs(2);
         let _lock = loop {
             if let Some(lock) = lock_file(&lock_path)? {
-                break lock;
+                break CommitLock(lock);
             }
             if Instant::now() >= deadline {
                 return Err(WorkspaceError::Busy);
@@ -801,21 +820,38 @@ mod os_lock {
 
     /// Takes the exclusive lock without waiting: false when another holds it.
     pub fn try_lock(file: &std::fs::File) -> std::io::Result<bool> {
-        // SAFETY: flock on a file descriptor this `File` owns.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(true);
-        }
-        let e = std::io::Error::last_os_error();
-        match e.kind() {
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => Ok(false),
-            _ => Err(e),
+        try_lock_with(|| {
+            // SAFETY: flock on a file descriptor this `File` owns.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        })
+    }
+
+    pub(super) fn try_lock_with(
+        mut attempt: impl FnMut() -> std::io::Result<()>,
+    ) -> std::io::Result<bool> {
+        loop {
+            match attempt() {
+                Ok(()) => return Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
+                Err(e) => return Err(e),
+            }
         }
     }
 
-    #[allow(dead_code)]
     pub fn unlock(file: &std::fs::File) {
-        // SAFETY: as above; closing the file would release the lock as well.
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        loop {
+            // SAFETY: flock on a file descriptor this `File` owns.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) } == 0
+                || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+            {
+                break;
+            }
+        }
     }
 
     #[allow(dead_code)]
@@ -859,7 +895,6 @@ mod os_lock {
         }
     }
 
-    #[allow(dead_code)]
     pub fn unlock(file: &std::fs::File) {
         // SAFETY: as above.
         let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
@@ -881,7 +916,6 @@ mod os_lock {
         ))
     }
 
-    #[allow(dead_code)]
     pub fn unlock(_file: &std::fs::File) {}
 
     #[allow(dead_code)]
@@ -900,11 +934,70 @@ mod tests {
         let store = WorkspaceStore::new(dir.path());
         let lease = store.try_acquire_session().unwrap().unwrap();
         let duplicate = lease._lock.try_clone().unwrap();
-        assert!(WorkspaceStore::new(dir.path()).try_acquire_session().unwrap().is_none());
+        assert!(WorkspaceStore::new(dir.path())
+            .try_acquire_session()
+            .unwrap()
+            .is_none());
         drop(lease);
-        let successor = WorkspaceStore::new(dir.path()).try_acquire_session().unwrap();
+        let successor = WorkspaceStore::new(dir.path())
+            .try_acquire_session()
+            .unwrap();
         assert!(successor.is_some(), "public lease lifetime must release the OS lock even when its open-file description is duplicated");
         drop(duplicate);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_guard_releases_duplicate_description_on_error_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("commit.lock");
+        let mut duplicate = None;
+        let mut operation = || -> Result<(), WorkspaceError> {
+            let guard = CommitLock(lock_file(&path)?.unwrap());
+            duplicate = Some(guard.try_clone().unwrap());
+            assert!(lock_file(&path)?.is_none());
+            Err(WorkspaceError::Busy)
+        };
+        assert!(operation().is_err());
+        let successor = lock_file(&path).unwrap().unwrap();
+        os_lock::unlock(&successor);
+        drop(duplicate);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_lock_attempt_retries_real_flock_and_preserves_busy_and_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("interrupted.lock");
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let mut attempts = 0;
+        // Fault injection covers EINTR classification; the retry acquires a real OS lock.
+        assert!(os_lock::try_lock_with(|| {
+            attempts += 1;
+            if attempts == 1 {
+                Err(std::io::Error::from_raw_os_error(libc::EINTR))
+            } else {
+                assert!(os_lock::try_lock(&file)?);
+                Ok(())
+            }
+        })
+        .unwrap());
+        assert_eq!(attempts, 2);
+        assert!(
+            lock_file(&path).unwrap().is_none(),
+            "a separate real descriptor must observe contention"
+        );
+        let error = os_lock::try_lock_with(|| Err(std::io::Error::from_raw_os_error(libc::EBADF)))
+            .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EBADF));
+        os_lock::unlock(&file);
+        let successor = lock_file(&path).unwrap().unwrap();
+        os_lock::unlock(&successor);
     }
 
     #[test]
