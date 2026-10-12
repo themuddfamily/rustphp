@@ -136,7 +136,7 @@ fn completion(app: &mut IdeApp, kind: CompletionKind, label: &str) {
         kind,
         detail: String::new(),
         insert: if kind == CompletionKind::Function {
-            format!("{label}()").into()
+            format!("{label}()")
         } else {
             label.into()
         },
