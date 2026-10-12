@@ -22,6 +22,8 @@ pub mod syntax_support;
 mod tests;
 pub mod text_folding;
 pub mod textmate;
+#[cfg(test)]
+mod transform_tests;
 pub mod view;
 
 pub use state::{Caret, EditOptions, EditorState, Language};
