@@ -454,9 +454,17 @@ pub fn show(
     cfg: &ViewConfig,
 ) -> Vec<ViewEvent> {
     let virtual_enabled = cfg.settings.allow_caret_after_end_of_line
-        || (cfg.settings.allow_caret_after_end_of_line_in_block_selection
-            && (state.column_mode || state.block.is_some() || ui.input(|input| input.modifiers.alt)));
-    state.set_virtual_space_policy(virtual_enabled, cfg.settings.allow_caret_after_end_of_line_in_block_selection);
+        || (cfg
+            .settings
+            .allow_caret_after_end_of_line_in_block_selection
+            && (state.column_mode
+                || state.block.is_some()
+                || ui.input(|input| input.modifiers.alt)));
+    state.set_virtual_space_policy(
+        virtual_enabled,
+        cfg.settings
+            .allow_caret_after_end_of_line_in_block_selection,
+    );
     if !view.session_restore_is_current(state) {
         view.cancel_session_restore();
     }
@@ -709,10 +717,14 @@ pub fn show(
     } else {
         gutter_w + max_cols as f32 * char_w + 200.0
     };
-    let virtual_excess = (0..state.carets.len()).map(|i| {
-        let p = state.virtual_caret(i).head;
-        p.column.saturating_sub(state.doc.line_text(p.line as usize).chars().count() as u32)
-    }).max().unwrap_or(0);
+    let virtual_excess = (0..state.carets.len())
+        .map(|i| {
+            let p = state.virtual_caret(i).head;
+            p.column
+                .saturating_sub(state.doc.line_text(p.line as usize).chars().count() as u32)
+        })
+        .max()
+        .unwrap_or(0);
     let content_w = content_w + virtual_excess as f32 * char_w;
     let extra_bottom = if cfg.settings.scroll_beyond_end {
         (avail.height() - line_h).max(0.0)
@@ -2368,8 +2380,10 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         IndentSelection => state.tab(opts),
         UnindentSelection => state.unindent_lines(opts),
         Escape => {
-            if !state.cancel_sticky_selection() { state.collapse_to_primary(); }
-        },
+            if !state.cancel_sticky_selection() {
+                state.collapse_to_primary();
+            }
+        }
         SelectAll => state.select_all(),
         ExtendSelection => state.extend_selection_with_opts(opts),
         ShrinkSelection => state.shrink_selection(),

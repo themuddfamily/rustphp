@@ -278,7 +278,8 @@ impl EditOptions {
             surround_selection: e.surround_selection_on_typing,
             smart_home: e.smart_home_end,
             allow_caret_after_end_of_line: e.allow_caret_after_end_of_line,
-            allow_caret_after_end_of_line_in_block_selection: e.allow_caret_after_end_of_line_in_block_selection,
+            allow_caret_after_end_of_line_in_block_selection: e
+                .allow_caret_after_end_of_line_in_block_selection,
             smart_backspace: e.smart_backspace,
             camel_humps: e.camel_humps_words,
             page_lines: 30,
