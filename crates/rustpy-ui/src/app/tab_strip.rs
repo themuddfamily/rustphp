@@ -762,7 +762,16 @@ mod tests {
         )
         .unwrap();
         let mut app = app_with(&paths);
-        let first = app.opened_editor_index(&paths[0]).unwrap();
+        let first = app
+            .tabs
+            .iter()
+            .position(|tab| tab.state.path.as_ref() == Some(&paths[0]))
+            .unwrap();
+        assert_ne!(app.active, Some(first));
+        assert_eq!(
+            app.tabs[first].state.doc.text(),
+            std::fs::read_to_string(&paths[0]).unwrap()
+        );
         app.tabs[first].state.go_to_line(3, Some(9));
         let active = app.active;
         let ctx = egui::Context::default();
