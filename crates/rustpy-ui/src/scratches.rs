@@ -100,7 +100,13 @@ pub fn list(dir: &Path) -> Vec<PathBuf> {
 /// "Change Language": the same name with another extension (a numbered name
 /// when that one is taken). Returns the new path.
 pub fn change_language(path: &Path, ext: &str) -> io::Result<PathBuf> {
-    if path.extension().and_then(|e| e.to_str()) == Some(ext) {
+    let is_requirements =
+        crate::editor::Language::from_path(path) == crate::editor::Language::Requirements;
+    if (ext == "requirements" && is_requirements)
+        || (ext != "requirements"
+            && !is_requirements
+            && path.extension().and_then(|e| e.to_str()) == Some(ext))
+    {
         return Ok(path.to_path_buf());
     }
     let dir = path
@@ -369,6 +375,35 @@ mod tests {
             next_buffer(&root.path().join("scratches")).unwrap(),
             renamed
         );
+    }
+
+    #[test]
+    fn requirements_buffer_language_is_idempotent_and_round_trips_to_plain_text() {
+        use crate::editor::Language;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("scratches");
+        let plain = next_buffer(&dir).unwrap();
+        std::fs::write(&plain, "π preserved\n").unwrap();
+        let requirements = change_language(&plain, "requirements").unwrap();
+        assert_eq!(
+            requirements.file_name().unwrap(),
+            "requirements_buffer1.txt"
+        );
+        assert_eq!(
+            change_language(&requirements, "requirements").unwrap(),
+            requirements
+        );
+        assert_eq!(list(&dir), [requirements.clone()]);
+        let restored = change_language(&requirements, "txt").unwrap();
+        assert_eq!(restored, plain);
+        assert_eq!(Language::from_path(&restored), Language::PlainText);
+        assert_eq!(std::fs::read_to_string(&restored).unwrap(), "π preserved\n");
+        assert_eq!(change_language(&restored, "txt").unwrap(), restored);
+        for _ in 1..BUFFER_COUNT {
+            next_buffer(&dir).unwrap();
+        }
+        assert_eq!(next_buffer(&dir).unwrap(), restored);
+        assert_eq!(list(&dir).len(), BUFFER_COUNT);
     }
 
     #[test]
