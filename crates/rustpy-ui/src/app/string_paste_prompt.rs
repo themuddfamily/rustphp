@@ -458,7 +458,8 @@ mod tests {
         app.active = Some(0);
         let active_before = app.tabs[0].state.doc.text();
         let _ = context_frame(&mut app, &ctx, 1, 0.1, vec![]);
-        let pointer = egui::pos2(200.0, 80.0);
+        // Right-click moves the caret: use its rendered position inside the literal.
+        let pointer = app.tabs[1].view.caret_screen_rect.unwrap().center();
         let _ = context_frame(
             &mut app,
             &ctx,
@@ -480,6 +481,7 @@ mod tests {
                 },
             ],
         );
+        assert_eq!(app.tabs[1].state.primary().head(), TextSize::new(11));
         let shapes = context_frame(&mut app, &ctx, 1, 0.25, vec![]);
         let paste = shapes
             .iter()
