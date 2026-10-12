@@ -282,6 +282,15 @@ mod tests {
         assert!(value(&under, "Path From Source Root").is_none());
         assert!(value(&under, "Path With Line Number").is_none());
     }
+    /// `opened_editor_index` intentionally checks only the active navigation target.
+    /// These tests also need an already installed background editor without activating it.
+    fn installed_index(app: &IdeApp, path: &Path) -> usize {
+        let normalized = rustpy_core::vfs::normalize_path(path);
+        app.tabs
+            .iter()
+            .position(|tab| tab.state.path.as_deref() == Some(normalized.as_path()))
+            .expect("real file open must install the requested editor")
+    }
     fn app() -> (tempfile::TempDir, IdeApp, PathBuf, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let first = root.path().join("module.py");
@@ -297,6 +306,17 @@ mod tests {
         let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
         app.open_file(&first);
         app.open_file(&second);
+        // Small text files use the real synchronous VFS/Document open path. Verify
+        // both installed editors; retain the second as active for background-target tests.
+        for path in [&first, &second] {
+            let index = installed_index(&app, path);
+            assert_eq!(
+                app.tabs[index].state.doc.text(),
+                std::fs::read_to_string(path).unwrap()
+            );
+            assert!(!app.tabs[index].state.doc.is_modified());
+        }
+        assert_eq!(app.active, Some(installed_index(&app, &second)));
         (root, app, first, second)
     }
     #[test]
@@ -318,7 +338,7 @@ mod tests {
             None,
         )));
         app.open_file(&file);
-        let index = app.opened_editor_index(&file).unwrap();
+        let index = installed_index(&app, &file);
         app.tabs[index].state.go_to_line(3, Some(9));
         let target = app.copy_target_for_tab(index).unwrap();
         assert_eq!(
@@ -338,7 +358,7 @@ mod tests {
     #[test]
     fn direct_action_copies_module_class_method_without_popup_or_document_change() {
         let (_root, mut app, first, _) = app();
-        let index = app.opened_editor_index(&first).unwrap();
+        let index = installed_index(&app, &first);
         app.active = Some(index);
         app.tabs[index].state.go_to_line(3, Some(9));
         let before = app.tabs[index].state.doc.text();
@@ -351,7 +371,7 @@ mod tests {
     #[test]
     fn auxiliary_consumer_preserves_clipboard_events_and_ignores_unrelated_actions() {
         let (_root, mut app, first, _) = app();
-        let index = app.opened_editor_index(&first).unwrap();
+        let index = installed_index(&app, &first);
         app.tabs[index].state.go_to_line(3, Some(9));
         let active = app.active;
         let original = app.tabs[index].state.doc.text();
@@ -378,7 +398,7 @@ mod tests {
     #[test]
     fn inactive_split_context_menu_frame_opens_clicked_editor_path_choices() {
         let (_root, mut app, first, second) = app();
-        let index = app.opened_editor_index(&first).unwrap();
+        let index = installed_index(&app, &first);
         app.tabs[index].group = 1;
         app.tabs[index].state.go_to_line(3, Some(9));
         let active = app.active;
@@ -463,7 +483,7 @@ mod tests {
     #[test]
     fn clicked_editor_action_uses_its_explicit_index_even_with_other_focus() {
         let (_root, mut app, first, second) = app();
-        let index = app.opened_editor_index(&first).unwrap();
+        let index = installed_index(&app, &first);
         app.tabs[index].state.go_to_line(3, Some(9));
         let active = app.active;
         assert!(app.copy_action_for_tab(Action::CopyReference, index));
@@ -484,7 +504,7 @@ mod tests {
     #[test]
     fn inactive_tab_and_project_target_do_not_borrow_active_reference_or_line() {
         let (_root, mut app, first, second) = app();
-        let index = app.opened_editor_index(&first).unwrap();
+        let index = installed_index(&app, &first);
         app.tabs[index].state.go_to_line(3, Some(9));
         let active = app.active;
         let tab = app.copy_target_for_tab(index).unwrap();
@@ -556,7 +576,7 @@ mod tests {
     #[test]
     fn actual_shortcut_frame_writes_qualified_reference_to_platform_clipboard() {
         let (_root, mut app, first, _) = app();
-        let index = app.opened_editor_index(&first).unwrap();
+        let index = installed_index(&app, &first);
         app.active = Some(index);
         app.tabs[index].state.go_to_line(3, Some(9));
         let history = app.clipboard_history.clone();
@@ -583,7 +603,7 @@ mod tests {
     #[test]
     fn every_popup_variant_is_delivered_to_actual_clipboard_without_retargeting() {
         let (_root, mut app, first, _) = app();
-        let index = app.opened_editor_index(&first).unwrap();
+        let index = installed_index(&app, &first);
         app.tabs[index].state.go_to_line(3, Some(9));
         let project = app.project.as_mut().unwrap();
         project.tree.source_roots.insert(project.root.clone());
@@ -617,7 +637,7 @@ mod tests {
     #[test]
     fn unicode_definition_reference_and_unavailable_context_preserve_clipboard() {
         let (_root, mut app, first, _) = app();
-        let index = app.opened_editor_index(&first).unwrap();
+        let index = installed_index(&app, &first);
         app.tabs[index]
             .state
             .doc
