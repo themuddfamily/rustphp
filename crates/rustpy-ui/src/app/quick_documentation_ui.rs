@@ -241,12 +241,17 @@ impl IdeApp {
         }
         let Some(offset) = self.tabs[i].view.hovered_offset else {
             self.documentation.hover = None;
+            self.documentation.shown_hover = None;
             return;
         };
         let Some((_, file)) = self.analysis_file(i) else {
+            self.documentation.hover = None;
+            self.documentation.shown_hover = None;
             return;
         };
         let Some(token) = features::ident_at(&file, offset) else {
+            self.documentation.hover = None;
+            self.documentation.shown_hover = None;
             return;
         };
         let target = HoverTarget {
@@ -696,6 +701,52 @@ mod tests {
         app.reset_documentation();
         assert!(app.documentation.current().is_none());
         assert!(!app.documentation.docked);
+    }
+    #[test]
+    fn actual_hover_leave_whitespace_and_reenter_require_fresh_continuous_delay() {
+        let (_dir, mut app, source) = fixture();
+        let i = app.active.unwrap();
+        let ctx = context();
+        let symbol = TextSize::new(source.rfind("first('").unwrap() as u32 + 1);
+        let whitespace = TextSize::new(source.find("    return").unwrap() as u32 + 1);
+        let tick = |app: &mut IdeApp, time| {
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| app.tick_documentation_hover(ui, i, true, 500),
+            )
+            .drop_without_applying_deltas()
+        };
+        app.tabs[i].view.hovered_offset = Some(symbol);
+        tick(&mut app, 0.0);
+        app.tabs[i].view.hovered_offset = Some(whitespace);
+        tick(&mut app, 0.30);
+        assert!(app.documentation.hover.is_none());
+        app.tabs[i].view.hovered_offset = Some(symbol);
+        tick(&mut app, 0.51);
+        assert!(
+            app.quick_doc.is_none(),
+            "original hover timer must not survive whitespace"
+        );
+        tick(&mut app, 0.99);
+        assert!(app.quick_doc.is_none());
+        tick(&mut app, 1.02);
+        assert!(app.quick_doc.is_some());
+        app.quick_doc = None;
+        app.tabs[i].view.hovered_offset = None;
+        tick(&mut app, 1.10);
+        assert!(app.documentation.shown_hover.is_none());
+        app.tabs[i].view.hovered_offset = Some(symbol);
+        tick(&mut app, 1.20);
+        tick(&mut app, 1.69);
+        assert!(app.quick_doc.is_none());
+        tick(&mut app, 1.71);
+        assert!(
+            app.quick_doc.is_some(),
+            "same symbol can reopen after leaving closed popup"
+        );
     }
     #[test]
     fn markdown_formats_unicode_and_link_schemes_are_bounded_and_preserved() {
