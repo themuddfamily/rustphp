@@ -599,6 +599,7 @@ pub struct IdeApp {
     template_session: Option<TemplateSession>,
     choice: Option<ChoicePopup>,
     clipboard_history: Vec<String>,
+    clipboard_payload: Option<crate::editor::commands::clipboard_payload::ClipboardPayload>,
     emacs_editing: crate::editor::emacs::EmacsEditing,
     emacs_owner: Option<(rustpy_text::DocumentId, egui::Id)>,
     emacs_frame_interrupted: bool,
@@ -819,6 +820,7 @@ impl IdeApp {
             template_session: None,
             choice: None,
             clipboard_history: Vec::new(),
+            clipboard_payload: None,
             emacs_editing: Default::default(),
             emacs_owner: None,
             emacs_frame_interrupted: false,
@@ -3424,6 +3426,7 @@ impl IdeApp {
                     let scheme = &self.scheme;
                     let settings = &self.settings.editor;
                     let tab = &mut self.tabs[i];
+                    tab.view.clipboard_payload = self.clipboard_payload.clone();
                     let cfg = ViewConfig {
                         scheme,
                         theme: &theme,
@@ -3443,7 +3446,8 @@ impl IdeApp {
                         coverage: &[],
                         keyboard,
                     };
-                    let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                    let clipboard_events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                    self.record_clipboard_events(&clipboard_events);
                 });
         });
         self.reconcile_document_markers();
@@ -4086,7 +4090,9 @@ impl IdeApp {
                 let Some(i) = active else { return };
                 if let Some(text) = self.clipboard_history.get(idx).cloned() {
                     let opts = self.edit_options();
-                    self.tabs[i].state.paste(&text, &opts);
+                    self.tabs[i]
+                        .state
+                        .paste_payload(&text, self.clipboard_payload.as_ref(), &opts);
                     // Move the entry to the front like PyCharm.
                     self.clipboard_history.remove(idx);
                     self.clipboard_history.insert(0, text);
@@ -7836,6 +7842,7 @@ impl IdeApp {
                 let scheme = &self.scheme;
                 let settings = &self.settings.editor;
                 let tab = &mut self.tabs[i];
+                tab.view.clipboard_payload = self.clipboard_payload.clone();
                 let cfg = ViewConfig {
                     scheme,
                     theme: &theme,
@@ -7855,8 +7862,9 @@ impl IdeApp {
                     coverage: &[],
                     keyboard,
                 };
-                let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                let clipboard_events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
                 focused_now = tab.view.focused;
+                self.record_clipboard_events(&clipboard_events);
             }
             self.reconcile_document_markers();
             if focused_now {
@@ -7982,6 +7990,7 @@ impl IdeApp {
             };
             search_highlights.extend(sticky_highlights);
             let tab = &mut self.tabs[i];
+            tab.view.clipboard_payload = self.clipboard_payload.clone();
             let line_changes: Vec<rustpy_vcs::LineChange> = self
                 .line_changes
                 .as_ref()
@@ -8021,6 +8030,7 @@ impl IdeApp {
                     self.emacs_editing.interrupt();
                     self.editor_action_performed(i, a);
                 }
+                ViewEvent::ClipboardPayload(payload) => self.clipboard_payload = Some(payload),
                 ViewEvent::Copied(text) => {
                     self.emacs_editing.interrupt();
                     self.remember_copied(text);
@@ -11005,7 +11015,11 @@ impl IdeApp {
                     Some(true) => {
                         let opts = self.edit_options();
                         if let Some(i) = self.active {
-                            self.tabs[i].state.paste(&text, &opts);
+                            self.tabs[i].state.paste_payload(
+                                &text,
+                                self.clipboard_payload.as_ref(),
+                                &opts,
+                            );
                         }
                         self.focus_editor = true;
                     }
@@ -12730,9 +12744,15 @@ fn file_template(kind: &str, file_name: &str) -> String {
         .collect();
     let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     match kind {
-        "python" => format!("\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"),
-        "unittest" => format!("import unittest\n\n\nclass {class_name}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"),
-        "pytest" => "import pytest\n\n\ndef test_something() -> None:\n    assert True\n".to_string(),
+        "python" => format!(
+            "\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"
+        ),
+        "unittest" => format!(
+            "import unittest\n\n\nclass {class_name}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+        ),
+        "pytest" => {
+            "import pytest\n\n\ndef test_something() -> None:\n    assert True\n".to_string()
+        }
         "stub" => "from typing import Any\n\ndef function(arg: Any) -> Any: ...\n".to_string(),
         "markdown" => format!("# {stem}\n\n"),
         "json" => "{\n}\n".to_string(),

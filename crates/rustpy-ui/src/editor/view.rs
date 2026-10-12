@@ -25,6 +25,7 @@ type ColorCache = (
 
 /// Per-tab view state that is not part of the document model.
 pub struct EditorView {
+    pub clipboard_payload: Option<super::commands::clipboard_payload::ClipboardPayload>,
     pub id: egui::Id,
     blink: super::caret::BlinkState,
     method_cache: Option<(
@@ -104,6 +105,7 @@ impl EditorView {
     pub fn new(id: egui::Id) -> Self {
         Self {
             id,
+            clipboard_payload: None,
             blink: super::caret::BlinkState::default(),
             method_cache: None,
             color_cache: None,
@@ -285,6 +287,7 @@ pub enum ViewEvent {
     GutterContext(usize),
     /// Text was copied or cut to the clipboard.
     Copied(String),
+    ClipboardPayload(super::commands::clipboard_payload::ClipboardPayload),
     /// A paste larger than [`LARGE_PASTE_BYTES`] waits for confirmation.
     LargePaste(String),
     /// An editor action ran inside the view (for the Features Trainer).
@@ -1933,16 +1936,22 @@ pub fn show(
                         None => state.paste(&t, cfg.opts),
                     },
                     egui::Event::Paste(t) if t.len() > LARGE_PASTE_BYTES => events.push(ViewEvent::LargePaste(t)),
-                    egui::Event::Paste(t) => state.paste(&t, cfg.opts),
+                    egui::Event::Paste(t) => state.paste_payload(&t, view.clipboard_payload.as_ref(), cfg.opts),
                     egui::Event::Copy => {
-                        let t = state.copy_text();
+                        let payload = state.copy_payload();
+                        let t = payload.text.clone();
                         ui.ctx().copy_text(t.clone());
                         events.push(ViewEvent::Copied(t));
+                        view.clipboard_payload = Some(payload.clone());
+                        events.push(ViewEvent::ClipboardPayload(payload));
                     }
                     egui::Event::Cut => {
+                        let payload = state.copy_payload();
                         let t = state.cut();
                         ui.ctx().copy_text(t.clone());
                         events.push(ViewEvent::Copied(t));
+                        view.clipboard_payload = Some(payload.clone());
+                        events.push(ViewEvent::ClipboardPayload(payload));
                     }
                     egui::Event::Key { key: egui::Key::ControlLeft | egui::Key::ControlRight, pressed, repeat: false, modifiers, .. } => view.track_ctrl(pressed, modifiers, time),
                     egui::Event::Key { key, pressed: true, modifiers, .. } if view.clones_caret(key, modifiers) => {

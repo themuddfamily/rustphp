@@ -7,8 +7,11 @@ use rustpy_text::util::{
 };
 use rustpy_text::{Edit, EditGroup};
 
+#[path = "clipboard_payload.rs"]
+pub mod clipboard_payload;
 #[path = "column_paste.rs"]
 mod column_paste;
+use clipboard_payload::ClipboardPayload;
 
 use super::soft_wrap::{SoftWrap, WrappedLine};
 use super::state::{map_offset, Caret, EditOptions, EditorState, LastOp};
@@ -1071,6 +1074,42 @@ impl EditorState {
         }
     }
 
+    pub fn copy_payload(&self) -> ClipboardPayload {
+        ClipboardPayload {
+            text: self.copy_text(),
+            pieces: self.has_selection().then(|| {
+                self.carets
+                    .iter()
+                    .map(|caret| self.doc.slice(caret.range()))
+                    .collect()
+            }),
+        }
+    }
+
+    pub fn paste_payload(
+        &mut self,
+        text: &str,
+        payload: Option<&ClipboardPayload>,
+        opts: &EditOptions,
+    ) {
+        let normalized = rustpy_text::LineEnding::normalize_to_lf(text);
+        let pieces = payload.and_then(|p| p.matching_pieces(&normalized, self.carets.len()));
+        if self.column_mode
+            || self
+                .block
+                .is_some_and(|(a, h)| self.block_carets(a, h) == self.carets)
+            || pieces.is_none()
+        {
+            self.paste(text, opts);
+            return;
+        }
+        self.paste_pieces(
+            pieces.unwrap(),
+            opts,
+            self.reindents_paste(&normalized, opts),
+        );
+    }
+
     /// Cut: returns the clipboard text and deletes it.
     pub fn cut(&mut self) -> String {
         let text = self.copy_text();
@@ -1128,9 +1167,15 @@ impl EditorState {
         } else {
             vec![text.clone(); self.carets.len()]
         };
+        self.paste_pieces(&pieces, opts, reindent);
+    }
+
+    fn paste_pieces(&mut self, pieces: &[String], opts: &EditOptions, reindent: bool) {
+        let group = self.group_for(LastOp::Other);
+        let carets_before = self.carets.clone();
         let mut edits: Vec<Edit> = carets_before
             .iter()
-            .zip(&pieces)
+            .zip(pieces)
             .map(|(k, p)| {
                 let (range, t) = if reindent {
                     self.reindented_paste(k.range(), p, opts)
@@ -1149,7 +1194,7 @@ impl EditorState {
             edits = sorted(
                 carets_before
                     .iter()
-                    .zip(&pieces)
+                    .zip(pieces)
                     .map(|(k, p)| Edit::replace(k.range(), p.clone()))
                     .collect(),
             );

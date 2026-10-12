@@ -19,10 +19,23 @@ fn read_system_clipboard() -> Option<String> {
 impl IdeApp {
     /// Adds copied text to *Paste from History*.
     pub(super) fn remember_copied(&mut self, text: String) {
+        self.clipboard_payload = None;
         if !text.is_empty() {
             self.clipboard_history.retain(|t| t != &text);
             self.clipboard_history.insert(0, text);
             self.clipboard_history.truncate(30);
+        }
+    }
+
+    pub(super) fn record_clipboard_events(&mut self, events: &[ViewEvent]) {
+        for event in events {
+            match event {
+                ViewEvent::Copied(text) => self.remember_copied(text.clone()),
+                ViewEvent::ClipboardPayload(payload) => {
+                    self.clipboard_payload = Some(payload.clone())
+                }
+                _ => {}
+            }
         }
     }
 
@@ -38,6 +51,7 @@ impl IdeApp {
         };
         match action {
             Action::Cut | Action::Copy => {
+                let payload = self.tabs[i].state.copy_payload();
                 let text = if action == Action::Cut {
                     self.tabs[i].state.cut()
                 } else {
@@ -48,6 +62,7 @@ impl IdeApp {
                 }
                 ctx.copy_text(text.clone());
                 self.remember_copied(text);
+                self.clipboard_payload = Some(payload);
             }
             _ => {
                 let Some(text) = self.clipboard_text() else {
@@ -59,7 +74,9 @@ impl IdeApp {
                     return;
                 }
                 let opts = self.edit_options();
-                self.tabs[i].state.paste(&text, &opts);
+                self.tabs[i]
+                    .state
+                    .paste_payload(&text, self.clipboard_payload.as_ref(), &opts);
             }
         }
         self.focus_editor = true;
@@ -113,6 +130,108 @@ impl IdeApp {
                 // Enter was pressed: continue on the summary line under the quotes.
                 self.tabs[i].state.caret_to_docstring_summary();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod clipboard_payload_tests {
+    use super::*;
+    use crate::editor::Caret;
+    fn actual_frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, event: egui::Event) {
+        let mut events = Vec::new();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                events: vec![event],
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 300.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let opts = app.edit_options();
+                let cfg = ViewConfig {
+                    scheme: &app.scheme,
+                    theme: &app.theme,
+                    settings: &app.settings.editor,
+                    opts: &opts,
+                    keymap: &app.keymap,
+                    font_size: 14.0,
+                    search_highlights: &[],
+                    request_focus: true,
+                    run_lines: &[],
+                    line_changes: &[],
+                    breakpoints: &[],
+                    exec_line: None,
+                    inline_values: &[],
+                    bookmarks: &[],
+                    annotations: None,
+                    coverage: &[],
+                    keyboard: true,
+                };
+                let tab = &mut app.tabs[app.active.unwrap()];
+                tab.view.clipboard_payload = app.clipboard_payload.clone();
+                events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+            },
+        );
+        output.drop_without_applying_deltas();
+        app.record_clipboard_events(&events);
+    }
+    #[test]
+    fn actual_view_copy_and_cut_share_exact_payload_across_app_documents() {
+        for cut in [false, true] {
+            let mut app = IdeApp::new(Settings::default(), None);
+            let mut source = EditorState::from_text("é\nβ--tail", Language::PlainText);
+            source.set_carets(vec![
+                Caret::new(TextSize::new(0), TextSize::new(5)),
+                Caret::at(TextSize::new(9)),
+            ]);
+            app.push_tab(source);
+            let ctx = egui::Context::default();
+            crate::theme::install_fonts(&ctx);
+            actual_frame(
+                &mut app,
+                &ctx,
+                0.0,
+                if cut {
+                    egui::Event::Cut
+                } else {
+                    egui::Event::Copy
+                },
+            );
+            let payload = app
+                .clipboard_payload
+                .clone()
+                .expect("actual view copy event reaches shared App provenance");
+            assert_eq!(payload.pieces.as_ref().unwrap(), &["é\nβ", ""]);
+            let mut dest = EditorState::from_text("ab", Language::PlainText);
+            dest.set_carets(vec![
+                Caret::at(TextSize::new(0)),
+                Caret::at(TextSize::new(2)),
+            ]);
+            app.push_tab(dest);
+            app.active = Some(1);
+            app.tabs[1].state.doc.set_read_only(true);
+            actual_frame(
+                &mut app,
+                &ctx,
+                0.1,
+                egui::Event::Paste(payload.text.clone()),
+            );
+            assert_eq!(app.tabs[1].state.doc.text(), "ab");
+            assert!(app.tabs[1].state.take_read_only_refusal());
+            app.tabs[1].state.doc.set_read_only(false);
+            actual_frame(&mut app, &ctx, 0.2, egui::Event::Paste(payload.text));
+            assert_eq!(app.tabs[1].state.doc.text(), "é\nβab");
+            assert!(app.tabs[1].state.undo());
+            assert_eq!(app.tabs[1].state.doc.text(), "ab");
+            assert!(!app.tabs[1].state.doc.can_undo());
+            assert!(app.tabs[1].state.redo());
+            assert_eq!(app.tabs[1].state.doc.text(), "é\nβab");
+            app.remember_copied("generic external copy".into());
+            assert!(app.clipboard_payload.is_none());
         }
     }
 }
