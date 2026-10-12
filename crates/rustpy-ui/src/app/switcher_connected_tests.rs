@@ -43,7 +43,6 @@ fn frame(
     let output = ctx.run_ui(
         egui::RawInput {
             time: Some(time),
-            modifiers,
             events,
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
