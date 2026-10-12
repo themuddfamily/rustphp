@@ -113,3 +113,20 @@ fn selected_line_boundary_limits_trim_and_indent_conversion() {
     assert!(e.undo());
     assert_eq!(e.selections(), before);
 }
+
+#[test]
+fn disjoint_line_blocks_keep_primary_caret_direction_and_undo_state() {
+    let mut e = EditorState::from_text("b\na\nmiddle\nd\nc\n", Language::PlainText);
+    e.set_carets(vec![Caret::new(t(15), t(11)), Caret::new(t(0), t(4))]);
+    let before = e.selections();
+    e.sort_lines();
+    assert_eq!(e.doc.text(), "a\nb\nmiddle\nc\nd\n");
+    assert_eq!(e.doc.slice(e.primary().range()), "c\nd");
+    assert!(e.primary().sel.anchor > e.primary().sel.head);
+    assert_eq!(e.doc.slice(e.carets[1].range()), "a\nb");
+    let after = e.selections();
+    assert!(e.undo());
+    assert_eq!(e.selections(), before);
+    assert!(e.redo());
+    assert_eq!(e.selections(), after);
+}

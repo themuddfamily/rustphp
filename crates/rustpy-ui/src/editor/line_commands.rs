@@ -234,7 +234,7 @@ impl EditorState {
             .iter()
             .map(|k| self.doc.offset_to_position(k.head()))
             .collect();
-        let carets: Vec<Caret> = if had_selection {
+        let mut carets: Vec<Caret> = if had_selection {
             block_ranges
                 .iter()
                 .map(|r| {
@@ -258,6 +258,15 @@ impl EditorState {
                 .map(|k| Caret::at(map_offset(&edits, k.head(), false)))
                 .collect()
         };
+        if had_selection {
+            let primary_start = self.primary().range().start();
+            if let Some(index) = block_ranges
+                .iter()
+                .position(|range| range.start() <= primary_start && primary_start <= range.end())
+            {
+                carets.swap(0, index);
+            }
+        }
         let token = match self.begin_transaction(label) {
             Ok(token) => token,
             Err(error) => {
