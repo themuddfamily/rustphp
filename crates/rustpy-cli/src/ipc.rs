@@ -88,6 +88,73 @@ pub struct QuitStateStamp {
     pub owner_revision: u64,
 }
 
+/// Authenticated transient discovery only; never authorizes Prepare or Quit.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerChallenge {
+    quit_owner_nonce: String,
+    #[serde(deserialize_with = "explicit_window")]
+    expected_window: crate::window_registry::ExpectedWindow,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerProof {
+    nonce: String,
+    #[serde(deserialize_with = "explicit_window")]
+    window: crate::window_registry::ExpectedWindow,
+    state: QuitStateStamp,
+    mac: String,
+}
+fn owner_mac(token: &str, proof: &OwnerProof) -> io::Result<String> {
+    let key = blake3::derive_key("rustpy-quit-owner-token-v1", token.as_bytes());
+    let message = serde_json::to_vec(&(
+        "rustpy-quit-owner-proof-v1",
+        &proof.nonce,
+        &proof.window,
+        &proof.state,
+    ))
+    .map_err(io::Error::other)?;
+    Ok(blake3::keyed_hash(&key, &message).to_hex().to_string())
+}
+/// Queries the live endpoint, not registry metadata. The returned stamp remains
+/// subject to actual owner validation by Prepare and the guarded workspace store.
+pub fn query_window_owner(
+    window: &crate::window_registry::WindowInfo,
+    timeout: Duration,
+) -> io::Result<QuitStateStamp> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| control_error("invalid owner probe deadline"))?;
+    let expected = crate::window_registry::ExpectedWindow {
+        id: window.id.clone(),
+        project: window.project.clone(),
+    };
+    let challenge = OwnerChallenge {
+        quit_owner_nonce: new_token()?,
+        expected_window: expected,
+    };
+    let socket = TcpStream::connect_timeout(
+        &SocketAddr::from((Ipv4Addr::LOCALHOST, window.endpoint.port)),
+        control_remaining(deadline)?,
+    )?;
+    let mut bytes = serde_json::to_vec(&challenge).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    if bytes.len() as u64 > MAX_REQUEST {
+        return Err(control_error("owner challenge too large"));
+    }
+    control_write(&socket, &bytes, deadline)?;
+    let proof: OwnerProof = serde_json::from_slice(&control_read_frame(&socket, deadline)?)
+        .map_err(io::Error::other)?;
+    if proof.nonce != challenge.quit_owner_nonce
+        || proof.window != challenge.expected_window
+        || !bounded_identity(&proof.state.owner)
+        || !same_secret(&owner_mac(&window.endpoint.token, &proof)?, &proof.mac)
+    {
+        return Err(control_error("invalid authenticated owner proof"));
+    }
+    Ok(proof.state)
+}
+
 /// Opaque UI guard approval. `state` covers document/notebook/workspace state;
 /// its interpretation and validation belong to the UI, not this transport.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -611,6 +678,7 @@ pub struct Server {
     config_dir: PathBuf,
     _lock: Option<InstanceLock>,
     registration: Arc<Mutex<crate::window_registry::Registration>>,
+    quit_state: Arc<Mutex<Option<QuitStateStamp>>>,
 }
 
 impl std::fmt::Debug for Server {
@@ -650,12 +718,14 @@ impl Server {
         if lock.is_some() {
             write_info(&config_dir, &info)?;
         }
+        let quit_state = Arc::new(Mutex::new(None));
         let (tx, rx) = mpsc::channel();
         let (control_tx, control_rx) = mpsc::channel();
         let waker: Waker = Arc::new(Mutex::new(None));
         let shutdown = Arc::new(AtomicBool::new(false));
         {
             let registration = registration.clone();
+            let quit_state = quit_state.clone();
             let (token, waker, shutdown) = (token.clone(), waker.clone(), shutdown.clone());
             std::thread::Builder::new()
                 .name("rustpy-ipc".into())
@@ -668,6 +738,7 @@ impl Server {
                         waker,
                         shutdown,
                         registration,
+                        quit_state,
                     )
                 })?;
         }
@@ -685,14 +756,42 @@ impl Server {
             config_dir,
             _lock: lock,
             registration,
+            quit_state,
         })
     }
 
-    pub fn set_project(&self, project: Option<&Path>) -> io::Result<()> {
-        self.registration
+    /// Publishes only the actual accepted logical owner. No persistence or approval.
+    pub fn set_quit_state(&self, state: Option<QuitStateStamp>) -> io::Result<()> {
+        if state
+            .as_ref()
+            .is_some_and(|state| !bounded_identity(&state.owner))
+        {
+            return Err(control_error("invalid owner identity"));
+        }
+        let _registration = self
+            .registration
             .lock()
-            .map_err(|_| io::Error::other("window registry poisoned"))?
-            .set_project(project)
+            .map_err(|_| io::Error::other("window registry poisoned"))?;
+        *self
+            .quit_state
+            .lock()
+            .map_err(|_| io::Error::other("owner state poisoned"))? = state;
+        Ok(())
+    }
+    pub fn set_project(&self, project: Option<&Path>) -> io::Result<()> {
+        let mut registration = self
+            .registration
+            .lock()
+            .map_err(|_| io::Error::other("window registry poisoned"))?;
+        let old = registration.info.project.clone();
+        registration.set_project(project)?;
+        if old != registration.info.project {
+            *self
+                .quit_state
+                .lock()
+                .map_err(|_| io::Error::other("owner state poisoned"))? = None;
+        }
+        Ok(())
     }
     pub fn window_id(&self) -> String {
         self.registration
@@ -762,6 +861,7 @@ fn accept_loop(
     waker: Waker,
     shutdown: Arc<AtomicBool>,
     registration: Arc<Mutex<crate::window_registry::Registration>>,
+    quit_state: Arc<Mutex<Option<QuitStateStamp>>>,
 ) {
     for stream in listener.incoming() {
         if shutdown.load(Ordering::SeqCst) {
@@ -769,12 +869,21 @@ fn accept_loop(
         }
         let Ok(stream) = stream else { continue };
         let registration = registration.clone();
+        let quit_state = quit_state.clone();
         let (token, tx, control_tx, waker) =
             (token.clone(), tx.clone(), control_tx.clone(), waker.clone());
         let spawned = std::thread::Builder::new()
             .name("rustpy-ipc-client".into())
             .spawn(move || {
-                if let Err(e) = serve(stream, &token, &tx, &control_tx, &waker, &registration) {
+                if let Err(e) = serve(
+                    stream,
+                    &token,
+                    &tx,
+                    &control_tx,
+                    &waker,
+                    &registration,
+                    &quit_state,
+                ) {
                     log::debug!("single instance: request failed: {e}");
                 }
             });
@@ -894,12 +1003,52 @@ fn serve(
     control_tx: &mpsc::Sender<IncomingControl>,
     waker: &Waker,
     registration: &Arc<Mutex<crate::window_registry::Registration>>,
+    quit_state: &Arc<Mutex<Option<QuitStateStamp>>>,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut line = String::new();
     BufReader::new((&stream).take(MAX_REQUEST)).read_line(&mut line)?;
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+        if value.get("quit_owner_nonce").is_some() {
+            let challenge: OwnerChallenge =
+                serde_json::from_value(value).map_err(io::Error::other)?;
+            if !line.ends_with('\n')
+                || line.len() as u64 > MAX_REQUEST
+                || challenge.quit_owner_nonce.len() != 64
+                || !challenge
+                    .quit_owner_nonce
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())
+            {
+                return Err(control_error("invalid owner challenge"));
+            }
+            let registration = registration
+                .lock()
+                .map_err(|_| io::Error::other("window registry poisoned"))?;
+            let window = crate::window_registry::ExpectedWindow {
+                id: registration.info.id.clone(),
+                project: registration.info.project.clone(),
+            };
+            if window != challenge.expected_window {
+                return Err(control_error("owner destination changed"));
+            }
+            let state = quit_state
+                .lock()
+                .map_err(|_| io::Error::other("owner state poisoned"))?
+                .clone()
+                .ok_or_else(|| control_error("owner state is unpublished"))?;
+            let mut proof = OwnerProof {
+                nonce: challenge.quit_owner_nonce,
+                window,
+                state,
+                mac: String::new(),
+            };
+            proof.mac = owner_mac(token, &proof)?;
+            let mut bytes = serde_json::to_vec(&proof).map_err(io::Error::other)?;
+            bytes.push(b'\n');
+            return control_write(&stream, &bytes, Instant::now() + Duration::from_secs(10));
+        }
         if value.get("quit_control").is_some() {
             if !line.ends_with('\n') || line.len() as u64 > MAX_REQUEST {
                 return write_control(
@@ -2216,5 +2365,122 @@ mod tests {
         let t = new_token().unwrap();
         assert_eq!(t.len(), 64);
         assert_ne!(t, new_token().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod owner_probe_tests {
+    use super::*;
+
+    fn stamp(owner: &str, revision: u64) -> QuitStateStamp {
+        QuitStateStamp {
+            owner: owner.into(),
+            generation: 3,
+            owner_revision: revision,
+        }
+    }
+    fn info(server: &Server) -> crate::window_registry::WindowInfo {
+        server.registration.lock().unwrap().info.clone()
+    }
+    #[test]
+    fn live_welcome_windows_have_distinct_transient_owners_and_update() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = Server::start_secondary(directory.path()).unwrap();
+        let second = Server::start_secondary(directory.path()).unwrap();
+        let timeout = Duration::from_secs(2);
+        assert!(query_window_owner(&info(&first), timeout).is_err());
+        first.set_quit_state(Some(stamp("first", 1))).unwrap();
+        second.set_quit_state(Some(stamp("second", 7))).unwrap();
+        assert_eq!(
+            query_window_owner(&info(&first), timeout).unwrap(),
+            stamp("first", 1)
+        );
+        assert_eq!(
+            query_window_owner(&info(&second), timeout).unwrap(),
+            stamp("second", 7)
+        );
+        first.set_quit_state(Some(stamp("replacement", 8))).unwrap();
+        assert_eq!(
+            query_window_owner(&info(&first), timeout).unwrap(),
+            stamp("replacement", 8)
+        );
+        first.set_quit_state(None).unwrap();
+        assert!(query_window_owner(&info(&first), timeout).is_err());
+        assert!(first.try_recv().is_none());
+        assert!(first.try_recv_control().is_none());
+    }
+    #[test]
+    fn changed_project_invalidates_owner_and_old_destination() {
+        let directory = tempfile::tempdir().unwrap();
+        let server = Server::start_secondary(directory.path()).unwrap();
+        server.set_quit_state(Some(stamp("welcome", 1))).unwrap();
+        let welcome = info(&server);
+        server.set_project(Some(directory.path())).unwrap();
+        assert!(query_window_owner(&welcome, Duration::from_secs(2)).is_err());
+        let project = info(&server);
+        assert!(query_window_owner(&project, Duration::from_secs(2)).is_err());
+        server.set_quit_state(Some(stamp("project", 2))).unwrap();
+        assert_eq!(
+            query_window_owner(&project, Duration::from_secs(2)).unwrap(),
+            stamp("project", 2)
+        );
+        server.set_project(Some(directory.path())).unwrap();
+        assert_eq!(
+            query_window_owner(&project, Duration::from_secs(2)).unwrap(),
+            stamp("project", 2)
+        );
+    }
+    #[test]
+    fn tcp_owner_proof_rejects_replay_forgery_and_changed_fields() {
+        for mutation in 0..6 {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let token = new_token().unwrap();
+            let window = crate::window_registry::WindowInfo {
+                id: new_token().unwrap(),
+                project: None,
+                endpoint: InstanceInfo {
+                    pid: 0,
+                    port: listener.local_addr().unwrap().port(),
+                    token: token.clone(),
+                    version: String::new(),
+                },
+            };
+            let expected = crate::window_registry::ExpectedWindow {
+                id: window.id.clone(),
+                project: None,
+            };
+            let peer = std::thread::spawn(move || {
+                let (socket, _) = listener.accept().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let bytes = control_read_frame(&socket, deadline).unwrap();
+                assert!(!String::from_utf8_lossy(&bytes).contains(&token));
+                let challenge: OwnerChallenge = serde_json::from_slice(&bytes).unwrap();
+                let mut proof = OwnerProof {
+                    nonce: challenge.quit_owner_nonce,
+                    window: expected,
+                    state: stamp("owner", 1),
+                    mac: String::new(),
+                };
+                proof.mac = owner_mac(&token, &proof).unwrap();
+                match mutation {
+                    0 => proof.nonce = new_token().unwrap(), // replayed challenge
+                    1 => proof.window.id = new_token().unwrap(),
+                    2 => proof.window.project = Some(PathBuf::from("/changed")),
+                    3 => proof.state.owner_revision += 1,
+                    4 => proof.mac = "00".repeat(32),
+                    5 => {
+                        // authentic MAC for the wrong destination still fails
+                        proof.window.id = new_token().unwrap();
+                        proof.mac = owner_mac(&token, &proof).unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+                let mut bytes = serde_json::to_vec(&proof).unwrap();
+                bytes.push(b'\n');
+                control_write(&socket, &bytes, deadline).unwrap();
+            });
+            assert!(query_window_owner(&window, Duration::from_secs(2)).is_err());
+            peer.join().unwrap();
+        }
     }
 }
