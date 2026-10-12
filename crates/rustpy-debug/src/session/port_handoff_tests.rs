@@ -135,10 +135,23 @@ fn external_listener_after_handoff_cannot_break_owned_debug_session() {
         "unrelated owner must not be killed"
     );
     session.continue_();
-    assert!(wait_for(&mut session, |s| matches!(
-        s.state,
-        DebugState::Terminated(Some(0))
-    )));
+    let terminated = wait_for(&mut session, |s| {
+        matches!(s.state, DebugState::Terminated(Some(0)))
+    });
+    if !terminated {
+        let child_status = session.child.as_mut().map(|child| child.try_wait());
+        eprintln!(
+            "post-Continue diagnostic: external_pid={} candidate_port={candidate} state={:?} frames={:?} pending={:?} errors={:?} output={:?} marker_bytes={:?} child_status={child_status:?}",
+            external.0.id(),
+            session.state,
+            session.frames,
+            session.pending,
+            session.errors,
+            session.output,
+            std::fs::read(&executed),
+        );
+    }
+    assert!(terminated);
     assert_eq!(
         std::fs::read_to_string(&executed).unwrap(),
         "owned-debuggee\n",
