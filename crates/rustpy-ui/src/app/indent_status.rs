@@ -10,7 +10,12 @@ impl IdeApp {
     /// indentation, EditorConfig and the indentation chosen in the status bar.
     pub(super) fn edit_options_for(&self, i: usize) -> EditOptions {
         match self.tabs.get(i) {
-            Some(tab) => indent_options::file_edit_options(&self.settings.editor, &tab.state).0,
+            Some(tab) => {
+                let mut opts =
+                    indent_options::file_edit_options(&self.settings.editor, &tab.state).0;
+                opts.page_lines = tab.view.page_lines;
+                opts
+            }
             None => self.base_edit_options(),
         }
     }
