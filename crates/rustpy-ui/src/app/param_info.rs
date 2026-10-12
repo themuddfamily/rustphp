@@ -107,6 +107,11 @@ impl IdeApp {
         let height = galleys.iter().map(|g| g.size().y + gap).sum::<f32>()
             + separator * galleys.len().saturating_sub(1) as f32
             + small_line * extra_lines as f32
+            + if h.signatures.len() > 1 {
+                24.0 + gap
+            } else {
+                0.0
+            }
             + 12.0;
         let (pos, pivot) = placement(caret, height, screen);
         egui::Area::new(ui.id().with("param_info"))
@@ -119,6 +124,7 @@ impl IdeApp {
                     .inner_margin(egui::Margin::symmetric(8, 5))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = gap;
+                        self.parameter_info_cycle_controls(ui, h);
                         for (n, galley) in galleys.into_iter().enumerate() {
                             if n > 0 {
                                 ui.separator();
