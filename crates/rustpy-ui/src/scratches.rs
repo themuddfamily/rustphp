@@ -430,7 +430,7 @@ mod tests {
             change_language(&requirements, "requirements").unwrap(),
             requirements
         );
-        assert_eq!(list(&dir), [requirements.clone()]);
+        assert_eq!(list(&dir).as_slice(), std::slice::from_ref(&requirements));
         let restored = change_language(&requirements, "txt").unwrap();
         assert_eq!(restored, plain);
         assert_eq!(Language::from_path(&restored), Language::PlainText);

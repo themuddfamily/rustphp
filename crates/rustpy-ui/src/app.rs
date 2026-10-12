@@ -726,7 +726,7 @@ pub struct IdeApp {
     markdown_mode: MarkdownMode,
     /// New Project setup in progress (environment, requirements, Django project).
     pending_venv: Option<Box<project_setup::ProjectSetup>>,
-    todo_items: Vec<(PathBuf, usize, String)>,
+    todo_items: project_index::TodoList,
     todo_colors: Vec<[u8; 3]>,
     todo_refreshed: f64,
     /// Gutter change markers for the active tab: (path, doc version, changes).
