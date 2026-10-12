@@ -155,11 +155,11 @@ equivalent and are listed only for completeness.
 - [~] Split right / split down / split and move right/down, change splitter orientation, unsplit, unsplit all, goto next/previous splitter, move tab to opposite group, open in opposite group, maximize editor (hide tool windows), "Open in right split" from project view
 - [~] Detach editor tab into floating window, drag back
 - [~] Recent Files popup (Ctrl+E) with tool windows + files, show changed only, speed search; Recent Locations popup (Ctrl+Shift+E) with code snippets, changed only
-- [~] Switcher (Ctrl+Tab) between editors/tool windows
+- [x] Switcher (Ctrl+Tab) between editors/tool windows
 - [x] Navigate back/forward (Ctrl+Alt+←/→), last edit location (Ctrl+Shift+Backspace), next/previous change
 - [~] Preview tab (single-click opens preview), autoscroll from/to source
 - [x] Reopen closed tab (Ctrl+Shift+T in some keymaps), close tab group
-- [~] Editor title with full path, show in project view, select in…, file path popup on breadcrumb click
+- [x] Editor title with full path, show in project view, select in…, file path popup on breadcrumb click
 - [~] Non-text editors: image viewer (zoom, grid, chessboard bg, info), binary/hex-ish viewer, large file viewer, SVG preview, Markdown split preview (see tools), HTML web preview, CSV table (plugin), notebook (Pro), diff editors (file/dir), decompiled/`.pyc` info? (N/A), `.pyi` stubs editing
 
 ### 1.6 Scratches, bookmarks & misc
