@@ -29,6 +29,9 @@ mod document_markers;
 mod editor_actions;
 #[cfg(test)]
 mod editor_transform_tests;
+mod emacs_editing;
+#[cfg(test)]
+mod emacs_editing_tests;
 mod encoding_ui;
 mod file_permissions;
 #[cfg(test)]
@@ -596,6 +599,9 @@ pub struct IdeApp {
     template_session: Option<TemplateSession>,
     choice: Option<ChoicePopup>,
     clipboard_history: Vec<String>,
+    emacs_editing: crate::editor::emacs::EmacsEditing,
+    emacs_owner: Option<(rustpy_text::DocumentId, egui::Id)>,
+    emacs_frame_interrupted: bool,
     pending_copy: Option<String>,
     recent_files: Vec<PathBuf>,
     bookmarks: Vec<Bookmark>,
@@ -813,6 +819,9 @@ impl IdeApp {
             template_session: None,
             choice: None,
             clipboard_history: Vec::new(),
+            emacs_editing: Default::default(),
+            emacs_owner: None,
+            emacs_frame_interrupted: false,
             pending_copy: None,
             recent_files: Vec::new(),
             bookmarks: Vec::new(),
@@ -1345,6 +1354,7 @@ impl IdeApp {
 
     /// Reloads editors whose files changed on disk (after rollback/pull/checkout).
     fn reload_changed_files(&mut self) {
+        self.emacs_editing.interrupt();
         self.queue_open_file_reconciliation();
         self.reconcile_external_changes();
         if let Some(p) = &mut self.project {
@@ -1776,6 +1786,7 @@ impl IdeApp {
                     }
                 }
             } else if let Some(text) = step.strip_prefix("text:") {
+                self.emacs_editing.interrupt();
                 if let Some(index) = self.active {
                     self.refresh_file_permissions(index);
                 }
@@ -1789,6 +1800,9 @@ impl IdeApp {
 
     /// Runs editor-level actions (caret moves, edits) directly on the active editor state.
     fn dispatch_editor_action(&mut self, action: Action) -> bool {
+        if !Self::is_emacs_action(action) {
+            self.emacs_editing.interrupt();
+        }
         if let Some(index) = self.active {
             self.refresh_file_permissions(index);
         }
@@ -5248,6 +5262,7 @@ impl IdeApp {
     }
 
     fn push_tab(&mut self, mut state: EditorState) {
+        self.emacs_editing.interrupt();
         self.apply_template_folders(&mut state);
         let id = egui::Id::new(("editor", self.next_tab_id));
         self.next_tab_id += 1;
@@ -5440,6 +5455,7 @@ impl IdeApp {
     }
 
     fn request_close_tab(&mut self, i: usize) {
+        self.emacs_editing.interrupt();
         if i >= self.tabs.len() {
             return;
         }
@@ -5581,10 +5597,16 @@ impl IdeApp {
     // ----- actions -----------------------------------------------------------
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
+        if !Self::is_emacs_action(action) {
+            self.emacs_editing.interrupt();
+        }
         self.reconcile_document_markers();
         self.bg.freeze.note_action(action.text());
         self.learn_observe(action);
         self.macro_record_action(action);
+        if self.emacs_action(action, ctx) {
+            return;
+        }
         use Action::*;
         match action {
             ScrollToCenter => {
@@ -6800,6 +6822,7 @@ impl IdeApp {
     }
 
     fn cycle_tab(&mut self, delta: i32) {
+        self.emacs_editing.interrupt();
         if self.tabs.is_empty() {
             return;
         }
@@ -6830,6 +6853,7 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        self.emacs_observe_frame(ui);
         // Settings › Keymap recording a shortcut owns every key (it is recorded, not run).
         if self.capture_shortcut_keys(ui.ctx()) {
             self.search_everywhere_gesture.reset();
@@ -7032,6 +7056,16 @@ impl IdeApp {
             let Some(action) = self.keymap.lookup_key(key, physical_key, mods) else {
                 continue;
             };
+            if Self::is_emacs_action(action) {
+                if editor_focused && self.emacs_keyboard_owned() {
+                    if ui.input_mut(|input| input.consume_key(mods, key)) {
+                        self.handle_action(action, ui.ctx());
+                    }
+                } else {
+                    self.emacs_editing.interrupt();
+                }
+                continue;
+            }
             if tree_focused && TreeKey::from_key(key, mods, Some(action)).is_some() {
                 continue; // the focused Project view handles it (Rename, Delete, arrows, Enter, …)
             }
@@ -7161,6 +7195,14 @@ impl IdeApp {
                 item(ui, &mut pending, Action::Exit);
             });
             ui.menu_button("Edit", |ui| {
+                ui.menu_button("Emacs", |ui| {
+                    for action in [Action::EmacsKillLine, Action::EmacsKillWordForward,
+                        Action::EmacsKillWordBackward, Action::EmacsKillRegion,
+                        Action::EmacsCopyRegion, Action::EmacsYank, Action::EmacsYankPop,
+                        Action::EmacsTranspose] {
+                        item(ui, &mut pending, action);
+                    }
+                });
                 for a in [Action::Undo, Action::Redo, Action::UndoHistory] {
                     item(ui, &mut pending, a);
                 }
@@ -7338,6 +7380,9 @@ impl IdeApp {
         let ctx = ui.ctx().clone();
         let opts = self.edit_options();
         for a in pending {
+            if !Self::is_emacs_action(a) {
+                self.emacs_editing.interrupt();
+            }
             if view::is_editor_action(a) {
                 if let Some(i) = self.active {
                     self.refresh_file_permissions(i);
@@ -7965,8 +8010,14 @@ impl IdeApp {
                 ViewEvent::Action(a) => self.handle_action(a, &ctx),
                 ViewEvent::Zoom(d) => self.zoom += d,
                 ViewEvent::LargePaste(text) => self.dialog = Dialog::ConfirmPaste(text),
-                ViewEvent::Performed(a) => self.editor_action_performed(i, a),
-                ViewEvent::Copied(text) => self.remember_copied(text),
+                ViewEvent::Performed(a) => {
+                    self.emacs_editing.interrupt();
+                    self.editor_action_performed(i, a);
+                }
+                ViewEvent::Copied(text) => {
+                    self.emacs_editing.interrupt();
+                    self.remember_copied(text);
+                }
                 ViewEvent::GutterClick(line) => {
                     if let Some(path) = self.tabs[i].state.path.clone() {
                         if !path.starts_with("<typeshed>") {
@@ -7995,6 +8046,9 @@ impl IdeApp {
     /// Semantic interactions after the editor was drawn: Ctrl+click navigation,
     /// completion auto-popup and rendering, hover documentation, quick doc.
     fn after_editor(&mut self, ui: &mut egui::Ui, i: usize) {
+        if self.emacs_frame_interrupted || !self.tabs[i].view.focused {
+            self.emacs_editing.interrupt();
+        }
         // Typing into a library or stub file: say why nothing happens (once per refusal).
         if self.tabs[i].state.take_read_only_refusal() {
             self.request_make_writable(i);
@@ -11632,6 +11686,7 @@ impl eframe::App for IdeApp {
         }
         self.permissions_window_focused = focused;
         if self.coordinated_quit_committed || self.coordinated_quit_active() {
+            self.emacs_editing.interrupt();
             // Committed draws only Close; uncommitted rejects native close and
             // renders the dedicated guard without ordinary publication callbacks.
             self.coordinated_quit_guard_ui(ui.ctx());
