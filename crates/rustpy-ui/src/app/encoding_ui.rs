@@ -160,6 +160,7 @@ impl IdeApp {
         tab.state.set_carets(carets);
         tab.state.doc.mark_saved();
         self.disk_revisions.insert(path.clone(), Some(revision));
+        self.bind_file_permissions(i);
         self.publish_encoding_override(&path, encoding);
         self.reconcile_document_markers();
         self.run_file_watchers(&path);

@@ -320,3 +320,73 @@ fn actual_image_viewer_cannot_unlock_or_change_disk_attribute() {
     assert!(!std::fs::metadata(&path).unwrap().permissions().readonly());
     assert_eq!(std::fs::read(&path).unwrap(), original);
 }
+
+#[test]
+fn accepted_conversion_and_both_synchronous_reload_paths_rebind_permissions() {
+    for explicit_reload in [false, true] {
+        let (fixture, mut app) = fixture("file.py", false);
+        app.convert_encoding(0, rustpy_text::Encoding::Utf8Bom);
+        assert!(
+            app.refresh_file_permissions(0),
+            "accepted conversion: {:?}",
+            app.status
+        );
+        assert!(app.tabs[0].state.undo());
+        assert!(
+            app.save_tab(0),
+            "Save after conversion Undo: {:?}",
+            app.status
+        );
+        let replacement = fixture.directory.path().join("replacement.py");
+        std::fs::write(&replacement, "changed = 'é'\n").unwrap();
+        disk_read_only(&replacement, true);
+        std::fs::remove_file(&fixture.path).unwrap();
+        std::fs::rename(&replacement, &fixture.path).unwrap();
+        if explicit_reload {
+            app.reload_tab_from_disk(0);
+        } else {
+            app.external_changes.push(fixture.path.clone());
+            app.reconcile_external_changes();
+        }
+        assert_eq!(app.tabs[0].state.doc.text(), "changed = 'é'\n");
+        assert!(
+            app.refresh_file_permissions(0),
+            "accepted reload: {:?}",
+            app.status
+        );
+        assert!(app.tabs[0].state.doc.is_read_only());
+        app.handle_action(Action::MakeWritable, &egui::Context::default());
+        answer(&mut app, true);
+        assert!(!app.tabs[0].state.doc.is_read_only());
+    }
+}
+
+#[test]
+fn acknowledged_missing_baseline_allows_recreation_but_not_external_replacement() {
+    let (fixture, mut app) = fixture("file.py", false);
+    let original = std::fs::read(&fixture.path).unwrap();
+    std::fs::remove_file(&fixture.path).unwrap();
+    assert!(
+        !app.save_tab(0),
+        "missing existing file still needs explicit Keep"
+    );
+    assert!(!fixture.path.exists());
+    app.external_changes.push(fixture.path.clone());
+    app.reconcile_external_changes();
+    assert!(matches!(app.dialog, Dialog::ExternalChange(_)));
+    app.acknowledge_disk_revision(&fixture.path);
+    app.dialog = Dialog::None;
+    assert!(
+        app.save_tab(0),
+        "acknowledged missing recreation: {:?}",
+        app.status
+    );
+    assert_eq!(std::fs::read(&fixture.path).unwrap(), original);
+    assert!(app.refresh_file_permissions(0));
+    let replacement = fixture.directory.path().join("unaccepted.py");
+    std::fs::write(&replacement, b"external = 1\n").unwrap();
+    std::fs::remove_file(&fixture.path).unwrap();
+    std::fs::rename(&replacement, &fixture.path).unwrap();
+    assert!(!app.save_tab(0));
+    assert_eq!(std::fs::read(&fixture.path).unwrap(), b"external = 1\n");
+}

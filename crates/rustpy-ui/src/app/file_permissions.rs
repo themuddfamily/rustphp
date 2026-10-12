@@ -455,6 +455,15 @@ impl super::IdeApp {
         {
             return true;
         }
+        // Keep explicitly acknowledges a missing disk baseline. Preserve every
+        // model guard; the existing Save pipeline still checks absence before
+        // its checked write and binds the resulting new inode afterward.
+        if self.disk_revisions.get(path) == Some(&None)
+            && std::fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            return true;
+        }
         let id = tab.state.doc.identity();
         let protection = self.permission_protection(index);
         if self

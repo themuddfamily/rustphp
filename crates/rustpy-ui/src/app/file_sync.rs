@@ -276,6 +276,7 @@ impl IdeApp {
                 tab.state.set_carets(carets);
                 self.refresh_notebook_from_document(i);
                 self.disk_revisions.insert(path.clone(), revision);
+                self.bind_file_permissions(i);
                 self.set_status(format!("Reloaded {} (changed on disk)", path.display()));
             }
         }
@@ -315,6 +316,7 @@ impl IdeApp {
                 self.refresh_notebook_from_document(i);
                 self.disk_revisions
                     .insert(path.clone(), Some(snapshot.revision));
+                self.bind_file_permissions(i);
                 self.set_status(format!("Reloaded {}", path.display()));
             }
             Err(error) => self.set_status(format!(
