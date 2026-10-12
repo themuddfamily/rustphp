@@ -12,6 +12,7 @@ pub mod hard_wrap;
 pub mod indent_options;
 pub mod line_commands;
 pub mod method_separators;
+pub mod navigation_scroll;
 pub mod paste_indent;
 pub mod python_indent;
 pub mod rich_copy;

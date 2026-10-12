@@ -1015,6 +1015,7 @@ impl IdeApp {
                     // Later changes on disk are told apart from this version.
                     self.disk_revisions
                         .insert(path.clone(), Some(snapshot.revision));
+                    self.bind_file_permissions(i);
                     let name = path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -1283,6 +1284,7 @@ impl IdeApp {
                 self.bg.large_files.remove(&request.path);
                 self.disk_revisions
                     .insert(request.path.clone(), Some(snapshot.revision));
+                self.bind_file_permissions(index);
                 self.publish_encoding_override(&request.path, encoding);
                 self.save_workspace();
                 self.set_status(format!(
@@ -1350,7 +1352,7 @@ impl IdeApp {
         }
     }
     #[allow(clippy::too_many_arguments)]
-    fn apply_disk_reload(
+    pub(super) fn apply_disk_reload(
         &mut self,
         path: PathBuf,
         version: u64,
@@ -1398,6 +1400,7 @@ impl IdeApp {
                     self.tabs[i].state.doc.set_read_only(read_only);
                     self.refresh_notebook_from_document(i);
                     self.disk_revisions.insert(path.clone(), revision);
+                    self.bind_file_permissions(i);
                     self.set_status(format!("Reloaded {} (changed on disk)", path.display()));
                 }
             }

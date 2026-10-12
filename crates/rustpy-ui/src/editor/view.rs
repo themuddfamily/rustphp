@@ -70,6 +70,10 @@ pub struct EditorView {
     visible_lines: Option<(usize, usize)>,
     /// See [`DocAnchor`].
     doc_anchor: Option<DocAnchor>,
+    pub center_request: super::navigation_scroll::CenterRequest,
+    center_target: Option<f32>,
+    viewport_height: f32,
+    pub page_lines: usize,
     /// Top logical source line after the last completed viewport frame.
     top_line: u32,
     /// A saved viewport also remains available for tabs not rendered yet.
@@ -122,11 +126,23 @@ impl EditorView {
             ctrl_twice: false,
             visible_lines: None,
             doc_anchor: None,
+            center_request: super::navigation_scroll::CenterRequest::default(),
+            center_target: None,
+            viewport_height: 0.0,
+            page_lines: 30,
             top_line: 0,
             pending_scroll_line: None,
             pending_session_caret: None,
             session_restore_guard: None,
         }
+    }
+
+    /// Explicit centering owns this view's scroll only; selections and history stay intact.
+    pub fn request_center(&mut self, state: &mut EditorState) {
+        self.cancel_session_restore();
+        self.center_target = None;
+        self.center_request.request(state);
+        state.scroll_to_caret = false;
     }
 
     /// Capture caret and viewport independently, including a not-yet-loaded tab.
@@ -721,7 +737,7 @@ pub fn show(
     };
     let restore_offset =
         restoring.map(|line| session_scroll_row(line, &line_to_row, &rows) as f32 * line_h + 2.0);
-    if let Some(offset) = restore_offset {
+    if let Some(offset) = view.center_target.or(restore_offset) {
         // A previous caret-scroll animation otherwise overrides an explicit
         // offset in egui's begin pass (notably after replacing a placeholder).
         let scroll_id = ui.make_persistent_id(egui::IdSalt::new(view.id.with("scroll")));
@@ -736,6 +752,8 @@ pub fn show(
         scroll = scroll.vertical_scroll_offset(y);
     }
     let output = scroll.show_viewport(ui, |ui, viewport| {
+        let view_opts = super::navigation_scroll::options_for_viewport(cfg.opts, viewport.height(), line_h);
+        view.page_lines = view_opts.page_lines;
         ui.set_min_size(Vec2::new(content_w, content_h));
         let content_rect = ui.max_rect();
         let text_origin = Pos2::new(content_rect.left() + gutter_w, content_rect.top() + 2.0);
@@ -1691,7 +1709,7 @@ pub fn show(
             let ui = &mut crate::i18n::LocalizedUi::new(ui);
             let mut run = |ui: &mut egui::Ui, a: Action| {
                 if ui.add(egui::Button::new(a.text()).shortcut_text(cfg.keymap.shortcut_text(a))).clicked() {
-                    if is_editor_action(a) && handle_editor_action(a, state, cfg.opts) {
+                    if is_editor_action(a) && handle_editor_action(a, state, &view_opts) {
                         events.push(ViewEvent::Performed(a));
                     } else {
                         events.push(ViewEvent::Action(a));
@@ -1942,7 +1960,7 @@ pub fn show(
                     egui::Event::Key { key, pressed: true, modifiers, .. } if view.clones_caret(key, modifiers) => {
                         let action = if key == egui::Key::ArrowUp { Action::AddCaretAbove } else { Action::AddCaretBelow };
                         view.blink.reset(time);
-                        handle_editor_action(action, state, cfg.opts);
+                        handle_editor_action(action, state, &view_opts);
                         events.push(ViewEvent::Performed(action));
                         // Ctrl+Up/Down must not also reach the IDE keymap (Scroll Up/Down).
                         consumed.push((key, modifiers));
@@ -1950,7 +1968,12 @@ pub fn show(
                     egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
                         if let Some(action) = cfg.keymap.lookup_key(key, physical_key, modifiers) {
                             view.blink.reset(time);
-                            if handle_editor_action(action, state, cfg.opts) {
+                            if action == Action::ScrollToCenter {
+                                view.request_center(state);
+                                ui.ctx().request_repaint();
+                                events.push(ViewEvent::Performed(action));
+                                consumed.push((key, modifiers));
+                            } else if handle_editor_action(action, state, &view_opts) {
                                 events.push(ViewEvent::Performed(action));
                                 // Ctrl chords the editor handled must not reach egui's own
                                 // shortcuts (e.g. Ctrl+Minus/Equals GUI zoom) or other widgets.
@@ -1997,6 +2020,38 @@ pub fn show(
     // The line to keep in place next frame (unless this frame edited the text):
     // the caret's while it is on screen, else the first line shown.
     let offset = output.state.offset.y;
+    view.viewport_height = output.inner_rect.height();
+    // Derive centering from this frame's actual viewport (including resize and
+    // scrollbar space), then apply it before visible layouts in the next frame.
+    // The source-to-row map also works when the caret is currently offscreen.
+    if view.center_request.is_pending() {
+        let caret = state.doc.offset_to_position(state.primary().head());
+        if let Some(row) = line_to_row.get(caret.line as usize).copied().flatten() {
+            let sub = state
+                .visual_row_col(state.primary().head())
+                .map_or(0, |(row, _)| row);
+            view.center_target = view.center_request.take_offset(
+                (row + sub) as f32 * line_h + 2.0,
+                line_h,
+                view.viewport_height,
+                output.content_size.y,
+            );
+            ui.ctx().request_repaint();
+        }
+    }
+
+    if let Some(target) = view.center_target {
+        let expected = target.clamp(0.0, (output.content_size.y - view.viewport_height).max(0.0));
+        if (offset - expected).abs() <= 0.5 {
+            view.center_target = None;
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+    if view.center_request.is_pending() {
+        ui.ctx().request_repaint();
+    }
+
     if let Some(target) = restore_offset {
         // egui may initially clamp against the previous frame's content size
         // (a placeholder, resize, or late doc layout). Retry using current rows.
@@ -3389,3 +3444,7 @@ mod session_scroll_tests {
 #[cfg(test)]
 #[path = "view_appearance_tests.rs"]
 mod appearance_tests;
+
+#[cfg(test)]
+#[path = "view_navigation_tests.rs"]
+mod navigation_tests;
