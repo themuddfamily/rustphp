@@ -250,7 +250,7 @@ impl IdeApp {
 
     /// Keeps pinned tabs first (stable within each group) and the active /
     /// detached tab indices pointing at the same editors.
-    fn sort_pinned_first(&mut self) {
+    pub(super) fn sort_pinned_first(&mut self) {
         let active = self
             .active
             .and_then(|i| self.tabs.get(i))
