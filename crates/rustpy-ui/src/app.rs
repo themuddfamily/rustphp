@@ -20,6 +20,7 @@ mod background;
 mod bottom_dock;
 mod choice_popup;
 mod cli_requests;
+mod string_paste_prompt;
 mod code_insight;
 mod console_exec;
 mod copy_reference_paths;
@@ -445,6 +446,7 @@ enum Dialog {
     MoveSymbolPick(Box<FileBrowser>),
     /// Very large clipboard paste awaiting confirmation.
     ConfirmPaste(String),
+    StringPaste(string_paste_prompt::Prompt),
     OpenTask(Box<tasks_ui::OpenTaskState>),
     /// File › Manage IDE Settings: 0 = export, 1 = import, 2 = restore defaults.
     ManageSettings {
@@ -3458,6 +3460,7 @@ impl IdeApp {
                         view::show(ui, &mut tab.state, &mut tab.view, &cfg)
                     };
                     self.record_auxiliary_editor_events(i, &clipboard_events);
+                    self.string_paste_events(i, &clipboard_events);
                 });
         });
         self.reconcile_document_markers();
@@ -6838,6 +6841,9 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        if matches!(self.dialog, Dialog::StringPaste(_)) {
+            return;
+        }
         self.emacs_observe_frame(ui);
         // Settings › Keymap recording a shortcut owns every key (it is recorded, not run).
         if self.capture_shortcut_keys(ui.ctx()) {
@@ -7849,6 +7855,7 @@ impl IdeApp {
                 focused_now = tab.view.focused;
             }
             self.record_auxiliary_editor_events(i, &clipboard_events);
+                    self.string_paste_events(i, &clipboard_events);
             self.reconcile_document_markers();
             if focused_now {
                 self.active = Some(i);
@@ -8014,6 +8021,9 @@ impl IdeApp {
                 }
                 ViewEvent::Zoom(d) => self.zoom += d,
                 ViewEvent::LargePaste(text) => self.dialog = Dialog::ConfirmPaste(text),
+                ViewEvent::StringPaste(text) => {
+                    self.open_string_paste(i, &text);
+                }
                 ViewEvent::Performed(a) => {
                     self.emacs_editing.interrupt();
                     self.editor_action_performed(i, a);
@@ -9509,6 +9519,7 @@ impl IdeApp {
         match dialog {
             Dialog::EncodingReload(request) => self.encoding_reload_dialog(ctx, request),
             Dialog::None => {}
+            Dialog::StringPaste(prompt) => self.draw_string_paste(ctx, prompt),
             Dialog::GoToLine(mut text) => {
                 let mut open = true;
                 let mut go = false;

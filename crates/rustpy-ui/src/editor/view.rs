@@ -297,6 +297,7 @@ pub enum ViewEvent {
     ClipboardPayload(super::commands::clipboard_payload::ClipboardPayload),
     /// A paste larger than [`LARGE_PASTE_BYTES`] waits for confirmation.
     LargePaste(String),
+    StringPaste(String),
     /// An editor action ran inside the view (for the Features Trainer).
     Performed(Action),
     /// A link in rendered documentation was clicked (http, https or mailto).
@@ -2030,7 +2031,13 @@ pub fn show(
                         None => state.paste(&t, cfg.opts),
                     },
                     egui::Event::Paste(t) if t.len() > LARGE_PASTE_BYTES => events.push(ViewEvent::LargePaste(t)),
-                    egui::Event::Paste(t) => state.paste_payload(&t, view.clipboard_payload.as_ref(), cfg.opts),
+                    egui::Event::Paste(t) => {
+                        if super::string_paste::prepare(state, &t).is_some() && t.chars().any(|c| c == '\\' || c == '\'' || c == '"' || c.is_control()) {
+                            events.push(ViewEvent::StringPaste(t));
+                            break;
+                        }
+                        state.paste_payload(&t, view.clipboard_payload.as_ref(), cfg.opts);
+                    },
                     egui::Event::Copy => {
                         let payload = state.copy_payload();
                         let t = payload.text.clone();

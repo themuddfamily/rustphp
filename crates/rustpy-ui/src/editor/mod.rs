@@ -15,6 +15,7 @@ pub mod line_commands;
 pub mod method_separators;
 pub mod navigation_scroll;
 mod paste_format;
+pub(crate) mod string_paste;
 pub mod paste_indent;
 pub mod python_indent;
 pub mod rich_copy;
