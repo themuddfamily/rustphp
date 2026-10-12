@@ -143,7 +143,15 @@ fn actual_parenthesis_comma_typing_tracks_current_argument_and_manual_choice() {
         key(egui::Key::ArrowDown, egui::Modifiers::ALT),
     );
     let selected = app.param_info.as_ref().unwrap().active_signature;
-    frame(&mut app, &ctx, 0.08, vec![egui::Event::Text("1,".into())]);
+    frame(
+        &mut app,
+        &ctx,
+        0.08,
+        vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            egui::Event::Text("1,".into()),
+        ],
+    );
     assert_eq!(app.param_info.as_ref().unwrap().active_signature, selected);
     assert_eq!(app.param_info.as_ref().unwrap().active, Some(1));
     frame(&mut app, &ctx, 0.10, vec![egui::Event::Text(" 2".into())]);
