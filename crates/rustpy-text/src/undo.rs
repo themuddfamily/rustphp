@@ -118,6 +118,60 @@ impl UndoHistory {
         }
     }
 
+    pub(crate) fn quit_guard_state(&self) -> String {
+        let nodes = self
+            .nodes
+            .iter()
+            .map(|(id, node)| {
+                (
+                    id,
+                    &node.parent,
+                    &node.children,
+                    &node.preferred_child,
+                    node.transaction.as_ref().map(|transaction| {
+                        (
+                            &transaction.label,
+                            transaction.mergeable,
+                            transaction.content_before,
+                            transaction.content_after,
+                            transaction.steps.len(),
+                            &transaction.before,
+                            &transaction.after,
+                        )
+                    }),
+                )
+            })
+            .collect::<Vec<_>>();
+        let pending = self
+            .pending
+            .iter()
+            .map(|scope| {
+                (
+                    scope.token,
+                    scope.checkpoint.quit_guard_state(),
+                    &scope.transaction.label,
+                    scope.transaction.mergeable,
+                    scope.transaction.content_before,
+                    scope.transaction.content_after,
+                    scope.transaction.steps.len(),
+                    &scope.transaction.before,
+                    &scope.transaction.after,
+                )
+            })
+            .collect::<Vec<_>>();
+        format!(
+            "{:?}",
+            (
+                self.root,
+                self.current,
+                self.root_content,
+                &self.root_selections,
+                self.limit,
+                nodes,
+                pending
+            )
+        )
+    }
     pub fn current(&self) -> HistoryId {
         self.current
     }

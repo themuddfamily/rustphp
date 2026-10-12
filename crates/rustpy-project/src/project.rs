@@ -134,6 +134,38 @@ impl ProjectModel {
         Ok((model, problems))
     }
 
+    /// Resolve project metadata from a checked immutable observation. Missing
+    /// metadata migrates the supplied workspace rather than rereading the disk.
+    pub fn from_snapshot_reporting(
+        project: &Path,
+        bytes: Option<&[u8]>,
+        workspace: &Workspace,
+    ) -> Result<(ProjectModel, Vec<String>), String> {
+        let mut model = match bytes {
+            Some(bytes) => serde_json::from_slice::<ProjectModel>(bytes).map_err(|error| {
+                format!(
+                    "{} is not valid: {error}",
+                    Self::path_for(project).display()
+                )
+            })?,
+            None => ProjectModel {
+                source_roots: workspace.source_roots.clone(),
+                excluded: workspace.excluded_dirs.clone(),
+                ..Default::default()
+            },
+        }
+        .resolved(project);
+        let problems: Vec<String> = model
+            .drop_invalid_content_roots(project)
+            .into_iter()
+            .map(|(root, why)| format!("{}: {why}", root.display()))
+            .collect();
+        for problem in &problems {
+            log::warn!("{}: content root ignored: {problem}", project.display());
+        }
+        Ok((model, problems))
+    }
+
     /// [`ProjectModel::try_load`]; an unreadable file gives an empty structure.
     pub fn load(project: &Path) -> ProjectModel {
         Self::try_load(project).unwrap_or_else(|e| {

@@ -20,6 +20,7 @@ enum Line {
 
 pub struct PythonConsole {
     session: Option<ConsoleSession>,
+    process_epoch: u64,
     lines: Vec<Line>,
     pub input: String,
     buffer: String,
@@ -57,6 +58,7 @@ impl Default for PythonConsole {
     fn default() -> Self {
         Self {
             session: None,
+            process_epoch: 0,
             lines: Vec::new(),
             input: String::new(),
             buffer: String::new(),
@@ -85,6 +87,20 @@ impl Default for PythonConsole {
 }
 
 impl PythonConsole {
+    /// Observational identity of the retained process owner; does not poll it.
+    pub(crate) fn quit_process_state(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.process_epoch,
+                self.session.as_ref().map(|owner| owner as *const _)
+            )
+        )
+    }
+    pub(crate) fn stop_quit_process(&mut self) {
+        self.stop();
+    }
+
     pub fn is_running(&self) -> bool {
         self.session.as_ref().is_some_and(|s| s.is_running())
     }
@@ -152,6 +168,7 @@ impl PythonConsole {
                     "Python console: {}",
                     interpreter.display()
                 )));
+                self.process_epoch = crate::app::window_lifecycle::next_process_owner();
                 self.session = Some(s);
             }
             Err(e) => self.error = Some(format!("Cannot start the console: {e}")),

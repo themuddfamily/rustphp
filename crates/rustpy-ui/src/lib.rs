@@ -50,6 +50,7 @@ pub mod run_panel;
 pub mod scratches;
 pub mod search_ui;
 pub mod services_panel;
+mod status_text;
 pub mod switcher;
 pub mod symbol_index;
 pub mod terminal_panel;

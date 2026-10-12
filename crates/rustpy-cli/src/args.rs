@@ -90,6 +90,8 @@ pub struct OpenArgs {
     pub new_window: bool,
     /// `dontReopenProjects`: start on the Welcome screen when no path is given.
     pub dont_reopen_projects: bool,
+    /// Internal checkpoint/runtime-generation marker. Never initiates fan-out.
+    pub restore_child: Option<String>,
     // ----- headless UI testing (scripts/smoke.sh) -----------------------------
     pub screenshot: Option<PathBuf>,
     pub open_file: Option<PathBuf>,
@@ -612,6 +614,16 @@ fn parse_open(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgE
             "-w" | "--wait" => {
                 it.reject_inline(&a, None)?;
                 o.wait = true;
+            }
+            "--restore-child" => {
+                let marker = it.value(&a, None)?;
+                if marker.len() > 1024 {
+                    return Err(ArgError::new(None, "restore child marker is too large"));
+                }
+                if o.restore_child.is_some() {
+                    return Err(ArgError::new(None, "restore child marker is repeated"));
+                }
+                o.restore_child = Some(marker);
             }
             "--new-window" => {
                 it.reject_inline(&a, None)?;

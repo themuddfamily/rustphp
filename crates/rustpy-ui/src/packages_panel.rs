@@ -38,6 +38,7 @@ pub struct PackagesPanel {
     pypi_error: Option<String>,
     install_version: Option<String>,
     task: Option<PipTask>,
+    process_epoch: u64,
     log: Vec<String>,
     externally_managed: bool,
     pub allow_break_system: bool,
@@ -58,6 +59,22 @@ pub struct PackagesPanel {
 }
 
 impl PackagesPanel {
+    /// Observational identity of the retained process owner; does not poll it.
+    pub(crate) fn quit_process_state(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.process_epoch,
+                self.task.as_ref().map(|owner| owner as *const _)
+            )
+        )
+    }
+    pub(crate) fn stop_quit_process(&mut self) {
+        if let Some(task) = &mut self.task {
+            task.stop();
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         self.task.as_ref().is_some_and(|t| t.is_running())
     }
@@ -95,6 +112,7 @@ impl PackagesPanel {
             Ok(t) => {
                 self.log.clear();
                 self.log.push(format!("$ {}", t.command_line));
+                self.process_epoch = crate::app::window_lifecycle::next_process_owner();
                 self.task = Some(t);
                 None
             }
@@ -108,6 +126,7 @@ impl PackagesPanel {
         self.finished = None;
         self.log.clear();
         self.log.push(format!("$ {}", task.command_line));
+        self.process_epoch = crate::app::window_lifecycle::next_process_owner();
         self.task = Some(task);
     }
 

@@ -299,6 +299,168 @@ pub fn find_project(config: &Path, target: &Path) -> io::Result<Option<WindowInf
         }))
 }
 
+/// A verified registry observation plus every entry whose absence cannot be
+/// established. An unproved busy lease is never an absent window.
+#[derive(Clone, Debug)]
+pub struct WindowPresence {
+    pub live: Vec<WindowInfo>,
+    pub uncertain: Vec<WindowUncertainty>,
+}
+#[derive(Clone, Debug)]
+pub struct WindowUncertainty {
+    pub id: Option<String>,
+    pub reason: String,
+}
+
+/// Read-only discovery for startup coordination. Unlike routing discovery this
+/// never prunes metadata, and includes unpublished starting directories as
+/// uncertainty. Socket reads/writes recheck the overall deadline on each chunk.
+pub fn presence_until(config: &Path, deadline: std::time::Instant) -> io::Result<WindowPresence> {
+    let mut result = WindowPresence {
+        live: Vec::new(),
+        uncertain: Vec::new(),
+    };
+    let entries = match std::fs::read_dir(config.join(DIRECTORY)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(result),
+        Err(error) => return Err(error),
+    };
+    let mut count = 0;
+    for entry in entries {
+        if std::time::Instant::now() >= deadline {
+            result.uncertain.push(WindowUncertainty {
+                id: None,
+                reason: "registry deadline expired".into(),
+            });
+            break;
+        }
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !kind.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().to_string();
+        if id.len() != 64 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        count += 1;
+        if count > MAX_WINDOWS {
+            return Err(io::Error::other("window registry exceeds discovery limit"));
+        }
+        let directory = entry.path();
+        let observed = (|| -> io::Result<Option<WindowInfo>> {
+            match ipc::try_existing_lock_file(&directory.join("lease"))? {
+                Some(_free_lease) => Ok(None), // OS proves no owner; leave metadata untouched.
+                None => {
+                    let info = read_record(&directory.join(RECORD))?;
+                    if info.id != id {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "window metadata identity mismatch",
+                        ));
+                    }
+                    verify_endpoint_until(&info, deadline).map(Some)
+                }
+            }
+        })();
+        match observed {
+            Ok(Some(info)) => result.live.push(info),
+            Ok(None) => {}
+            Err(error) => {
+                // A cleanly removed registration is absent. An existing starting
+                // directory, busy lease or unproved endpoint remains uncertain.
+                if directory.try_exists()? {
+                    result.uncertain.push(WindowUncertainty {
+                        id: Some(id),
+                        reason: error.to_string(),
+                    });
+                }
+            }
+        }
+    }
+    result.live.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(result)
+}
+fn proof_budget(deadline: std::time::Instant) -> io::Result<Duration> {
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "registry proof deadline expired",
+        ));
+    }
+    Ok(remaining.min(Duration::from_millis(500)))
+}
+pub(crate) fn verify_endpoint_until(
+    info: &WindowInfo,
+    deadline: std::time::Instant,
+) -> io::Result<WindowInfo> {
+    let nonce = ipc::new_token()?;
+    let mut stream = TcpStream::connect_timeout(
+        &SocketAddr::from((Ipv4Addr::LOCALHOST, info.endpoint.port)),
+        proof_budget(deadline)?,
+    )?;
+    let request = format!("{}\n", serde_json::json!({"window_nonce": nonce}));
+    let mut outgoing = request.as_bytes();
+    while !outgoing.is_empty() {
+        stream.set_write_timeout(Some(proof_budget(deadline)?))?;
+        let written = stream.write(outgoing)?;
+        if written == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "window proof write stopped",
+            ));
+        }
+        outgoing = &outgoing[written..];
+    }
+    let mut answer = Vec::new();
+    loop {
+        stream.set_read_timeout(Some(proof_budget(deadline)?))?;
+        let mut chunk = [0u8; 1024];
+        let count = stream.read(&mut chunk)?;
+        if count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "window proof ended before newline",
+            ));
+        }
+        let end = chunk[..count]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map(|n| n + 1);
+        answer.extend_from_slice(&chunk[..end.unwrap_or(count)]);
+        if answer.len() > MAX_RECORD as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "window proof too large",
+            ));
+        }
+        if end.is_some() {
+            break;
+        }
+    }
+    let answer: Proof = serde_json::from_slice(&answer).map_err(io::Error::other)?;
+    let expected = mac(&info.endpoint.token, &answer.id, &answer.project, &nonce)?;
+    if answer.id != info.id || answer.nonce != nonce || !ipc::same_secret(&answer.mac, &expected) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "window endpoint proof failed",
+        ));
+    }
+    proof_budget(deadline)?;
+    Ok(WindowInfo {
+        project: answer.project,
+        ..info.clone()
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -850,5 +1012,113 @@ mod tests {
         assert_eq!(ids.len(), 8);
         drop(servers);
         assert!(live_windows(directory.path()).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod restore_presence_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn busy_unpublished_lease_is_uncertain_and_free_metadata_is_not_pruned() {
+        let config = tempfile::tempdir().unwrap();
+        let id = ipc::new_token().unwrap();
+        let directory = config.path().join(DIRECTORY).join(&id);
+        std::fs::create_dir_all(&directory).unwrap();
+        let lease = ipc::try_lock_file(&directory.join("lease"))
+            .unwrap()
+            .unwrap();
+        let presence =
+            presence_until(config.path(), Instant::now() + Duration::from_secs(1)).unwrap();
+        assert!(presence.live.is_empty());
+        assert_eq!(presence.uncertain.len(), 1);
+        assert_eq!(presence.uncertain[0].id.as_deref(), Some(id.as_str()));
+        drop(lease);
+        let presence =
+            presence_until(config.path(), Instant::now() + Duration::from_secs(1)).unwrap();
+        assert!(presence.live.is_empty());
+        assert!(presence.uncertain.is_empty());
+        assert!(directory.join("lease").exists());
+    }
+
+    #[test]
+    fn authentic_endpoint_is_proved_and_stalled_endpoint_is_uncertain_within_deadline() {
+        let config = tempfile::tempdir().unwrap();
+        let real = ipc::Server::start_secondary(config.path()).unwrap();
+        let presence =
+            presence_until(config.path(), Instant::now() + Duration::from_secs(1)).unwrap();
+        assert!(presence.uncertain.is_empty());
+        assert_eq!(presence.live.len(), 1);
+        assert_eq!(presence.live[0].id, real.window_id());
+        drop(real);
+        // Server teardown runs on its endpoint thread. The stalled-peer fixture
+        // owns a distinct configuration and cannot assume synchronous removal.
+        let config = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let registration = Registration::create(
+            config.path(),
+            InstanceInfo {
+                pid: std::process::id(),
+                port: listener.local_addr().unwrap().port(),
+                token: ipc::new_token().unwrap(),
+                version: String::new(),
+            },
+        )
+        .unwrap();
+        let start = Instant::now();
+        let presence = presence_until(config.path(), start + Duration::from_millis(80)).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(presence.live.is_empty());
+        assert_eq!(presence.uncertain.len(), 1);
+        assert_eq!(
+            presence.uncertain[0].id.as_deref(),
+            Some(registration.info.id.as_str())
+        );
+    }
+    #[test]
+    fn nonce_proof_trickle_cannot_extend_the_absolute_deadline() {
+        let config = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let registration = Registration::create(
+            config.path(),
+            InstanceInfo {
+                pid: std::process::id(),
+                port: listener.local_addr().unwrap().port(),
+                token: ipc::new_token().unwrap(),
+                version: String::new(),
+            },
+        )
+        .unwrap();
+        let info = registration.info.clone();
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut request)
+                .unwrap();
+            let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+            let proof = proof(&info, request["window_nonce"].as_str().unwrap().to_owned()).unwrap();
+            let mut bytes = serde_json::to_vec(&proof).unwrap();
+            bytes.push(b'\n');
+            for byte in bytes {
+                if stream.write_all(&[byte]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let start = Instant::now();
+        let result = verify_endpoint_until(&registration.info, start + Duration::from_millis(80));
+        let elapsed = start.elapsed();
+        peer.join().unwrap();
+        assert!(result.is_err());
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "trickle extended deadline: {elapsed:?}"
+        );
     }
 }
