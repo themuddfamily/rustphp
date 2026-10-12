@@ -3127,3 +3127,6 @@ mod tests {
         assert_eq!(unquote_python_str("42"), None);
     }
 }
+
+#[cfg(test)]
+mod port_handoff_tests;
