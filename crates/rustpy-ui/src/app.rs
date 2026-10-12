@@ -85,6 +85,9 @@ mod shell_lifecycle;
 mod signature_ui;
 #[cfg(test)]
 mod smartkeys_tests;
+
+#[cfg(test)]
+mod live_templates_connected_tests;
 #[cfg(test)]
 mod source_inspection;
 mod startup_restore;
