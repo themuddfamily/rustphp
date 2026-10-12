@@ -195,6 +195,24 @@ fn actual_occurrence_shortcuts_add_remove_select_all_and_escape() {
     );
     assert_eq!(state.carets.len(), 1);
     assert_eq!(state.doc.line_of(state.primary().head()), 0);
+    // With no selection Select All Occurrences uses whole-word matching;
+    // an explicit selected fragment intentionally uses substring matching.
+    frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        0.33,
+        Default::default(),
+        vec![event(egui::Key::Escape, Default::default())],
+    );
+    frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        0.36,
+        Default::default(),
+        vec![event(egui::Key::Home, Default::default())],
+    );
     let all = egui::Modifiers {
         ctrl: true,
         command: true,
