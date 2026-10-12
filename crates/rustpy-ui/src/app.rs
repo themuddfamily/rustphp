@@ -29,6 +29,8 @@ mod debugger_ui;
 mod diagnostics;
 mod document_markers;
 mod editor_actions;
+mod editor_title;
+mod editor_title_ui;
 #[cfg(test)]
 mod editor_transform_tests;
 mod emacs_editing;
@@ -7937,9 +7939,12 @@ impl IdeApp {
         {
             return;
         }
-        if self.settings.editor.show_breadcrumbs && self.tabs[i].state.language == Language::Python
-        {
-            let crumbs = self.tabs[i].state.breadcrumbs();
+        if self.settings.editor.show_breadcrumbs {
+            let crumbs = if self.tabs[i].state.language == Language::Python {
+                self.tabs[i].state.breadcrumbs()
+            } else {
+                Vec::new()
+            };
             let file = self.tabs[i].state.title();
             let mut jump: Option<rustpy_core::TextRange> = None;
             egui::Panel::bottom("breadcrumbs")
@@ -7952,7 +7957,7 @@ impl IdeApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(egui::RichText::new(file).color(theme.text_dim).size(12.0));
+                        self.editor_file_breadcrumb(ui, i, &file);
                         for (name, range) in &crumbs {
                             ui.label(egui::RichText::new("›").color(theme.text_dim).size(12.0));
                             if ui
@@ -11825,28 +11830,7 @@ impl eframe::App for IdeApp {
                 self.bg.freeze.note_action("typing");
             }
         }
-        {
-            let project = self.project.as_ref().map(|p| {
-                p.root
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            });
-            let file = self
-                .active
-                .and_then(|i| self.tabs.get(i))
-                .map(|t| t.state.title());
-            let title = match (project, file) {
-                (Some(p), Some(f)) => format!("{p} – {f} – RustPy"),
-                (Some(p), None) => format!("{p} – RustPy"),
-                _ => "RustPy".to_string(),
-            };
-            if self.window_title != title {
-                self.window_title = title.clone();
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::Title(title));
-            }
-        }
+        self.refresh_editor_window_title(ui.ctx());
         if !self.shortcuts_applied {
             self.shortcuts_applied = true;
             self.apply_custom_shortcuts();

@@ -270,35 +270,42 @@ impl IdeApp {
         let current = self
             .active
             .and_then(|i| self.tabs.get(i))
-            .and_then(|t| t.state.path.clone());
+            .map(|t| t.view.id);
         let edited = self.edited_files();
-        let mut open: Vec<PathBuf> = Vec::new();
-        for t in &self.tabs {
-            if let Some(p) = &t.state.path {
-                if !open.contains(p) {
-                    open.push(p.clone());
-                }
-            }
-        }
-        // MRU order; tabs never activated keep their tab order after the others.
-        open.sort_by_key(|p| {
-            if Some(p) == current.as_ref() {
+        let mut editors: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let mut row = match tab.state.path.as_deref() {
+                    Some(path) => self.file_entry(path, None, &edited),
+                    None => FileEntry {
+                        path: PathBuf::new(),
+                        name: tab.state.title(),
+                        dir: "Unsaved editor".into(),
+                        edited: tab.state.doc.is_modified(),
+                        modified: tab.state.doc.is_modified(),
+                        current: false,
+                    },
+                };
+                row.current = Some(tab.view.id) == current;
+                (tab.view.id, row)
+            })
+            .collect();
+        // Saved editors retain MRU order; unvisited/pathless editors retain tab order.
+        editors.sort_by_key(|(id, row)| {
+            if Some(*id) == current {
                 0
             } else {
                 self.recent_files
                     .iter()
-                    .position(|r| r == p)
+                    .position(|p| p == &row.path)
                     .map(|i| i + 1)
                     .unwrap_or(usize::MAX)
             }
         });
-        let files: Vec<FileEntry> = open
-            .iter()
-            .map(|p| self.file_entry(p, current.as_deref(), &edited))
-            .collect();
         let hold = ctx.input(|i| i.modifiers);
         let tools = self.tool_entries();
-        self.nav.switcher.open(files, tools, hold);
+        self.nav.switcher.open_editors(editors, tools, hold);
         self.focus_editor = false;
     }
 
@@ -455,6 +462,17 @@ impl IdeApp {
             match outcome {
                 PopupOutcome::Cancel => self.focus_editor = true,
                 PopupOutcome::File(path) => self.open_file(&path),
+                PopupOutcome::Editor(id) => {
+                    // A closed captured editor is never replaced by a different tab at its index.
+                    if let Some(i) = self.tabs.iter().position(|t| t.view.id == id) {
+                        self.active = Some(i);
+                        self.group_active[self.tabs[i].group as usize] = Some(id);
+                        if let Some(path) = self.tabs[i].state.path.clone() {
+                            self.record_recent(&path);
+                        }
+                    }
+                    self.focus_editor = true;
+                }
                 PopupOutcome::Tool(i) => {
                     if let Some((_, action)) = TOOL_WINDOWS.get(i) {
                         self.show_tool_window(*action);
@@ -1019,3 +1037,7 @@ impl IdeApp {
             .map(|t| t.state.doc.text())
     }
 }
+
+#[cfg(test)]
+#[path = "switcher_connected_tests.rs"]
+mod switcher_connected_tests;
