@@ -17,7 +17,7 @@ impl IdeApp {
         );
         ui.label("Scopes use project-relative globs (*, **, ?). First matching rule wins; an empty profile excludes a scope.");
         let settings = &mut self.settings.copyright_profiles;
-        if settings.profiles.is_empty() {
+        if settings.is_unconfigured() {
             ui.label("The legacy notice remains active until you create profiles.");
             ui.add(
                 egui::TextEdit::multiline(&mut self.settings.copyright.text)
@@ -28,10 +28,9 @@ impl IdeApp {
                 .button("Create default profile from current notice")
                 .clicked()
             {
-                settings.profiles.push(CopyrightProfile {
-                    text: self.settings.copyright.text.clone(),
-                    ..Default::default()
-                });
+                settings
+                    .profiles
+                    .push(CopyrightProfile::from_legacy(&self.settings.copyright.text));
                 settings.default_profile = Some("Default".into());
             }
         }
@@ -84,7 +83,7 @@ impl IdeApp {
                 });
                 ui.label("Python block comments use a boxed # notice; XML uses <!-- -->.");
                 ui.checkbox(&mut profile.blank_after,"Blank line after notice");
-                ui.checkbox(&mut profile.border,"Border on line comments");
+                ui.checkbox(&mut profile.border,"Top border on line comments");
                 ui.horizontal(|ui| {ui.label("Wrap width (0 preserves lines)");ui.add(egui::DragValue::new(&mut profile.width).range(0..=240));});
             });
         }
@@ -166,11 +165,8 @@ impl IdeApp {
             self.set_status("Save the file before applying a copyright scope");
             return;
         };
-        let legacy = CopyrightProfile {
-            text: self.settings.copyright.text.clone(),
-            ..Default::default()
-        };
-        let selection = if self.settings.copyright_profiles.profiles.is_empty() {
+        let legacy = CopyrightProfile::from_legacy(&self.settings.copyright.text);
+        let selection = if self.settings.copyright_profiles.is_unconfigured() {
             Ok(Some(&legacy))
         } else {
             self.settings.copyright_profiles.validate().and_then(|()| {
@@ -284,5 +280,25 @@ mod tests {
         app.tabs[app.active.unwrap()].state.doc.set_read_only(true);
         app.update_copyright_profile();
         assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), "x=1\n");
+    }
+}
+
+#[cfg(test)]
+mod missing_profile_tests {
+    use super::*;
+    #[test]
+    fn deleted_last_profile_does_not_apply_legacy_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.py");
+        std::fs::write(&path, "x=1\n").unwrap();
+        let mut settings = Settings::default();
+        settings.copyright.enabled = true;
+        settings.copyright_profiles.default_profile = Some("Deleted".into());
+        let mut app = IdeApp::new_welcome(settings);
+        app.open_file(&path);
+        app.update_copyright_profile();
+        let doc = &app.tabs[app.active.unwrap()].state.doc;
+        assert_eq!(doc.text(), "x=1\n");
+        assert!(!doc.is_modified());
     }
 }

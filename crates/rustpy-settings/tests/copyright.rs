@@ -193,3 +193,46 @@ fn ordered_scopes_exclusions_outside_paths_and_serde_migration() {
     assert!(legacy.copyright_profiles.profiles.is_empty());
     assert_eq!(legacy.copyright.text, "Copyright old");
 }
+
+#[test]
+fn xml_declaration_stays_first_and_trailing_comments_are_not_owned() {
+    let profile = CopyrightProfile::default();
+    let xml = "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<root/>\r\n";
+    let updated = apply(xml, &profile, "a.xml");
+    assert!(updated.starts_with("\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<!--"));
+    assert!(updated.ends_with("<root/>\r\n"));
+    assert_eq!(apply(&updated, &profile, "a.xml"), updated);
+    let old =
+        "# Copyright 2000 Old\n# Unrelated migration explanation\n# Keep this exact comment\nx=1\n";
+    let updated = apply(old, &profile, "a.py");
+    assert!(
+        updated.ends_with("# Unrelated migration explanation\n# Keep this exact comment\nx=1\n")
+    );
+    assert_eq!(apply(&updated, &profile, "a.py"), updated);
+    let multiline = CopyrightProfile {
+        text: "Copyright $today.year\nLicense line one\n\nLicense line two".into(),
+        ..Default::default()
+    };
+    let updated = apply("# Unrelated source note\nx=1\n", &multiline, "a.py");
+    assert_eq!(apply(&updated, &multiline, "a.py"), updated);
+}
+#[test]
+fn configured_empty_profile_set_is_invalid_not_legacy_fallback() {
+    let settings = CopyrightProfilesSettings {
+        default_profile: Some("Deleted".into()),
+        ..Default::default()
+    };
+    assert!(!settings.is_unconfigured());
+    assert!(settings.validate().is_err());
+    assert!(CopyrightProfilesSettings::default().is_unconfigured());
+}
+
+#[test]
+fn custom_legacy_notice_with_c_symbol_remains_updatable() {
+    let profile = CopyrightProfile::from_legacy("(c) $today.year $user");
+    assert_eq!(profile.marker, "(c)");
+    let updated = apply("# (c) 2000 old\n# Unrelated note\nx=1\n", &profile, "a.py");
+    assert!(updated.contains("# (c) 2026 $file"));
+    assert!(updated.ends_with("# Unrelated note\nx=1\n"));
+    assert_eq!(apply(&updated, &profile, "a.py"), updated);
+}

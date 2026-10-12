@@ -43,6 +43,32 @@ impl Default for CopyrightProfile {
         }
     }
 }
+impl CopyrightProfile {
+    /// Preserve old custom notices that used (c), ©, or a plain static title
+    /// instead of the default Copyright word. Variable-only notices need an
+    /// explicit stable ownership marker in the profile editor.
+    pub fn from_legacy(text: &str) -> Self {
+        let lower = text.to_lowercase();
+        let marker = if lower.contains("copyright") {
+            "copyright".to_string()
+        } else if lower.contains("(c)") {
+            "(c)".to_string()
+        } else if text.contains('©') {
+            "©".to_string()
+        } else {
+            text.split_whitespace()
+                .find(|word| !word.contains('$'))
+                .unwrap_or("copyright")
+                .to_string()
+        };
+        Self {
+            text: text.to_string(),
+            marker,
+            ..Default::default()
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CopyrightScope {
@@ -71,6 +97,11 @@ pub struct CopyrightProfilesSettings {
     pub scopes: Vec<CopyrightScope>,
 }
 impl CopyrightProfilesSettings {
+    /// Legacy fallback applies only to a genuinely unconfigured profile set.
+    pub fn is_unconfigured(&self) -> bool {
+        self.profiles.is_empty() && self.default_profile.is_none() && self.scopes.is_empty()
+    }
+
     pub fn profile_for(
         &self,
         path: &Path,
@@ -250,6 +281,10 @@ fn cookie(line: &str) -> bool {
     let tail = tail.trim_start();
     tail.starts_with(':') || tail.starts_with('=')
 }
+fn is_border(line: &str) -> bool {
+    matches!(line.trim(), "# ----------------" | "// ----------------")
+}
+
 fn directive(line: &str) -> bool {
     let text = line.trim_start().to_ascii_lowercase();
     [
@@ -323,7 +358,7 @@ fn render(
         out.push_str(&line);
         out.push_str(eol);
     }
-    if profile.border && open.is_empty() {
+    if open.is_empty() {
         out.push_str(prefix);
         out.push_str("----------------");
         out.push_str(eol);
@@ -366,6 +401,17 @@ pub fn plan_update(
     } else {
         0
     };
+    if matches!(syntax, Syntax::Xml) && source[insertion..].starts_with("<?xml") {
+        let Some(end) = source[insertion..].find("?>") else {
+            return Err("Unterminated XML declaration".into());
+        };
+        insertion += end + 2;
+        if source[insertion..].starts_with("\r\n") {
+            insertion += 2;
+        } else if source[insertion..].starts_with('\n') {
+            insertion += 1;
+        }
+    }
     let lines: Vec<(usize, &str)> = source[insertion..]
         .split_inclusive('\n')
         .take(2)
@@ -432,25 +478,34 @@ pub fn plan_update(
                 return Err("Multiple copyright headers match; resolve manually".into());
             }
             let mut owned_start = start;
+            let mut owned_end = end;
             if !(trimmed.starts_with("/*") || trimmed.starts_with("<!--")) {
                 let mut pos = start;
                 let mut previous = None;
                 for line in source[start..end].split_inclusive('\n') {
                     if line.to_lowercase().contains(&profile.marker.to_lowercase()) {
                         owned_start = previous
-                            .filter(|(_, l): &(usize, &str)| {
-                                l.trim() == "# ----------------"
-                                    || l.trim() == "// ----------------"
-                            })
+                            .filter(|(_, l): &(usize, &str)| is_border(l))
                             .map(|(p, _)| p)
                             .unwrap_or(pos);
+                        // Unbounded legacy line headers have no reliable end:
+                        // replace only the marker line, preserving unknown prose.
+                        owned_end = pos + line.len();
+                        let mut tail = owned_end;
+                        for following in source[owned_end..end].split_inclusive('\n') {
+                            tail += following.len();
+                            if is_border(following) {
+                                owned_end = tail;
+                                break;
+                            }
+                        }
                         break;
                     }
                     previous = Some((pos, line));
                     pos += line.len();
                 }
             }
-            owned = Some((owned_start, end));
+            owned = Some((owned_start, owned_end));
         }
         if end == offset {
             offset += line.len();
