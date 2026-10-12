@@ -83,7 +83,7 @@ fn actual_ctrl_p_action_and_global_shortcut_repeat_cycle_without_document_edits(
     assert_eq!(app.param_info.as_ref().unwrap().active_signature, first);
     assert_eq!(app.tabs[i].state.doc.text(), text);
     assert_eq!(app.tabs[i].state.doc.version(), version);
-    assert_eq!(app.tabs[i].state.primary(), &caret);
+    assert_eq!(app.tabs[i].state.primary(), caret);
     assert_eq!(
         std::fs::read_to_string(root.path().join("fixture.py")).unwrap(),
         SOURCE

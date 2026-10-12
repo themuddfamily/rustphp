@@ -363,7 +363,7 @@ mod tests {
             })
             .expect("actual next-overload button painted");
         let active_label = app.param_info.as_ref().unwrap().label.clone();
-        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == active_label && text.galley.job.sections.iter().any(|section| section.format.color == app.theme.accent && text.galley.job.text[section.byte_range.clone()].contains("count")))));
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == active_label && text.galley.job.sections.iter().any(|section| section.format.color == app.theme.accent && text.galley.job.text[section.byte_range.start.0..section.byte_range.end.0].contains("count")))));
         output.drop_without_applying_deltas();
         let event = |pressed| egui::Event::PointerButton {
             pos: rect.center(),

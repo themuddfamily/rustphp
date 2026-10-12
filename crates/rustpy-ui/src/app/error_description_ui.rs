@@ -206,6 +206,7 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::Caret;
     fn app() -> (IdeApp, tempfile::TempDir) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("problems.py");
