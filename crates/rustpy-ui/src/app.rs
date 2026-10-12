@@ -44,6 +44,8 @@ mod find_bar;
 mod font_ui;
 mod git_ops;
 mod git_workflows;
+mod gutter_actions;
+mod gutter_actions_ui;
 mod indent_status;
 mod index_ui;
 mod inlay_code_vision;
@@ -759,6 +761,7 @@ pub struct IdeApp {
     /// Project file index (excluded folders, content roots) and background scans.
     project_index: project_index::ProjectIndex,
     code_vision: inlay_code_vision_ui::Runtime,
+    gutter_actions: gutter_actions_ui::Runtime,
 }
 
 impl IdeApp {
@@ -938,6 +941,7 @@ impl IdeApp {
             layout: Default::default(),
             project_index: Default::default(),
             code_vision: Default::default(),
+            gutter_actions: Default::default(),
         };
         if resolve_startup {
             match open {
@@ -8068,6 +8072,7 @@ impl IdeApp {
                 ViewEvent::CodeVisionFindUsages(target) => {
                     self.code_vision_editor_event(i, &ViewEvent::CodeVisionFindUsages(target));
                 }
+                ViewEvent::GutterIntent(intent) => self.gutter_actions_intent(i, intent),
                 ViewEvent::OpenProblems => {
                     self.code_vision_editor_event(i, &ViewEvent::OpenProblems);
                 }
@@ -8117,6 +8122,7 @@ impl IdeApp {
             return;
         }
         match event {
+            ViewEvent::GutterIntent(intent) => self.gutter_actions_intent(i, *intent),
             ViewEvent::OpenProblems => {
                 self.active = Some(i);
                 self.group_active[self.tabs[i].group as usize] = Some(self.tabs[i].view.id);
@@ -12147,6 +12153,7 @@ impl eframe::App for IdeApp {
         let mut code_vision = std::mem::take(&mut self.code_vision);
         self.code_vision_tick(&mut code_vision, &ctx);
         self.code_vision = code_vision;
+        self.gutter_actions_tick(&ctx);
 
         if self.shows_menu_bar() {
             egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
