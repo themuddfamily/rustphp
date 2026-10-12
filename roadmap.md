@@ -450,6 +450,8 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-12 — Published verified main `c3293be` after exact-main formatting, strict workspace all-target Clippy, full2,823/0/17 suite, actual launcher build and stdio7. Fresh startup/run and edit/save/run Xvfb captures viewed; exact saved bytes and source/launcher/harness pins unchanged. Editor-layout017 independently passes settings86/UI711; its connected full gate and actual native/async Load proof remain pending. Previous-window restore and coordinated guarded Quit implementation continue; all291 rows stay in scope, counts unchanged81/208/two blank.
+
 - 2026-10-12 — Checked workspace persistence and authenticated per-window routing merged after independent source/runtime/native acceptance (connected4126681→main96a8f9f). Full isolated gate:2,823 passed/zero failed/17 ignored, strict workspace all-target Clippy, formatting, actual launcher and stdio7. Three reproduced persistence/notebook exit findings fixed; native checks verify malformed bytes preserved with visible warning, notebook Cancel/failed Save, codec Retry/Discard, two authenticated windows and file/line/column routing with wait release while primary stays alive. Exact-main publication gate follows. §0.3 remains partial: actual typed editor-layout capture/restore is a separate source-reviewed candidate, and durable coordinated quit/previous-window cohort reopening remains required. Roadmap counts unchanged81 complete/208 partial/two blank.
 
 
