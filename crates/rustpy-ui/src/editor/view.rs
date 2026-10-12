@@ -3449,3 +3449,7 @@ mod navigation_tests;
 #[cfg(test)]
 #[path = "view_column_tests.rs"]
 mod column_tests;
+
+#[cfg(test)]
+#[path = "view_multicaret_tests.rs"]
+mod multicaret_tests;
