@@ -7,6 +7,9 @@ use rustpy_text::util::{
 };
 use rustpy_text::{Edit, EditGroup};
 
+#[path = "column_paste.rs"]
+mod column_paste;
+
 use super::soft_wrap::{SoftWrap, WrappedLine};
 use super::state::{map_offset, Caret, EditOptions, EditorState, LastOp};
 
@@ -1083,6 +1086,14 @@ impl EditorState {
     /// Paste: distributes lines over carets when counts match (PyCharm behavior).
     pub fn paste(&mut self, text: &str, opts: &EditOptions) {
         let text = rustpy_text::LineEnding::normalize_to_lf(text).into_owned();
+        if self.column_mode
+            || self
+                .block
+                .is_some_and(|(a, h)| self.block_carets(a, h) == self.carets)
+        {
+            self.paste_column(&text, opts);
+            return;
+        }
         let group = self.group_for(LastOp::Other);
         let lines: Vec<&str> = text.lines().collect();
         let distribute = self.carets.len() > 1 && lines.len() == self.carets.len();
@@ -1148,6 +1159,47 @@ impl EditorState {
             .map(|k| Caret::at(map_offset(&edits, k.range().start(), true)))
             .collect();
         self.apply(edits, carets, group, Some("Paste"));
+    }
+
+    /// Retains rectangle intent for pointer selection, including clipped short lines.
+    pub fn set_block_selection(&mut self, anchor: Position, head: Position) {
+        self.set_carets(self.block_carets(anchor, head));
+        self.block = Some((anchor, head));
+    }
+
+    fn paste_column(&mut self, text: &str, opts: &EditOptions) {
+        let (anchor, head) = self
+            .block
+            .filter(|(a, h)| self.block_carets(*a, *h) == self.carets)
+            .unwrap_or_else(|| {
+                let first = self
+                    .carets
+                    .iter()
+                    .min_by_key(|c| c.range().start())
+                    .unwrap();
+                let last = self.carets.iter().max_by_key(|c| c.range().end()).unwrap();
+                (
+                    self.doc.offset_to_position(first.sel.anchor),
+                    self.doc.offset_to_position(last.head()),
+                )
+            });
+        let plan = column_paste::plan(&self.doc.text(), anchor, head, text, opts.tab_size);
+        let group = self.group_for(LastOp::Other);
+        if self.apply(
+            vec![Edit::replace(
+                TextRange::new(ts(plan.start), ts(plan.end)),
+                plan.text,
+            )],
+            plan.carets
+                .into_iter()
+                .map(|offset| Caret::at(ts(offset)))
+                .collect(),
+            group,
+            Some("Paste"),
+        ) {
+            self.block = None;
+            self.scroll_to_caret = true;
+        }
     }
 
     // ===== caret movement ====================================================
