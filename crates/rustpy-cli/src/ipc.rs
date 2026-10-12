@@ -668,6 +668,11 @@ impl WaitHandle {
 type Waker = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 
 /// The listening side, owned by the IDE that holds the instance lock.
+type OwnerWindowState = (
+    Arc<Mutex<crate::window_registry::Registration>>,
+    Arc<Mutex<Option<QuitStateStamp>>>,
+);
+
 pub struct Server {
     rx: mpsc::Receiver<Incoming>,
     control_rx: mpsc::Receiver<IncomingControl>,
@@ -737,8 +742,7 @@ impl Server {
                         control_tx,
                         waker,
                         shutdown,
-                        registration,
-                        quit_state,
+                        (registration, quit_state),
                     )
                 })?;
         }
@@ -784,14 +788,14 @@ impl Server {
             .lock()
             .map_err(|_| io::Error::other("window registry poisoned"))?;
         let old = registration.info.project.clone();
-        registration.set_project(project)?;
+        let result = registration.set_project(project);
         if old != registration.info.project {
             *self
                 .quit_state
                 .lock()
                 .map_err(|_| io::Error::other("owner state poisoned"))? = None;
         }
-        Ok(())
+        result
     }
     pub fn window_id(&self) -> String {
         self.registration
@@ -860,9 +864,9 @@ fn accept_loop(
     control_tx: mpsc::Sender<IncomingControl>,
     waker: Waker,
     shutdown: Arc<AtomicBool>,
-    registration: Arc<Mutex<crate::window_registry::Registration>>,
-    quit_state: Arc<Mutex<Option<QuitStateStamp>>>,
+    window_state: OwnerWindowState,
 ) {
+    let (registration, quit_state) = window_state;
     for stream in listener.incoming() {
         if shutdown.load(Ordering::SeqCst) {
             break;
@@ -2428,6 +2432,34 @@ mod owner_probe_tests {
         assert_eq!(
             query_window_owner(&project, Duration::from_secs(2)).unwrap(),
             stamp("project", 2)
+        );
+    }
+    #[test]
+    fn failed_project_publication_invalidates_old_owner_in_live_endpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let server = Server::start_secondary(directory.path()).unwrap();
+        server.set_quit_state(Some(stamp("welcome", 1))).unwrap();
+        let old_window = info(&server);
+        let record = directory
+            .path()
+            .join("windows")
+            .join(server.window_id())
+            .join("window.json");
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        assert!(server.set_project(Some(directory.path())).is_err());
+        let changed_window = info(&server);
+        assert_ne!(changed_window.project, old_window.project);
+        assert!(query_window_owner(&old_window, Duration::from_secs(2)).is_err());
+        assert!(query_window_owner(&changed_window, Duration::from_secs(2)).is_err());
+        std::fs::remove_dir(&record).unwrap();
+        server.set_project(Some(directory.path())).unwrap();
+        server
+            .set_quit_state(Some(stamp("accepted-project", 2)))
+            .unwrap();
+        assert_eq!(
+            query_window_owner(&info(&server), Duration::from_secs(2)).unwrap(),
+            stamp("accepted-project", 2)
         );
     }
     #[test]
