@@ -31,6 +31,7 @@ pub struct EditorView {
     pub clipboard_payload: Option<super::commands::clipboard_payload::ClipboardPayload>,
     pub id: egui::Id,
     smooth_scrolling: Option<bool>,
+    wheel_gesture: scrollbar_preview::WheelGesture,
     blink: super::caret::BlinkState,
     method_cache: Option<(
         rustpy_text::DocumentId,
@@ -110,6 +111,7 @@ impl EditorView {
         Self {
             id,
             smooth_scrolling: None,
+            wheel_gesture: Default::default(),
             clipboard_payload: None,
             blink: super::caret::BlinkState::default(),
             method_cache: None,
@@ -744,25 +746,31 @@ pub fn show(
     // egui smooths wheel input independently of ScrollArea::animated. Disable
     // that easing only under this editor's pointer, keeping zoom and other panes
     // on their normal routes; no wheel event is synthesized or replayed.
+    let options = ui.ctx().options(|options| options.input_options);
+    let immediate = ui.input(|input| {
+        view.wheel_gesture
+            .immediate_wheel(&input.events, &options, input.viewport_rect().height())
+    });
     if !cfg.settings.smooth_scrolling
-        && ui.input(|input| {
-            input
-                .pointer
-                .hover_pos()
-                .is_some_and(|point| avail.contains(point))
-                && !input.modifiers.ctrl
-                && !input.modifiers.command
-        })
+        && ui.rect_contains_pointer(avail)
+        && ui.input(|input| !input.modifiers.ctrl && !input.modifiers.command)
     {
-        let options = ui.ctx().options(|options| options.input_options);
-        let delta = ui.input(|input| {
-            scrollbar_preview::immediate_wheel(
-                &input.events,
-                &options,
-                input.viewport_rect().height(),
-            )
+        ui.input_mut(|input| {
+            // A foreground widget may already have consumed either axis. Never
+            // reconstruct that consumed input from the original event catalogue.
+            input.smooth_scroll_delta = Vec2::new(
+                if input.smooth_scroll_delta.x != 0.0 {
+                    immediate.x
+                } else {
+                    0.0
+                },
+                if input.smooth_scroll_delta.y != 0.0 {
+                    immediate.y
+                } else {
+                    0.0
+                },
+            );
         });
-        ui.input_mut(|input| input.smooth_scroll_delta = delta);
     }
     // With rendered docstrings, scrolling is not animated: an animation heads for
     // a pixel offset, which rows changing above it (docstrings laid out late) would
@@ -1550,8 +1558,8 @@ pub fn show(
                 Pos2::new(clip.right() - 4.0, clip.bottom()));
             let target = ui.input(|input| input.pointer.hover_pos()).filter(|point| stripe.contains(*point))
                 .map(|point| {
-                    let nearest = diagnostics.iter().map(|diagnostic| (diagnostic.range.start(), diagnostic.message.clone()))
-                        .chain(cfg.search_highlights.iter().map(|range| (range.start(), "Search result".into())))
+                    let nearest = diagnostics.iter().map(|diagnostic| (diagnostic.range.start(), diagnostic.message.as_str()))
+                        .chain(cfg.search_highlights.iter().map(|range| (range.start(), "Search result")))
                         .map(|(offset, message)| {
                             let line = state.doc.line_of(offset);
                             let row = session_scroll_row(line as u32, &line_to_row, &rows);
@@ -1559,7 +1567,7 @@ pub fn show(
                             ((y-point.y).abs(), offset, message)
                         }).min_by(|a,b| a.0.total_cmp(&b.0));
                     if let Some((_, offset, message)) = nearest.filter(|entry| entry.0 <= 6.0) {
-                        (offset, message)
+                        (offset, message.to_owned())
                     } else {
                         let fraction = ((point.y-clip.top()) / clip.height().max(1.0)).clamp(0.0,1.0);
                         let row = ((fraction * rows.len() as f32) as usize).min(rows.len().saturating_sub(1));

@@ -5,6 +5,7 @@ use super::*;
 struct Frame {
     offset: Vec2,
     shapes: Vec<egui::epaint::ClippedShape>,
+    popup_offset: Vec2,
 }
 fn context() -> egui::Context {
     let ctx = egui::Context::default();
@@ -19,6 +20,19 @@ fn frame(
     time: f64,
     events: Vec<egui::Event>,
     highlights: &[TextRange],
+) -> Frame {
+    frame_with_popup(ctx, state, view, settings, time, events, highlights, false)
+}
+#[expect(clippy::too_many_arguments)]
+fn frame_with_popup(
+    ctx: &egui::Context,
+    state: &mut EditorState,
+    view: &mut EditorView,
+    settings: &EditorSettings,
+    time: f64,
+    events: Vec<egui::Event>,
+    highlights: &[TextRange],
+    popup: bool,
 ) -> Frame {
     let options = EditOptions::from_settings(settings);
     let theme = UiTheme::dark();
@@ -44,6 +58,7 @@ fn frame(
         keyboard: true,
     };
     let mut id = None;
+    let mut popup_offset = Vec2::ZERO;
     let output = ctx.run_ui(
         egui::RawInput {
             time: Some(time),
@@ -52,6 +67,23 @@ fn frame(
             ..Default::default()
         },
         |ui| {
+            if popup {
+                egui::Window::new("Foreground wheel owner")
+                    .fixed_pos(Pos2::new(150.0, 20.0))
+                    .fixed_size(Vec2::new(240.0, 160.0))
+                    .resizable(false)
+                    .show(ui.ctx(), |ui| {
+                        popup_offset = egui::ScrollArea::vertical()
+                            .id_salt("foreground-wheel-scroll")
+                            .show(ui, |ui| {
+                                for line in 0..100 {
+                                    ui.label(format!("Popup line {line}"));
+                                }
+                            })
+                            .state
+                            .offset;
+                    });
+            }
             id = Some(ui.make_persistent_id(egui::IdSalt::new(view.id.with("scroll"))));
             show(ui, state, view, &cfg);
         },
@@ -61,7 +93,11 @@ fn frame(
         .offset;
     let shapes = output.shapes.clone();
     output.drop_without_applying_deltas();
-    Frame { offset, shapes }
+    Frame {
+        offset,
+        shapes,
+        popup_offset,
+    }
 }
 fn wheel(delta: Vec2) -> Vec<egui::Event> {
     vec![
@@ -307,6 +343,117 @@ fn hidden_fold_marker_click_reveals_actual_source_without_a_text_click_or_edit()
     );
     assert_eq!(state.primary().head(), offset);
     assert!(state.hidden_line_ranges().is_empty());
+    assert_eq!(state.doc.text(), source);
+    assert!(!state.doc.can_undo());
+}
+
+#[test]
+fn foreground_scroll_area_consumes_wheel_without_editor_replay() {
+    let ctx = context();
+    let source = "editor line π😀\n".repeat(100);
+    let mut state = EditorState::from_text(&source, Language::PlainText);
+    let mut view = EditorView::new(egui::Id::new("overlay-editor"));
+    let settings = EditorSettings {
+        smooth_scrolling: false,
+        ..Default::default()
+    };
+    for time in [0.0, 0.016] {
+        frame_with_popup(
+            &ctx,
+            &mut state,
+            &mut view,
+            &settings,
+            time,
+            vec![egui::Event::PointerMoved(Pos2::new(250.0, 100.0))],
+            &[],
+            true,
+        );
+    }
+    let result = frame_with_popup(
+        &ctx,
+        &mut state,
+        &mut view,
+        &settings,
+        0.032,
+        wheel(Vec2::new(0.0, -120.0)),
+        &[],
+        true,
+    );
+    assert!(result.popup_offset.y > 0.0);
+    assert_eq!(result.offset, Vec2::ZERO);
+    assert_eq!(ctx.input(|input| input.smooth_scroll_delta), Vec2::ZERO);
+    assert_eq!(state.doc.text(), source);
+    assert!(!state.doc.can_undo());
+}
+
+#[test]
+fn released_trackpad_modifier_keeps_actual_gesture_axis() {
+    let ctx = context();
+    let source = format!("{}\n", "wide π😀 ".repeat(100)).repeat(100);
+    let mut state = EditorState::from_text(&source, Language::PlainText);
+    let mut view = EditorView::new(egui::Id::new("gesture-editor"));
+    let settings = EditorSettings {
+        smooth_scrolling: false,
+        ..Default::default()
+    };
+    frame(&ctx, &mut state, &mut view, &settings, 0.0, vec![], &[]);
+    let event = |phase, modifiers, delta| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        phase,
+        modifiers,
+        delta,
+    };
+    frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &settings,
+        0.016,
+        vec![
+            egui::Event::PointerMoved(Pos2::new(250.0, 100.0)),
+            event(egui::TouchPhase::Start, egui::Modifiers::SHIFT, Vec2::ZERO),
+        ],
+        &[],
+    );
+    let moved = frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &settings,
+        0.032,
+        vec![event(
+            egui::TouchPhase::Move,
+            egui::Modifiers::NONE,
+            Vec2::new(0.0, -80.0),
+        )],
+        &[],
+    );
+    assert_eq!(moved.offset.x, 80.0);
+    assert_eq!(moved.offset.y, 0.0);
+    frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &settings,
+        0.048,
+        vec![event(
+            egui::TouchPhase::End,
+            egui::Modifiers::NONE,
+            Vec2::ZERO,
+        )],
+        &[],
+    );
+    let vertical = frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &settings,
+        0.064,
+        wheel(Vec2::new(0.0, -80.0)),
+        &[],
+    );
+    assert_eq!(vertical.offset.x, 80.0);
+    assert_eq!(vertical.offset.y, 80.0);
     assert_eq!(state.doc.text(), source);
     assert!(!state.doc.can_undo());
 }

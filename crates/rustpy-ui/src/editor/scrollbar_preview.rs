@@ -31,37 +31,68 @@ pub(super) fn context(doc: &Document, offset: TextSize) -> String {
 
 /// Same unit/modifier convention as egui's wheel input, without easing. Zoom
 /// remains owned by the existing Ctrl/Cmd-wheel route, not editor scrolling.
-pub(super) fn immediate_wheel(
-    events: &[egui::Event],
-    options: &InputOptions,
-    viewport_height: f32,
-) -> Vec2 {
-    events.iter().fold(Vec2::ZERO, |sum, event| {
-        let egui::Event::MouseWheel {
-            unit,
-            delta,
-            phase,
-            modifiers,
-        } = event
-        else {
-            return sum;
-        };
-        if *phase != TouchPhase::Move || modifiers.matches_any(options.zoom_modifier) {
-            return sum;
+#[derive(Default)]
+pub(super) struct WheelGesture {
+    in_touch: bool,
+    modifiers: egui::Modifiers,
+}
+impl WheelGesture {
+    pub(super) fn immediate_wheel(
+        &mut self,
+        events: &[egui::Event],
+        options: &InputOptions,
+        viewport_height: f32,
+    ) -> Vec2 {
+        let mut sum = Vec2::ZERO;
+        for event in events {
+            let egui::Event::MouseWheel {
+                unit,
+                delta,
+                phase,
+                modifiers,
+            } = event
+            else {
+                continue;
+            };
+            match phase {
+                TouchPhase::Start => {
+                    self.in_touch = true;
+                    self.modifiers = *modifiers;
+                    continue;
+                }
+                TouchPhase::End | TouchPhase::Cancel => {
+                    self.in_touch = false;
+                    self.modifiers = Default::default();
+                    continue;
+                }
+                TouchPhase::Move => {
+                    if self.in_touch {
+                        self.modifiers |= *modifiers;
+                    } else {
+                        self.modifiers = *modifiers;
+                    }
+                }
+            }
+            if self.modifiers.matches_any(options.zoom_modifier) {
+                continue;
+            }
+            let mut delta = match unit {
+                MouseWheelUnit::Point => *delta,
+                MouseWheelUnit::Line => *delta * options.line_scroll_speed,
+                MouseWheelUnit::Page => *delta * viewport_height,
+            };
+            let horizontal = self
+                .modifiers
+                .matches_any(options.horizontal_scroll_modifier);
+            let vertical = self.modifiers.matches_any(options.vertical_scroll_modifier);
+            if horizontal && !vertical {
+                delta = Vec2::new(delta.x + delta.y, 0.0);
+            }
+            if vertical && !horizontal {
+                delta = Vec2::new(0.0, delta.x + delta.y);
+            }
+            sum += delta;
         }
-        let mut delta = match unit {
-            MouseWheelUnit::Point => *delta,
-            MouseWheelUnit::Line => *delta * options.line_scroll_speed,
-            MouseWheelUnit::Page => *delta * viewport_height,
-        };
-        let horizontal = modifiers.matches_any(options.horizontal_scroll_modifier);
-        let vertical = modifiers.matches_any(options.vertical_scroll_modifier);
-        if horizontal && !vertical {
-            delta = Vec2::new(delta.x + delta.y, 0.0);
-        }
-        if vertical && !horizontal {
-            delta = Vec2::new(0.0, delta.x + delta.y);
-        }
-        sum + delta
-    })
+        sum
+    }
 }
