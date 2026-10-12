@@ -1926,13 +1926,21 @@ mod tests {
         for project in &projects {
             std::fs::create_dir(project).unwrap();
         }
-        let expected_projects = vec![Some(projects[0].clone()), Some(projects[1].clone()), None, None];
+        let expected_projects = vec![
+            Some(projects[0].clone()),
+            Some(projects[1].clone()),
+            None,
+            None,
+        ];
         let store = checkpoint(dir.path(), &expected_projects);
         let checkpoint = store.load().unwrap().checkpoint().unwrap().clone();
         assert_eq!(checkpoint.windows.len(), 4);
-        let welcome_owners: Vec<_> = checkpoint.windows.iter()
+        let welcome_owners: Vec<_> = checkpoint
+            .windows
+            .iter()
             .filter(|window| window.project.is_none())
-            .map(|window| window.owner.clone()).collect();
+            .map(|window| window.owner.clone())
+            .collect();
         assert_eq!(welcome_owners.len(), 2);
         assert_ne!(welcome_owners[0], welcome_owners[1]);
         // The real TCP Server and Store feed production prepare_startup; no
@@ -1941,11 +1949,18 @@ mod tests {
         let round = round(dir.path(), &own);
         let actual: Vec<_> = std::iter::once(round.primary())
             .chain(round.children.iter())
-            .map(|plan| (plan.owner().clone(), plan.project.clone())).collect();
-        let expected: Vec<_> = checkpoint.windows.iter()
-            .map(|window| (window.owner.clone(), window.project.clone())).collect();
+            .map(|plan| (plan.owner().clone(), plan.project.clone()))
+            .collect();
+        let expected: Vec<_> = checkpoint
+            .windows
+            .iter()
+            .map(|window| (window.owner.clone(), window.project.clone()))
+            .collect();
         assert_eq!(actual, expected);
-        assert!(!round.issues().iter().any(|issue| matches!(issue, RestoreIssue::DuplicateProject(None))));
+        assert!(!round
+            .issues()
+            .iter()
+            .any(|issue| matches!(issue, RestoreIssue::DuplicateProject(None))));
     }
 
     // A short drive must not strand the remaining logical owners after the
@@ -1955,7 +1970,9 @@ mod tests {
     fn actual_bounded_restore_resumes_deferred_logical_owners_once() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let projects: Vec<_> = (0..4).map(|index| dir.path().join(format!("project-{index}"))).collect();
+        let projects: Vec<_> = (0..4)
+            .map(|index| dir.path().join(format!("project-{index}")))
+            .collect();
         for project in &projects {
             std::fs::create_dir(project).unwrap();
         }
@@ -1964,10 +1981,17 @@ mod tests {
         let own = ipc::Server::start_secondary(dir.path()).unwrap();
         let round = round(dir.path(), &own);
         publish_primary(&round, &own);
-        let owners: Vec<_> = round.children.iter().map(|plan| plan.owner().clone()).collect();
+        let owners: Vec<_> = round
+            .children
+            .iter()
+            .map(|plan| plan.owner().clone())
+            .collect();
         assert_eq!(owners.len(), 3);
         let release = dir.path().join("release");
-        let mut fixture = TransportFixture { round, release: release.clone() };
+        let mut fixture = TransportFixture {
+            round,
+            release: release.clone(),
+        };
         let arguments_base = dir.path().join("child-arguments");
         let launches = dir.path().join("launches");
         let script = dir.path().join("child-launcher");
@@ -1981,18 +2005,40 @@ mod tests {
             serde_json::to_string(&exe).unwrap());
         std::fs::write(&script, script_text).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let first = fixture.round.restore_children(
-            &own, &script, &GlobalOptions::default(), dir.path(), Duration::from_millis(300),
-        ).unwrap();
+        let first = fixture
+            .round
+            .restore_children(
+                &own,
+                &script,
+                &GlobalOptions::default(),
+                dir.path(),
+                Duration::from_millis(300),
+            )
+            .unwrap();
         assert_eq!(first.pending, 1);
         assert!(first.confirmed.is_empty());
-        assert_eq!(first.issues.iter().filter(|issue| matches!(issue, RestoreIssue::Deferred(_))).count(), 2);
+        assert_eq!(
+            first
+                .issues
+                .iter()
+                .filter(|issue| matches!(issue, RestoreIssue::Deferred(_)))
+                .count(),
+            2
+        );
         let journal = load_journal(&store).unwrap();
         let attempts = &journal.state.as_ref().unwrap().attempts;
         assert_eq!(attempts.len(), 2);
-        assert_eq!(attempts.get(fixture.round.primary().owner()).unwrap().outcome, Outcome::Confirmed);
+        assert_eq!(
+            attempts
+                .get(fixture.round.primary().owner())
+                .unwrap()
+                .outcome,
+            Outcome::Confirmed
+        );
         assert_eq!(attempts.get(&owners[0]).unwrap().outcome, Outcome::Unknown);
-        assert!(owners[1..].iter().all(|owner| !attempts.contains_key(owner)));
+        assert!(owners[1..]
+            .iter()
+            .all(|owner| !attempts.contains_key(owner)));
 
         // Existing production drive: this authenticates the first child, but
         // leaves the two Deferred owners unsubmitted. The final cohort checks
@@ -2000,20 +2046,50 @@ mod tests {
         let later = fixture.round.poll_children(Duration::from_secs(10));
         let journal = load_journal(&store).unwrap();
         let live = store.load().unwrap().live_windows().to_vec();
-        let submitted: Vec<_> = std::fs::read_to_string(&launches).unwrap()
-            .lines().map(str::to_owned).collect();
+        let submitted: Vec<_> = std::fs::read_to_string(&launches)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
         let statuses = fixture.finish().unwrap();
         assert_eq!(later.unwrap().pending, 0);
-        assert_eq!(submitted, owners.iter().map(|owner| owner.as_str().to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            submitted,
+            owners
+                .iter()
+                .map(|owner| owner.as_str().to_owned())
+                .collect::<Vec<_>>()
+        );
         assert_eq!(statuses.len(), 3);
         assert!(statuses.iter().all(|status| status.success()));
         assert_eq!(fixture.round.confirmed_endpoints.len(), 3);
         assert_eq!(live.len(), 4);
         for owner in &owners {
-            assert_eq!(journal.state.as_ref().unwrap().attempts.get(owner).unwrap().outcome, Outcome::Confirmed);
-            let member = live.iter().find(|window| window.token.owner() == owner).unwrap();
-            let checkpoint_member = store.load().unwrap().checkpoint().unwrap().windows
-                .iter().find(|window| &window.owner == owner).unwrap().clone();
+            assert_eq!(
+                journal
+                    .state
+                    .as_ref()
+                    .unwrap()
+                    .attempts
+                    .get(owner)
+                    .unwrap()
+                    .outcome,
+                Outcome::Confirmed
+            );
+            let member = live
+                .iter()
+                .find(|window| window.token.owner() == owner)
+                .unwrap();
+            let checkpoint_member = store
+                .load()
+                .unwrap()
+                .checkpoint()
+                .unwrap()
+                .windows
+                .iter()
+                .find(|window| &window.owner == owner)
+                .unwrap()
+                .clone();
             assert_eq!(member.project, checkpoint_member.project);
         }
     }
