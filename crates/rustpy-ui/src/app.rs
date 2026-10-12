@@ -62,6 +62,9 @@ mod save_pipeline;
 mod save_pipeline_tests;
 mod save_ui;
 mod scratches_ui;
+mod search_everywhere_gesture;
+#[cfg(test)]
+mod search_everywhere_gesture_ownership_tests;
 #[cfg(test)]
 mod search_everywhere_gesture_tests;
 mod session_ui;
@@ -533,7 +536,7 @@ pub struct IdeApp {
     py_console: crate::console_panel::PythonConsole,
     find_in_files: FindInFiles,
     everywhere: SearchEverywhere,
-    last_shift_press: f64,
+    search_everywhere_gesture: search_everywhere_gesture::SearchEverywhereGesture,
     /// Alt+Enter popup: fixes for the caret position.
     intentions: Option<(Vec<QuickFix>, usize)>,
     /// Editor (view id), document version and caret the open intentions were computed for.
@@ -756,7 +759,7 @@ impl IdeApp {
             py_console: crate::console_panel::PythonConsole::default(),
             find_in_files: FindInFiles::default(),
             everywhere: SearchEverywhere::default(),
-            last_shift_press: -10.0,
+            search_everywhere_gesture: Default::default(),
             intentions: None,
             intentions_at: None,
             param_info: None,
@@ -6838,6 +6841,7 @@ impl IdeApp {
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
         // Settings › Keymap recording a shortcut owns every key (it is recorded, not run).
         if self.capture_shortcut_keys(ui.ctx()) {
+            self.search_everywhere_gesture.reset();
             return;
         }
         // Tab / Enter template keys act only in the editor that has the keyboard
@@ -6853,19 +6857,19 @@ impl IdeApp {
         }
         // Double Ctrl → Run Anything; launcher popups own the keyboard while open.
         if self.launcher_shortcuts(ui) {
+            self.search_everywhere_gesture.reset();
             return;
         }
         // Double Shift → Search Everywhere.
-        let shift_pressed = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::ShiftLeft | egui::Key::ShiftRight, pressed: true, repeat: false, modifiers, .. } if !modifiers.ctrl && !modifiers.alt)));
-        if shift_pressed && !self.ide_shortcuts_blocked() {
-            let now = ui.input(|i| i.time);
-            if now - self.last_shift_press < 0.35 && !self.everywhere.visible {
-                self.open_everywhere(EverywhereTab::All);
-                self.learn_observe(Action::SearchEverywhere);
-                self.last_shift_press = -10.0;
-            } else {
-                self.last_shift_press = now;
-            }
+        if !self.editor_keyboard()
+            || self.find_in_files.visible
+            || self.coordinated_quit_active()
+            || !ui.input(|i| i.focused)
+        {
+            self.search_everywhere_gesture.reset();
+        } else if ui.input(|i| self.search_everywhere_gesture.update(i.time, &i.events)) {
+            self.open_everywhere(EverywhereTab::All);
+            self.learn_observe(Action::SearchEverywhere);
         }
         if self.everywhere.visible || self.find_in_files.visible {
             // Popups own the keyboard (arrows/enter/escape are handled inside them).

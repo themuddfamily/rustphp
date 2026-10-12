@@ -405,6 +405,9 @@ impl IdeApp {
         Ok(())
     }
     pub fn coordinated_quit_guard_ui(&mut self, ctx: &egui::Context) {
+        // Ordinary shortcut dispatch is bypassed while this modal owns input.
+        // Cancel must not revive a Shift tap from before the consent prompt.
+        self.search_everywhere_gesture.reset();
         if self.coordinated_quit_committed {
             if self.shell_defer_committed_close {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
