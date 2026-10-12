@@ -19,7 +19,7 @@
       "description": "Emacs-style shortcuts layered over the Default keymap; chord sequences such as Ctrl+X Ctrl+S are approximated by single chords (Alt+W, Ctrl+Y, Ctrl+G, Alt+X). Source: crates/rustpy-plugins/examples/emacs-keymap.",
       "vendor": "RustPy Examples",
       "download_url": "https://plugins.example.com/com.example.emacs-keymap/0.3.1.rpplugin",
-      "sha256": "ad7c4c73967ec9d3e74a1a4afb96f6ab44febd501492723d74ebd3cafae949b6",
+      "sha256": "d720992f5af6495278d208f85776913cf4eb9f431a79d506836374a597b21e97",
       "homepage": "https://example.com/rustpy-plugins/emacs-keymap",
       "tags": ["keymap", "shortcuts"]
     },
