@@ -849,8 +849,7 @@ mod tests {
         output.drop_without_applying_deltas();
         assert_eq!(app.tabs.len(), 2);
     }
-    fn prepared_fixture(transaction: &str) -> (tempfile::TempDir, IdeApp, QuitGuard) {
-        let (dir, mut app) = fixture();
+    fn prepare_existing(app: &mut IdeApp, transaction: &str) -> QuitGuard {
         app.prepare_coordinated_quit(transaction);
         app.answer_coordinated_quit(transaction, QuitAnswer::Discard);
         let QuitProgress::Prepared { guard } =
@@ -858,7 +857,7 @@ mod tests {
         else {
             panic!("not prepared")
         };
-        (dir, app, guard)
+        guard
     }
     #[test]
     fn prepared_guard_rechecks_current_workspace_domains() {
@@ -944,7 +943,10 @@ mod tests {
         ];
         let mut missed = Vec::new();
         for &(name, change) in changes {
-            let (dir, mut app, guard) = prepared_fixture("domains");
+            let (dir, mut app) = fixture();
+            let guard = prepare_existing(&mut app, "domains");
+            app.validate_coordinated_quit("domains", &guard)
+                .expect("unchanged actual app must match before domain mutation");
             change(&mut app, dir.path());
             if app.validate_coordinated_quit("domains", &guard).is_ok() {
                 missed.push(name);
