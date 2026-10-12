@@ -281,6 +281,10 @@ fn cookie(line: &str) -> bool {
     let tail = tail.trim_start();
     tail.starts_with(':') || tail.starts_with('=')
 }
+fn is_header_start(line: &str) -> bool {
+    matches!(line.trim(), "# ---" | "// ---") || is_border(line)
+}
+
 fn is_border(line: &str) -> bool {
     matches!(line.trim(), "# ----------------" | "// ----------------")
 }
@@ -330,20 +334,39 @@ fn render(
     if notice.trim().is_empty() {
         return Err("Copyright notice must not be empty".into());
     }
+    let lines = wrap(notice, profile.width);
     if (matches!(syntax, Syntax::Hash)
         || matches!((syntax, profile.style), (Syntax::Slash, CommentStyle::Line)))
-        && notice.lines().any(|line| line.trim() == "----------------")
+        && lines
+            .iter()
+            .any(|line| matches!(line.trim(), "---" | "----------------"))
     {
         return Err(
-            "Use the border option instead of a standalone ---------------- notice line".into(),
+            "Use the border option instead of a standalone --- or ---------------- notice line"
+                .into(),
         );
     }
-    let lines = wrap(notice, profile.width);
     let (open, prefix, close) = match (syntax, profile.style) {
         (Syntax::Hash, CommentStyle::Block) => ("# ----------------", "# ", "# ----------------"),
-        (Syntax::Hash, _) => ("", "# ", ""),
+        (Syntax::Hash, _) => (
+            if profile.border {
+                "# ----------------"
+            } else {
+                "# ---"
+            },
+            "# ",
+            "# ----------------",
+        ),
         (Syntax::BlockOnly, _) | (Syntax::Slash, CommentStyle::Block) => ("/*", " * ", " */"),
-        (Syntax::Slash, _) => ("", "// ", ""),
+        (Syntax::Slash, _) => (
+            if profile.border {
+                "// ----------------"
+            } else {
+                "// ---"
+            },
+            "// ",
+            "// ----------------",
+        ),
         (Syntax::Xml, _) => ("<!--", "  ", "-->"),
     };
     if matches!(syntax, Syntax::Slash | Syntax::BlockOnly) && notice.contains("*/")
@@ -356,19 +379,9 @@ fn render(
         out.push_str(open);
         out.push_str(eol);
     }
-    if profile.border && open.is_empty() {
-        out.push_str(prefix);
-        out.push_str("----------------");
-        out.push_str(eol);
-    }
     for line in lines {
         out.push_str(prefix);
         out.push_str(&line);
-        out.push_str(eol);
-    }
-    if open.is_empty() {
-        out.push_str(prefix);
-        out.push_str("----------------");
         out.push_str(eol);
     }
     if !close.is_empty() {
@@ -434,6 +447,15 @@ pub fn plan_update(
             insertion = start + line.len();
         }
     }
+    if lines.iter().any(|(start, line)| {
+        *start < insertion
+            && line.trim_start().starts_with('#')
+            && !line.starts_with("#!")
+            && !cookie(line)
+            && line.to_lowercase().contains(&profile.marker.to_lowercase())
+    }) {
+        return Err("A copyright line precedes the encoding cookie; move the notice after the cookie before updating".into());
+    }
     let mut offset = insertion;
     let mut owned = None;
     // Bound header detection; never scan arbitrary body/comment contents.
@@ -489,13 +511,10 @@ pub fn plan_update(
             let mut owned_end = end;
             if !(trimmed.starts_with("/*") || trimmed.starts_with("<!--")) {
                 let mut pos = start;
-                let mut previous = None;
+                let mut boundary = None;
                 for line in source[start..end].split_inclusive('\n') {
                     if line.to_lowercase().contains(&profile.marker.to_lowercase()) {
-                        owned_start = previous
-                            .filter(|(_, l): &(usize, &str)| is_border(l))
-                            .map(|(p, _)| p)
-                            .unwrap_or(pos);
+                        owned_start = pos;
                         // Unbounded legacy line headers have no reliable end:
                         // replace only the marker line, preserving unknown prose.
                         owned_end = pos + line.len();
@@ -503,13 +522,18 @@ pub fn plan_update(
                         for following in source[owned_end..end].split_inclusive('\n') {
                             tail += following.len();
                             if is_border(following) {
-                                owned_end = tail;
+                                if let Some(boundary) = boundary {
+                                    owned_start = boundary;
+                                    owned_end = tail;
+                                }
                                 break;
                             }
                         }
                         break;
                     }
-                    previous = Some((pos, line));
+                    if is_header_start(line) {
+                        boundary = Some(pos);
+                    }
                     pos += line.len();
                 }
             }

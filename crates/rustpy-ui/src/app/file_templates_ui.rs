@@ -1504,7 +1504,7 @@ mod copyright_post_render_tests {
             (
                 "Executable",
                 "run",
-                "#!/bin/python\n# coding: utf-8\n# Copyright",
+                "#!/bin/python\n# coding: utf-8\n# ---\n# Copyright",
             ),
             ("XML", "data", "<?xml version=\"1.0\"?>\n<!--"),
         ] {

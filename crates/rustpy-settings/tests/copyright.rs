@@ -33,7 +33,7 @@ fn shebang_cookie_unicode_body_and_idempotency() {
     let source = "#!/usr/bin/python\n# -*- coding: utf-8 -*-\n\"\"\"Module docs.\"\"\"\nπ = '😀'\n";
     let profile = CopyrightProfile::default();
     let result = apply(source, &profile, "a.py");
-    assert!(result.starts_with("#!/usr/bin/python\n# -*- coding: utf-8 -*-\n# Copyright"));
+    assert!(result.starts_with("#!/usr/bin/python\n# -*- coding: utf-8 -*-\n# ---\n# Copyright"));
     assert!(result.ends_with("\"\"\"Module docs.\"\"\"\nπ = '😀'\n"));
     assert_eq!(apply(&result, &profile, "a.py"), result);
 }
@@ -42,16 +42,18 @@ fn crlf_bom_cookie_and_headerless_shebang_are_preserved() {
     let profile = CopyrightProfile::default();
     let source = "\u{feff}#!/bin/python\r\n# coding=latin-1\r\nx = 1\r\n";
     let result = apply(source, &profile, "a.py");
-    assert!(result.starts_with("\u{feff}#!/bin/python\r\n# coding=latin-1\r\n# Copyright"));
+    assert!(result.starts_with("\u{feff}#!/bin/python\r\n# coding=latin-1\r\n# ---\n# Copyright"));
     assert!(!result.replace("\r\n", "").contains('\n'));
     assert_eq!(apply(&result, &profile, "a.py"), result);
-    assert!(apply("#!/bin/python", &profile, "a.py").starts_with("#!/bin/python\n# Copyright"));
+    assert!(
+        apply("#!/bin/python", &profile, "a.py").starts_with("#!/bin/python\n# ---\n# Copyright")
+    );
 }
 #[test]
 fn existing_notice_does_not_erase_directives_or_unrelated_prefix() {
     let source="# lint note\n# pylint: disable=unused-import\n# Copyright 2000 Old\n# All rights reserved.\n# noqa: F401\nimport os\n";
     let result = apply(source, &CopyrightProfile::default(), "a.py");
-    assert!(result.starts_with("# lint note\n# pylint: disable=unused-import\n# Copyright"));
+    assert!(result.starts_with("# lint note\n# pylint: disable=unused-import\n# ---\n# Copyright"));
     assert!(result.ends_with("# noqa: F401\nimport os\n"));
     assert!(!result.contains("2000"));
     assert_eq!(apply(&result, &CopyrightProfile::default(), "a.py"), result);
@@ -240,4 +242,61 @@ fn custom_legacy_notice_with_c_symbol_remains_updatable() {
     assert!(updated.contains("# (c) 2026 $file"));
     assert!(updated.ends_with("# Unrelated note\nx=1\n"));
     assert_eq!(apply(&updated, &profile, "a.py"), updated);
+}
+
+#[test]
+fn notice_title_before_marker_has_bounded_start_for_all_hash_styles() {
+    for style in [CommentStyle::Line, CommentStyle::Block] {
+        for border in [false, true] {
+            let profile = CopyrightProfile {
+                text: "Legal notice\nCopyright $today.year\nLicense details".into(),
+                style,
+                border,
+                ..Default::default()
+            };
+            let source =
+                "# Unrelated prefix\n# Copyright 2000 Old\n# Unrelated trailing explanation\nx=1\n";
+            let updated = apply(source, &profile, "a.py");
+            assert!(updated.starts_with("# Unrelated prefix\n"));
+            assert!(updated.ends_with("# Unrelated trailing explanation\nx=1\n"));
+            assert_eq!(updated.matches("Legal notice").count(), 1);
+            assert_eq!(
+                apply(&updated, &profile, "a.py"),
+                updated,
+                "{style:?} border={border}"
+            );
+        }
+    }
+    let unbounded="# ---\n# Keep this unrelated title\n# Copyright 2000 Old\n# Keep this unrelated tail\nx=1\n";
+    let updated = apply(unbounded, &CopyrightProfile::default(), "a.py");
+    assert!(updated.starts_with("# ---\n# Keep this unrelated title\n"));
+    assert!(updated.ends_with("# Keep this unrelated tail\nx=1\n"));
+    let profile = CopyrightProfile {
+        text: "Legal notice\nCopyright $today.year".into(),
+        ..Default::default()
+    };
+    let updated = apply("const x=1;\n", &profile, "a.js");
+    assert_eq!(apply(&updated, &profile, "a.js"), updated);
+}
+#[test]
+fn copyright_before_second_line_cookie_is_refused_without_duplicate_or_moved_cookie() {
+    for source in [
+        "# Copyright 2000 Old\n# coding: utf-8\nx=1\n",
+        "\u{feff}# Copyright 2000 Old\r\n# coding: latin-1\r\nx=1\r\n",
+    ] {
+        for policy in [
+            UpdatePolicy::ReplaceOrAdd,
+            UpdatePolicy::AddMissingOnly,
+            UpdatePolicy::UpdateExistingOnly,
+        ] {
+            let profile = CopyrightProfile {
+                policy,
+                ..Default::default()
+            };
+            let result = plan_update(source, Path::new("a.py"), &profile, &vars());
+            assert!(result.is_err());
+            assert_eq!(source.matches("Copyright").count(), 1);
+            assert!(source.lines().nth(1).unwrap().starts_with("# coding:"));
+        }
+    }
 }

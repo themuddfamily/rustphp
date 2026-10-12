@@ -252,7 +252,7 @@ mod tests {
         app.update_copyright_profile();
         let tab = &mut app.tabs[app.active.unwrap()];
         let updated = tab.state.doc.text();
-        assert!(updated.starts_with("#!/bin/python\n# coding: utf-8\n# Copyright"));
+        assert!(updated.starts_with("#!/bin/python\n# coding: utf-8\n# ---\n# Copyright"));
         assert!(updated.ends_with("π=1\n"));
         assert!(tab.state.doc.is_modified());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
@@ -300,5 +300,31 @@ mod missing_profile_tests {
         let doc = &app.tabs[app.active.unwrap()].state.doc;
         assert_eq!(doc.text(), "x=1\n");
         assert!(!doc.is_modified());
+    }
+}
+
+#[cfg(test)]
+mod cookie_position_tests {
+    use super::*;
+    #[test]
+    fn actual_action_refuses_pre_cookie_notice_without_document_or_disk_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.py");
+        let original = "# Copyright 2000 Old\n# coding: utf-8\nπ=1\n";
+        std::fs::write(&path, original).unwrap();
+        let mut settings = Settings::default();
+        settings.copyright.enabled = true;
+        let mut app = IdeApp::new_welcome(settings);
+        app.open_file(&path);
+        let i = app.active.unwrap();
+        let version = app.tabs[i].state.doc.version();
+        let encoding = app.tabs[i].state.doc.encoding();
+        app.update_copyright_profile();
+        assert_eq!(app.tabs[i].state.doc.text(), original);
+        assert_eq!(app.tabs[i].state.doc.version(), version);
+        assert_eq!(app.tabs[i].state.doc.encoding(), encoding);
+        assert!(!app.tabs[i].state.doc.is_modified());
+        assert!(app.tabs[i].state.doc.undo_label().is_none());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
     }
 }
