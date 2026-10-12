@@ -171,7 +171,7 @@ fn actual_overwrite_blocks_use_wide_unicode_and_tab_glyph_geometry() {
         assert_eq!(carets(&frame), vec![rect]);
         // Galley::size is pixel-rounded overall layout bounds, not the
         // measured source-cell advances used for the painted caret. Inspect
-        // the actual text primitive and independently sum its source glyphs.
+        // the actual text primitive and independently measure its placed source glyph interval.
         let displayed = if source.starts_with('\t') {
             "    x"
         } else {
@@ -191,13 +191,21 @@ fn actual_overwrite_blocks_use_wide_unicode_and_tab_glyph_geometry() {
             row.glyphs.len() > count,
             "following source glyph must remain outside caret"
         );
-        let expected: f32 = row.glyphs[..count]
-            .iter()
-            .map(|glyph| glyph.advance_width)
-            .sum();
+        // egui pixel-snaps each placed glyph independently; summed advances
+        // and overall rounded galley bounds are not the actual glyph interval.
+        let first = &row.glyphs[0];
+        let last = &row.glyphs[count - 1];
+        let expected_left = text.pos.x + row.pos.x + first.pos.x;
+        let expected_right = text.pos.x + row.pos.x + last.pos.x + last.advance_width;
         assert!(
-            (rect.width() - expected).abs() < 0.01,
-            "{source:?}: {rect:?} versus actual source glyph advances {expected}"
+            (rect.left() - expected_left).abs() < 0.01
+                && (rect.right() - expected_right).abs() < 0.01,
+            "{source:?}: {rect:?} versus painted source interval {expected_left}..{expected_right}; positions {:?}",
+            row.glyphs.iter().map(|glyph| (glyph.pos.x, glyph.advance_width)).collect::<Vec<_>>()
+        );
+        assert!(
+            row.glyphs[count].pos.x > last.pos.x,
+            "following source glyph has a distinct position outside the selected glyph set"
         );
         if source.starts_with('\t') {
             assert!(
