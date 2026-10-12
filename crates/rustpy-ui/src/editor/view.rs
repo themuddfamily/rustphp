@@ -867,9 +867,6 @@ pub fn show(
             .is_some_and(|pointer| pointer.x >= text_origin.x - 2.0
                 && pointer.y >= text_origin.y
                 && vision_rows.is_header(((pointer.y - text_origin.y) / line_h).floor() as usize));
-        events.extend(super::code_vision_view::paint(ui, state, cfg.code_vision, &vision_rows,
-            text_origin, line_h, font_id.clone(), cfg.theme.text_dim)
-            .into_iter().map(ViewEvent::CodeVisionFindUsages));
 
         // Interaction surface covering the whole content.
         if cfg.keyboard && ui.memory(|m| m.has_focus(view.id)) {
@@ -896,6 +893,12 @@ pub fn show(
         if focused {
             ui.memory_mut(|m| m.set_focus_lock_filter(view.id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         }
+
+        // Register header controls after the editor surface so their smaller
+        // pointer targets own a click where the rectangles overlap.
+        events.extend(super::code_vision_view::paint(ui, state, cfg.code_vision, &vision_rows,
+            text_origin, line_h, font_id.clone(), cfg.theme.text_dim)
+            .into_iter().map(ViewEvent::CodeVisionFindUsages));
 
         // ---- current line & selection backgrounds -----------------------
         let primary_line = state.doc.line_of(state.primary().head());
