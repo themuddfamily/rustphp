@@ -195,7 +195,7 @@ fn cached_parse_rehighlighting_changes_context_after_an_edit() {
     let before = "def f(named=1): pass\n";
     let after = "f(named=1)\n";
     let old = rustpy_syntax::parse(before);
-    let updated = rustpy_syntax::reparse_text(&old, before, after).0;
+    let updated = rustpy_syntax::reparse::reparse_text(&old, before, after).0;
     assert_tag(before, "named", HighlightTag::Parameter);
     let spans = highlight_python_with_parse(after, &updated);
     assert_eq!(
