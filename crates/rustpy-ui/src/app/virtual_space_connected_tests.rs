@@ -107,3 +107,150 @@ fn real_tab_after_virtual_abbreviation_materializes_gap_instead_of_expanding() {
     );
     assert!(!app.tabs[0].state.doc.can_undo());
 }
+
+fn virtual_fixture(
+    source: &str,
+    positions: Vec<crate::editor::state::virtual_space::VirtualCaret>,
+) -> (IdeApp, egui::Context) {
+    let mut app = IdeApp::new(Settings::default(), None);
+    app.settings.editor.allow_caret_after_end_of_line = true;
+    app.templates = templates::builtin_templates();
+    app.push_tab(EditorState::from_text(source, Language::Python));
+    app.tabs[0].state.set_virtual_space_policy(true, true);
+    app.tabs[0].state.set_virtual_carets(positions);
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    frame(&mut app, &ctx, 0.0, vec![]);
+    (app, ctx)
+}
+fn position(line: u32, column: u32) -> crate::editor::state::virtual_space::VirtualCaret {
+    let position = rustpy_core::Position::new(line, column);
+    crate::editor::state::virtual_space::VirtualCaret {
+        anchor: position,
+        head: position,
+    }
+}
+fn completion(app: &mut IdeApp, kind: CompletionKind, label: &str) {
+    app.completion.items = vec![CompletionItem {
+        label: label.into(),
+        kind,
+        detail: String::new(),
+        insert: label.into(),
+        caret_offset: None,
+        priority: 100,
+    }];
+    app.completion.selected = 0;
+    app.completion.imports = vec![None];
+    app.completion.prefix_start = TextSize::new(0); // stale physical prefix must never authorize replacement before the gap.
+    app.completion.doc_version = app.tabs[0].state.doc.version();
+    app.completion.caret = app.tabs[0].state.primary().head();
+    app.completion.visible = true;
+}
+#[test]
+fn real_completion_tab_inserts_at_each_virtual_position_and_undo_restores_authority() {
+    let source = "αβ\nx";
+    let original = vec![position(0, 6), position(1, 5)];
+    let (mut app, ctx) = virtual_fixture(source, original.clone());
+    completion(&mut app, CompletionKind::Class, "thing");
+    frame(&mut app, &ctx, 0.1, plain(egui::Key::Tab));
+    assert_eq!(app.tabs[0].state.doc.text(), "αβ    thing\nx    thing");
+    assert!(!app.completion.visible);
+    assert!(app.dispatch_editor_action(Action::Undo));
+    assert_eq!(app.tabs[0].state.doc.text(), source);
+    for (i, expected) in original.iter().enumerate() {
+        assert_eq!(&app.tabs[0].state.virtual_caret(i), expected);
+    }
+    assert!(!app.tabs[0].state.doc.can_undo());
+    assert!(app.dispatch_editor_action(Action::Redo));
+    assert_eq!(app.tabs[0].state.doc.text(), "αβ    thing\nx    thing");
+}
+#[test]
+fn real_callable_completion_places_caret_inside_parentheses_after_virtual_gap() {
+    let (mut app, ctx) = virtual_fixture("αβ", vec![position(0, 6)]);
+    completion(&mut app, CompletionKind::Function, "call");
+    frame(&mut app, &ctx, 0.1, plain(egui::Key::Tab));
+    assert_eq!(app.tabs[0].state.doc.text(), "αβ    call()");
+    assert_eq!(
+        app.tabs[0].state.primary_position(),
+        rustpy_core::Position::new(0, 11)
+    );
+    assert!(app.dispatch_editor_action(Action::Undo));
+    assert_eq!(app.tabs[0].state.doc.text(), "αβ");
+    assert_eq!(app.tabs[0].state.virtual_caret(0), position(0, 6));
+}
+#[test]
+fn actual_insert_template_chooser_recomputes_stops_after_padding_and_finishes() {
+    let (mut app, ctx) = virtual_fixture("", vec![position(0, 4)]);
+    frame(
+        &mut app,
+        &ctx,
+        0.1,
+        key(
+            egui::Key::J,
+            egui::Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        ),
+    );
+    assert!(matches!(
+        app.choice.as_ref().map(|choice| choice.kind),
+        Some(ChoiceKind::LiveTemplate)
+    ));
+    frame(&mut app, &ctx, 0.2, vec![egui::Event::Text("iter".into())]);
+    frame(&mut app, &ctx, 0.3, plain(egui::Key::Enter));
+    assert_eq!(
+        app.tabs[0].state.doc.text(),
+        "    for item in iterable:\n        "
+    );
+    assert_eq!(
+        app.tabs[0]
+            .state
+            .doc
+            .slice(app.tabs[0].state.primary().range()),
+        "item"
+    );
+    assert_eq!(
+        app.template_session.as_ref().unwrap().vars[0].1[0].start(),
+        TextSize::new(8)
+    );
+    frame(&mut app, &ctx, 0.4, plain(egui::Key::Tab));
+    assert_eq!(
+        app.tabs[0]
+            .state
+            .doc
+            .slice(app.tabs[0].state.primary().range()),
+        "iterable"
+    );
+    frame(&mut app, &ctx, 0.5, plain(egui::Key::Tab));
+    assert!(app.template_session.is_none());
+    assert_eq!(
+        app.tabs[0].state.primary_position(),
+        rustpy_core::Position::new(1, 8)
+    );
+    assert!(app.dispatch_editor_action(Action::Undo));
+    assert_eq!(app.tabs[0].state.doc.text(), "");
+    assert_eq!(app.tabs[0].state.virtual_caret(0), position(0, 4));
+    assert!(!app.tabs[0].state.doc.can_undo());
+}
+#[test]
+fn readonly_virtual_completion_and_template_never_publish_padding_or_session() {
+    for template in [false, true] {
+        let (mut app, ctx) = virtual_fixture("", vec![position(0, 4)]);
+        app.tabs[0].state.doc.set_read_only(true);
+        completion(
+            &mut app,
+            if template {
+                CompletionKind::Template
+            } else {
+                CompletionKind::Class
+            },
+            if template { "iter" } else { "thing" },
+        );
+        frame(&mut app, &ctx, 0.1, plain(egui::Key::Tab));
+        assert_eq!(app.tabs[0].state.doc.text(), "");
+        assert_eq!(app.tabs[0].state.virtual_caret(0), position(0, 4));
+        assert!(app.template_session.is_none());
+        assert!(!app.tabs[0].state.doc.can_undo());
+    }
+}

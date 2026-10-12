@@ -21,6 +21,7 @@ mod bottom_dock;
 mod choice_popup;
 mod cli_requests;
 mod clipboard_shortcuts;
+mod virtual_insertions;
 #[cfg(test)]
 mod virtual_space_connected_tests;
 mod code_insight;
@@ -2643,6 +2644,7 @@ impl IdeApp {
         let Some(item) = self.completion.items.get(self.completion.selected).cloned() else {
             return;
         };
+        if self.accept_virtual_completion(&item, replace) { return; }
         // In a name being renamed in place only the item's name goes in (no import, template or parentheses).
         let naming = self.active.is_some_and(|i| self.inplace_rename_in(i));
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
@@ -2824,34 +2826,24 @@ impl IdeApp {
     fn expand_template(&mut self, t: &LiveTemplate, replace: TextRange, selection: Option<String>) {
         let Some(i) = self.active else { return };
         let ctx = self.expand_context(i, replace.start(), selection);
-        let exp = templates::expand(t, &ctx);
-        let base = usize::from(replace.start());
         let tab = &mut self.tabs[i];
-        let mut vars: Vec<(String, Vec<TextRange>)> = Vec::new();
-        for (s, e, name) in &exp.tab_stops {
-            let r = TextRange::new(
-                TextSize::new((base + s) as u32),
-                TextSize::new((base + e) as u32),
-            );
-            if let Some(v) = vars.iter_mut().find(|(n, _)| n == name) {
-                v.1.push(r);
-            } else {
-                vars.push((name.clone(), vec![r]));
-            }
-        }
-        let end = TextSize::new((base + exp.end_offset.unwrap_or(exp.text.len())) as u32);
-        let caret = match vars.first().and_then(|v| v.1.first()) {
-            Some(r) => crate::editor::Caret::new(r.start(), r.end()),
-            None => crate::editor::Caret::at(end),
+        let placement = if tab.state.has_virtual_padding() {
+            let mut placement = None;
+            let success = tab.state.try_edit_in_virtual_space("Live template", |state| {
+                let replace = state.primary().range();
+                let mut ctx = ctx.clone();
+                ctx.indent = state.doc.line_text(state.doc.line_of(replace.start()))
+                    .chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+                let exp = templates::expand(t, &ctx);
+                placement = virtual_insertions::apply_expansion(state, &exp, replace);
+                placement.is_some()
+            });
+            if success != Some(true) { return; }
+            placement
+        } else {
+            virtual_insertions::apply_expansion(&mut tab.state, &templates::expand(t, &ctx), replace)
         };
-        if !tab.state.apply(
-            vec![rustpy_text::Edit::replace(replace, exp.text.clone())],
-            vec![caret],
-            rustpy_text::EditGroup::Separate,
-            Some("Live template"),
-        ) {
-            return;
-        }
+        let Some((vars, end)) = placement else { return; };
         tab.state.last_op = crate::editor::state::LastOp::Other;
         self.template_session = if vars.is_empty() {
             None
