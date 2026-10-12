@@ -21,7 +21,7 @@ fn paint(
     focus: bool,
     keyboard: bool,
 ) -> Frame {
-    paint_events(ctx, state, view, settings, time, focus, keyboard, vec![])
+    paint_events(ctx, state, view, settings, time, (focus, keyboard), vec![])
 }
 fn paint_events(
     ctx: &egui::Context,
@@ -29,10 +29,10 @@ fn paint_events(
     view: &mut EditorView,
     settings: &EditorSettings,
     time: f64,
-    focus: bool,
-    keyboard: bool,
+    input_owner: (bool, bool),
     events: Vec<egui::Event>,
 ) -> Frame {
+    let (focus, keyboard) = input_owner;
     let scheme = ColorScheme::darcula();
     let theme = UiTheme::dark();
     let opts = EditOptions::from_settings(settings);
@@ -69,7 +69,7 @@ fn paint_events(
     );
     let result = Frame {
         shapes: output.shapes.clone(),
-        ime: output.platform_output.ime.clone(),
+        ime: output.platform_output.ime,
     };
     output.drop_without_applying_deltas();
     result
@@ -340,8 +340,7 @@ fn actual_typing_restarts_blink_and_insert_dispatch_preserves_unicode_undo() {
         &mut view,
         &settings,
         20.65,
-        false,
-        true,
+        (false, true),
         vec![egui::Event::Key {
             key: egui::Key::Insert,
             physical_key: Some(egui::Key::Insert),
@@ -360,8 +359,7 @@ fn actual_typing_restarts_blink_and_insert_dispatch_preserves_unicode_undo() {
         &mut view,
         &settings,
         20.7,
-        false,
-        true,
+        (false, true),
         vec![egui::Event::Text("é".into())],
     );
     assert_eq!(state.doc.text(), "éx\nnext");
