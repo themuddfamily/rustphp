@@ -8015,7 +8015,9 @@ impl IdeApp {
             match ev {
                 ViewEvent::Action(a) => {
                     // A context menu belongs to this rendered editor, including an inactive split.
-                    if !self.copy_action_for_tab(a, i) {
+                    if a == Action::Paste {
+                        self.paste_for_rendered_tab(i);
+                    } else if !self.copy_action_for_tab(a, i) {
                         self.handle_action(a, &ctx);
                     }
                 }

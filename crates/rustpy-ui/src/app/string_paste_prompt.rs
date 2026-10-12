@@ -10,6 +10,10 @@ pub(super) struct Prompt {
     payload: Option<crate::editor::commands::clipboard_payload::ClipboardPayload>,
     plan: string_paste::StringPastePlan,
 }
+#[cfg(test)]
+thread_local! {
+    static TEST_CLIPBOARD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
 #[derive(Copy, Clone)]
 pub(super) enum Choice {
     Normal,
@@ -47,10 +51,46 @@ impl IdeApp {
     }
     pub(super) fn string_paste_events(&mut self, index: usize, events: &[ViewEvent]) {
         for event in events {
-            if let ViewEvent::StringPaste(text) = event {
-                self.open_string_paste(index, text);
+            match event {
+                ViewEvent::StringPaste(text) => {
+                    self.open_string_paste(index, text);
+                }
+                ViewEvent::Action(Action::Paste) => self.paste_for_rendered_tab(index),
+                _ => {}
             }
         }
+    }
+    pub(super) fn paste_for_rendered_tab(&mut self, index: usize) {
+        #[cfg(test)]
+        let captured = TEST_CLIPBOARD
+            .with(|text| text.borrow().clone())
+            .or_else(|| self.clipboard_text());
+        #[cfg(not(test))]
+        let captured = self.clipboard_text();
+        let Some(text) = captured else {
+            self.set_status("The clipboard is empty");
+            return;
+        };
+        self.paste_captured_for_tab(index, &text);
+    }
+    fn paste_captured_for_tab(&mut self, index: usize, text: &str) {
+        if index >= self.tabs.len() || !matches!(self.dialog, Dialog::None) {
+            return;
+        }
+        if text.len() > view::LARGE_PASTE_BYTES {
+            // The existing large-paste dialog applies to the active editor.
+            self.active = Some(index);
+            self.dialog = Dialog::ConfirmPaste(text.to_owned());
+            return;
+        }
+        if self.open_string_paste(index, text) {
+            return;
+        }
+        let opts = self.edit_options_for(index);
+        self.tabs[index]
+            .state
+            .paste_payload(text, self.clipboard_payload.as_ref(), &opts);
+        self.focus_editor = true;
     }
     fn finish_string_paste(&mut self, prompt: Prompt, choice: Choice) {
         if matches!(choice, Choice::Cancel) {
@@ -342,5 +382,151 @@ mod tests {
             assert_eq!(app.tabs[0].state.doc.text(), "x = 'πEND'");
             assert!(!app.tabs[0].state.doc.can_undo());
         }
+    }
+    fn context_frame(
+        app: &mut IdeApp,
+        ctx: &egui::Context,
+        index: usize,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                // Production ordering: keyboard owners run before editor input;
+                // the real chooser paints after the editor and consumes its keys.
+                app.global_shortcuts(ui);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let opts = app.edit_options();
+                    let request_focus = true;
+                    let cfg = ViewConfig {
+                        scheme: &app.scheme,
+                        theme: &app.theme,
+                        settings: &app.settings.editor,
+                        opts: &opts,
+                        keymap: &app.keymap,
+                        font_size: 14.0,
+                        search_highlights: &[],
+                        request_focus,
+                        run_lines: &[],
+                        line_changes: &[],
+                        breakpoints: &[],
+                        exec_line: None,
+                        inline_values: &[],
+                        bookmarks: &[],
+                        annotations: None,
+                        coverage: &[],
+                        keyboard: app.editor_keyboard(),
+                    };
+                    let tab = &mut app.tabs[index];
+                    let actions = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                    app.record_auxiliary_editor_events(index, &actions);
+                    app.string_paste_events(index, &actions);
+                    for action in actions {
+                        if let view::ViewEvent::Action(action) = action {
+                            assert_eq!(
+                                action,
+                                Action::Paste,
+                                "fixture clicked actual Paste action"
+                            );
+                        }
+                    }
+                });
+                app.dialogs(ui.ctx());
+            },
+        );
+        let shapes = output.shapes.clone();
+        output.drop_without_applying_deltas();
+        shapes
+    }
+
+    #[test]
+    fn actual_inactive_editor_context_menu_paste_targets_rendered_document() {
+        let (mut app, ctx) = fixture();
+        app.push_tab(EditorState::from_text("other = 'πEND'", Language::Python));
+        app.tabs[1]
+            .state
+            .set_carets(vec![Caret::at(TextSize::new(11))]);
+        app.active = Some(0);
+        let active_before = app.tabs[0].state.doc.text();
+        let _ = context_frame(&mut app, &ctx, 1, 0.1, vec![]);
+        let pointer = egui::pos2(200.0, 80.0);
+        let _ = context_frame(
+            &mut app,
+            &ctx,
+            1,
+            0.2,
+            vec![
+                egui::Event::PointerMoved(pointer),
+                egui::Event::PointerButton {
+                    pos: pointer,
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: pointer,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let shapes = context_frame(&mut app, &ctx, 1, 0.25, vec![]);
+        let paste = shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == Action::Paste.text() => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("actual editor context menu must paint Paste");
+        struct ClipboardGuard;
+        impl Drop for ClipboardGuard {
+            fn drop(&mut self) {
+                TEST_CLIPBOARD.with(|text| *text.borrow_mut() = None);
+            }
+        }
+        let _clipboard = ClipboardGuard;
+        TEST_CLIPBOARD.with(|text| *text.borrow_mut() = Some("C:\\temp".into()));
+        let _ = context_frame(
+            &mut app,
+            &ctx,
+            1,
+            0.3,
+            vec![
+                egui::Event::PointerMoved(paste),
+                egui::Event::PointerButton {
+                    pos: paste,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: paste,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        TEST_CLIPBOARD.with(|text| *text.borrow_mut() = None);
+        assert!(matches!(app.dialog, Dialog::StringPaste(_)));
+        assert_eq!(app.tabs[0].state.doc.text(), active_before);
+        assert_eq!(app.tabs[1].state.doc.text(), "other = 'πEND'");
+        frame(&mut app, &ctx, 0.4, plain(egui::Key::R));
+        assert_eq!(app.tabs[0].state.doc.text(), active_before);
+        assert_eq!(app.tabs[1].state.doc.text(), "other = r'πC:\\tempEND'");
+        assert!(app.tabs[1].state.undo());
+        assert_eq!(app.tabs[1].state.doc.text(), "other = 'πEND'");
     }
 }
