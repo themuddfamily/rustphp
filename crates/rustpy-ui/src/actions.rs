@@ -329,6 +329,7 @@ actions! {
     ToggleBookmarksView => ("ActivateBookmarksToolWindow", "Bookmarks", ["Alt+Num2"]),
     HideAllToolWindows => ("HideAllWindows", "Hide All Tool Windows", ["Ctrl+Shift+F12"]),
     JumpToLastToolWindow => ("JumpToLastWindow", "Jump to Last Tool Window", ["F12"]),
+    JumpToNavigationBar => ("JumpToNavigationBar", "Jump to Navigation Bar", ["Alt+Home"]),
     SplitVertically => ("SplitVertically", "Split Right", []),
     SplitHorizontally => ("SplitHorizontally", "Split Down", []),
     Unsplit => ("Unsplit", "Unsplit", []),
