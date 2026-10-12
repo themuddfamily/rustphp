@@ -132,6 +132,17 @@ fn actual_unicode_header_click_and_drag_never_edit_or_move_source() {
         vec![],
     );
     let header = text_rect(&output, "7 usages");
+    let source_glyph = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text().contains("def π()") => {
+                Some(Rect::from_min_size(text.pos, text.galley.size()))
+            }
+            _ => None,
+        })
+        .expect("actual source declaration glyph must be painted");
+    assert!(source_glyph.top() >= header.bottom());
     let caret = view.caret_screen_rect.unwrap();
     assert!(
         caret.top() >= header.bottom(),
