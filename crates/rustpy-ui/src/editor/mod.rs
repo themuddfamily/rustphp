@@ -28,6 +28,7 @@ pub mod textmate;
 mod transform_tests;
 pub mod view;
 pub mod whitespace_marks;
+pub mod method_separators;
 
 pub use state::{Caret, EditOptions, EditorState, Language};
 

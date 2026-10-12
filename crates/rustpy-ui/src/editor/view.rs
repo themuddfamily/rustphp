@@ -19,6 +19,7 @@ use crate::theme::{mono_family, rgb, UiTheme};
 pub struct EditorView {
     pub id: egui::Id,
     blink: super::caret::BlinkState,
+    method_cache: Option<(rustpy_text::DocumentId, u64, super::Language, bool, Vec<super::method_separators::MethodSeparator>)>,
     drag_anchor: Option<TextSize>,
     pub zoom_delta: f32,
     last_click_time: f64,
@@ -85,6 +86,7 @@ impl EditorView {
         Self {
             id,
             blink: super::caret::BlinkState::default(),
+            method_cache: None,
             drag_anchor: None,
             zoom_delta: 0.0,
             last_click_time: -10.0,
@@ -420,6 +422,17 @@ pub fn show(
     // Rendered documentation comments and reader mode follow the settings.
     super::doc_render::sync(state, cfg.settings);
     let reader_mode = super::doc_render::reader_mode(state);
+    let methods = if cfg.settings.show_method_separators {
+        let identity = state.doc.identity();
+        let version = state.doc.version();
+        let language = state.language;
+        let large = state.is_large_file();
+        if !view.method_cache.as_ref().is_some_and(|(id, v, lang, big, _)| *id == identity && *v == version && *lang == language && *big == large) {
+            let boundaries = super::method_separators::boundaries(state);
+            view.method_cache = Some((identity, version, language, large, boundaries));
+        }
+        view.method_cache.as_ref().unwrap().4.clone()
+    } else { Vec::new() };
     let line_spacing = cfg.settings.line_spacing
         * if reader_mode && cfg.settings.reader_mode.increase_line_height {
             1.25
@@ -821,6 +834,14 @@ pub fn show(
             let origin = Pos2::new(text_origin.x, row_y(row));
             let _ = display;
             layouts.push(LineLayout { line, galley, origin, map, hints: hint_layout });
+        }
+
+        // Boundaries are source positions; folding/wrapping determine their visible rows anew.
+        for boundary in &methods {
+            if let Some(ll) = layouts.iter().find(|ll| ll.line == boundary.line) {
+                let y = ll.origin.y - 1.0;
+                painter.line_segment([Pos2::new(text_origin.x, y), Pos2::new(clip.right(), y)], Stroke::new(1.0, rgb(cfg.scheme.editor.gutter_separator)));
+            }
         }
 
         // ---- selection ----------------------------------------------------
