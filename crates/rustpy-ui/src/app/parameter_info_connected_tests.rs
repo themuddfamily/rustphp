@@ -67,7 +67,7 @@ fn actual_ctrl_p_action_and_global_shortcut_repeat_cycle_without_document_edits(
     let i = app.active.unwrap();
     let text = app.tabs[i].state.doc.text();
     let version = app.tabs[i].state.doc.version();
-    let caret = app.tabs[i].state.primary().clone();
+    let caret = app.tabs[i].state.primary();
     let first = app.param_info.as_ref().unwrap().active_signature;
     app.handle_action(Action::ParameterInfo, &ctx);
     assert_eq!(
