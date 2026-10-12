@@ -336,6 +336,7 @@ pub struct RestoreRound {
     _claim: RestoreClaim,
     primary: PrimaryPlan,
     children: Vec<PrimaryPlan>,
+    next_child: usize,
     pending: Vec<PendingChild>,
     finished_children: Vec<Child>,
     receipt_listener: TcpListener,
@@ -349,6 +350,8 @@ pub struct RestoreProgress {
     pub issues: Vec<RestoreIssue>,
     pub confirmed: Vec<Option<PathBuf>>,
     pub pending: usize,
+    /// Logical owners whose launch intent has not yet been recorded.
+    pub unsubmitted: usize,
 }
 impl RestoreRound {
     pub fn primary(&self) -> &PrimaryPlan {
@@ -356,6 +359,9 @@ impl RestoreRound {
     }
     pub fn issues(&self) -> &[RestoreIssue] {
         &self.issues
+    }
+    pub fn unsubmitted_count(&self) -> usize {
+        self.children.len() - self.next_child
     }
     /// Submit each missing root at most once. This round retains the OS claim
     /// and unknown child handles; dropping a round never kills an unknown child.
@@ -376,7 +382,7 @@ impl RestoreRound {
         server: &ipc::Server,
         global: &GlobalOptions,
         timeout: Duration,
-        mut spawn: impl FnMut(&[String]) -> io::Result<Child>,
+        spawn: impl FnMut(&[String]) -> io::Result<Child>,
     ) -> Result<RestoreProgress, RestoreError> {
         if self.started {
             return Err(RestoreError::AlreadyStarted);
@@ -403,12 +409,75 @@ impl RestoreRound {
         }) {
             return Err(RestoreError::StaleGeneration);
         }
-        let mut confirmed = Vec::new();
-        for plan in self.children.clone() {
-            if Instant::now() >= deadline {
-                self.issues.push(RestoreIssue::Deferred(plan.project));
-                continue;
-            }
+        self.drive_children(server, global, deadline, spawn)
+    }
+    /// Continue this exact owned round within a fresh budget. Existing Unknown
+    /// submissions are observed first; only owners never submitted can launch.
+    /// `restore_children` remains the one-time initial submission entry point.
+    pub fn resume_children(
+        &mut self,
+        server: &ipc::Server,
+        program: &Path,
+        global: &GlobalOptions,
+        cwd: &Path,
+        timeout: Duration,
+    ) -> Result<RestoreProgress, RestoreError> {
+        self.resume_children_with(server, global, timeout, |arguments| {
+            instance::spawn_detached(program, arguments, cwd)
+        })
+    }
+    fn resume_children_with(
+        &mut self,
+        server: &ipc::Server,
+        global: &GlobalOptions,
+        timeout: Duration,
+        spawn: impl FnMut(&[String]) -> io::Result<Child>,
+    ) -> Result<RestoreProgress, RestoreError> {
+        if !self.started {
+            return Err(RestoreError::WrongStartupEndpoint);
+        }
+        self.drive_children(server, global, Instant::now() + timeout, spawn)
+    }
+    fn drive_children(
+        &mut self,
+        server: &ipc::Server,
+        global: &GlobalOptions,
+        deadline: Instant,
+        mut spawn: impl FnMut(&[String]) -> io::Result<Child>,
+    ) -> Result<RestoreProgress, RestoreError> {
+        if !self.primary_endpoint.as_ref().is_some_and(|endpoint| {
+            endpoint.id == server.window_id() && endpoint.endpoint.port == server.port()
+        }) {
+            return Err(RestoreError::WrongStartupEndpoint);
+        }
+        // A prior drive may have exhausted its budget awaiting a newborn. Do
+        // not submit another owner until that exact child resolves.
+        let snapshot = self.store.load()?;
+        check_marker(&snapshot, &self.primary.marker)?;
+        let accepted_primary = self
+            .primary
+            .accepted_token
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        if !accepted_primary.as_ref().is_some_and(|token| {
+            snapshot.live_windows().iter().any(|member| {
+                &member.token == token
+                    && token.owner() == self.primary.owner()
+                    && member.project == self.primary.project
+            })
+        }) {
+            return Err(RestoreError::StaleGeneration);
+        }
+        let mut confirmed = self.poll_until(deadline)?.confirmed;
+        if self.pending.is_empty() && Instant::now() < deadline {
+            self.require_known_presence(observed(&self.store, deadline)?)?;
+        }
+        while self.next_child < self.children.len()
+            && self.pending.is_empty()
+            && Instant::now() < deadline
+        {
+            let plan = self.children[self.next_child].clone();
             let presence = self.require_known_presence(observed(&self.store, deadline)?)?;
             if presence
                 .live
@@ -416,13 +485,25 @@ impl RestoreRound {
                 .any(|window| plan.project.is_some() && window.project == plan.project)
             {
                 self.record(&plan, Outcome::ExistingWindow, deadline)?;
+                self.next_child += 1;
                 self.issues.push(RestoreIssue::AlreadyOpen(plan.project));
                 continue;
             }
+            let journal = load_journal(&self.store)?;
+            if journal
+                .state
+                .as_ref()
+                .is_some_and(|state| state.attempts.contains_key(plan.owner()))
+            {
+                return Err(RestoreError::InvalidJournal(
+                    "unsubmitted logical owner already has a durable attempt".into(),
+                ));
+            }
             let arguments = child_arguments(&self.store, &plan, global)?;
-            // Durable uncertainty precedes fork, including a coordinator crash
-            // between recording intent and entering spawn_detached.
+            // Advance immediately after durable intent, before fork. Even an
+            // error in later bookkeeping must never resubmit this owner.
             self.record(&plan, Outcome::Unknown, deadline)?;
+            self.next_child += 1;
             match spawn(&arguments) {
                 Ok(process) => self.pending.push(PendingChild { plan, process }),
                 Err(error) => {
@@ -433,8 +514,6 @@ impl RestoreRound {
                     });
                 }
             }
-            // Await this submitted child before deciding whether another window
-            // is absent. Its unpublished registration is unresolved presence.
             confirmed.extend(self.poll_until(deadline)?.confirmed);
         }
         let mut progress = self.poll_until(deadline)?;
@@ -661,6 +740,11 @@ impl RestoreRound {
             }
         }
         let mut issues = self.issues.clone();
+        issues.extend(
+            self.children[self.next_child..]
+                .iter()
+                .map(|plan| RestoreIssue::Deferred(plan.project.clone())),
+        );
         if !uncertainty.is_empty() {
             issues.push(RestoreIssue::RegistryUncertain(uncertainty));
         }
@@ -672,6 +756,7 @@ impl RestoreRound {
             issues,
             confirmed,
             pending: self.pending.len(),
+            unsubmitted: self.unsubmitted_count(),
         })
     }
     fn record(
@@ -896,6 +981,7 @@ pub fn prepare_startup(
         _claim: claim,
         primary,
         children,
+        next_child: 0,
         pending: Vec::new(),
         finished_children: Vec::new(),
         receipt_listener,
@@ -1525,6 +1611,91 @@ mod tests {
         ));
     }
     #[test]
+    fn resumed_round_never_retries_consumed_owner_and_rejects_changed_primary() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let store = checkpoint(dir.path(), &[Some(a), Some(b)]);
+        let own = ipc::Server::start_secondary(dir.path()).unwrap();
+        let mut round = round(dir.path(), &own);
+        publish_primary(&round, &own);
+        let first = round
+            .restore_children_with(
+                &own,
+                &GlobalOptions::default(),
+                Duration::from_secs(3),
+                |_| Err(io::Error::other("fixture launch failure")),
+            )
+            .unwrap();
+        assert_eq!(first.unsubmitted, 0);
+        assert_eq!(round.unsubmitted_count(), 0);
+        let journal_before = std::fs::read(journal_path(&store)).unwrap();
+        let resumed = round
+            .resume_children_with(
+                &own,
+                &GlobalOptions::default(),
+                Duration::from_secs(3),
+                |_| panic!("a consumed owner must never launch again"),
+            )
+            .unwrap();
+        assert_eq!(resumed.pending, 0);
+        assert_eq!(resumed.unsubmitted, 0);
+        assert_eq!(std::fs::read(journal_path(&store)).unwrap(), journal_before);
+        let snapshot = store.load().unwrap();
+        let token = snapshot
+            .live_windows()
+            .iter()
+            .find(|window| window.token.owner() == round.primary().owner())
+            .unwrap()
+            .token
+            .clone();
+        store.update_project(&token, None).unwrap();
+        assert_eq!(store.load().unwrap().generation(), snapshot.generation());
+        assert!(matches!(
+            round.resume_children_with(
+                &own,
+                &GlobalOptions::default(),
+                Duration::from_secs(3),
+                |_| panic!("stale primary cannot authorize a launch"),
+            ),
+            Err(RestoreError::StaleGeneration)
+        ));
+        assert_eq!(std::fs::read(journal_path(&store)).unwrap(), journal_before);
+    }
+
+    #[test]
+    fn resume_rejects_a_different_actual_parent_endpoint_before_submission() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = checkpoint(dir.path(), &[None, None]);
+        let own = ipc::Server::start_secondary(dir.path()).unwrap();
+        let mut round = round(dir.path(), &own);
+        publish_primary(&round, &own);
+        // Establish the original endpoint binding while leaving one owner
+        // unsubmitted. This is the exact state a bounded drive can retain.
+        round.started = true;
+        round.primary_endpoint = observed(&store, Instant::now() + Duration::from_secs(3))
+            .unwrap()
+            .live
+            .into_iter()
+            .find(|window| window.id == own.window_id());
+        let other = ipc::Server::start_secondary(dir.path()).unwrap();
+        let before = std::fs::read(journal_path(&store)).unwrap();
+        assert!(matches!(
+            round.resume_children_with(
+                &other,
+                &GlobalOptions::default(),
+                Duration::from_secs(3),
+                |_| panic!("another endpoint must never submit this round"),
+            ),
+            Err(RestoreError::WrongStartupEndpoint)
+        ));
+        assert_eq!(round.unsubmitted_count(), 1);
+        assert_eq!(std::fs::read(journal_path(&store)).unwrap(), before);
+    }
+
+    #[test]
     fn held_restore_claim_prevents_a_second_startup_without_disk_changes() {
         let dir = tempfile::tempdir().unwrap();
         let store = checkpoint(dir.path(), &[None]);
@@ -2044,10 +2215,15 @@ mod tests {
             .iter()
             .all(|owner| !attempts.contains_key(owner)));
 
-        // Existing production drive: this authenticates the first child, but
-        // leaves the two Deferred owners unsubmitted. The final cohort checks
-        // below are the causal regression assertion before scheduler repair.
-        let later = fixture.round.poll_children(Duration::from_secs(10));
+        // Explicit continuation authenticates the existing Unknown child,
+        // then submits the two previously Deferred owners in the same round.
+        let later = fixture.round.resume_children(
+            &own,
+            &script,
+            &GlobalOptions::default(),
+            dir.path(),
+            Duration::from_secs(10),
+        );
         let journal = load_journal(&store).unwrap();
         let live = store.load().unwrap().live_windows().to_vec();
         let submitted: Vec<_> = std::fs::read_to_string(&launches)
