@@ -235,13 +235,13 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
             if quiet_start {
                 initial.reopen_last_project = false;
             }
-            let mut app = IdeApp::new(initial, project_dir.clone());
+            let mut app = if quiet_start || args.welcome {
+                IdeApp::new_welcome(initial)
+            } else {
+                IdeApp::new(initial, project_dir.clone())
+            };
             if quiet_start {
-                app.show_welcome();
                 app.set_reopen_last_project(reopen);
-            }
-            if args.welcome {
-                app.show_welcome();
             }
             app.open_cli_targets(&args.targets, true);
             if let Some(f) = &args.open_file {
@@ -296,6 +296,70 @@ pub fn is_ide_project(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn welcome_constructor_child() {
+        let Some(recent) = std::env::var_os("RUSTPY_WELCOME_CONSTRUCTOR_RECENT") else {
+            return;
+        };
+        let settings = rustpy_settings::Settings {
+            reopen_last_project: true,
+            recent_projects: vec![PathBuf::from(recent)],
+            ..Default::default()
+        };
+        let app = IdeApp::new_welcome(settings);
+        assert!(app.actual_current_project_root().is_none());
+        assert!(app.tabs.is_empty());
+        assert!(app.settings.reopen_last_project);
+        assert!(!rustpy_settings::Settings::config_dir()
+            .join("settings.json")
+            .exists());
+        assert!(!std::env::current_dir()
+            .unwrap()
+            .join(".rustpy/workspace.json")
+            .exists());
+        assert!(!app.settings.recent_projects[0]
+            .join(".rustpy/workspace.json")
+            .exists());
+    }
+
+    #[test]
+    fn welcome_constructor_ignores_recent_project_and_project_like_cwd() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("cwd");
+        let recent = root.path().join("recent");
+        let config = root.path().join("config");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&recent).unwrap();
+        std::fs::write(cwd.join("pyproject.toml"), "[project]\nname = 'cwd'\n").unwrap();
+        std::fs::write(
+            recent.join("pyproject.toml"),
+            "[project]\nname = 'recent'\n",
+        )
+        .unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "launch::tests::welcome_constructor_child",
+                "--exact",
+                "--nocapture",
+            ])
+            .current_dir(&cwd)
+            .env("RUSTPY_WELCOME_CONSTRUCTOR_RECENT", &recent)
+            .env("RUSTPY_CONFIG_DIR", &config)
+            .env("RUSTPY_SYSTEM_DIR", root.path().join("system"))
+            .env("RUSTPY_LOG_DIR", root.path().join("log"))
+            .env("XDG_CONFIG_HOME", root.path().join("xdg-config"))
+            .env("XDG_CACHE_HOME", root.path().join("xdg-cache"))
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(!config.join("settings.json").exists());
+        assert!(!cwd.join(".rustpy/workspace.json").exists());
+        assert!(!recent.join(".rustpy/workspace.json").exists());
+    }
 
     fn registered_shell(config: &Path, project: &Path) -> IdeShell {
         let mut settings = rustpy_settings::Settings {

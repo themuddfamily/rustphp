@@ -704,6 +704,15 @@ pub struct IdeApp {
 
 impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
+        Self::new_with_startup(settings, open, true)
+    }
+
+    /// Construct a Welcome window without opening a recent project or cwd.
+    pub(crate) fn new_welcome(settings: Settings) -> Self {
+        Self::new_with_startup(settings, None, false)
+    }
+
+    fn new_with_startup(settings: Settings, open: Option<PathBuf>, resolve_startup: bool) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme)
             .unwrap_or_else(ColorScheme::darcula);
@@ -852,28 +861,30 @@ impl IdeApp {
             layout: Default::default(),
             project_index: Default::default(),
         };
-        match open {
-            Some(p) if p.is_dir() => app.open_project(&p),
-            Some(p) if p.is_file() => {
-                let root = p
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| PathBuf::from("."));
-                app.open_project(&root);
-                app.open_file(&p);
-            }
-            _ => {
-                let last = app.settings.recent_projects.first().cloned();
-                match last {
-                    Some(p) if app.settings.reopen_last_project && p.is_dir() => {
-                        app.open_project(&p)
-                    }
-                    _ => {
-                        if let Some(cwd) = std::env::current_dir()
-                            .ok()
-                            .filter(|d| project_dialogs::looks_like_project(d))
-                        {
-                            app.open_project(&cwd);
+        if resolve_startup {
+            match open {
+                Some(p) if p.is_dir() => app.open_project(&p),
+                Some(p) if p.is_file() => {
+                    let root = p
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| PathBuf::from("."));
+                    app.open_project(&root);
+                    app.open_file(&p);
+                }
+                _ => {
+                    let last = app.settings.recent_projects.first().cloned();
+                    match last {
+                        Some(p) if app.settings.reopen_last_project && p.is_dir() => {
+                            app.open_project(&p)
+                        }
+                        _ => {
+                            if let Some(cwd) = std::env::current_dir()
+                                .ok()
+                                .filter(|d| project_dialogs::looks_like_project(d))
+                            {
+                                app.open_project(&cwd);
+                            }
                         }
                     }
                 }
