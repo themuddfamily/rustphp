@@ -725,6 +725,42 @@ fn xyz_srgb(xyz: [f64; 3]) -> [f64; 3] {
     )
     .map(gamma)
 }
+fn adapt_d50(xyz: [f64; 3]) -> [f64; 3] {
+    matrix(
+        [
+            [0.955473421488075, -0.02309845494876471, 0.06325924320057072],
+            [
+                -0.0283697093338637,
+                1.0099953980813041,
+                0.021041441191917323,
+            ],
+            [
+                0.012314014864481998,
+                -0.020507649298898964,
+                1.330365926242124,
+            ],
+        ],
+        xyz,
+    )
+}
+fn p3_xyz(components: [f64; 3]) -> [f64; 3] {
+    matrix(
+        [
+            [
+                608311.0 / 1250200.0,
+                189793.0 / 714400.0,
+                198249.0 / 1000160.0,
+            ],
+            [
+                35783.0 / 156275.0,
+                247089.0 / 357200.0,
+                198249.0 / 2500400.0,
+            ],
+            [0.0, 32229.0 / 714400.0, 5220557.0 / 5000800.0],
+        ],
+        components,
+    )
+}
 fn advanced(name: &str, s: &str) -> Option<[u8; 4]> {
     if s.contains(',') {
         return None;
@@ -777,22 +813,61 @@ fn advanced(name: &str, s: &str) -> Option<[u8; 4]> {
         match fields[0].to_ascii_lowercase().as_str() {
             "srgb" => components,
             "srgb-linear" => components.map(gamma),
-            "display-p3" => xyz_srgb(matrix(
+            "display-p3" => xyz_srgb(p3_xyz(components.map(linear))),
+            "display-p3-linear" => xyz_srgb(p3_xyz(components)),
+            "a98-rgb" => xyz_srgb(matrix(
                 [
                     [
-                        608311.0 / 1250200.0,
-                        189793.0 / 714400.0,
-                        198249.0 / 1000160.0,
+                        573536.0 / 994567.0,
+                        263643.0 / 1420810.0,
+                        187206.0 / 994567.0,
                     ],
                     [
-                        35783.0 / 156275.0,
-                        247089.0 / 357200.0,
-                        198249.0 / 2500400.0,
+                        591459.0 / 1989134.0,
+                        6239551.0 / 9945670.0,
+                        374412.0 / 4972835.0,
                     ],
-                    [0.0, 32229.0 / 714400.0, 5220557.0 / 5000800.0],
+                    [
+                        53769.0 / 1989134.0,
+                        351524.0 / 4972835.0,
+                        4929758.0 / 4972835.0,
+                    ],
                 ],
-                components.map(linear),
+                components.map(|c| c.signum() * c.abs().powf(563.0 / 256.0)),
             )),
+            "prophoto-rgb" => xyz_srgb(adapt_d50(matrix(
+                [
+                    [0.7977666449006423, 0.13518129740053308, 0.0313477341283922],
+                    [0.2880748288194013, 0.711835234241873, 0.00008993693872564],
+                    [0.0, 0.0, 0.8251046025104602],
+                ],
+                components.map(|c| {
+                    if c.abs() <= 16.0 / 512.0 {
+                        c / 16.0
+                    } else {
+                        c.signum() * c.abs().powf(1.8)
+                    }
+                }),
+            ))),
+            // Current CSS Color 4 §19 uses the BT.1886 2.4 transfer function.
+            "rec2020" => xyz_srgb(matrix(
+                [
+                    [
+                        63426534.0 / 99577255.0,
+                        20160776.0 / 139408157.0,
+                        47086771.0 / 278816314.0,
+                    ],
+                    [
+                        26158966.0 / 99577255.0,
+                        472592308.0 / 697040785.0,
+                        8267143.0 / 139408157.0,
+                    ],
+                    [0.0, 19567812.0 / 697040785.0, 295819943.0 / 278816314.0],
+                ],
+                components.map(|c| c.signum() * c.abs().powf(2.4)),
+            )),
+            "xyz" | "xyz-d65" => xyz_srgb(components),
+            "xyz-d50" => xyz_srgb(adapt_d50(components)),
             _ => return None,
         }
     } else {
@@ -848,22 +923,7 @@ fn advanced(name: &str, s: &str) -> Option<[u8; 4]> {
                 inv(fy),
                 inv(fy - b / 200.0) * ((1.0 - 0.3457 - 0.3585) / 0.3585),
             ];
-            xyz_srgb(matrix(
-                [
-                    [0.955473421488075, -0.02309845494876471, 0.06325924320057072],
-                    [
-                        -0.0283697093338637,
-                        1.0099953980813041,
-                        0.021041441191917323,
-                    ],
-                    [
-                        0.012314014864481998,
-                        -0.020507649298898964,
-                        1.330365926242124,
-                    ],
-                ],
-                xyz,
-            ))
+            xyz_srgb(adapt_d50(xyz))
         }
     };
     if !rgb.iter().all(|c| c.is_finite()) {
@@ -996,5 +1056,81 @@ mod hwb_tests {
         for invalid in ["0 20 30", "0,20%,30%", "NaN 0% 0%", "0 20% 30% .5"] {
             assert_eq!(function("hwb", invalid), None);
         }
+    }
+}
+
+#[cfg(test)]
+mod predefined_space_tests {
+    use super::*;
+    #[test]
+    fn remaining_predefined_spaces_white_neutral_primary_and_alpha() {
+        for (space, gray) in [
+            ("a98-rgb", 129),
+            ("prophoto-rgb", 146),
+            ("rec2020", 120),
+            ("display-p3-linear", 188),
+        ] {
+            assert_eq!(
+                function("color", &format!("{space} 1 1 1")),
+                Some([255, 255, 255, 255]),
+                "{space}"
+            );
+            assert_eq!(
+                function("color", &format!("{space} 0 0 0")),
+                Some([0, 0, 0, 255]),
+                "{space}"
+            );
+            assert_eq!(
+                function("color", &format!("{space} .5 .5 .5 / .5")),
+                Some([gray, gray, gray, 128]),
+                "{space}"
+            );
+            assert_eq!(
+                function("color", &format!("{space} 1 0 0")),
+                Some([255, 0, 0, 255]),
+                "{space}"
+            );
+        }
+        for space in ["xyz", "xyz-d65"] {
+            assert_eq!(
+                function(
+                    "color",
+                    &format!("{space} 0.9504559270516716 1 1.0890577507598784")
+                ),
+                Some([255, 255, 255, 255])
+            );
+            let red = function(
+                "color",
+                &format!("{space} 0.4123907992659595 0.2126390058715104 0.0193308187155918 / 25%"),
+            )
+            .unwrap();
+            assert_eq!(red, [255, 0, 0, 64]);
+        }
+        assert_eq!(
+            function("color", "xyz-d50 0.9642956764295677 1 0.8251046025104602"),
+            Some([255, 255, 255, 255])
+        );
+        assert_eq!(function("color", "xyz-d50 0 0 0"), Some([0, 0, 0, 255]));
+        assert_eq!(
+            function("color", "prophoto-rgb .02 .02 .02"),
+            Some([4, 4, 4, 255])
+        );
+        let source="a {color:color(a98-rgb 1 0 0); background:color(prophoto-rgb .5 .5 .5); outline:color(rec2020 .5 .5 .5)}";
+        assert_eq!(previews(source, Language::Css).len(), 3);
+    }
+    #[test]
+    fn predefined_spaces_reject_malformed_or_nonfinite_components() {
+        for input in [
+            "a98-rgb 1 0",
+            "prophoto-rgb 1, 0, 0",
+            "rec2020 1 0 NaN",
+            "xyz-d50 0 0 0 / Infinity",
+            "xyz-d65 0 0 0 extra",
+            "xyz 0 calc(1) 0",
+            "unknown 0 0 0",
+        ] {
+            assert_eq!(function("color", input), None, "{input}");
+        }
+        assert_eq!(function("color", "a98-rgb -1 -1 -1"), Some([0, 0, 0, 255]));
     }
 }
