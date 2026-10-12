@@ -46,6 +46,7 @@ impl Patterns {
             return Vec::new();
         }
         let mut out: Vec<Item> = Vec::new();
+        let mut text_budget = 1024 * 1024;
         let mut previous: Option<(usize, usize, usize)> = None;
         let mut source_cursor = 0;
         let mut source_line = 0;
@@ -77,6 +78,9 @@ impl Patterns {
                 let mut matches = Vec::new();
                 for (priority, (regex, color)) in self.regex.iter().enumerate() {
                     for found in regex.find_iter(content) {
+                        if matches.len() >= 5000 {
+                            break;
+                        }
                         if !found.is_empty() {
                             matches.push((found.start(), found.end(), priority, *color));
                         }
@@ -88,8 +92,17 @@ impl Patterns {
                     if self.multiline && !content.trim().is_empty() {
                         if let Some((index, last_line, marker_indent)) = previous {
                             if line == last_line + 1 && indent > marker_indent {
-                                out[index].text.push('\n');
-                                out[index].text.push_str(content.trim());
+                                let remaining = 4096usize.saturating_sub(out[index].text.len());
+                                if remaining > 1 && text_budget > 1 {
+                                    out[index].text.push('\n');
+                                    text_budget -= 1;
+                                    let continuation = bounded_text(
+                                        content.trim(),
+                                        (remaining - 1).min(text_budget),
+                                    );
+                                    text_budget -= continuation.len();
+                                    out[index].text.push_str(&continuation);
+                                }
                                 out[index].range = TextRange::new(
                                     out[index].range.start(),
                                     TextSize::new((base + content.len()) as u32),
@@ -104,16 +117,18 @@ impl Patterns {
                     }
                 } else {
                     for (start, _end, _priority, color) in matches {
-                        if out.len() >= 5000 {
+                        if out.len() >= 5000 || text_budget < 4 {
                             return out;
                         }
+                        let text = bounded_text(content[start..].trim(), 4096.min(text_budget));
+                        text_budget -= text.len();
                         out.push(Item {
                             range: TextRange::new(
                                 TextSize::new((base + start) as u32),
                                 TextSize::new((base + content.len()) as u32),
                             ),
                             line,
-                            text: content[start..].trim().to_owned(),
+                            text,
                             color,
                         });
                         previous = Some((out.len() - 1, line, start));
@@ -126,6 +141,22 @@ impl Patterns {
         }
         out
     }
+}
+/// Display text is capped independently of the authoritative full source range.
+fn bounded_text(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    if limit < 3 {
+        return String::new();
+    }
+    let mut end = limit - 3;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut display = text[..end].to_owned();
+    display.push('…');
+    display
 }
 /// Python tokenization distinguishes literal '# TODO' strings from comments.
 pub(crate) fn python_comments(source: &str) -> Vec<TextRange> {
@@ -199,6 +230,32 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].line, 1);
         assert_eq!(items[0].text, "TODO valid");
+    }
+    #[test]
+    fn dense_patterns_on_large_unicode_comment_have_bounded_candidates_and_text() {
+        let settings = TodoSettings {
+            patterns: (0..64)
+                .map(|_| TodoPattern {
+                    regex: ".".into(),
+                    ..Default::default()
+                })
+                .collect(),
+            multiline: true,
+        };
+        let source = format!("#{}", "😀".repeat(250_000));
+        let items = Patterns::compile(&settings)
+            .unwrap()
+            .scan(&source, &python_comments(&source));
+        assert!(!items.is_empty());
+        assert!(items.len() <= 5000);
+        assert!(items.iter().map(|item| item.text.len()).sum::<usize>() <= 1024 * 1024);
+        assert!(items.iter().all(|item| item.text.len() <= 4096));
+        assert!(items[0].text.ends_with('…'));
+        assert_eq!(usize::from(items[0].range.end()), source.len());
+        assert_eq!(
+            &source[usize::from(items[0].range.start())..usize::from(items[0].range.start()) + 4],
+            "😀"
+        );
     }
     #[test]
     fn invalid_patterns_fail_and_empty_configuration_disables_matches() {
