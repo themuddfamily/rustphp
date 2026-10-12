@@ -1067,7 +1067,7 @@ mod tests {
                 vec![]
             };
             let extra = if index == 2 {
-                r#", "firstLineMatch": "^#!special$"#
+                r#", "firstLineMatch": "^#!special$""#
             } else {
                 ""
             };
