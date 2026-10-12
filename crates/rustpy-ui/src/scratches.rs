@@ -117,6 +117,18 @@ pub fn change_language(path: &Path, ext: &str) -> io::Result<PathBuf> {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "scratch".into());
     let stem = stem.strip_prefix("requirements_").unwrap_or(&stem);
+    // Legacy requirements*.txt and constraints.txt also carry language identity
+    // in their whole filename, not their extension. Escape that identity when
+    // leaving Requirements while retaining recognizable source names.
+    let ordinary_stem = if is_requirements
+        && ext != "requirements"
+        && (stem.starts_with("requirements") || stem == "constraints")
+    {
+        format!("scratch_{stem}")
+    } else {
+        stem.to_string()
+    };
+    let stem = ordinary_stem.as_str();
     let (stem, ext) = if ext == "requirements" {
         (format!("requirements_{stem}"), "txt")
     } else {
@@ -375,6 +387,31 @@ mod tests {
             next_buffer(&root.path().join("scratches")).unwrap(),
             renamed
         );
+    }
+
+    #[test]
+    fn legacy_requirements_filename_can_really_become_plain_text_and_back() {
+        use crate::editor::Language;
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().join("requirements.txt");
+        std::fs::write(&original, "requests==2.32.0\n").unwrap();
+        assert_eq!(Language::from_path(&original), Language::Requirements);
+        let plain = change_language(&original, "txt").unwrap();
+        assert_eq!(plain.file_name().unwrap(), "scratch_requirements.txt");
+        assert_eq!(Language::from_path(&plain), Language::PlainText);
+        assert!(!original.exists());
+        assert_eq!(change_language(&plain, "txt").unwrap(), plain);
+        let requirements = change_language(&plain, "requirements").unwrap();
+        assert_eq!(Language::from_path(&requirements), Language::Requirements);
+        assert_eq!(
+            change_language(&requirements, "requirements").unwrap(),
+            requirements
+        );
+        assert_eq!(
+            std::fs::read_to_string(&requirements).unwrap(),
+            "requests==2.32.0\n"
+        );
+        assert_eq!(list(root.path()), [requirements]);
     }
 
     #[test]
