@@ -242,11 +242,13 @@ mod tests {
     #[test]
     fn raw_availability_rejects_delimiters_odd_slashes_and_single_line_newlines() {
         for text in ["'", "tail\\", "a\nb"] {
-            let state = at("x = 'END'", "END");
+            let mut state = at("x = 'END'", "END");
+            state.set_carets(vec![Caret::at(TextSize::new(8))]);
             let plan = prepare(&state, text).unwrap();
             assert!(plan.raw.is_none(), "{text:?}");
         }
-        let state = at("x = 'END'", "END");
+        let mut state = at("x = 'END'", "END");
+        state.set_carets(vec![Caret::at(TextSize::new(8))]);
         assert!(prepare(&state, "tail\\\\").unwrap().raw.is_some());
     }
     #[test]
