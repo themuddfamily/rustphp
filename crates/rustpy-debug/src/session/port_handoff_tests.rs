@@ -91,7 +91,7 @@ fn external_listener_after_handoff_cannot_break_owned_debug_session() {
     std::fs::write(
         &script,
         format!(
-            "from pathlib import Path\nmarker = 'owned-debuggee'\nwith Path({:?}).open('a') as output:\n    output.write(marker + '\\n')\nprint(marker)\n",
+            "from pathlib import Path\nmarker = 'owned-debuggee'\noutput = Path({:?}).open('a')\noutput.write(marker + '\\n')\noutput.close()\nprint(marker)\n",
             executed.to_string_lossy()
         ),
     )
