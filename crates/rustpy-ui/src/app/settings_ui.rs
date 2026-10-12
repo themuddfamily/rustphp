@@ -1891,6 +1891,11 @@ impl IdeApp {
 
     fn page_editor_general(&mut self, ui: &mut egui::Ui) {
         let e = &mut self.settings.editor;
+        ui.heading("Error Navigation");
+        ui.checkbox(
+            &mut e.error_navigation_errors_only,
+            "Navigate to errors only",
+        );
         ui.heading("Mouse Control");
         ui.checkbox(
             &mut e.mouse_wheel_zoom,

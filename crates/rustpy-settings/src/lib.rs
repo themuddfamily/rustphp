@@ -154,6 +154,8 @@ pub struct EditorSettings {
     pub right_margin: usize,
     /// Insert safe physical line breaks at the margin while typing.
     pub wrap_on_typing: bool,
+    /// Navigate highlighted errors with F2 without including warnings.
+    pub error_navigation_errors_only: bool,
     pub show_right_margin: bool,
     pub visual_guides: Vec<usize>,
     pub soft_wrap: bool,
@@ -292,6 +294,7 @@ impl Default for EditorSettings {
             highlight_current_line: true,
             right_margin: 120,
             wrap_on_typing: false,
+            error_navigation_errors_only: false,
             show_right_margin: true,
             visual_guides: Vec::new(),
             soft_wrap: false,

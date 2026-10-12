@@ -257,6 +257,7 @@ actions! {
     NavigateBack => ("Back", "Back", ["Ctrl+Alt+ArrowLeft"]),
     NavigateForward => ("Forward", "Forward", ["Ctrl+Alt+ArrowRight"]),
     LastEditLocation => ("JumpToLastChange", "Last Edit Location", ["Ctrl+Shift+Backspace"]),
+    ShowErrorDescription => ("ShowErrorDescription", "Show Error Description", ["Ctrl+F1"]),
     NextError => ("GotoNextError", "Next Highlighted Error", ["F2"]),
     PreviousError => ("GotoPreviousError", "Previous Highlighted Error", ["Shift+F2"]),
     NextMethod => ("MethodDown", "Next Method", ["Alt+ArrowDown"]),

@@ -37,6 +37,9 @@ mod emacs_editing;
 #[cfg(test)]
 mod emacs_editing_tests;
 mod encoding_ui;
+#[cfg(test)]
+mod error_description_connected_tests;
+mod error_description_ui;
 mod file_permissions;
 #[cfg(test)]
 mod file_permissions_tests;
@@ -65,6 +68,9 @@ mod navigation_scroll_tests;
 mod netsec_ui;
 mod notify_ui;
 mod param_info;
+#[cfg(test)]
+mod parameter_info_connected_tests;
+mod parameter_info_ui;
 mod plugins_ui;
 mod project_dialogs;
 mod project_index;
@@ -579,8 +585,11 @@ pub struct IdeApp {
     intentions: Option<(Vec<QuickFix>, usize)>,
     /// Editor (view id), document version and caret the open intentions were computed for.
     intentions_at: Option<(egui::Id, u64, TextSize)>,
+    /// Ctrl+F1 problem description popup.
+    error_description: error_description_ui::ErrorDescriptionUi,
     /// Ctrl+P parameter info popup.
     param_info: Option<SignatureHelp>,
+    parameter_info_ui: parameter_info_ui::ParameterInfoUi,
     /// Editor, document version and caret the parameter info was computed for.
     param_info_at: Option<(egui::Id, u64, TextSize)>,
     /// Editor, document version and caret Quick Documentation was opened at:
@@ -812,7 +821,9 @@ impl IdeApp {
             search_everywhere_gesture: Default::default(),
             intentions: None,
             intentions_at: None,
+            error_description: Default::default(),
             param_info: None,
+            parameter_info_ui: Default::default(),
             param_info_at: None,
             quick_doc_at: None,
             usages: Vec::new(),
@@ -5145,25 +5156,7 @@ impl IdeApp {
 
     /// Ctrl+P / auto: parameter info for the call around the caret.
     fn update_param_info(&mut self, explicit: bool) {
-        let Some(i) = self.active else { return };
-        let Some((analysis, file)) = self.analysis_file(i) else {
-            return;
-        };
-        let caret = self.tabs[i].state.primary().head();
-        self.param_info_at = Some((
-            self.tabs[i].view.id,
-            self.tabs[i].state.doc.version(),
-            caret,
-        ));
-        match features::signature_help(&analysis, &file, caret) {
-            Some(h) => self.param_info = Some(h),
-            None => {
-                self.param_info = None;
-                if explicit {
-                    self.set_status("No parameter info available");
-                }
-            }
-        }
+        self.update_parameter_info(explicit);
     }
 
     fn selected_text_seed(&self) -> Option<String> {
@@ -5510,6 +5503,22 @@ impl IdeApp {
             && self.layout.exit_prompt.is_none()
     }
 
+    fn parameter_info_keyboard(&self, ui: &egui::Ui) -> bool {
+        self.editor_keyboard()
+            && !self.find_in_files.visible
+            && !self.nav.popup_visible()
+            && self.inplace_rename.is_none()
+            && self.intentions.is_none()
+            && !self.completion.visible
+            && self.quick_doc.is_none()
+            && !self.coordinated_quit_active()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && self
+                .active
+                .and_then(|i| self.tabs.get(i))
+                .is_some_and(|tab| ui.memory(|m| m.has_focus(tab.view.id)))
+    }
+
     /// Save per-file encoding choices without changing the editor session.
     /// Ordinary Save does not turn current tabs into startup session records.
     fn persist_encoding_overrides(&mut self) {
@@ -5744,16 +5753,11 @@ impl IdeApp {
             GoToLine => self.dialog = Dialog::GoToLine(String::new()),
             NextTab => self.cycle_tab(1),
             PreviousTab => self.cycle_tab(-1),
-            NextError | PreviousError => {
-                let next = action == NextError;
-                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                    match tab.state.move_to_error(next) {
-                        Some(msg) => self.set_status(msg),
-                        None => self.set_status("No errors found"),
-                    }
-                }
-                self.focus_editor = true;
-            }
+            ShowErrorDescription => self.show_error_description(),
+            NextError | PreviousError => self.navigate_highlighted_error(
+                action == NextError,
+                self.settings.editor.error_navigation_errors_only,
+            ),
             FileStructure => {
                 self.dialog = Dialog::FileStructure {
                     query: String::new(),
@@ -6895,6 +6899,9 @@ impl IdeApp {
             self.run_panel.launcher.reset_ctrl_gesture();
             return;
         }
+        if self.error_description_keys(ui.ctx()) {
+            return;
+        }
         self.emacs_observe_frame(ui);
         // Settings › Keymap recording a shortcut owns every key (it is recorded, not run).
         if self.capture_shortcut_keys(ui.ctx()) {
@@ -7064,10 +7071,13 @@ impl IdeApp {
                 }
             }
         }
-        if self.param_info.is_some()
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
-            self.param_info = None;
+        if self.parameter_info_keyboard(ui) {
+            self.parameter_info_keys(ui);
+            if self.param_info.is_some()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                self.close_parameter_info();
+            }
         }
         if self.everywhere.visible || self.find_in_files.visible || self.nav.popup_visible() {
             // Let the popup's text field keep focus; the editor must not see these keys.
@@ -7331,7 +7341,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Navigate", |ui| {
-                for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
+                for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::ShowErrorDescription, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -8270,9 +8280,9 @@ impl IdeApp {
         if self.quick_doc.is_some() && active && self.quick_doc_at != here {
             self.quick_doc = None;
         }
-        if let Some(h) = self.param_info.clone().filter(|_| active) {
+        if active && self.param_info.is_some() {
             if let Some(rect) = caret_rect {
-                self.draw_param_info(ui, rect, &h);
+                self.draw_parameter_info_with_cycle(ui, rect);
             }
         }
         // Fixes hold absolute offsets: typing, moving the caret or switching
@@ -12509,6 +12519,7 @@ impl eframe::App for IdeApp {
                     self.editor_area_for_view_mode(ui);
                 }
             });
+        self.error_description_ui(&ctx);
         self.draw_choice_popup(&ctx);
         self.dialogs(&ctx);
         self.draw_exit_prompt(&ctx);
