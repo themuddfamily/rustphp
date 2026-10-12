@@ -1140,6 +1140,42 @@ impl EditorState {
         // Reformat on paste (Python): shift the block to the caret's indentation.
         let reindent = self.reindents_paste(&text, opts);
         let carets_before = self.carets.clone();
+        if whole_lines {
+            // Line-wise paste goes above the caret line (like PyCharm copying whole lines).
+            let edits: Vec<Edit> = carets_before
+                .iter()
+                .map(|k| {
+                    let line = self.doc.line_of(k.head());
+                    let t = if reindent {
+                        self.reindented_line_paste(line, &text, opts)
+                    } else {
+                        text.clone()
+                    };
+                    Edit::insert(self.doc.line_range(line).start(), t)
+                })
+                .collect();
+            let edits = sorted(edits);
+            let edits = if let Some(format_options) = self.paste_reformat_options(opts) {
+                super::paste_format::reformat_replacements(&self.doc.text(), edits, &format_options)
+            } else {
+                edits
+            };
+            let carets = carets_before
+                .iter()
+                .map(|k| Caret::at(map_offset(&edits, k.head(), true)))
+                .collect();
+            self.apply(edits, carets, group, Some("Paste"));
+            return;
+        }
+        let pieces: Vec<String> = if distribute {
+            lines.iter().map(|s| s.to_string()).collect()
+        } else {
+            vec![text.clone(); self.carets.len()]
+        };
+        self.paste_pieces(&pieces, opts, reindent);
+    }
+
+    fn paste_reformat_options(&self, opts: &EditOptions) -> Option<rustpy_format::FormatOptions> {
         // Cython's normal editor syntax cache is empty; use Python tokens only
         // for conservative literal detection, never to change its language mode.
         let cython_parse = (opts.paste_reformat
@@ -1149,7 +1185,7 @@ impl EditorState {
         let reformat = opts.paste_reformat
             && self.language.is_pythonic()
             && !self.is_large_file()
-            && !carets_before.iter().any(|caret| {
+            && !self.carets.iter().any(|caret| {
                 let parse = match cython_parse.as_ref() {
                     Some(parse) => parse,
                     None => self.syntax(),
@@ -1169,39 +1205,7 @@ impl EditorState {
         let mut format_options = opts.paste_format_options.clone();
         format_options.indent = opts.indent_size.max(1);
         format_options.max_line_length = opts.right_margin.max(40);
-        if whole_lines {
-            // Line-wise paste goes above the caret line (like PyCharm copying whole lines).
-            let edits: Vec<Edit> = carets_before
-                .iter()
-                .map(|k| {
-                    let line = self.doc.line_of(k.head());
-                    let t = if reindent {
-                        self.reindented_line_paste(line, &text, opts)
-                    } else {
-                        text.clone()
-                    };
-                    Edit::insert(self.doc.line_range(line).start(), t)
-                })
-                .collect();
-            let edits = sorted(edits);
-            let edits = if reformat {
-                super::paste_format::reformat_replacements(&self.doc.text(), edits, &format_options)
-            } else {
-                edits
-            };
-            let carets = carets_before
-                .iter()
-                .map(|k| Caret::at(map_offset(&edits, k.head(), true)))
-                .collect();
-            self.apply(edits, carets, group, Some("Paste"));
-            return;
-        }
-        let pieces: Vec<String> = if distribute {
-            lines.iter().map(|s| s.to_string()).collect()
-        } else {
-            vec![text.clone(); self.carets.len()]
-        };
-        self.paste_pieces(&pieces, opts, reindent);
+        reformat.then_some(format_options)
     }
 
     fn paste_pieces(&mut self, pieces: &[String], opts: &EditOptions, reindent: bool) {
@@ -1233,7 +1237,7 @@ impl EditorState {
                     .collect(),
             );
         }
-        if reformat {
+        if let Some(format_options) = self.paste_reformat_options(opts) {
             edits = super::paste_format::reformat_replacements(
                 &self.doc.text(),
                 edits,
