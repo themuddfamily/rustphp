@@ -705,6 +705,13 @@ mod tests {
             waits: Vec::new(),
             registered_project: None,
             registry_failure: None,
+            config: dir.path().join("config"),
+            admission: WindowAdmission::new(&dir.path().join("config")).unwrap(),
+            owner: None,
+            quit: GlobalQuit::with_configuration(&dir.path().join("config")),
+            quit_failure: None,
+            startup: startup::StartupState::empty(&GlobalOptions::default()),
+            startup_warning: None,
         };
         // The network thread accepted this request before the user switched.
         shell.app.open_project(&second);
