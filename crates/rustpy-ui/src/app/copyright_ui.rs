@@ -13,7 +13,7 @@ impl IdeApp {
         );
         ui.checkbox(
             &mut self.settings.copyright.add_to_new_files,
-            "Add copyright to new files",
+            "Add copyright to new file headers",
         );
         ui.label("Scopes use project-relative globs (*, **, ?). First matching rule wins; an empty profile excludes a scope.");
         let settings = &mut self.settings.copyright_profiles;

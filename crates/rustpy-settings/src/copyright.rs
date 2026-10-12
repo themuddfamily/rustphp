@@ -234,6 +234,11 @@ fn syntax(path: &Path) -> Result<Syntax, String> {
         _ => Err("Copyright comments are unsupported for this file type".into()),
     }
 }
+/// Whether this filename has a comment syntax supported by the updater.
+pub fn supports_comments(path: &Path) -> bool {
+    syntax(path).is_ok()
+}
+
 fn cookie(line: &str) -> bool {
     let line = line.trim_start();
     if !line.starts_with('#') {

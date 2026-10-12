@@ -251,6 +251,10 @@ fn profile_file_vars(
         return Ok(vars);
     }
     profiles.validate()?;
+    if !rustpy_settings::copyright::supports_comments(path) {
+        vars.insert("COPYRIGHT".into(), String::new());
+        return Ok(vars);
+    }
     let notice = match profiles.profile_for(path, root)? {
         None => String::new(),
         Some(profile) => {
@@ -1325,6 +1329,16 @@ mod copyright_profile_tests {
         )
         .unwrap();
         assert_eq!(vars["COPYRIGHT"], "");
+        let json = profile_file_vars(
+            &dir.path().join("data.json"),
+            Some(dir.path()),
+            &legacy,
+            &profiles,
+            "author",
+            now,
+        )
+        .unwrap();
+        assert_eq!(json["COPYRIGHT"], "");
     }
     #[test]
     fn invalid_profile_fails_before_file_or_parent_publication() {
