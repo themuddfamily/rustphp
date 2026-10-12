@@ -1877,28 +1877,38 @@ impl IdeApp {
             "Change font size with Ctrl+Mouse Wheel",
         );
         ui.heading("Soft Wraps");
-        ui.checkbox(
-            &mut e.soft_wrap,
-            "Soft-wrap these files",
-        );
+        ui.checkbox(&mut e.soft_wrap, "Soft-wrap these files");
         ui.heading("Caret");
         ui.checkbox(&mut e.caret_blinking, "Caret blinking");
         ui.horizontal(|ui| {
             ui.label("Blink period (ms)");
             ui.add(egui::Slider::new(&mut e.caret_blink_period_ms, 100..=2000));
         });
-        let old_shape = if e.block_caret { rustpy_settings::CaretShape::Block } else { e.caret_shape };
+        let old_shape = if e.block_caret {
+            rustpy_settings::CaretShape::Block
+        } else {
+            e.caret_shape
+        };
         let mut shape = old_shape;
         ui.horizontal(|ui| {
             ui.label("Caret shape");
-            egui::ComboBox::from_id_salt("caret_shape").selected_text(format!("{shape:?}")).show_ui(ui, |ui| {
-                for choice in [rustpy_settings::CaretShape::Thin, rustpy_settings::CaretShape::Block, rustpy_settings::CaretShape::Underscore] {
-                    if ui.selectable_value(&mut shape, choice, format!("{choice:?}")).clicked() {
-                        e.caret_shape = choice;
-                        e.block_caret = false;
+            egui::ComboBox::from_id_salt("caret_shape")
+                .selected_text(format!("{shape:?}"))
+                .show_ui(ui, |ui| {
+                    for choice in [
+                        rustpy_settings::CaretShape::Thin,
+                        rustpy_settings::CaretShape::Block,
+                        rustpy_settings::CaretShape::Underscore,
+                    ] {
+                        if ui
+                            .selectable_value(&mut shape, choice, format!("{choice:?}"))
+                            .clicked()
+                        {
+                            e.caret_shape = choice;
+                            e.block_caret = false;
+                        }
                     }
-                }
-            });
+                });
         });
         ui.horizontal(|ui| {
             ui.label("Caret width / underscore thickness (px)");

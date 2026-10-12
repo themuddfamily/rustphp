@@ -1954,12 +1954,10 @@ mod caret_settings_tests {
         // The renderer clamps representable out-of-range values without losing
         // the other settings; invalid types retain normal checked-load errors.
         for invalid in ["-1", "256", "1.5", "null", r#""wide""#] {
-            assert!(
-                serde_json::from_str::<Settings>(&format!(
-                    r#"{{"editor":{{"caret_width":{invalid}}}}}"#
-                ))
-                .is_err()
-            );
+            assert!(serde_json::from_str::<Settings>(&format!(
+                r#"{{"editor":{{"caret_width":{invalid}}}}}"#
+            ))
+            .is_err());
         }
     }
 }

@@ -2,7 +2,6 @@
 //! egui view. Roadmap §1.
 
 pub mod caret;
-pub mod whitespace_marks;
 pub mod commands;
 pub mod console_code;
 pub mod diag_style;
@@ -28,5 +27,9 @@ pub mod textmate;
 #[cfg(test)]
 mod transform_tests;
 pub mod view;
+pub mod whitespace_marks;
 
 pub use state::{Caret, EditOptions, EditorState, Language};
+
+#[cfg(test)]
+mod appearance_command_tests;

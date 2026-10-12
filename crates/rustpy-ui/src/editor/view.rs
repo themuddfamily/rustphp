@@ -2458,11 +2458,23 @@ fn paint_text_range(
 
 /// Source glyphs start after hints at the same source offset, including at wrap boundaries.
 fn source_glyph_index(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> usize {
-    display_col_of(ll, text, col, tab_size) + ll.hints.iter().filter(|(src, _, _)| *src == col).map(|(_, _, len)| *len).sum::<usize>()
+    display_col_of(ll, text, col, tab_size)
+        + ll.hints
+            .iter()
+            .filter(|(src, _, _)| *src == col)
+            .map(|(_, _, len)| *len)
+            .sum::<usize>()
 }
 fn source_glyph_len(text: &str, col: usize, tab_size: usize) -> usize {
-    let column = text.chars().take(col).fold(0, |n, c| n + char_width(c, tab_size.max(1), n));
-    match text.chars().nth(col) { Some('\t') => char_width('\t', tab_size.max(1), column), Some(_) => 1, None => 0 }
+    let column = text
+        .chars()
+        .take(col)
+        .fold(0, |n, c| n + char_width(c, tab_size.max(1), n));
+    match text.chars().nth(col) {
+        Some('\t') => char_width('\t', tab_size.max(1), column),
+        Some(_) => 1,
+        None => 0,
+    }
 }
 /// Actual glyph rectangles, grouped by visual row so expanded tabs never cross a row's clip.
 fn glyph_span_rects(ll: &LineLayout, index: usize, len: usize) -> Vec<Rect> {
@@ -2474,18 +2486,30 @@ fn glyph_span_rects(ll: &LineLayout, index: usize, len: usize) -> Vec<Rect> {
         if start < end {
             let first = &row.glyphs[start];
             let last = &row.glyphs[end - 1];
-            rects.push(Rect::from_min_max(Pos2::new(row.pos.x + first.pos.x, row.pos.y), Pos2::new(row.pos.x + last.pos.x + last.advance_width, row.pos.y + row.size.y)));
+            rects.push(Rect::from_min_max(
+                Pos2::new(row.pos.x + first.pos.x, row.pos.y),
+                Pos2::new(
+                    row.pos.x + last.pos.x + last.advance_width,
+                    row.pos.y + row.size.y,
+                ),
+            ));
         }
         base += row.glyphs.len() + usize::from(row.ends_with_newline);
     }
     rects
 }
 fn expand_source_segment(text: &str, start: usize, end: usize, tab_size: usize) -> String {
-    let mut column = text[..start].chars().fold(0, |n, c| n + char_width(c, tab_size.max(1), n));
+    let mut column = text[..start]
+        .chars()
+        .fold(0, |n, c| n + char_width(c, tab_size.max(1), n));
     let mut output = String::new();
     for c in text[start..end].chars() {
         let width = char_width(c, tab_size.max(1), column);
-        if c == '\t' { output.extend(std::iter::repeat_n(' ', width)); } else { output.push(c); }
+        if c == '\t' {
+            output.extend(std::iter::repeat_n(' ', width));
+        } else {
+            output.push(c);
+        }
         column += width;
     }
     output
@@ -2551,13 +2575,6 @@ fn expand_tabs(text: &str, tab_size: usize) -> (String, Option<Vec<usize>>) {
     }
     map.push(text.chars().count());
     (out, Some(map))
-}
-
-fn expand_tabs_simple(seg: &str, tab_size: usize) -> String {
-    if !seg.contains('\t') {
-        return seg.to_string();
-    }
-    seg.replace('\t', &" ".repeat(tab_size))
 }
 
 /// Display → source char map for a line with inlay hints (tabs expanded to
