@@ -315,6 +315,10 @@ impl IdeApp {
             setup.stop_quit_process();
         }
         self.pending_venv = None;
+        if let Some((_, mut setup, task)) = self.settings_ui.venv_rx.take() {
+            setup.cancel();
+            task.cancel();
+        }
         self.exit_requested = true;
         Ok(())
     }
@@ -432,6 +436,9 @@ impl IdeApp {
         if self.pending_venv.is_some() {
             labels.push("Project setup".into());
         }
+        if self.settings_ui.venv_rx.is_some() {
+            labels.push("Interpreter environment setup".into());
+        }
         if self.packages_panel.is_running() {
             labels.push("Package operation".into());
         }
@@ -468,6 +475,14 @@ impl IdeApp {
                 self.pending_venv
                     .as_ref()
                     .map(|setup| setup.quit_guard_state()),
+                self.settings_ui
+                    .venv_rx
+                    .as_ref()
+                    .map(|(target, setup, task)| (
+                        target,
+                        setup.quit_guard_state(),
+                        task.quit_guard_state()
+                    )),
                 self.test_panel.quit_process_state(),
                 self.py_console.quit_process_state(),
                 self.packages_panel.quit_process_state(),
@@ -478,6 +493,65 @@ impl IdeApp {
                         .as_ref()
                         .map(|notebook| (tab.view.id, notebook.quit_process_state())))
                     .collect::<Vec<_>>()
+            )
+        );
+        digest(state.as_bytes())
+    }
+    /// Current retained UI domains, independently of their acknowledged/pending
+    /// workspace snapshots. This observes state without persistence or polling.
+    fn quit_current_workspace_stamp(&self) -> String {
+        let mut current = Workspace {
+            tool_windows: self.tool_window_layout(),
+            recent_files: self.recent_files.clone(),
+            bookmarks: self
+                .bookmarks
+                .iter()
+                .map(|bookmark| rustpy_settings::BookmarkState {
+                    path: bookmark.path.clone(),
+                    line: bookmark.line,
+                    mnemonic: bookmark.mnemonic,
+                    description: bookmark.description.clone(),
+                })
+                .collect(),
+            watches: self
+                .debug
+                .as_ref()
+                .map(|session| {
+                    session
+                        .watches
+                        .iter()
+                        .map(|watch| watch.expression.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        self.breakpoints.write_to(&mut current);
+        let project = self.project.as_ref().map(|project| {
+            let mut expanded: Vec<_> = project.tree.expanded.iter().collect();
+            expanded.sort();
+            (
+                &project.root,
+                &project.tree.root,
+                project.tree.model(),
+                &project.interpreter,
+                project.interpreter_rx.is_some(),
+                expanded,
+            )
+        });
+        let disk: std::collections::BTreeMap<_, _> = self.disk_revisions.iter().collect();
+        let observed: std::collections::BTreeMap<_, _> = self.observed_revisions.iter().collect();
+        let state = format!(
+            "{:?}",
+            (
+                current,
+                project,
+                disk,
+                observed,
+                &self.external_changes,
+                self.safe_mode,
+                &self.settings.terminal,
+                &self.settings.trusted_projects
             )
         );
         digest(state.as_bytes())
@@ -506,11 +580,14 @@ impl IdeApp {
                 self.capture_editor_layout(),
                 self.file_session,
                 self.encoding_generation,
-                &self.encoding_overrides,
+                self.encoding_overrides
+                    .iter()
+                    .collect::<std::collections::BTreeMap<_, _>>(),
                 self.actual_current_project_root(),
                 workspace,
                 setup,
-                processes
+                processes,
+                self.quit_current_workspace_stamp()
             )
         );
         digest(state.as_bytes())
