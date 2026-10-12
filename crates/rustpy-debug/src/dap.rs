@@ -305,7 +305,10 @@ mod tests {
 
     #[test]
     fn an_adapter_that_never_listens_is_reported_as_a_message() {
-        let port = free_port();
+        // Destination port zero cannot name a listening TCP service. An
+        // ephemeral listener dropped before connect leaves its port available
+        // for an unrelated parallel test or process to claim instead.
+        let port = 0;
         let start = Instant::now();
         let client =
             DapClient::connect(&format!("127.0.0.1:{port}"), Duration::from_millis(200)).unwrap();
