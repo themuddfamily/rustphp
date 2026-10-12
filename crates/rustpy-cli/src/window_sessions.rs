@@ -363,6 +363,10 @@ impl RestoreRound {
     pub fn unsubmitted_count(&self) -> usize {
         self.children.len() - self.next_child
     }
+    /// Submitted children still awaiting an authenticated outcome.
+    pub fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
     /// Submit each missing root at most once. This round retains the OS claim
     /// and unknown child handles; dropping a round never kills an unknown child.
     pub fn restore_children(

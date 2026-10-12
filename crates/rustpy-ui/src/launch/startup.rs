@@ -186,7 +186,7 @@ impl StartupState {
             || self
                 .round
                 .as_ref()
-                .is_some_and(|round| round.unsubmitted_count() != 0);
+                .is_some_and(|round| round.unsubmitted_count() != 0 && round.pending_count() == 0);
         if self.round.is_none() || (submitting && server.is_none()) {
             return;
         }
