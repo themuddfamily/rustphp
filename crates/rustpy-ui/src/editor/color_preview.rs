@@ -41,6 +41,42 @@ fn skip_quote(b: &[u8], mut i: usize) -> usize {
     }
     i
 }
+fn declaration_boundaries(s: &str) -> Vec<(usize, u8)> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut parens = 0usize;
+    while i < b.len() {
+        if b[i..].starts_with(b"/*") {
+            i = s[i + 2..].find("*/").map_or(b.len(), |n| i + n + 4);
+            continue;
+        }
+        match b[i] {
+            b'\'' | b'"' => {
+                i = skip_quote(b, i);
+                continue;
+            }
+            b'(' => parens += 1,
+            b')' => parens = parens.saturating_sub(1),
+            c @ (b'{' | b'}' | b';') if parens == 0 => out.push((i, c)),
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+fn without_comments(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        out.push(' ');
+        let end = rest[start + 2..].find("*/")?;
+        rest = &rest[start + end + 4..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
 fn scan_css(s: &str, base: usize, inline: bool, out: &mut Vec<ColorPreview>) {
     scan_css_inner(s, base, inline, out, 16)
 }
@@ -51,7 +87,12 @@ fn scan_css_inner(s: &str, base: usize, inline: bool, out: &mut Vec<ColorPreview
     let mut value = false;
     let mut segment = 0;
     let mut named_allowed = false;
+    let boundaries = declaration_boundaries(s);
+    let mut next_boundary = 0;
     while i < b.len() {
+        while next_boundary < boundaries.len() && boundaries[next_boundary].0 <= i {
+            next_boundary += 1;
+        }
         if b[i..].starts_with(b"/*") {
             let only_prefix_space = !value && s[segment..i].trim().is_empty();
             i = s[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
@@ -100,14 +141,12 @@ fn scan_css_inner(s: &str, base: usize, inline: bool, out: &mut Vec<ColorPreview
                             | "fill"
                             | "stroke"
                     );
-                if value {
-                    let tail = &s[i + 1..];
-                    if tail
-                        .find('{')
-                        .is_some_and(|open| tail.find([';', '}']).is_none_or(|stop| open < stop))
-                    {
-                        value = false;
-                    }
+                if value
+                    && boundaries
+                        .get(next_boundary)
+                        .is_some_and(|(_, token)| *token == b'{')
+                {
+                    value = false;
                 }
             }
             b'#' if value => {
@@ -135,6 +174,10 @@ fn scan_css_inner(s: &str, base: usize, inline: bool, out: &mut Vec<ColorPreview
                         let mut level = 1;
                         i += 1;
                         while i < b.len() && level > 0 {
+                            if b[i..].starts_with(b"/*") {
+                                i = s[i + 2..].find("*/").map_or(b.len(), |n| i + n + 4);
+                                continue;
+                            }
                             match b[i] {
                                 b'\'' | b'"' => {
                                     i = skip_quote(b, i);
@@ -233,6 +276,11 @@ fn channel(s: &str) -> Option<u8> {
     }))
 }
 fn function(name: &str, s: &str) -> Option<[u8; 4]> {
+    let clean = without_comments(s)?;
+    let s = clean.as_str();
+    if matches!(name, "lab" | "lch" | "oklab" | "oklch" | "color") {
+        return advanced(name, s);
+    }
     if !matches!(name, "rgb" | "rgba" | "hsl" | "hsla") {
         return None;
     }
@@ -297,29 +345,163 @@ fn function(name: &str, s: &str) -> Option<[u8; 4]> {
         a,
     ])
 }
+// CSS Color 4 §6.1 https://www.w3.org/TR/css-color-4/#named-colors
+const NAMED_COLORS: [(&str, u32); 148] = [
+    ("aliceblue", 0xf0f8ff),
+    ("antiquewhite", 0xfaebd7),
+    ("aqua", 0x00ffff),
+    ("aquamarine", 0x7fffd4),
+    ("azure", 0xf0ffff),
+    ("beige", 0xf5f5dc),
+    ("bisque", 0xffe4c4),
+    ("black", 0x000000),
+    ("blanchedalmond", 0xffebcd),
+    ("blue", 0x0000ff),
+    ("blueviolet", 0x8a2be2),
+    ("brown", 0xa52a2a),
+    ("burlywood", 0xdeb887),
+    ("cadetblue", 0x5f9ea0),
+    ("chartreuse", 0x7fff00),
+    ("chocolate", 0xd2691e),
+    ("coral", 0xff7f50),
+    ("cornflowerblue", 0x6495ed),
+    ("cornsilk", 0xfff8dc),
+    ("crimson", 0xdc143c),
+    ("cyan", 0x00ffff),
+    ("darkblue", 0x00008b),
+    ("darkcyan", 0x008b8b),
+    ("darkgoldenrod", 0xb8860b),
+    ("darkgray", 0xa9a9a9),
+    ("darkgreen", 0x006400),
+    ("darkgrey", 0xa9a9a9),
+    ("darkkhaki", 0xbdb76b),
+    ("darkmagenta", 0x8b008b),
+    ("darkolivegreen", 0x556b2f),
+    ("darkorange", 0xff8c00),
+    ("darkorchid", 0x9932cc),
+    ("darkred", 0x8b0000),
+    ("darksalmon", 0xe9967a),
+    ("darkseagreen", 0x8fbc8f),
+    ("darkslateblue", 0x483d8b),
+    ("darkslategray", 0x2f4f4f),
+    ("darkslategrey", 0x2f4f4f),
+    ("darkturquoise", 0x00ced1),
+    ("darkviolet", 0x9400d3),
+    ("deeppink", 0xff1493),
+    ("deepskyblue", 0x00bfff),
+    ("dimgray", 0x696969),
+    ("dimgrey", 0x696969),
+    ("dodgerblue", 0x1e90ff),
+    ("firebrick", 0xb22222),
+    ("floralwhite", 0xfffaf0),
+    ("forestgreen", 0x228b22),
+    ("fuchsia", 0xff00ff),
+    ("gainsboro", 0xdcdcdc),
+    ("ghostwhite", 0xf8f8ff),
+    ("gold", 0xffd700),
+    ("goldenrod", 0xdaa520),
+    ("gray", 0x808080),
+    ("green", 0x008000),
+    ("greenyellow", 0xadff2f),
+    ("grey", 0x808080),
+    ("honeydew", 0xf0fff0),
+    ("hotpink", 0xff69b4),
+    ("indianred", 0xcd5c5c),
+    ("indigo", 0x4b0082),
+    ("ivory", 0xfffff0),
+    ("khaki", 0xf0e68c),
+    ("lavender", 0xe6e6fa),
+    ("lavenderblush", 0xfff0f5),
+    ("lawngreen", 0x7cfc00),
+    ("lemonchiffon", 0xfffacd),
+    ("lightblue", 0xadd8e6),
+    ("lightcoral", 0xf08080),
+    ("lightcyan", 0xe0ffff),
+    ("lightgoldenrodyellow", 0xfafad2),
+    ("lightgray", 0xd3d3d3),
+    ("lightgreen", 0x90ee90),
+    ("lightgrey", 0xd3d3d3),
+    ("lightpink", 0xffb6c1),
+    ("lightsalmon", 0xffa07a),
+    ("lightseagreen", 0x20b2aa),
+    ("lightskyblue", 0x87cefa),
+    ("lightslategray", 0x778899),
+    ("lightslategrey", 0x778899),
+    ("lightsteelblue", 0xb0c4de),
+    ("lightyellow", 0xffffe0),
+    ("lime", 0x00ff00),
+    ("limegreen", 0x32cd32),
+    ("linen", 0xfaf0e6),
+    ("magenta", 0xff00ff),
+    ("maroon", 0x800000),
+    ("mediumaquamarine", 0x66cdaa),
+    ("mediumblue", 0x0000cd),
+    ("mediumorchid", 0xba55d3),
+    ("mediumpurple", 0x9370db),
+    ("mediumseagreen", 0x3cb371),
+    ("mediumslateblue", 0x7b68ee),
+    ("mediumspringgreen", 0x00fa9a),
+    ("mediumturquoise", 0x48d1cc),
+    ("mediumvioletred", 0xc71585),
+    ("midnightblue", 0x191970),
+    ("mintcream", 0xf5fffa),
+    ("mistyrose", 0xffe4e1),
+    ("moccasin", 0xffe4b5),
+    ("navajowhite", 0xffdead),
+    ("navy", 0x000080),
+    ("oldlace", 0xfdf5e6),
+    ("olive", 0x808000),
+    ("olivedrab", 0x6b8e23),
+    ("orange", 0xffa500),
+    ("orangered", 0xff4500),
+    ("orchid", 0xda70d6),
+    ("palegoldenrod", 0xeee8aa),
+    ("palegreen", 0x98fb98),
+    ("paleturquoise", 0xafeeee),
+    ("palevioletred", 0xdb7093),
+    ("papayawhip", 0xffefd5),
+    ("peachpuff", 0xffdab9),
+    ("peru", 0xcd853f),
+    ("pink", 0xffc0cb),
+    ("plum", 0xdda0dd),
+    ("powderblue", 0xb0e0e6),
+    ("purple", 0x800080),
+    ("rebeccapurple", 0x663399),
+    ("red", 0xff0000),
+    ("rosybrown", 0xbc8f8f),
+    ("royalblue", 0x4169e1),
+    ("saddlebrown", 0x8b4513),
+    ("salmon", 0xfa8072),
+    ("sandybrown", 0xf4a460),
+    ("seagreen", 0x2e8b57),
+    ("seashell", 0xfff5ee),
+    ("sienna", 0xa0522d),
+    ("silver", 0xc0c0c0),
+    ("skyblue", 0x87ceeb),
+    ("slateblue", 0x6a5acd),
+    ("slategray", 0x708090),
+    ("slategrey", 0x708090),
+    ("snow", 0xfffafa),
+    ("springgreen", 0x00ff7f),
+    ("steelblue", 0x4682b4),
+    ("tan", 0xd2b48c),
+    ("teal", 0x008080),
+    ("thistle", 0xd8bfd8),
+    ("tomato", 0xff6347),
+    ("turquoise", 0x40e0d0),
+    ("violet", 0xee82ee),
+    ("wheat", 0xf5deb3),
+    ("white", 0xffffff),
+    ("whitesmoke", 0xf5f5f5),
+    ("yellow", 0xffff00),
+    ("yellowgreen", 0x9acd32),
+];
 fn named(name: &str) -> Option<[u8; 4]> {
-    Some(match name {
-        "transparent" => [0, 0, 0, 0],
-        "black" => [0, 0, 0, 255],
-        "silver" => [192, 192, 192, 255],
-        "gray" | "grey" => [128, 128, 128, 255],
-        "white" => [255, 255, 255, 255],
-        "maroon" => [128, 0, 0, 255],
-        "red" => [255, 0, 0, 255],
-        "purple" => [128, 0, 128, 255],
-        "fuchsia" | "magenta" => [255, 0, 255, 255],
-        "green" => [0, 128, 0, 255],
-        "lime" => [0, 255, 0, 255],
-        "olive" => [128, 128, 0, 255],
-        "yellow" => [255, 255, 0, 255],
-        "navy" => [0, 0, 128, 255],
-        "blue" => [0, 0, 255, 255],
-        "teal" => [0, 128, 128, 255],
-        "aqua" | "cyan" => [0, 255, 255, 255],
-        "orange" => [255, 165, 0, 255],
-        "rebeccapurple" => [102, 51, 153, 255],
-        _ => return None,
-    })
+    if name == "transparent" {
+        return Some([0, 0, 0, 0]);
+    }
+    let rgb = NAMED_COLORS.iter().find(|(key, _)| *key == name)?.1;
+    Some([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255])
 }
 
 fn html_quote(b: &[u8], i: usize) -> usize {
@@ -480,6 +662,290 @@ mod tests {
         assert_eq!(
             colors("a{color:TRANSPARENT;background:grey;outline:orange;fill:aquamarineish;stroke:redness;font-family:red;animation-name:blue}"),
             vec![[0, 0, 0, 0], [128, 128, 128, 255], [255, 165, 0, 255]]
+        );
+    }
+}
+
+// CSS Color 4 §19 conversion matrices. Static numeric colors only; converting
+// to an sRGB swatch clips out-of-gamut channels (not a CSS gamut-map engine).
+fn scaled(s: &str, percent_scale: f64) -> Option<f64> {
+    if s == "none" {
+        return Some(0.0);
+    }
+    if let Some(p) = s.strip_suffix('%') {
+        Some(number(p)? * percent_scale / 100.0)
+    } else {
+        number(s)
+    }
+}
+fn hue(s: &str) -> Option<f64> {
+    let s = s.to_ascii_lowercase();
+    let value = if s == "none" {
+        0.0
+    } else if let Some(n) = s.strip_suffix("turn") {
+        number(n)? * 360.0
+    } else if let Some(n) = s.strip_suffix("grad") {
+        number(n)? * 0.9
+    } else if let Some(n) = s.strip_suffix("rad") {
+        number(n)?.to_degrees()
+    } else {
+        number(s.strip_suffix("deg").unwrap_or(&s))?
+    };
+    Some(value.rem_euclid(360.0).to_radians())
+}
+fn matrix(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2])
+}
+fn linear(c: f64) -> f64 {
+    if c.abs() <= 0.04045 {
+        c / 12.92
+    } else {
+        c.signum() * ((c.abs() + 0.055) / 1.055).powf(2.4)
+    }
+}
+fn gamma(c: f64) -> f64 {
+    if c.abs() <= 0.0031308 {
+        c * 12.92
+    } else {
+        c.signum() * (1.055 * c.abs().powf(1.0 / 2.4) - 0.055)
+    }
+}
+fn xyz_srgb(xyz: [f64; 3]) -> [f64; 3] {
+    matrix(
+        [
+            [12831.0 / 3959.0, -329.0 / 214.0, -1974.0 / 3959.0],
+            [
+                -851781.0 / 878810.0,
+                1648619.0 / 878810.0,
+                36519.0 / 878810.0,
+            ],
+            [705.0 / 12673.0, -2585.0 / 12673.0, 705.0 / 667.0],
+        ],
+        xyz,
+    )
+    .map(gamma)
+}
+fn advanced(name: &str, s: &str) -> Option<[u8; 4]> {
+    if s.contains(',') {
+        return None;
+    }
+    let normalized = s.replace('/', " / ");
+    let fields: Vec<_> = normalized.split_whitespace().collect();
+    let count = if name == "color" { 4 } else { 3 };
+    let alpha = if fields.len() == count {
+        255
+    } else if fields.len() == count + 2 && fields[count] == "/" {
+        if fields[count + 1] == "none" {
+            0
+        } else {
+            alpha(fields[count + 1])?
+        }
+    } else {
+        return None;
+    };
+    let rgb = if name == "color" {
+        let components = [
+            scaled(fields[1], 1.0)?,
+            scaled(fields[2], 1.0)?,
+            scaled(fields[3], 1.0)?,
+        ];
+        match fields[0].to_ascii_lowercase().as_str() {
+            "srgb" => components,
+            "srgb-linear" => components.map(gamma),
+            "display-p3" => xyz_srgb(matrix(
+                [
+                    [
+                        608311.0 / 1250200.0,
+                        189793.0 / 714400.0,
+                        198249.0 / 1000160.0,
+                    ],
+                    [
+                        35783.0 / 156275.0,
+                        247089.0 / 357200.0,
+                        198249.0 / 2500400.0,
+                    ],
+                    [0.0, 32229.0 / 714400.0, 5220557.0 / 5000800.0],
+                ],
+                components.map(linear),
+            )),
+            _ => return None,
+        }
+    } else {
+        let ok = name.starts_with("ok");
+        let light = scaled(fields[0], if ok { 1.0 } else { 100.0 })?
+            .clamp(0.0, if ok { 1.0 } else { 100.0 });
+        let polar = name.ends_with("lch");
+        let scale = if ok {
+            0.4
+        } else if polar {
+            150.0
+        } else {
+            125.0
+        };
+        let component = scaled(fields[1], scale)?;
+        let (a, b) = if polar {
+            let angle = hue(fields[2])?;
+            let chroma = component.max(0.0);
+            (chroma * angle.cos(), chroma * angle.sin())
+        } else {
+            (component, scaled(fields[2], scale)?)
+        };
+        if ok {
+            let lms = matrix(
+                [
+                    [1.0, 0.3963377773761749, 0.2158037573099136],
+                    [1.0, -0.1055613458156586, -0.0638541728258133],
+                    [1.0, -0.0894841775298119, -1.2914855480194092],
+                ],
+                [light, a, b],
+            )
+            .map(|v| v.powi(3));
+            xyz_srgb(matrix(
+                [
+                    [1.2268798758459243, -0.5578149944602171, 0.2813910456659647],
+                    [-0.0405757452148008, 1.112286803280317, -0.0717110580655164],
+                    [-0.0763729366746601, -0.4214933324022432, 1.5869240198367816],
+                ],
+                lms,
+            ))
+        } else {
+            let fy = (light + 16.0) / 116.0;
+            let inv = |f: f64| {
+                let cube = f.powi(3);
+                if cube > 216.0 / 24389.0 {
+                    cube
+                } else {
+                    (116.0 * f - 16.0) / (24389.0 / 27.0)
+                }
+            };
+            let xyz = [
+                inv(fy + a / 500.0) * (0.3457 / 0.3585),
+                inv(fy),
+                inv(fy - b / 200.0) * ((1.0 - 0.3457 - 0.3585) / 0.3585),
+            ];
+            xyz_srgb(matrix(
+                [
+                    [0.955473421488075, -0.02309845494876471, 0.06325924320057072],
+                    [
+                        -0.0283697093338637,
+                        1.0099953980813041,
+                        0.021041441191917323,
+                    ],
+                    [
+                        0.012314014864481998,
+                        -0.020507649298898964,
+                        1.330365926242124,
+                    ],
+                ],
+                xyz,
+            ))
+        }
+    };
+    if !rgb.iter().all(|c| c.is_finite()) {
+        return None;
+    }
+    Some([
+        byte(rgb[0] * 255.0),
+        byte(rgb[1] * 255.0),
+        byte(rgb[2] * 255.0),
+        alpha,
+    ])
+}
+
+#[cfg(test)]
+mod complete_color_tests {
+    use super::*;
+    #[test]
+    fn full_css_named_table_is_case_insensitive_and_has_all_synonyms() {
+        assert_eq!(NAMED_COLORS.len(), 148);
+        let mut names: Vec<_> = NAMED_COLORS.iter().map(|(n, _)| *n).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 148);
+        let source = format!(
+            "a{{ {} }}",
+            NAMED_COLORS
+                .iter()
+                .map(|(name, _)| format!("color:{};", name.to_ascii_uppercase()))
+                .collect::<String>()
+        );
+        assert_eq!(previews(&source, Language::Css).len(), 148);
+        for (a, b) in [
+            ("gray", "grey"),
+            ("darkgray", "darkgrey"),
+            ("dimgray", "dimgrey"),
+            ("lightgray", "lightgrey"),
+            ("lightslategray", "lightslategrey"),
+            ("slategray", "slategrey"),
+            ("darkslategray", "darkslategrey"),
+            ("aqua", "cyan"),
+            ("fuchsia", "magenta"),
+        ] {
+            assert_eq!(named(a), named(b));
+        }
+        assert_eq!(named("aliceblue"), Some([240, 248, 255, 255]));
+        assert_eq!(named("darkolivegreen"), Some([85, 107, 47, 255]));
+        assert_eq!(named("papayawhip"), Some([255, 239, 213, 255]));
+        assert_eq!(named("lightslategray"), Some([119, 136, 153, 255]));
+    }
+    #[test]
+    fn color4_static_spaces_use_reference_primaries_neutrals_and_alpha() {
+        for (literal, expected) in [
+            ("lab(100% 0 0)", [255, 255, 255, 255]),
+            ("lab(0 0 0)", [0, 0, 0, 255]),
+            ("lab(50% 0 0)", [119, 119, 119, 255]),
+            ("lch(50% 0 270deg / 25%)", [119, 119, 119, 64]),
+            ("oklab(0.5 0 0)", [99, 99, 99, 255]),
+            ("oklch(50% 0 1turn / .5)", [99, 99, 99, 128]),
+            ("color(srgb .25 .5 .75 / 50%)", [64, 128, 191, 128]),
+            ("color(srgb-linear .5 .5 .5)", [188, 188, 188, 255]),
+            ("color(display-p3 .5 .5 .5)", [128, 128, 128, 255]),
+            ("color(display-p3 1 0 0)", [255, 0, 0, 255]),
+        ] {
+            assert_eq!(
+                function(
+                    literal.split('(').next().unwrap(),
+                    literal
+                        .strip_suffix(')')
+                        .unwrap()
+                        .split_once('(')
+                        .unwrap()
+                        .1
+                ),
+                Some(expected),
+                "{literal}"
+            );
+        }
+        let red = advanced("oklab", "0.6279553606 0.2248630611 0.1258462985").unwrap();
+        for (actual, expected) in red[..3].iter().zip([255, 0, 0]) {
+            assert!((i32::from(*actual) - expected).abs() <= 1);
+        }
+        let source="a {color:lab(50% 0 0);background:oklch(.5 0 0);outline:color(display-p3 .5 .5 .5 / .5)}";
+        assert_eq!(previews(source, Language::Css).len(), 3);
+        for value in [
+            "lab(NaN 0 0)",
+            "color(unknown 1 0 0)",
+            "lab(50, 0, 0)",
+            "oklch(.5 calc(1) 20)",
+        ] {
+            assert!(previews(&format!("a{{color:{value}}}"), Language::Css).is_empty());
+        }
+    }
+    #[test]
+    fn quotes_comments_and_many_declarations_have_structural_boundaries() {
+        let source="a { background:url(\"x{\") #fff; /* { ; */ color:rgb(255 /* ) { ; */ 0 0); a:is(red) { color:blue; } }";
+        assert_eq!(
+            previews(source, Language::Css)
+                .iter()
+                .map(|p| p.rgba)
+                .collect::<Vec<_>>(),
+            vec![[255, 255, 255, 255], [255, 0, 0, 255], [0, 0, 255, 255]]
+        );
+        let source = format!("a{{{}}}", "color:red;".repeat(2000));
+        assert_eq!(previews(&source, Language::Css).len(), 2000);
+        assert_eq!(
+            function("rgb", "255/*note*/ 0 0 / 50%"),
+            Some([255, 0, 0, 128])
         );
     }
 }
