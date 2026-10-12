@@ -116,6 +116,15 @@ impl Default for AiSettings {
 /// list unbinds the action.
 pub type ShortcutOverrides = Vec<(String, Vec<String>)>;
 
+/// The insertion caret's appearance. Overwrite mode always uses a block.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CaretShape {
+    #[default]
+    Thin,
+    Block,
+    Underscore,
+}
+
 /// Editor → General / Appearance / Font / Code Style basics.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -133,6 +142,12 @@ pub struct EditorSettings {
     pub show_line_numbers: bool,
     pub relative_line_numbers: bool,
     pub show_whitespaces: bool,
+    pub show_leading_whitespaces: bool,
+    pub show_inner_whitespaces: bool,
+    pub show_trailing_whitespaces: bool,
+    pub show_line_separators: bool,
+    pub show_method_separators: bool,
+    pub show_css_color_preview: bool,
     pub show_indent_guides: bool,
     pub highlight_current_line: bool,
     pub right_margin: usize,
@@ -145,7 +160,11 @@ pub struct EditorSettings {
     pub inlay_type_hints: bool,
     pub caret_blinking: bool,
     pub caret_blink_period_ms: u64,
+    /// Legacy preference: true continues to force a block insertion caret.
     pub block_caret: bool,
+    pub caret_shape: CaretShape,
+    /// Thin-caret width / underscore thickness, in logical pixels (1..=10).
+    pub caret_width: u8,
     pub smooth_scrolling: bool,
     pub scroll_beyond_end: bool,
     pub highlight_matching_brace: bool,
@@ -251,6 +270,12 @@ impl Default for EditorSettings {
             show_line_numbers: true,
             relative_line_numbers: false,
             show_whitespaces: false,
+            show_leading_whitespaces: true,
+            show_inner_whitespaces: true,
+            show_trailing_whitespaces: true,
+            show_line_separators: false,
+            show_method_separators: false,
+            show_css_color_preview: true,
             show_indent_guides: true,
             highlight_current_line: true,
             right_margin: 120,
@@ -263,6 +288,8 @@ impl Default for EditorSettings {
             caret_blinking: true,
             caret_blink_period_ms: 500,
             block_caret: false,
+            caret_shape: CaretShape::Thin,
+            caret_width: 2,
             smooth_scrolling: true,
             scroll_beyond_end: true,
             highlight_matching_brace: true,
@@ -1879,5 +1906,58 @@ mod tests {
             ),
             ("rebase", true, true)
         );
+    }
+}
+
+#[cfg(test)]
+mod caret_settings_tests {
+    use super::*;
+
+    #[test]
+    fn old_block_preference_and_default_settings_survive_new_fields() {
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty.editor.caret_shape, CaretShape::Thin);
+        assert_eq!(empty.editor.caret_width, 2);
+        assert!(!empty.editor.block_caret);
+        let old: Settings =
+            serde_json::from_str(r#"{"editor":{"block_caret":true,"caret_blinking":false}}"#)
+                .unwrap();
+        assert!(old.editor.block_caret);
+        assert!(!old.editor.caret_blinking);
+        assert_eq!(old.editor.caret_shape, CaretShape::Thin);
+        assert_eq!(old.editor.caret_width, 2);
+    }
+
+    #[test]
+    fn every_shape_and_width_roundtrips_without_discarding_legacy_preference() {
+        for shape in [CaretShape::Thin, CaretShape::Block, CaretShape::Underscore] {
+            let settings = Settings {
+                editor: EditorSettings {
+                    caret_shape: shape,
+                    caret_width: 5,
+                    block_caret: true,
+                    ..EditorSettings::default()
+                },
+                ..Settings::default()
+            };
+            let encoded = serde_json::to_string(&settings).unwrap();
+            let decoded: Settings = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, settings);
+            assert!(encoded.contains(r#""block_caret":true"#));
+        }
+    }
+
+    #[test]
+    fn numeric_width_is_not_an_unchecked_floating_point_preference() {
+        let width: Settings = serde_json::from_str(r#"{"editor":{"caret_width":255}}"#).unwrap();
+        assert_eq!(width.editor.caret_width, 255);
+        // The renderer clamps representable out-of-range values without losing
+        // the other settings; invalid types retain normal checked-load errors.
+        for invalid in ["-1", "256", "1.5", "null", r#""wide""#] {
+            assert!(serde_json::from_str::<Settings>(&format!(
+                r#"{{"editor":{{"caret_width":{invalid}}}}}"#
+            ))
+            .is_err());
+        }
     }
 }

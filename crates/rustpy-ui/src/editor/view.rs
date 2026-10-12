@@ -15,10 +15,26 @@ use super::state::{Caret, EditOptions, EditorState};
 use crate::actions::{Action, Keymap};
 use crate::theme::{mono_family, rgb, UiTheme};
 
+type ColorCache = (
+    rustpy_text::DocumentId,
+    u64,
+    super::Language,
+    bool,
+    std::sync::Arc<Vec<super::color_preview::ColorPreview>>,
+);
+
 /// Per-tab view state that is not part of the document model.
 pub struct EditorView {
     pub id: egui::Id,
-    blink_anchor: f64,
+    blink: super::caret::BlinkState,
+    method_cache: Option<(
+        rustpy_text::DocumentId,
+        u64,
+        super::Language,
+        bool,
+        Vec<super::method_separators::MethodSeparator>,
+    )>,
+    color_cache: Option<ColorCache>,
     drag_anchor: Option<TextSize>,
     pub zoom_delta: f32,
     last_click_time: f64,
@@ -84,7 +100,9 @@ impl EditorView {
     pub fn new(id: egui::Id) -> Self {
         Self {
             id,
-            blink_anchor: 0.0,
+            blink: super::caret::BlinkState::default(),
+            method_cache: None,
+            color_cache: None,
             drag_anchor: None,
             zoom_delta: 0.0,
             last_click_time: -10.0,
@@ -420,6 +438,71 @@ pub fn show(
     // Rendered documentation comments and reader mode follow the settings.
     super::doc_render::sync(state, cfg.settings);
     let reader_mode = super::doc_render::reader_mode(state);
+    let methods = if cfg.settings.show_method_separators {
+        let identity = state.doc.identity();
+        let version = state.doc.version();
+        let language = state.language;
+        let large = state.is_large_file();
+        if !view
+            .method_cache
+            .as_ref()
+            .is_some_and(|(id, v, lang, big, _)| {
+                *id == identity && *v == version && *lang == language && *big == large
+            })
+        {
+            let boundaries = super::method_separators::boundaries(state);
+            view.method_cache = Some((identity, version, language, large, boundaries));
+        }
+        view.method_cache.as_ref().unwrap().4.clone()
+    } else {
+        Vec::new()
+    };
+    let colors = if cfg.settings.show_css_color_preview {
+        let identity = state.doc.identity();
+        let version = state.doc.version();
+        let language = state.language;
+        let large = state.is_large_file();
+        if !view
+            .color_cache
+            .as_ref()
+            .is_some_and(|(id, v, lang, big, _)| {
+                *id == identity && *v == version && *lang == language && *big == large
+            })
+        {
+            let mut colors =
+                if large || !matches!(language, super::Language::Css | super::Language::Html) {
+                    Vec::new()
+                } else {
+                    super::color_preview::previews(&state.doc.text(), language)
+                };
+            colors.sort_by_key(|color| color.range.start());
+            view.color_cache = Some((
+                identity,
+                version,
+                language,
+                large,
+                std::sync::Arc::new(colors),
+            ));
+        }
+        view.color_cache.as_ref().unwrap().4.clone()
+    } else {
+        std::sync::Arc::new(Vec::new())
+    };
+    let mut colors_per_line =
+        std::collections::HashMap::<usize, Vec<&super::color_preview::ColorPreview>>::new();
+    for color in colors.iter() {
+        colors_per_line
+            .entry(state.doc.line_of(color.range.start()))
+            .or_default()
+            .push(color);
+    }
+    let color_preview_w = (colors_per_line
+        .values()
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0)
+        .min(8)
+        * 12) as f32;
     let line_spacing = cfg.settings.line_spacing
         * if reader_mode && cfg.settings.reader_mode.increase_line_height {
             1.25
@@ -438,7 +521,8 @@ pub fn show(
         digits as f32 * char_w + 34.0
     } else {
         24.0
-    }) + annotation_w;
+    }) + annotation_w
+        + color_preview_w;
     let tab_size = cfg.opts.tab_size;
     // Folding: "collapse by default" settings once per file; no folds while
     // folding is off; the primary caret is never inside a hidden region.
@@ -675,6 +759,9 @@ pub fn show(
             ui.memory_mut(|m| m.surrender_focus(view.id));
         }
         let focused = resp.has_focus() && cfg.keyboard;
+        if focused && !view.focused {
+            view.blink.reset(ui.input(|i| i.time));
+        }
         view.focused = focused;
         if focused {
             ui.memory_mut(|m| m.set_focus_lock_filter(view.id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
@@ -820,6 +907,14 @@ pub fn show(
             layouts.push(LineLayout { line, galley, origin, map, hints: hint_layout });
         }
 
+        // Boundaries are source positions; folding/wrapping determine their visible rows anew.
+        for boundary in &methods {
+            if let Some(ll) = layouts.iter().find(|ll| ll.line == boundary.line) {
+                let y = ll.origin.y - 1.0;
+                painter.line_segment([Pos2::new(text_origin.x, y), Pos2::new(clip.right(), y)], Stroke::new(1.0, rgb(cfg.scheme.editor.gutter_separator)));
+            }
+        }
+
         // ---- selection ----------------------------------------------------
         let sel_color = if focused { rgb(cfg.scheme.editor.selection) } else { rgb(cfg.scheme.editor.selection_inactive) };
         for caret in &state.carets {
@@ -953,25 +1048,45 @@ pub fn show(
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
                 }
             }
-            if cfg.settings.show_whitespaces {
+            if cfg.settings.show_whitespaces || cfg.settings.show_line_separators {
                 let text = state.doc.line_text(ll.line);
-                let mut col = 0usize;
+                let hidden = super::doc_render::hidden_inline_comment_start(state, ll.line);
+                let options = super::whitespace_marks::Options {
+                    leading: cfg.settings.show_whitespaces && cfg.settings.show_leading_whitespaces,
+                    inner: cfg.settings.show_whitespaces && cfg.settings.show_inner_whitespaces,
+                    trailing: cfg.settings.show_whitespaces && cfg.settings.show_trailing_whitespaces,
+                    line_endings: cfg.settings.show_line_separators,
+                    tab_size,
+                };
                 let ws = rgb(cfg.scheme.editor.whitespace);
-                let hidden_comment = super::doc_render::hidden_inline_comment_start(state, ll.line);
-                for (byte, c) in text.char_indices() {
-                    let w = char_width(c, tab_size, col);
-                    if hidden_comment.is_some_and(|start| byte >= start) {
-                        col += w;
-                        continue;
+                for mark in super::whitespace_marks::line_markers(&state.doc, ll.line, options) {
+                    let byte = usize::from(mark.offset - state.doc.line_range(ll.line).start());
+                    if hidden.is_some_and(|start| byte >= start) { continue; }
+                    let index = source_glyph_index(ll, &text, mark.char_index, tab_size);
+                    match mark.kind {
+                        super::whitespace_marks::Kind::Space => {
+                            for rect in glyph_span_rects(ll, index, 1) {
+                                painter.circle_filled(ll.origin + rect.center().to_vec2(), 1.0, ws);
+                            }
+                        }
+                        super::whitespace_marks::Kind::Tab => {
+                            for rect in glyph_span_rects(ll, index, mark.width) {
+                                let rect = rect.translate(ll.origin.to_vec2());
+                                let y = rect.center().y;
+                                let left = rect.left() + 1.0;
+                                let right = (rect.right() - 1.0).max(left);
+                                painter.line_segment([Pos2::new(left, y), Pos2::new(right, y)], Stroke::new(1.0, ws));
+                                if right - left > 3.0 {
+                                    painter.line_segment([Pos2::new(right - 2.0, y - 2.0), Pos2::new(right, y)], Stroke::new(1.0, ws));
+                                    painter.line_segment([Pos2::new(right - 2.0, y + 2.0), Pos2::new(right, y)], Stroke::new(1.0, ws));
+                                }
+                            }
+                        }
+                        super::whitespace_marks::Kind::LineEnding(_) => {
+                            let rect = ll.galley.pos_from_cursor(CCursor::new(index));
+                            painter.text(ll.origin + Vec2::new(rect.min.x + 2.0, rect.center().y), Align2::LEFT_CENTER, "↵", font_id.clone(), ws);
+                        }
                     }
-                    let x = ll.origin.x + col as f32 * char_w;
-                    let cy = ll.origin.y + line_h / 2.0;
-                    if c == ' ' {
-                        painter.circle_filled(Pos2::new(x + char_w / 2.0, cy), 1.0, ws);
-                    } else if c == '\t' {
-                        painter.line_segment([Pos2::new(x + 2.0, cy), Pos2::new(x + w as f32 * char_w - 2.0, cy)], Stroke::new(1.0, ws));
-                    }
-                    col += w;
                 }
             }
         }
@@ -1035,7 +1150,7 @@ pub fn show(
 
         // ---- carets -----------------------------------------------------------
         let time = ui.input(|i| i.time);
-        let blink_on = !cfg.settings.caret_blinking || ((time - view.blink_anchor) * 1000.0 / cfg.settings.caret_blink_period_ms as f64) as u64 % 2 == 0;
+        let blink_on = view.blink.visible(time, cfg.settings);
         let mut primary_caret_rect = None;
         for (i, caret) in state.carets.iter().enumerate() {
             let p = state.doc.offset_to_position(caret.head());
@@ -1050,7 +1165,14 @@ pub fn show(
                 }
                 None => text_origin.x + p.column as f32 * char_w,
             };
-            let rect = if cfg.settings.block_caret || state.overwrite_mode { Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, line_h)) } else { Rect::from_min_size(Pos2::new(x - 1.0, y), Vec2::new(2.0, line_h)) };
+            let cell = layouts.iter().find(|ll| ll.line == line).and_then(|ll| {
+                let text = state.doc.line_text(line);
+                let index = source_glyph_index(ll, &text, p.column as usize, tab_size);
+                let width = source_glyph_len(&text, p.column as usize, tab_size);
+                glyph_span_rects(ll, index, width).first().copied()
+                    .map(|rect| rect.translate(ll.origin.to_vec2()))
+            }).unwrap_or_else(|| Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, line_h)));
+            let rect = super::caret::caret_rect(cell.min, Vec2::new(cell.width().max(1.0), line_h), cfg.settings, state.overwrite_mode);
             if i == 0 {
                 primary_caret_rect = Some(rect);
             }
@@ -1074,8 +1196,10 @@ pub fn show(
                 painter.rect_filled(Rect::from_min_size(Pos2::new(x - 1.0, y), Vec2::new(2.0, line_h)), 0.0, rgb(cfg.scheme.editor.caret).gamma_multiply(0.7));
             }
         }
-        if focused && cfg.settings.caret_blinking {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(cfg.settings.caret_blink_period_ms));
+        if focused {
+            if let Some(delay) = view.blink.next_repaint(time, cfg.settings) {
+                ui.ctx().request_repaint_after(delay);
+            }
         }
         view.caret_screen_rect = primary_caret_rect;
         if let Some(rect) = primary_caret_rect {
@@ -1118,7 +1242,7 @@ pub fn show(
         let mut fold_clicks: Vec<usize> = Vec::new();
         let gutter_hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| gutter_rect.contains(p));
         if !cfg.coverage.is_empty() {
-            let x0 = gutter_rect.left() + annotation_w + 1.0;
+            let x0 = gutter_rect.left() + annotation_w + color_preview_w + 1.0;
             for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
                 if row_sub[row] != 0 {
                     continue;
@@ -1161,6 +1285,39 @@ pub fn show(
             }
             let y = row_y(row) + line_h / 2.0;
             let rendered_doc = doc_at_line(line).is_some();
+            if !rendered_doc {
+                if let Some(colors) = colors_per_line.get(&line) {
+                    let width = 12.0;
+                    let visible = if colors.len() > 8 { 7 } else { colors.len() };
+                    for (index, color) in colors.iter().take(visible).enumerate() {
+                        let rect = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + width * (index as f32 + 0.5), y), Vec2::new((width - 2.0).max(1.0), 10.0));
+                        painter.rect_filled(rect, 0.0, Color32::from_gray(210));
+                        for (x, y) in [(0.0, 0.0), (0.5, 0.5)] {
+                            painter.rect_filled(Rect::from_min_size(rect.min + Vec2::new(rect.width() * x, rect.height() * y), rect.size() * 0.5), 0.0, Color32::from_gray(120));
+                        }
+                        painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(color.rgba[0], color.rgba[1], color.rgba[2], color.rgba[3]));
+                        painter.rect_stroke(rect, 0.0, Stroke::new(1.0, rgb(cfg.scheme.editor.gutter_separator)), egui::StrokeKind::Inside);
+                        ui.interact(rect, view.id.with(("css_color", color.range.start())), Sense::hover()).on_hover_text(format!("{}\nRGBA({}, {}, {}, {})", state.doc.slice(color.range), color.rgba[0], color.rgba[1], color.rgba[2], color.rgba[3]));
+                    }
+                    if colors.len() > visible {
+                        let rect = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + width * 7.5, y), Vec2::new(10.0, 10.0));
+                        painter.text(rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(11.0), cfg.theme.text);
+                        ui.interact(rect, view.id.with(("css_color_overflow", line)), Sense::hover()).on_hover_ui(|ui| {
+                            ui.label(format!("{} more colors", colors.len() - visible));
+                            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                                for color in colors.iter().skip(visible) {
+                                    ui.horizontal(|ui| {
+                                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                        ui.painter().rect_filled(rect, 0.0, Color32::from_gray(150));
+                                        ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(color.rgba[0], color.rgba[1], color.rgba[2], color.rgba[3]));
+                                        ui.label(state.doc.slice(color.range));
+                                    });
+                                }
+                            });
+                        });
+                    }
+                }
+            }
             if cfg.settings.show_line_numbers && !rendered_doc {
                 let is_current = line == primary_line;
                 let n = if cfg.settings.relative_line_numbers && !is_current { (line as i64 - primary_line as i64).unsigned_abs() as usize } else { line + 1 };
@@ -1168,7 +1325,7 @@ pub fn show(
                 painter.text(Pos2::new(gutter_rect.right() - 18.0, y), Align2::RIGHT_CENTER, n.to_string(), num_font.clone(), color);
             }
             if let Some((_, glyph)) = cfg.breakpoints.iter().find(|(l, _)| *l == line) {
-                let c = Pos2::new(gutter_rect.left() + annotation_w + 9.0, y);
+                let c = Pos2::new(gutter_rect.left() + annotation_w + color_preview_w + 9.0, y);
                 paint_breakpoint(&painter, c, *glyph, rgb(cfg.scheme.editor.gutter_background));
                 // The glyph takes its own clicks: click removes, right-click edits.
                 let r = ui.interact(Rect::from_center_size(c, Vec2::new(16.0, line_h)), view.id.with(("bp", line)), Sense::click());
@@ -1201,13 +1358,13 @@ pub fn show(
                 }
             }
             if cfg.exec_line == Some(line) {
-                let x = gutter_rect.left() + annotation_w + 23.0;
+                let x = gutter_rect.left() + annotation_w + color_preview_w + 23.0;
                 let tri = [Pos2::new(x - 4.0, y - 5.0), Pos2::new(x + 4.0, y), Pos2::new(x - 4.0, y + 5.0)];
                 painter.add(egui::Shape::convex_polygon(tri.to_vec(), Color32::from_rgb(0xF0, 0xD0, 0x50), Stroke::NONE));
             }
             if cfg.run_lines.contains(&line) {
                 let has_bp = cfg.breakpoints.iter().any(|(l, _)| *l == line);
-                let icon = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + if has_bp { 22.0 } else { 9.0 }, y), Vec2::splat(12.0));
+                let icon = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + color_preview_w + if has_bp { 22.0 } else { 9.0 }, y), Vec2::splat(12.0));
                 let r = ui.interact(icon, view.id.with(("run", line)), Sense::click());
                 let c = if r.hovered() { Color32::from_rgb(0x6C, 0xC6, 0x6C) } else { Color32::from_rgb(0x59, 0xA8, 0x69) };
                 let tri = [Pos2::new(icon.left() + 2.0, icon.top() + 1.0), Pos2::new(icon.right() - 1.0, icon.center().y), Pos2::new(icon.left() + 2.0, icon.bottom() - 1.0)];
@@ -1276,7 +1433,7 @@ pub fn show(
                 let Some(row) = line_row(r.first_line).filter(|row| (first_row..last_row).contains(row)) else { continue };
                 // The icon shows what is drawn: a caret inside or a fold shows the source.
                 let rendered = doc_at_line(r.first_line).is_some();
-                let x = gutter_rect.left() + annotation_w + if cfg.breakpoints.iter().any(|(l, _)| *l == r.first_line) { 22.0 } else { 9.0 };
+                let x = gutter_rect.left() + annotation_w + color_preview_w + if cfg.breakpoints.iter().any(|(l, _)| *l == r.first_line) { 22.0 } else { 9.0 };
                 let icon = Rect::from_center_size(Pos2::new(x, row_y(row) + line_h / 2.0), Vec2::new(9.0, 11.0));
                 let resp = ui.interact(icon.expand(2.0), view.id.with(("doc_toggle", r.first_line)), Sense::click());
                 if rendered || gutter_hovered || resp.hovered() {
@@ -1621,7 +1778,7 @@ pub fn show(
                     Some(region) => super::doc_render::source_offset(state, region, pos.line as usize),
                     None => state.doc.position_to_offset(pos),
                 };
-                view.blink_anchor = time;
+                view.blink.reset(time);
                 let mut marker_click = false;
                 if pointer.x < text_origin.x - 6.0 && resp.clicked() {
                     // Gutter click (line numbers and the breakpoint strip) toggles a
@@ -1756,7 +1913,7 @@ pub fn show(
                         if !mods.ctrl && !mods.alt {
                             state.insert_text(&t, cfg.opts);
                             view.typed.push_str(&t);
-                            view.blink_anchor = time;
+                            view.blink.reset(time);
                         }
                     }
                     egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
@@ -1784,7 +1941,7 @@ pub fn show(
                     egui::Event::Key { key: egui::Key::ControlLeft | egui::Key::ControlRight, pressed, repeat: false, modifiers, .. } => view.track_ctrl(pressed, modifiers, time),
                     egui::Event::Key { key, pressed: true, modifiers, .. } if view.clones_caret(key, modifiers) => {
                         let action = if key == egui::Key::ArrowUp { Action::AddCaretAbove } else { Action::AddCaretBelow };
-                        view.blink_anchor = time;
+                        view.blink.reset(time);
                         handle_editor_action(action, state, cfg.opts);
                         events.push(ViewEvent::Performed(action));
                         // Ctrl+Up/Down must not also reach the IDE keymap (Scroll Up/Down).
@@ -1792,7 +1949,7 @@ pub fn show(
                     }
                     egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
                         if let Some(action) = cfg.keymap.lookup_key(key, physical_key, modifiers) {
-                            view.blink_anchor = time;
+                            view.blink.reset(time);
                             if handle_editor_action(action, state, cfg.opts) {
                                 events.push(ViewEvent::Performed(action));
                                 // Ctrl chords the editor handled must not reach egui's own
@@ -2228,7 +2385,7 @@ fn append_reader_segment(
     let split = hidden_comment.unwrap_or(end).clamp(start, end);
     if start < split {
         job.append(
-            &expand_tabs_simple(&text[start..split], tab_size),
+            &expand_source_segment(text, start, split, tab_size),
             0.0,
             format.clone(),
         );
@@ -2240,7 +2397,7 @@ fn append_reader_segment(
         hidden.strikethrough = Stroke::NONE;
         hidden.background = Color32::TRANSPARENT;
         job.append(
-            &expand_tabs_simple(&text[split..end], tab_size),
+            &expand_source_segment(text, split, end, tab_size),
             0.0,
             hidden,
         );
@@ -2424,6 +2581,65 @@ fn paint_text_range(
     }
 }
 
+/// Source glyphs start after hints at the same source offset, including at wrap boundaries.
+fn source_glyph_index(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> usize {
+    display_col_of(ll, text, col, tab_size)
+        + ll.hints
+            .iter()
+            .filter(|(src, _, _)| *src == col)
+            .map(|(_, _, len)| *len)
+            .sum::<usize>()
+}
+fn source_glyph_len(text: &str, col: usize, tab_size: usize) -> usize {
+    let column = text
+        .chars()
+        .take(col)
+        .fold(0, |n, c| n + char_width(c, tab_size.max(1), n));
+    match text.chars().nth(col) {
+        Some('\t') => char_width('\t', tab_size.max(1), column),
+        Some(_) => 1,
+        None => 0,
+    }
+}
+/// Actual glyph rectangles, grouped by visual row so expanded tabs never cross a row's clip.
+fn glyph_span_rects(ll: &LineLayout, index: usize, len: usize) -> Vec<Rect> {
+    let mut base = 0;
+    let mut rects = Vec::new();
+    for row in &ll.galley.rows {
+        let start = index.saturating_sub(base).min(row.glyphs.len());
+        let end = (index + len).saturating_sub(base).min(row.glyphs.len());
+        if start < end {
+            let first = &row.glyphs[start];
+            let last = &row.glyphs[end - 1];
+            rects.push(Rect::from_min_max(
+                Pos2::new(row.pos.x + first.pos.x, row.pos.y),
+                Pos2::new(
+                    row.pos.x + last.pos.x + last.advance_width,
+                    row.pos.y + row.size.y,
+                ),
+            ));
+        }
+        base += row.glyphs.len() + usize::from(row.ends_with_newline);
+    }
+    rects
+}
+fn expand_source_segment(text: &str, start: usize, end: usize, tab_size: usize) -> String {
+    let mut column = text[..start]
+        .chars()
+        .fold(0, |n, c| n + char_width(c, tab_size.max(1), n));
+    let mut output = String::new();
+    for c in text[start..end].chars() {
+        let width = char_width(c, tab_size.max(1), column);
+        if c == '\t' {
+            output.extend(std::iter::repeat_n(' ', width));
+        } else {
+            output.push(c);
+        }
+        column += width;
+    }
+    output
+}
+
 /// Position (x, y offset) of a source column inside a laid-out (possibly wrapped) line.
 fn pos_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> Pos2 {
     let r = ll
@@ -2486,13 +2702,6 @@ fn expand_tabs(text: &str, tab_size: usize) -> (String, Option<Vec<usize>>) {
     (out, Some(map))
 }
 
-fn expand_tabs_simple(seg: &str, tab_size: usize) -> String {
-    if !seg.contains('\t') {
-        return seg.to_string();
-    }
-    seg.replace('\t', &" ".repeat(tab_size))
-}
-
 /// Display → source char map for a line with inlay hints (tabs expanded to
 /// `tab_size` spaces like the layout does). Returns the map and the hints as
 /// `(source char index, display start, label chars)`.
@@ -2507,6 +2716,7 @@ fn display_map_with_hints(
     let mut out = Vec::new();
     let mut hi = 0usize;
     let mut ci = 0usize;
+    let mut column = 0usize;
     for (bi, c) in text.char_indices() {
         while hi < hints.len() && hints[hi].0 <= bi {
             let len = hints[hi].1.chars().count();
@@ -2517,12 +2727,13 @@ fn display_map_with_hints(
             hi += 1;
         }
         if c == '\t' {
-            for _ in 0..tab_size {
+            for _ in 0..char_width(c, tab_size.max(1), column) {
                 map.push(ci);
             }
         } else {
             map.push(ci);
         }
+        column += char_width(c, tab_size.max(1), column);
         ci += 1;
     }
     while hi < hints.len() {
@@ -3174,3 +3385,7 @@ mod session_scroll_tests {
         assert_eq!(session_scroll_row(10, &[], &[]), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "view_appearance_tests.rs"]
+mod appearance_tests;
