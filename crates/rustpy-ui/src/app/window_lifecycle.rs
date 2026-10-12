@@ -156,17 +156,25 @@ impl IdeApp {
             };
         }
         for tab in &self.tabs {
-            if let Some(stamp) = quit.discarded.get(&tab.view.id) {
-                if stamp != &Self::quit_tab_stamp(tab) {
-                    return QuitProgress::Rejected {
-                        message: "An editor changed after its discard decision".into(),
-                    };
-                }
-            } else if tab.has_unsaved_changes() {
+            if !quit.discarded.contains_key(&tab.view.id) && tab.has_unsaved_changes() {
                 return QuitProgress::PendingDocument {
                     view_id: tab.view.id,
                     title: tab.state.title(),
                     error: quit.error.clone(),
+                };
+            }
+        }
+        // Check staged decisions only at readiness, before any workspace write.
+        // Waiting for another document must not serialize discarded notebooks
+        // on every modal paint, but a changed or missing editor still rejects Quit.
+        for (view_id, stamp) in &quit.discarded {
+            if !self
+                .tabs
+                .iter()
+                .any(|tab| tab.view.id == *view_id && stamp == &Self::quit_tab_stamp(tab))
+            {
+                return QuitProgress::Rejected {
+                    message: "An editor changed after its discard decision".into(),
                 };
             }
         }
@@ -551,7 +559,14 @@ impl IdeApp {
                 &self.external_changes,
                 self.safe_mode,
                 &self.settings.terminal,
-                &self.settings.trusted_projects
+                &self.settings.trusted_projects,
+                (
+                    &self.terminal_on_start,
+                    self.startup_terminal_session,
+                    &self.pending_tool,
+                    self.startup_tasks_done,
+                    self.pending_action,
+                )
             )
         );
         digest(state.as_bytes())
@@ -771,6 +786,55 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), original_bytes);
     }
     #[test]
+    fn staged_notebook_change_is_rejected_at_readiness_before_workspace_save() {
+        let (dir, mut app) = fixture();
+        let path = dir.path().join("staged.ipynb");
+        let bytes = serde_json::to_vec(&rustpy_notebook::new_notebook().to_json()).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        app.open_file(&path);
+        let index = app
+            .tabs
+            .iter()
+            .position(|tab| tab.state.path.as_ref() == Some(&path))
+            .unwrap();
+        let tab = app.tabs.remove(index);
+        app.tabs.insert(0, tab);
+        let id = app.tabs[0].view.id;
+        let notebook = app.tabs[0].notebook.as_mut().unwrap();
+        notebook.nb.cells[0].source = "first intent\n".into();
+        notebook.dirty = true;
+        assert!(
+            matches!(app.prepare_coordinated_quit("staged"), QuitProgress::PendingDocument { view_id, .. } if view_id == id)
+        );
+        assert!(matches!(
+            app.answer_coordinated_quit("staged", QuitAnswer::Discard),
+            QuitProgress::PendingDocument { .. }
+        ));
+        app.tabs[0].notebook.as_mut().unwrap().nb.cells[0].source = "changed intent\n".into();
+        let changed = app.tabs[0].notebook.as_ref().unwrap().nb.to_json();
+        assert!(matches!(
+            app.poll_coordinated_quit("staged"),
+            QuitProgress::PendingDocument { .. }
+        ));
+        assert!(matches!(
+            app.answer_coordinated_quit("staged", QuitAnswer::Discard),
+            QuitProgress::PendingDocument { .. }
+        ));
+        let workspace_path = Workspace::path_for(dir.path());
+        let workspace_before = std::fs::read(&workspace_path).ok();
+        assert!(matches!(
+            app.answer_coordinated_quit("staged", QuitAnswer::Discard),
+            QuitProgress::Rejected { .. }
+        ));
+        assert_eq!(std::fs::read(workspace_path).ok(), workspace_before);
+        assert_eq!(app.abort_coordinated_quit("staged"), QuitProgress::Aborted);
+        assert_eq!(app.tabs.len(), 3);
+        assert_eq!(app.tabs[0].notebook.as_ref().unwrap().nb.to_json(), changed);
+        assert!(app.tabs[0].notebook.as_ref().unwrap().dirty);
+        assert!(!app.tabs[0].state.doc.is_modified());
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+    #[test]
     fn damaged_workspace_prepares_only_without_explicit_pending_intent() {
         let dir = tempfile::tempdir().unwrap();
         let path = Workspace::path_for(dir.path());
@@ -940,6 +1004,24 @@ mod tests {
     fn prepared_guard_rechecks_current_workspace_domains() {
         type Change = fn(&mut IdeApp, &Path);
         let changes: &[(&str, Change)] = &[
+            ("deferred terminal command", |app, _| {
+                app.terminal_on_start = Some("echo pending".into());
+            }),
+            ("deferred terminal session", |app, _| {
+                app.startup_terminal_session = Some(987);
+            }),
+            ("pending tool", |app, _| {
+                app.pending_tool = Some(rustpy_settings::ExternalTool {
+                    name: "Pending tool".into(),
+                    ..Default::default()
+                });
+            }),
+            ("startup task completion", |app, _| {
+                app.startup_tasks_done = !app.startup_tasks_done;
+            }),
+            ("pending action", |app, _| {
+                app.pending_action = Some(Action::Save);
+            }),
             ("disk baseline", |app, root| {
                 app.disk_revisions.insert(
                     root.join("first.py"),
