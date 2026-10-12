@@ -834,6 +834,107 @@ mod workspace_recovery_tests {
 #[cfg(test)]
 mod editor_layout_tests {
     use super::*;
+    #[test]
+    fn reattaching_unloaded_large_file_retains_pending_session_positions() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("large.txt");
+        let line = format!("{}\n", "x".repeat(1023));
+        std::fs::write(&path, line.repeat(21 * 1024)).unwrap();
+        let mut app = owned_app(root.path());
+        app.open_file(&path);
+        assert!(app.is_large_file_placeholder(0));
+        let position = SessionPosition {
+            caret: rustpy_text::Position::new(600, 9),
+            scroll_line: 580,
+        };
+        let view_id = app.tabs[0].view.id;
+        {
+            let tab = &mut app.tabs[0];
+            tab.view
+                .restore_session_position(&mut tab.state, position, false);
+        }
+        app.detached = Some(0);
+        app.reattach_editor();
+        assert!(app.detached.is_none());
+        assert!(app.is_large_file_placeholder(0));
+        assert_eq!(app.tabs[0].view.id, view_id);
+        assert_eq!(
+            app.tabs[0].view.session_position(&app.tabs[0].state),
+            position
+        );
+        assert!(app.save_workspace());
+        let saved = Workspace::try_load(root.path()).unwrap();
+        assert_eq!(saved.open_files[0].caret_line, 600);
+        assert_eq!(saved.open_files[0].caret_column, 9);
+        assert_eq!(saved.open_files[0].scroll_line, 580);
+    }
+    #[test]
+    fn detached_editor_root_group_does_not_overwrite_restored_scroll() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("detached.txt");
+        std::fs::write(
+            &path,
+            (0..200)
+                .map(|n| format!("line {n:04}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        let mut app = owned_app(root.path());
+        app.open_file(&path);
+        app.detached = Some(0);
+        let position = SessionPosition {
+            caret: rustpy_text::Position::new(36, 3),
+            scroll_line: 28,
+        };
+        {
+            let tab = &mut app.tabs[0];
+            tab.view
+                .restore_session_position(&mut tab.state, position, true);
+        }
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(720.0, 430.0),
+            )),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            ctx.run_ui(input(), |ui| app.detached_window(ui.ctx()))
+                .drop_without_applying_deltas();
+            assert_eq!(
+                app.tabs[0].view.session_position(&app.tabs[0].state),
+                position
+            );
+            ctx.run_ui(input(), |ui| app.group_area(ui, 0))
+                .drop_without_applying_deltas();
+            assert_eq!(
+                app.tabs[0].view.session_position(&app.tabs[0].state),
+                position,
+                "the root group must not render over the detached editor's viewport position"
+            );
+        }
+        assert!(app.save_workspace());
+        let saved = Workspace::try_load(root.path()).unwrap();
+        assert_eq!(saved.open_files[0].scroll_line, 28);
+        assert_eq!(saved.open_files[0].caret_line, 36);
+        assert_eq!(saved.editor_layout.unwrap().detached.unwrap().path, path);
+        app.reattach_editor();
+        for _ in 0..3 {
+            ctx.run_ui(input(), |ui| app.group_area(ui, 0))
+                .drop_without_applying_deltas();
+            assert_eq!(
+                app.tabs[0].view.session_position(&app.tabs[0].state),
+                position
+            );
+        }
+        assert!(app.detached.is_none());
+        assert!(app.save_workspace());
+        let saved = Workspace::try_load(root.path()).unwrap();
+        assert_eq!(saved.open_files[0].scroll_line, 28);
+        assert!(saved.editor_layout.unwrap().detached.is_none());
+    }
     fn owned_app(root: &Path) -> IdeApp {
         let mut settings = Settings::default();
         settings.trust_project(root);

@@ -3417,10 +3417,25 @@ impl IdeApp {
         });
         self.reconcile_document_markers();
         if reattach {
-            self.detached = None;
-            self.active = Some(i);
-            self.focus_editor = true;
+            self.reattach_editor();
         }
+    }
+
+    /// Moving the editor back changes its parent ScrollArea identity. Restore
+    /// the detached viewport position before the root group first renders it.
+    fn reattach_editor(&mut self) {
+        let Some(i) = self.detached.take() else {
+            return;
+        };
+        let loaded = !self.is_large_file_placeholder(i);
+        let Some(tab) = self.tabs.get_mut(i) else {
+            return;
+        };
+        let position = tab.view.session_position(&tab.state);
+        tab.view
+            .restore_session_position(&mut tab.state, position, loaded);
+        self.active = Some(i);
+        self.focus_editor = true;
     }
 
     /// Sends the HTTP request whose block contains `line` of tab `i`.
@@ -6362,10 +6377,7 @@ impl IdeApp {
                 }
             }
             ReattachTab => {
-                if let Some(i) = self.detached.take() {
-                    self.active = Some(i.min(self.tabs.len().saturating_sub(1)));
-                    self.focus_editor = true;
-                }
+                self.reattach_editor();
             }
             RunTestsInFile => {
                 let path = self
@@ -7670,6 +7682,19 @@ impl IdeApp {
                 .rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
             return;
         };
+        if self.detached == Some(i) {
+            // A detached tab has one rendering owner. Rendering its EditorView
+            // here as well would overwrite viewport state from the OS window.
+            ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.label("This editor is open in a separate window.");
+                    if ui.button("Reattach").clicked() {
+                        self.reattach_editor();
+                    }
+                });
+            });
+            return;
+        }
         if self.active != Some(i) {
             // Inactive group: draw its editor without keyboard focus; clicking it activates the group.
             let opts = self.edit_options_for(i);
