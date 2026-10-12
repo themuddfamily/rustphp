@@ -1988,7 +1988,20 @@ mod tests {
                 vec!["item", "count", "args", "kwargs"],
                 "{format:?}: {output}"
             );
-            assert_eq!(parsed.params[0].1, None, "unknown types stay empty");
+            // Field-based formats retain an explicit empty :type/@type value;
+            // Google/NumPy normalize their empty inline type slot to None.
+            let empty_type = match format {
+                DocstringFormat::ReStructuredText | DocstringFormat::Epytext => Some(""),
+                DocstringFormat::Google | DocstringFormat::NumPy => None,
+                DocstringFormat::Plain => unreachable!(),
+            };
+            for index in [0, 2, 3] {
+                assert_eq!(
+                    parsed.params[index].1.as_deref(),
+                    empty_type,
+                    "{format:?}: unknown types must remain exactly empty"
+                );
+            }
             assert_eq!(parsed.params[1].1.as_deref(), Some("int"));
             assert!(generate_with_options(&out_db, &out_file, at, format, options).is_none());
             assert!(
