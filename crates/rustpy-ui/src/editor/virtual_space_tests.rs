@@ -129,9 +129,17 @@ fn payload_paste_and_enter_materialize_virtual_space_in_one_undo_step() {
     assert_eq!(state.doc.text(), "π\nx");
     state.set_virtual_carets(vec![position(0, 3)]);
     state.newline(&EditOptions::default());
-    assert_eq!(state.doc.text(), "π  \n\nx");
+    // Enter materializes its input position, then applies the existing Enter
+    // policy that removes whitespace before the newline.
+    assert_eq!(state.doc.text(), "π\n\nx");
+    assert_eq!(state.virtual_caret(0), position(1, 0));
     assert!(state.undo());
     assert_eq!(state.doc.text(), "π\nx");
+    assert_eq!(state.virtual_caret(0), position(0, 3));
+    assert!(!state.undo(), "padding and Enter form one history entry");
+    assert!(state.redo());
+    assert_eq!(state.doc.text(), "π\n\nx");
+    assert_eq!(state.virtual_caret(0), position(1, 0));
 }
 
 #[test]
