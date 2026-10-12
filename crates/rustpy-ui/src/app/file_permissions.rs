@@ -351,6 +351,218 @@ fn permissions_for(metadata: &Metadata, readonly: bool, restore: Option<u32>) ->
     permissions
 }
 
+impl super::IdeApp {
+    fn permission_protection(&self, index: usize) -> Protection {
+        let tab = &self.tabs[index];
+        if tab.image.is_some()
+            || self.permission_viewers.contains(&tab.state.doc.identity())
+            || tab
+                .state
+                .path
+                .as_ref()
+                .is_some_and(|p| p.starts_with("<typeshed>"))
+            || self.is_large_file_placeholder(index)
+            || u64::from(u32::from(tab.state.doc.len())) > super::background::READ_ONLY_FILE_BYTES
+        {
+            Protection::Permanent
+        } else if doc_render::library_protected(&tab.state, &self.settings.editor) {
+            Protection::Library
+        } else {
+            Protection::Editable
+        }
+    }
+
+    /// Bind after an accepted open/reload/save. Only our accepted identity
+    /// transition may discard a previous disk-derived guard; external replace
+    /// is handled by the existing checked reload/conflict path instead.
+    pub(super) fn bind_file_permissions(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let Some(path) = tab.state.path.clone() else {
+            return;
+        };
+        if path.starts_with("<typeshed>") || self.is_large_file_placeholder(index) {
+            return;
+        }
+        let document = tab.state.doc.identity();
+        let old_model_read_only = tab.state.doc.is_read_only();
+        let old_file_read_only = doc_render::file_read_only(&tab.state);
+        if let Some(project) = &self.project {
+            doc_render::lock_library_file(
+                &mut self.tabs[index].state,
+                &project.analysis.resolver.search_paths,
+                &project.analysis.resolver.roots,
+                self.settings.editor.reader_mode.protect_library_sources,
+            );
+        }
+        let protection = self.permission_protection(index);
+        let old = self
+            .file_permissions
+            .iter()
+            .find_map(|(id, state)| (state.path == path || *id == document).then_some(*id));
+        let mut restored_bits = None;
+        if let Some(old) = old {
+            if let Some(previous) = self.file_permissions.remove(&old) {
+                restored_bits = Some((previous.identity, previous.restore_write_bits));
+                if !previous.manual_read_only && previous.protection != Protection::Permanent {
+                    // Reload's existing compatibility policy preserves a bool.
+                    // Remove only our old derived guard, then reprobe the new inode.
+                    doc_render::set_file_read_only(&mut self.tabs[index].state, false);
+                }
+            }
+        }
+        match FilePermissionState::open(&mut self.tabs[index].state, protection) {
+            Ok(mut state) => {
+                if let Some((identity, bits)) = restored_bits {
+                    if state.identity == identity {
+                        state.restore_write_bits = bits;
+                    }
+                }
+                self.file_permissions.insert(document, state);
+            }
+            Err(error) => {
+                doc_render::set_file_read_only(&mut self.tabs[index].state, old_file_read_only);
+                self.tabs[index]
+                    .state
+                    .doc
+                    .set_read_only(old_model_read_only);
+                if error.kind() != io::ErrorKind::NotFound {
+                    self.set_status(format!("Cannot inspect file permissions: {error}"));
+                }
+            }
+        }
+        self.prune_file_permissions();
+    }
+
+    pub(super) fn prune_file_permissions(&mut self) {
+        self.file_permissions
+            .retain(|id, _| self.tabs.iter().any(|t| t.state.doc.identity() == *id));
+        self.permission_viewers
+            .retain(|id| self.tabs.iter().any(|t| t.state.doc.identity() == *id));
+    }
+
+    pub(super) fn refresh_file_permissions(&mut self, index: usize) -> bool {
+        let Some(tab) = self.tabs.get(index) else {
+            return false;
+        };
+        let Some(path) = tab.state.path.as_ref() else {
+            return true;
+        };
+        if path.starts_with("<typeshed>")
+            || self.is_large_file_placeholder(index)
+            || tab.image.is_some()
+        {
+            return true;
+        }
+        let id = tab.state.doc.identity();
+        let protection = self.permission_protection(index);
+        if self
+            .file_permissions
+            .get(&id)
+            .is_none_or(|state| !state.bound_to(&tab.state))
+        {
+            // Missing unsaved files have no attribute yet. Preserve existing
+            // model guards and let the normal save pipeline create them.
+            if !path.exists() {
+                return !self.file_permissions.contains_key(&id);
+            }
+            self.bind_file_permissions(index);
+        }
+        let Some(state) = self.file_permissions.get_mut(&id) else {
+            return false;
+        };
+        state.set_protection(protection);
+        match state.refresh(&mut self.tabs[index].state) {
+            Ok(_) => true,
+            Err(error) => {
+                self.set_status(format!("Cannot refresh file permissions: {error}"));
+                false
+            }
+        }
+    }
+
+    pub(super) fn request_make_writable(&mut self, index: usize) {
+        if self.coordinated_quit.is_some() || !matches!(self.dialog, super::Dialog::None) {
+            self.set_status("Close the current confirmation before changing file permissions");
+            return;
+        }
+        if !self.refresh_file_permissions(index) {
+            return;
+        }
+        let id = self.tabs[index].state.doc.identity();
+        let Some(state) = self.file_permissions.get(&id) else {
+            self.set_status("This viewer or unsaved file has no writable disk attribute");
+            return;
+        };
+        match state.prepare_make_writable(&self.tabs[index].state) {
+            Ok(request) => {
+                self.dialog = super::Dialog::MakeWritable {
+                    document: id,
+                    request,
+                }
+            }
+            Err(error) => self.set_status(format!("Cannot make writable: {error}")),
+        }
+    }
+
+    pub(super) fn toggle_file_read_only(&mut self, index: usize) {
+        if self.coordinated_quit.is_some() || !matches!(self.dialog, super::Dialog::None) {
+            self.set_status("Close the current confirmation before changing file permissions");
+            return;
+        }
+        if !self.refresh_file_permissions(index) {
+            return;
+        }
+        if self.tabs[index].state.doc.is_read_only() {
+            self.request_make_writable(index);
+            return;
+        }
+        let id = self.tabs[index].state.doc.identity();
+        let Some(state) = self.file_permissions.get_mut(&id) else {
+            self.set_status("This file has no mutable disk attribute");
+            return;
+        };
+        match state.set_read_only(&mut self.tabs[index].state) {
+            Ok(()) => self.set_status("File attribute changed to read-only"),
+            Err(error) => self.set_status(format!("Cannot change file permissions: {error}")),
+        }
+    }
+
+    /// A stale index is never used: the prompt identifies the original document.
+    pub(super) fn answer_make_writable(
+        &mut self,
+        document: DocumentId,
+        request: WritableRequest,
+        confirm: bool,
+    ) {
+        if !confirm {
+            return;
+        }
+        let Some(index) = self
+            .tabs
+            .iter()
+            .position(|t| t.state.doc.identity() == document)
+        else {
+            self.set_status("Make writable cancelled: the original document is no longer open");
+            return;
+        };
+        let protection = self.permission_protection(index);
+        let Some(state) = self.file_permissions.get_mut(&document) else {
+            self.set_status("Make writable cancelled: the file binding changed");
+            return;
+        };
+        state.set_protection(protection);
+        match state.confirm_make_writable(&mut self.tabs[index].state, request) {
+            Ok(()) => {
+                self.set_status("File is writable");
+                self.focus_editor = true;
+            }
+            Err(error) => self.set_status(format!("Cannot make writable: {error}")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,217 +800,5 @@ mod tests {
             Protection::Editable
         )
         .is_err());
-    }
-}
-
-impl super::IdeApp {
-    fn permission_protection(&self, index: usize) -> Protection {
-        let tab = &self.tabs[index];
-        if tab.image.is_some()
-            || self.permission_viewers.contains(&tab.state.doc.identity())
-            || tab
-                .state
-                .path
-                .as_ref()
-                .is_some_and(|p| p.starts_with("<typeshed>"))
-            || self.is_large_file_placeholder(index)
-            || u64::from(u32::from(tab.state.doc.len())) > super::background::READ_ONLY_FILE_BYTES
-        {
-            Protection::Permanent
-        } else if doc_render::library_protected(&tab.state, &self.settings.editor) {
-            Protection::Library
-        } else {
-            Protection::Editable
-        }
-    }
-
-    /// Bind after an accepted open/reload/save. Only our accepted identity
-    /// transition may discard a previous disk-derived guard; external replace
-    /// is handled by the existing checked reload/conflict path instead.
-    pub(super) fn bind_file_permissions(&mut self, index: usize) {
-        let Some(tab) = self.tabs.get(index) else {
-            return;
-        };
-        let Some(path) = tab.state.path.clone() else {
-            return;
-        };
-        if path.starts_with("<typeshed>") || self.is_large_file_placeholder(index) {
-            return;
-        }
-        let document = tab.state.doc.identity();
-        let old_model_read_only = tab.state.doc.is_read_only();
-        let old_file_read_only = doc_render::file_read_only(&tab.state);
-        if let Some(project) = &self.project {
-            doc_render::lock_library_file(
-                &mut self.tabs[index].state,
-                &project.analysis.resolver.search_paths,
-                &project.analysis.resolver.roots,
-                self.settings.editor.reader_mode.protect_library_sources,
-            );
-        }
-        let protection = self.permission_protection(index);
-        let old = self
-            .file_permissions
-            .iter()
-            .find_map(|(id, state)| (state.path == path || *id == document).then_some(*id));
-        let mut restored_bits = None;
-        if let Some(old) = old {
-            if let Some(previous) = self.file_permissions.remove(&old) {
-                restored_bits = Some((previous.identity, previous.restore_write_bits));
-                if !previous.manual_read_only && previous.protection != Protection::Permanent {
-                    // Reload's existing compatibility policy preserves a bool.
-                    // Remove only our old derived guard, then reprobe the new inode.
-                    doc_render::set_file_read_only(&mut self.tabs[index].state, false);
-                }
-            }
-        }
-        match FilePermissionState::open(&mut self.tabs[index].state, protection) {
-            Ok(mut state) => {
-                if let Some((identity, bits)) = restored_bits {
-                    if state.identity == identity {
-                        state.restore_write_bits = bits;
-                    }
-                }
-                self.file_permissions.insert(document, state);
-            }
-            Err(error) => {
-                doc_render::set_file_read_only(&mut self.tabs[index].state, old_file_read_only);
-                self.tabs[index]
-                    .state
-                    .doc
-                    .set_read_only(old_model_read_only);
-                if error.kind() != io::ErrorKind::NotFound {
-                    self.set_status(format!("Cannot inspect file permissions: {error}"));
-                }
-            }
-        }
-        self.prune_file_permissions();
-    }
-
-    pub(super) fn prune_file_permissions(&mut self) {
-        self.file_permissions
-            .retain(|id, _| self.tabs.iter().any(|t| t.state.doc.identity() == *id));
-        self.permission_viewers
-            .retain(|id| self.tabs.iter().any(|t| t.state.doc.identity() == *id));
-    }
-
-    pub(super) fn refresh_file_permissions(&mut self, index: usize) -> bool {
-        let Some(tab) = self.tabs.get(index) else {
-            return false;
-        };
-        let Some(path) = tab.state.path.as_ref() else {
-            return true;
-        };
-        if path.starts_with("<typeshed>")
-            || self.is_large_file_placeholder(index)
-            || tab.image.is_some()
-        {
-            return true;
-        }
-        let id = tab.state.doc.identity();
-        let protection = self.permission_protection(index);
-        if self
-            .file_permissions
-            .get(&id)
-            .is_none_or(|state| !state.bound_to(&tab.state))
-        {
-            // Missing unsaved files have no attribute yet. Preserve existing
-            // model guards and let the normal save pipeline create them.
-            if !path.exists() {
-                return !self.file_permissions.contains_key(&id);
-            }
-            self.bind_file_permissions(index);
-        }
-        let Some(state) = self.file_permissions.get_mut(&id) else {
-            return false;
-        };
-        state.set_protection(protection);
-        match state.refresh(&mut self.tabs[index].state) {
-            Ok(_) => true,
-            Err(error) => {
-                self.set_status(format!("Cannot refresh file permissions: {error}"));
-                false
-            }
-        }
-    }
-
-    pub(super) fn request_make_writable(&mut self, index: usize) {
-        if self.coordinated_quit.is_some() || !matches!(self.dialog, super::Dialog::None) {
-            self.set_status("Close the current confirmation before changing file permissions");
-            return;
-        }
-        if !self.refresh_file_permissions(index) {
-            return;
-        }
-        let id = self.tabs[index].state.doc.identity();
-        let Some(state) = self.file_permissions.get(&id) else {
-            self.set_status("This viewer or unsaved file has no writable disk attribute");
-            return;
-        };
-        match state.prepare_make_writable(&self.tabs[index].state) {
-            Ok(request) => {
-                self.dialog = super::Dialog::MakeWritable {
-                    document: id,
-                    request,
-                }
-            }
-            Err(error) => self.set_status(format!("Cannot make writable: {error}")),
-        }
-    }
-
-    pub(super) fn toggle_file_read_only(&mut self, index: usize) {
-        if self.coordinated_quit.is_some() || !matches!(self.dialog, super::Dialog::None) {
-            self.set_status("Close the current confirmation before changing file permissions");
-            return;
-        }
-        if !self.refresh_file_permissions(index) {
-            return;
-        }
-        if self.tabs[index].state.doc.is_read_only() {
-            self.request_make_writable(index);
-            return;
-        }
-        let id = self.tabs[index].state.doc.identity();
-        let Some(state) = self.file_permissions.get_mut(&id) else {
-            self.set_status("This file has no mutable disk attribute");
-            return;
-        };
-        match state.set_read_only(&mut self.tabs[index].state) {
-            Ok(()) => self.set_status("File attribute changed to read-only"),
-            Err(error) => self.set_status(format!("Cannot change file permissions: {error}")),
-        }
-    }
-
-    /// A stale index is never used: the prompt identifies the original document.
-    pub(super) fn answer_make_writable(
-        &mut self,
-        document: DocumentId,
-        request: WritableRequest,
-        confirm: bool,
-    ) {
-        if !confirm {
-            return;
-        }
-        let Some(index) = self
-            .tabs
-            .iter()
-            .position(|t| t.state.doc.identity() == document)
-        else {
-            self.set_status("Make writable cancelled: the original document is no longer open");
-            return;
-        };
-        let protection = self.permission_protection(index);
-        let Some(state) = self.file_permissions.get_mut(&document) else {
-            self.set_status("Make writable cancelled: the file binding changed");
-            return;
-        };
-        state.set_protection(protection);
-        match state.confirm_make_writable(&mut self.tabs[index].state, request) {
-            Ok(()) => {
-                self.set_status("File is writable");
-                self.focus_editor = true;
-            }
-            Err(error) => self.set_status(format!("Cannot make writable: {error}")),
-        }
     }
 }
