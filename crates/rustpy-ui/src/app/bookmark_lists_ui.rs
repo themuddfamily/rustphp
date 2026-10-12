@@ -131,7 +131,7 @@ impl IdeApp {
         }
         self.bookmarks.push(Bookmark {
             path,
-            line: 1,
+            line: 0, // File/folder identity cannot collide with a line-1 bookmark.
             mnemonic: None,
             description: String::new(),
             kind,
@@ -180,13 +180,19 @@ impl IdeApp {
             .min(tab.state.doc.line_count().saturating_sub(1));
         (line.saturating_sub(2)..(line + 3).min(tab.state.doc.line_count()))
             .map(|line| {
+                let range = tab.state.doc.line_range(line);
+                let end = tab.state.doc.clamp(TextSize::new(
+                    range
+                        .start()
+                        .get()
+                        .saturating_add(960)
+                        .min(range.end().get()),
+                ));
+                let text = tab.state.doc.slice(TextRange::new(range.start(), end));
                 format!(
                     "{}  {}",
                     line + 1,
-                    tab.state
-                        .doc
-                        .line_text(line)
-                        .trim_end_matches(['\r', '\n'])
+                    text.trim_end_matches(['\r', '\n'])
                         .chars()
                         .take(240)
                         .collect::<String>()
