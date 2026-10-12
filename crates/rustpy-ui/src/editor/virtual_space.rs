@@ -384,7 +384,7 @@ impl EditorState {
         self.virtual_space.block_stamp = None;
     }
 
-    pub(in crate::editor) fn has_virtual_padding(&self) -> bool {
+    pub(crate) fn has_virtual_padding(&self) -> bool {
         self.virtual_positions_enabled()
             && (0..self.carets.len()).any(|i| {
                 let p = self.virtual_caret(i);
@@ -408,7 +408,7 @@ impl EditorState {
         .is_some()
     }
 
-    pub(in crate::editor) fn try_edit_in_virtual_space(
+    pub(crate) fn try_edit_in_virtual_space(
         &mut self,
         label: &str,
         edit: impl FnOnce(&mut Self) -> bool,
