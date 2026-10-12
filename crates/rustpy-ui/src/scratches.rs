@@ -18,6 +18,15 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("YAML", "yaml"),
     ("TOML", "toml"),
     ("HTML", "html"),
+    ("CSS", "css"),
+    ("JavaScript", "js"),
+    ("INI", "ini"),
+    ("reStructuredText", "rst"),
+    ("Cython", "pyx"),
+    ("Template", "jinja2"),
+    ("Gherkin", "feature"),
+    ("Dockerfile", "dockerfile"),
+    ("Requirements", "requirements"),
 ];
 
 /// The IDE-wide scratches folder (`<config>/scratches`, see `RUSTPY_CONFIG_DIR`).
@@ -56,7 +65,12 @@ fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 pub fn create(dir: &Path, ext: &str) -> io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     loop {
-        let path = free_name(dir, "scratch", ext);
+        let (stem, ext) = if ext == "requirements" {
+            ("requirements_scratch", "txt")
+        } else {
+            ("scratch", ext)
+        };
+        let path = free_name(dir, stem, ext);
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -96,6 +110,12 @@ pub fn change_language(path: &Path, ext: &str) -> io::Result<PathBuf> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "scratch".into());
+    let stem = stem.strip_prefix("requirements_").unwrap_or(&stem);
+    let (stem, ext) = if ext == "requirements" {
+        (format!("requirements_{stem}"), "txt")
+    } else {
+        (stem.to_string(), ext)
+    };
     let target = free_name(dir, &stem, ext);
     std::fs::rename(path, &target)?;
     Ok(target)
@@ -103,6 +123,9 @@ pub fn change_language(path: &Path, ext: &str) -> io::Result<PathBuf> {
 
 /// The language name of a scratch file's extension (for menus).
 pub fn language_of(path: &Path) -> &'static str {
+    if crate::editor::Language::from_path(path) == crate::editor::Language::Requirements {
+        return "Requirements";
+    }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     LANGUAGES
         .iter()
@@ -123,6 +146,7 @@ pub fn next_buffer(dir: &Path) -> io::Result<PathBuf> {
             "scratch directory has no parent",
         )
     })?;
+    let _lease = CursorLease::acquire(&parent.join("scratch-buffer-cursor.lock"))?;
     let cursor = parent.join("scratch-buffer-next-slot");
     let slot = match std::fs::read_to_string(&cursor) {
         Ok(value) => value
@@ -137,9 +161,11 @@ pub fn next_buffer(dir: &Path) -> io::Result<PathBuf> {
         Err(error) => return Err(error),
     };
     let stem = format!("buffer{}", slot + 1);
-    let mut matching = list(dir)
-        .into_iter()
-        .filter(|path| path.file_stem().is_some_and(|name| name == stem.as_str()));
+    let mut matching = list(dir).into_iter().filter(|path| {
+        path.file_stem()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.strip_prefix("requirements_").unwrap_or(name) == stem)
+    });
     let path = match matching.next() {
         Some(path) => {
             if matching.next().is_some() {
@@ -160,8 +186,91 @@ pub fn next_buffer(dir: &Path) -> io::Result<PathBuf> {
         }
     };
     // This metadata never contains source text. Existing buffer bytes are untouched.
-    std::fs::write(cursor, format!("{}\n", (slot + 1) % BUFFER_COUNT))?;
+    publish_cursor(&cursor, &format!("{}\n", (slot + 1) % BUFFER_COUNT))?;
     Ok(path)
+}
+
+// Separate stable lock inode: replacing the cursor must not release ownership.
+struct CursorLease(std::fs::File);
+impl CursorLease {
+    fn acquire(path: &Path) -> io::Result<Self> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0);
+        }
+        let file = options.open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "scratch cursor locking unsupported",
+        ));
+        #[cfg(any(unix, windows))]
+        Ok(Self(file))
+    }
+}
+impl Drop for CursorLease {
+    fn drop(&mut self) {
+        let _ = &self.0; // Windows releases the exclusive handle when this field closes.
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            unsafe {
+                libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+    }
+}
+fn publish_cursor(path: &Path, value: &str) -> io::Result<()> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp = path.with_extension(format!(
+        "{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let result = (|| {
+        file.write_all(value.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        replace_cursor(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+#[cfg(not(windows))]
+fn replace_cursor(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+#[cfg(windows)]
+fn replace_cursor(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 1 | 8) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -221,6 +330,73 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn picker_files_reopen_as_every_builtin_language() {
+        use crate::editor::Language;
+        let root = tempfile::tempdir().unwrap();
+        let expected = [
+            Language::Python,
+            Language::PlainText,
+            Language::Markdown,
+            Language::Json,
+            Language::Sql,
+            Language::Http,
+            Language::Shell,
+            Language::Yaml,
+            Language::Toml,
+            Language::Html,
+            Language::Css,
+            Language::JavaScript,
+            Language::Ini,
+            Language::Rst,
+            Language::Cython,
+            Language::Template,
+            Language::Gherkin,
+            Language::Dockerfile,
+            Language::Requirements,
+        ];
+        for ((_, ext), language) in LANGUAGES.iter().zip(expected) {
+            let path = create(root.path(), ext).unwrap();
+            assert_eq!(Language::from_path(&path), language, "{ext}");
+        }
+        let buffer = next_buffer(&root.path().join("scratches")).unwrap();
+        let renamed = change_language(&buffer, "requirements").unwrap();
+        assert_eq!(Language::from_path(&renamed), Language::Requirements);
+        for _ in 1..BUFFER_COUNT {
+            next_buffer(&root.path().join("scratches")).unwrap();
+        }
+        assert_eq!(
+            next_buffer(&root.path().join("scratches")).unwrap(),
+            renamed
+        );
+    }
+
+    #[test]
+    fn independent_cursor_owner_cannot_advance_or_corrupt_cursor() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("scratches");
+        let first = next_buffer(&dir).unwrap();
+        std::fs::write(&first, "π preserved").unwrap();
+        let lease = CursorLease::acquire(&root.path().join("scratch-buffer-cursor.lock")).unwrap();
+        let other = dir.clone();
+        assert!(
+            std::thread::spawn(move || next_buffer(&other))
+                .join()
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("scratch-buffer-next-slot")).unwrap(),
+            "1\n"
+        );
+        drop(lease);
+        assert_eq!(
+            next_buffer(&dir).unwrap().file_name().unwrap(),
+            "buffer2.txt"
+        );
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "π preserved");
+    }
+
     #[test]
     fn buffer_slots_reuse_contents_and_preserve_changed_language() {
         let root = tempfile::tempdir().unwrap();

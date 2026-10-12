@@ -70,6 +70,16 @@ impl IdeApp {
                         t.state.set_language(Language::from_path(&new_path));
                     }
                 }
+                let grammars: Vec<_> = self
+                    .tabs
+                    .iter()
+                    .map(|tab| self.settings_ui.textmate.grammar_for_scratch(&tab.state))
+                    .collect();
+                for (tab, grammar) in self.tabs.iter_mut().zip(grammars) {
+                    if tab.state.path.as_deref() == Some(new_path.as_path()) {
+                        tab.state.set_textmate_grammar(grammar);
+                    }
+                }
                 self.invalidate_analysis_paths(&[path.to_path_buf(), new_path.clone()]);
                 if let Some(p) = &mut self.project {
                     p.tree.invalidate_all();
@@ -96,9 +106,16 @@ impl IdeApp {
     ) {
         let theme = self.theme.clone();
         let q = query.to_lowercase();
-        let langs: Vec<(&str, &str)> = scratches::LANGUAGES
+        let mut choices: Vec<(String, String)> = scratches::LANGUAGES
             .iter()
-            .copied()
+            .map(|(name, ext)| (name.to_string(), ext.to_string()))
+            .collect();
+        choices.extend(self.settings_ui.textmate.scratch_languages());
+        choices.sort();
+        choices.dedup();
+        let langs: Vec<(&str, &str)> = choices
+            .iter()
+            .map(|(name, ext)| (name.as_str(), ext.as_str()))
             .filter(|(name, ext)| {
                 q.is_empty() || name.to_lowercase().contains(&q) || ext.starts_with(&q)
             })
