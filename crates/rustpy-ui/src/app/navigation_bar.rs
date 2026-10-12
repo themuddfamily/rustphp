@@ -1,0 +1,710 @@
+//! Project/path navigation chrome. Its transient state lives in the window's
+//! egui context, so the integration needs no new IdeApp fields. Call keys before
+//! shortcut dispatch, draw the panel after the main toolbar, and dispatch the
+//! keymap's Alt+Home action to focus_navigation_bar.
+
+use super::*;
+
+fn state_id() -> egui::Id {
+    egui::Id::new("project_navigation_bar_state")
+}
+fn focus_id() -> egui::Id {
+    egui::Id::new("project_navigation_bar_focus")
+}
+
+#[derive(Clone, Default)]
+struct BarState {
+    root: PathBuf,
+    focused: bool,
+    popup: bool,
+    crumb: usize,
+    selected: usize,
+    query: String,
+    browse: Option<PathBuf>,
+    entries: Vec<NavEntry>,
+    error: Option<String>,
+    anchor: egui::Pos2,
+}
+
+#[derive(Clone)]
+struct NavEntry {
+    path: PathBuf,
+    name: String,
+    directory: bool,
+}
+#[derive(Clone)]
+struct Crumb {
+    path: PathBuf,
+    name: String,
+}
+
+impl BarState {
+    fn matches(&self) -> Vec<NavEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| crate::project_tree::speed_search_matches(&entry.name, &self.query))
+            .cloned()
+            .collect()
+    }
+    fn save(self, ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(state_id(), self));
+    }
+}
+
+impl IdeApp {
+    fn nav_bar_state(&self, ctx: &egui::Context) -> BarState {
+        let mut state = ctx
+            .data(|d| d.get_temp::<BarState>(state_id()))
+            .unwrap_or_default();
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
+        if state.root != root {
+            state = BarState {
+                root,
+                ..Default::default()
+            };
+        }
+        state
+    }
+
+    fn nav_bar_crumbs(&self, state: &BarState) -> Vec<Crumb> {
+        let Some(project) = &self.project else {
+            return Vec::new();
+        };
+        let mut crumbs = vec![Crumb {
+            path: project.root.clone(),
+            name: path_label(&project.root),
+        }];
+        let current = state.browse.as_deref().or_else(|| {
+            self.active
+                .and_then(|i| self.tabs.get(i))
+                .and_then(|tab| tab.state.path.as_deref())
+        });
+        let Some(current) = current else {
+            return crumbs;
+        };
+        // Attached content roots and external editors retain the project crumb,
+        // followed by their actual path; selecting the file still lists siblings.
+        let base = if current.starts_with(&project.root) {
+            project.root.clone()
+        } else {
+            let roots = project.tree.model().content_roots;
+            roots
+                .into_iter()
+                .filter(|root| current.starts_with(root))
+                .max_by_key(|root| root.components().count())
+                .unwrap_or_else(|| current.parent().unwrap_or(current).to_path_buf())
+        };
+        if base != project.root {
+            crumbs.push(Crumb {
+                name: base.display().to_string(),
+                path: base.clone(),
+            });
+        }
+        if let Ok(relative) = current.strip_prefix(&base) {
+            let mut path = base;
+            for component in relative.components() {
+                path.push(component);
+                crumbs.push(Crumb {
+                    name: path_label(&path),
+                    path: path.clone(),
+                });
+            }
+        }
+        crumbs
+    }
+
+    /// The registered Jump to Navigation Bar action (default Alt+Home) calls this.
+    /// When the permanent bar is hidden, the same navigator appears temporarily.
+    pub(super) fn focus_navigation_bar(&mut self, ctx: &egui::Context) {
+        if self.project.is_none() || !self.shows_chrome() {
+            return;
+        }
+        let mut state = self.nav_bar_state(ctx);
+        state.focused = true;
+        state.popup = false;
+        state.browse = None;
+        state.query.clear();
+        state.crumb = self.nav_bar_crumbs(&state).len().saturating_sub(1);
+        state.anchor = ctx.content_rect().center_top() + egui::vec2(-180.0, 80.0);
+        ctx.memory_mut(|m| m.request_focus(focus_id()));
+        self.focus_editor = false;
+        state.save(ctx);
+    }
+
+    fn nav_bar_choices(&self, state: &mut BarState) {
+        let crumbs = self.nav_bar_crumbs(state);
+        state.crumb = state.crumb.min(crumbs.len().saturating_sub(1));
+        let Some(crumb) = crumbs.get(state.crumb) else {
+            return;
+        };
+        let dir = if crumb.path.is_dir() {
+            crumb.path.as_path()
+        } else {
+            crumb.path.parent().unwrap_or(&crumb.path)
+        };
+        state.entries.clear();
+        state.error = None;
+        match std::fs::read_dir(dir) {
+            Ok(entries) => {
+                let show_hidden = self.project.as_ref().is_some_and(|p| p.tree.show_hidden);
+                for entry in entries {
+                    match entry {
+                        Ok(entry) => {
+                            let path = entry.path();
+                            let directory = path.is_dir();
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            // Match ProjectTree's hidden-folder policy, including caches.
+                            if !show_hidden
+                                && directory
+                                && ((name.starts_with('.') && name != ".github")
+                                    || matches!(name.as_str(), "__pycache__" | "node_modules"))
+                            {
+                                continue;
+                            }
+                            state.entries.push(NavEntry {
+                                path,
+                                name,
+                                directory,
+                            });
+                        }
+                        Err(error) => state.error = Some(error.to_string()),
+                    }
+                }
+                state.entries.sort_by(|a, b| {
+                    b.directory
+                        .cmp(&a.directory)
+                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                });
+            }
+            Err(error) => state.error = Some(format!("Cannot list {}: {error}", dir.display())),
+        }
+        state.selected = state
+            .entries
+            .iter()
+            .position(|entry| entry.path == crumb.path)
+            .unwrap_or(0);
+        state.query.clear();
+        state.popup = true;
+    }
+
+    fn nav_bar_choose(&mut self, state: &mut BarState, entry: NavEntry) {
+        if entry.directory {
+            if let Some(project) = &mut self.project {
+                project.tree.reveal(&entry.path);
+            }
+            state.browse = Some(entry.path);
+            state.crumb = self.nav_bar_crumbs(state).len().saturating_sub(1);
+            self.nav_bar_choices(state);
+        } else {
+            self.mark_nav_jump();
+            self.open_file(&entry.path);
+            if let Some(project) = &mut self.project {
+                project.tree.reveal(&entry.path);
+            }
+            state.focused = false;
+            state.popup = false;
+            state.browse = None;
+            state.query.clear();
+            self.focus_editor = true;
+        }
+    }
+
+    /// Must run before editor/project/IDE shortcuts to own arrows, typing and Escape.
+    /// Returns true while the navigator owns keyboard input.
+    pub(super) fn navigation_bar_keys(&mut self, ctx: &egui::Context) -> bool {
+        let mut state = self.nav_bar_state(ctx);
+        if self.project.is_none() || !self.shows_chrome() {
+            state.focused = false;
+            state.popup = false;
+            state.save(ctx);
+            return false;
+        }
+        if !state.focused {
+            return false;
+        }
+        let mut keys = Vec::new();
+        let mut text = String::new();
+        ctx.input_mut(|input| {
+            for key in [
+                egui::Key::Escape,
+                egui::Key::ArrowLeft,
+                egui::Key::ArrowRight,
+                egui::Key::ArrowDown,
+                egui::Key::ArrowUp,
+                egui::Key::Enter,
+                egui::Key::Backspace,
+                egui::Key::Home,
+                egui::Key::End,
+            ] {
+                if input.consume_key(egui::Modifiers::NONE, key) {
+                    keys.push(key);
+                }
+            }
+            input.events.retain(|event| {
+                if let egui::Event::Text(value) = event {
+                    text.push_str(value);
+                    false
+                } else {
+                    true
+                }
+            });
+        });
+        for key in keys {
+            match key {
+                egui::Key::Escape => {
+                    state.focused = false;
+                    state.popup = false;
+                    state.browse = None;
+                    self.focus_editor = true;
+                    ctx.memory_mut(|m| m.surrender_focus(focus_id()));
+                    break;
+                }
+                egui::Key::ArrowLeft | egui::Key::ArrowRight => {
+                    let count = self.nav_bar_crumbs(&state).len();
+                    state.crumb = if key == egui::Key::ArrowLeft {
+                        state.crumb.saturating_sub(1)
+                    } else {
+                        (state.crumb + 1).min(count.saturating_sub(1))
+                    };
+                    if state.popup {
+                        self.nav_bar_choices(&mut state);
+                    }
+                }
+                egui::Key::ArrowDown | egui::Key::ArrowUp => {
+                    if !state.popup {
+                        self.nav_bar_choices(&mut state);
+                    } else {
+                        let count = state.matches().len();
+                        if count > 0 {
+                            state.selected = if key == egui::Key::ArrowDown {
+                                (state.selected + 1) % count
+                            } else {
+                                (state.selected + count - 1) % count
+                            };
+                        }
+                    }
+                }
+                egui::Key::Home => state.selected = 0,
+                egui::Key::End => state.selected = state.matches().len().saturating_sub(1),
+                egui::Key::Backspace => {
+                    state.query.pop();
+                    state.selected = 0;
+                }
+                egui::Key::Enter => {
+                    if state.popup {
+                        if let Some(entry) = state.matches().get(state.selected).cloned() {
+                            self.nav_bar_choose(&mut state, entry);
+                            if !state.focused {
+                                ctx.memory_mut(|m| m.surrender_focus(focus_id()));
+                            }
+                        }
+                    } else {
+                        self.nav_bar_choices(&mut state);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if state.focused && !text.is_empty() {
+            if !state.popup {
+                self.nav_bar_choices(&mut state);
+            }
+            state.query.push_str(&text);
+            state.selected = 0;
+        }
+        state.save(ctx);
+        true
+    }
+
+    /// Draw after the main toolbar, before edge stripes and dock panels.
+    pub(super) fn navigation_bar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut state = self.nav_bar_state(&ctx);
+        if self.project.is_none() || !self.shows_chrome() {
+            return;
+        }
+        let mut regions = Vec::new();
+        if self.settings.appearance.show_navigation_bar {
+            let panel = egui::Panel::top("project_navigation_bar")
+                .resizable(false)
+                .frame(egui::Frame::new().fill(self.theme.panel_bg))
+                .show(ui, |ui| self.navigation_bar_segments(ui, &mut state));
+            regions.push(panel.response.rect);
+        } else if state.focused {
+            if let Some(window) = egui::Window::new("Navigation Bar")
+                .id(egui::Id::new("temporary_navigation_bar"))
+                .collapsible(false)
+                .resizable(false)
+                .default_pos(state.anchor)
+                .show(&ctx, |ui| self.navigation_bar_segments(ui, &mut state))
+            {
+                regions.push(window.response.rect);
+            }
+        }
+        if state.focused && state.popup {
+            let mut open = true;
+            let window = egui::Window::new("Navigate to…")
+                .id(egui::Id::new("navigation_bar_choices"))
+                .collapsible(false)
+                .resizable(false)
+                .default_pos(state.anchor)
+                .open(&mut open)
+                .show(&ctx, |ui| {
+                    ui.set_min_width(220.0);
+                    if !state.query.is_empty() {
+                        ui.label(format!("Search: {}", state.query));
+                    }
+                    if let Some(error) = &state.error {
+                        ui.colored_label(self.theme.error, error);
+                    }
+                    let entries = state.matches();
+                    if entries.is_empty() {
+                        ui.label("No matching files or folders");
+                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(350.0)
+                        .show(ui, |ui| {
+                            for (index, entry) in entries.into_iter().enumerate() {
+                                let label = format!(
+                                    "{}{}",
+                                    entry.name,
+                                    if entry.directory { "/" } else { "" }
+                                );
+                                let response = ui
+                                    .selectable_label(index == state.selected, label)
+                                    .on_hover_text(entry.path.display().to_string());
+                                if index == state.selected {
+                                    response.scroll_to_me(Some(egui::Align::Center));
+                                }
+                                #[cfg(test)]
+                                remember_nav_hit(&ctx, entry.path.clone(), false, response.rect);
+                                if response.clicked() {
+                                    self.nav_bar_choose(&mut state, entry);
+                                }
+                            }
+                        });
+                });
+            if let Some(window) = window {
+                regions.push(window.response.rect);
+            }
+            if !open {
+                state.focused = false;
+                state.popup = false;
+                state.browse = None;
+                self.focus_editor = true;
+            }
+        }
+        if state.focused && ctx.input(|i| i.pointer.any_pressed()) {
+            if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                if !regions.iter().any(|rect| rect.contains(pos)) {
+                    state.focused = false;
+                    state.popup = false;
+                    state.browse = None;
+                    // Let the clicked editor/tool receive focus naturally.
+                    self.focus_editor = false;
+                }
+            }
+        }
+        if state.focused {
+            ctx.memory_mut(|m| m.request_focus(focus_id()));
+        } else if ctx.memory(|m| m.has_focus(focus_id())) {
+            ctx.memory_mut(|m| m.surrender_focus(focus_id()));
+        }
+        state.save(&ctx);
+    }
+
+    fn navigation_bar_segments(&mut self, ui: &mut egui::Ui, state: &mut BarState) {
+        let crumbs = self.nav_bar_crumbs(state);
+        state.crumb = state.crumb.min(crumbs.len().saturating_sub(1));
+        egui::ScrollArea::horizontal()
+            .id_salt("navigation_bar_horizontal_scroll")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (index, crumb) in crumbs.iter().enumerate() {
+                        if index > 0 {
+                            ui.label("›");
+                        }
+                        let response = ui
+                            .selectable_label(state.focused && state.crumb == index, &crumb.name)
+                            .on_hover_text(crumb.path.display().to_string());
+                        #[cfg(test)]
+                        remember_nav_hit(ui.ctx(), crumb.path.clone(), true, response.rect);
+                        if state.focused && state.crumb == index {
+                            response.scroll_to_me(Some(egui::Align::Center));
+                        }
+                        if response.clicked() {
+                            state.focused = true;
+                            state.crumb = index;
+                            state.anchor = response.rect.left_bottom();
+                            self.focus_editor = false;
+                            self.nav_bar_choices(state);
+                        }
+                    }
+                });
+            });
+    }
+}
+
+fn path_label(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+#[cfg(test)]
+fn remember_nav_hit(ctx: &egui::Context, path: PathBuf, crumb: bool, rect: egui::Rect) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<(PathBuf, bool, egui::Rect)>>(egui::Id::new(
+            "nav_bar_test_hits",
+        ))
+        .push((path, crumb, rect))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let root =
+                std::env::temp_dir().join(format!("rustpy-nav-bar-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(root.join("pkg")).unwrap();
+            for file in ["main.py", "sibling.py", "pkg/child.py"] {
+                std::fs::write(root.join(file), "value = 1\n").unwrap();
+            }
+            Self(root.canonicalize().unwrap())
+        }
+        fn app(&self) -> IdeApp {
+            let mut app = IdeApp::new(Settings::default(), None);
+            app.project = Some(Project {
+                root: self.0.clone(),
+                tree: ProjectTree::new(self.0.clone()),
+                analysis: Arc::new(Analysis::for_project(&self.0)),
+                run_configs: RunConfigStore::default(),
+                interpreters: Vec::new(),
+                interpreter: None,
+                interpreter_rx: None,
+                git: None,
+                git_refreshed: -100.0,
+                git_branch: None,
+            });
+            let mut editor = EditorState::from_text("value = 1\n", Language::Python);
+            editor.path = Some(self.0.join("main.py"));
+            app.push_tab(editor);
+            app
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn frame(
+        app: &mut IdeApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<(PathBuf, bool, egui::Rect)> {
+        ctx.data_mut(|d| {
+            d.remove::<Vec<(PathBuf, bool, egui::Rect)>>(egui::Id::new("nav_bar_test_hits"))
+        });
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                app.navigation_bar_keys(ui.ctx());
+                app.navigation_bar(ui);
+                egui::CentralPanel::default().show(ui, |_| {});
+            },
+        )
+        .drop_without_applying_deltas();
+        ctx.data(|d| {
+            d.get_temp::<Vec<(PathBuf, bool, egui::Rect)>>(egui::Id::new("nav_bar_test_hits"))
+        })
+        .unwrap_or_default()
+    }
+    fn key(app: &mut IdeApp, ctx: &egui::Context, key: egui::Key) {
+        frame(
+            app,
+            ctx,
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        frame(
+            app,
+            ctx,
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    fn click(app: &mut IdeApp, ctx: &egui::Context, path: &Path, crumb: bool) {
+        let hits = frame(app, ctx, vec![]);
+        let pos = hits
+            .iter()
+            .find(|(p, c, _)| p == path && *c == crumb)
+            .unwrap()
+            .2
+            .center();
+        for pressed in [true, false] {
+            frame(
+                app,
+                ctx,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+    fn active_path(app: &IdeApp) -> &Path {
+        app.tabs[app.active.unwrap()].state.path.as_deref().unwrap()
+    }
+
+    #[test]
+    fn pointer_opens_file_sibling_and_reveals_it_in_project_tree() {
+        let dir = Scratch::new();
+        let mut app = dir.app();
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, &dir.0.join("main.py"), true);
+        click(&mut app, &ctx, &dir.0.join("sibling.py"), false);
+        assert_eq!(active_path(&app), dir.0.join("sibling.py"));
+        assert_eq!(
+            app.project.as_ref().unwrap().tree.selected,
+            Some(dir.0.join("sibling.py"))
+        );
+        assert!(app.focus_editor);
+        assert!(!app.nav_bar_state(&ctx).focused);
+    }
+
+    #[test]
+    fn pointer_drills_into_directory_then_opens_child() {
+        let dir = Scratch::new();
+        let mut app = dir.app();
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, &dir.0, true);
+        click(&mut app, &ctx, &dir.0.join("pkg"), false);
+        assert_eq!(app.nav_bar_state(&ctx).browse, Some(dir.0.join("pkg")));
+        click(&mut app, &ctx, &dir.0.join("pkg/child.py"), false);
+        assert_eq!(active_path(&app), dir.0.join("pkg/child.py"));
+    }
+
+    #[test]
+    fn keyboard_focus_arrows_speed_search_and_enter_open_sibling() {
+        let dir = Scratch::new();
+        let mut app = dir.app();
+        let ctx = egui::Context::default();
+        app.focus_navigation_bar(&ctx);
+        key(&mut app, &ctx, egui::Key::ArrowLeft);
+        assert_eq!(app.nav_bar_state(&ctx).crumb, 0);
+        key(&mut app, &ctx, egui::Key::ArrowRight);
+        assert_eq!(app.nav_bar_state(&ctx).crumb, 1);
+        key(&mut app, &ctx, egui::Key::ArrowDown);
+        frame(&mut app, &ctx, vec![egui::Event::Text("sibling".into())]);
+        assert_eq!(app.nav_bar_state(&ctx).matches().len(), 1);
+        key(&mut app, &ctx, egui::Key::Enter);
+        assert_eq!(active_path(&app), dir.0.join("sibling.py"));
+    }
+
+    #[test]
+    fn hidden_permanent_bar_has_temporary_keyboard_navigator_and_escape() {
+        let dir = Scratch::new();
+        let mut app = dir.app();
+        let ctx = egui::Context::default();
+        app.settings.appearance.show_navigation_bar = false;
+        assert!(frame(&mut app, &ctx, vec![]).is_empty());
+        app.focus_navigation_bar(&ctx);
+        assert!(!frame(&mut app, &ctx, vec![]).is_empty());
+        key(&mut app, &ctx, egui::Key::ArrowDown);
+        key(&mut app, &ctx, egui::Key::Escape);
+        assert_eq!(active_path(&app), dir.0.join("main.py"));
+        assert!(frame(&mut app, &ctx, vec![]).is_empty());
+        assert!(app.focus_editor);
+    }
+
+    #[test]
+    fn view_modes_and_welcome_suppress_bar_and_focus() {
+        let dir = Scratch::new();
+        let mut app = dir.app();
+        let ctx = egui::Context::default();
+        for mode in [
+            layout::ViewMode::DistractionFree,
+            layout::ViewMode::Presentation,
+        ] {
+            app.layout.view_mode = mode;
+            app.focus_navigation_bar(&ctx);
+            assert!(frame(&mut app, &ctx, vec![]).is_empty());
+            assert!(!app.nav_bar_state(&ctx).focused);
+        }
+        app.layout.view_mode = layout::ViewMode::Normal;
+        app.project = None;
+        app.focus_navigation_bar(&ctx);
+        assert!(frame(&mut app, &ctx, vec![]).is_empty());
+    }
+
+    #[test]
+    fn editor_pointer_click_dismisses_without_intercepting_future_keys() {
+        let dir = Scratch::new();
+        let mut app = dir.app();
+        let ctx = egui::Context::default();
+        app.focus_navigation_bar(&ctx);
+        key(&mut app, &ctx, egui::Key::ArrowDown);
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: egui::pos2(900.0, 600.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!app.nav_bar_state(&ctx).focused);
+        assert!(!app.navigation_bar_keys(&ctx));
+        assert_eq!(active_path(&app), dir.0.join("main.py"));
+    }
+
+    #[test]
+    fn unreadable_directory_reports_error_and_project_switch_resets_state() {
+        let dir = Scratch::new();
+        let mut app = dir.app();
+        let ctx = egui::Context::default();
+        app.focus_navigation_bar(&ctx);
+        let mut state = app.nav_bar_state(&ctx);
+        state.browse = Some(dir.0.join("missing/child.py"));
+        state.crumb = 2;
+        app.nav_bar_choices(&mut state);
+        assert!(state.error.as_deref().unwrap().contains("Cannot list"));
+        state.save(&ctx);
+        app.project.as_mut().unwrap().root = dir.0.join("pkg");
+        assert!(!app.nav_bar_state(&ctx).focused);
+    }
+}
