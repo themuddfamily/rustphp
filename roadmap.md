@@ -74,7 +74,7 @@ equivalent and are listed only for completeness.
 ### 0.3 GUI shell (`rustpy-ui`)
 - [x] eframe/egui application window with wgpu or glow backend, HiDPI/fractional scaling, Wayland + X11
 - [~] Main layout: title/menu bar, main toolbar, navigation bar, editor area, tool-window stripes, status bar
-- [~] Open folder as project, restore last session, multiple windows
+- [x] Open folder as project, restore last session, multiple windows
 - [x] Editor widget: text rendering with monospace font, ligatures toggle, font fallback, emoji
 - [x] Editor tabs with modified indicator
 - [x] Project file tree
@@ -88,7 +88,7 @@ equivalent and are listed only for completeness.
 ## 1. Editor
 
 ### 1.1 Rendering & appearance
-- [~] Syntax highlighting with color scheme attributes (Python: keywords, builtins, decorators, strings, bytes, f-strings expressions, numbers, operators, parameters, `self`, class/function definitions, dunder names, comments, docstrings, type annotations, keyword arguments)
+- [x] Syntax highlighting with color scheme attributes (Python: keywords, builtins, decorators, strings, bytes, f-strings expressions, numbers, operators, parameters, `self`, class/function definitions, dunder names, comments, docstrings, type annotations, keyword arguments)
 - [x] Semantic highlighting: rainbow local variables/parameters — Settings › Editor › Color Scheme toggle
 - [x] Line numbers (absolute / relative), current-line highlight, caret row
 - [~] Gutter: fold markers, breakpoints, bookmarks, run icons, VCS change markers, implementation/override icons, inspection quick-fix bulb
@@ -101,9 +101,9 @@ equivalent and are listed only for completeness.
 - [~] Inlay hints: parameter names, inferred types for variables, return types, usages count (Code Vision), code author (VCS)
 - [~] Blinking caret, block/thin/underscore caret, caret width, caret in insert/overwrite mode
 - [x] Zoom via Ctrl+wheel, per-editor and global font size reset
-- [~] Ligatures, fallback fonts, bold/italic attribute support
+- [x] Ligatures, fallback fonts, bold/italic attribute support
 - [~] Reader mode for library/read-only files (rendered docs, hidden comments)
-- [~] Rendered documentation comments ("Render docs" toggle in gutter) — reader mode renders docstrings (reST/Google/NumPy/Markdown/Epytext) in library files; see docs/review-backlog.md
+- [x] Rendered documentation comments ("Render docs" toggle in gutter) — reader mode renders docstrings (reST/Google/NumPy/Markdown/Epytext) in library files; see docs/review-backlog.md
 - [~] Scrollbars with preview (mini-map-like error stripe), horizontal scroll, smooth scrolling, scroll beyond end
 - [x] Highlight matching brace / tag, highlight current scope
 - [x] Highlight usages of element under caret (read/write distinction), highlight exit points of a function (return/raise/yield on `def`), highlight exceptions (on `try`)
@@ -196,7 +196,7 @@ equivalent and are listed only for completeness.
 ### 1.8 Code generation (Alt+Insert) & file templates
 - [~] Generate: `__init__`, `__repr__`, `__str__`, `__eq__`/`__hash__`, `__lt__` etc. (dunder methods picker), property getter/setter/deleter, override methods (with super call and signature), implement abstract methods, docstring, test (Ctrl+Shift+T → create test with method pickers for unittest/pytest), constructor from fields, copy-right header, `__slots__`?, `main` block, dataclass fields → `__post_init__`
 - [~] File and Code Templates: Python Script, Python Unit Test, Python pytest, `setup.py`, `__init__.py`, HTML, JS, CSS, Markdown, reST, YAML, JSON, `.editorconfig`, `requirements.txt`, Dockerfile, `.gitignore`, Includes (file header), Velocity-like syntax (`${NAME}`, `${DATE}`, `${YEAR}`, `${USER}`, `${PROJECT_NAME}`, `${FILE_NAME}`, `#if`/`#parse("File Header.py")`), per-project templates, "Save File as Template", template descriptions, reformat according to style, enable live templates in file templates
-- [~] Copyright profiles: text with variables, update policy, formatting, apply per scope, "Update Copyright" action, block vs line comments
+- [x] Copyright profiles: text with variables, update policy, formatting, apply per scope, "Update Copyright" action, block vs line comments
 - [~] "Generate" in Project View: new Python file (Python file / Unit test / Python stub), Python package, directory, file, HTML, Stylesheet, JavaScript, TypeScript, Jupyter Notebook (Pro), Data Source (Pro), HTTP Request (Pro), EditorConfig, Resource bundle *(N/A)*, Scratch file, Edit File Templates…, from template groups
 
 ---
@@ -744,3 +744,5 @@ equivalent and are listed only for completeness.
 - 2026-10-12 — Notebook Save and Discard now both accept exact full serialized/original JSON and independently recomputed guarded certificates; terminal input-tool failures remain recorded separately from verified original exits. Clean native Exit→wait release accepts1,686 checks/three views; local dirty Cancel→Discard accepts1,722 checks/seven views with waiter pending until actual tab closure and project owner surviving. Global Quit/process wait remains pending. Debug endpoint full47 gate has46pass/one causal-fixture repeated-with-header failure; actualdiagnostic confirms repeated Stop3. Corrected explicit open/write/close fixture is independently Source-approved on unchanged baseline and repair for sequential RED/GREEN. Counts remain81/208/two blank and Main is not pushed.
 
 - 2026-10-12 — Parallel delivery requested by user: independently source-reviewed Python highlighting attributes and seven editor transformations are integrated on `integration/parallel-roadmap-20261012`, with regression tests and cached-parse/UI bridges. Copyright profiles are developed independently; two preservation/idempotence review findings remain under repair. Root focused full-crate tests and strict workspace Clippy are running. Lifecycle/Restore/clean Shift are now merged into Main; exact Main fmt/strict Clippy passed, full tests failed one Django cancellation readiness fixture (original preserved). No untested completion marks added. GPT-6.1-sol only.
+
+- 2026-10-12 — Delivered parallel batch merged into Main `61b3552`: Python syntax attributes/cached-parse highlighting and copyright profiles now complete, with independent source review, meaningful regression tests and actual Xvfb edit/Undo or saved-header/idempotence checks. Exact candidate `4559657` passed strict workspace all-target Clippy, 3,079 tests/zero failures/17 ignored, 10 doctests and desktop build; Main merge has an identical tree. Independent font/rendered-documentation audits found stale partial marks and verified their existing implementations against passing tests. Folder/session/multiple-window row completes on accepted project/Welcome and four-owner native Quit/ordinary Restore coverage; final two-owner run verifies all original exits and ordered Restore. Editor transformations are implemented/tested; native fixture correction is still collecting, so its row remains partial. Evidence: `/tmp/rustpy-parallel-feature-validation-20261012-v6`, `/tmp/rustpy-parallel-feature-validation-v6-independent-actual-review-20261012`, and corresponding feature-native review directories. Earlier failed runs remain recorded.
