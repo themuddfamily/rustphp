@@ -1140,11 +1140,21 @@ impl EditorState {
         // Reformat on paste (Python): shift the block to the caret's indentation.
         let reindent = self.reindents_paste(&text, opts);
         let carets_before = self.carets.clone();
+        // Cython's normal editor syntax cache is empty; use Python tokens only
+        // for conservative literal detection, never to change its language mode.
+        let cython_parse = (opts.paste_reformat
+            && self.language == super::Language::Cython
+            && !self.is_large_file())
+        .then(|| rustpy_syntax::parse(&self.doc.text()));
         let reformat = opts.paste_reformat
             && self.language.is_pythonic()
             && !self.is_large_file()
             && !carets_before.iter().any(|caret| {
-                self.syntax()
+                let parse = match cython_parse.as_ref() {
+                    Some(parse) => parse,
+                    None => self.syntax(),
+                };
+                parse
                     .syntax_node()
                     .token_at_offset(caret.head())
                     .any(|token| {
