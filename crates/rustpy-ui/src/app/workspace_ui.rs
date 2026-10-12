@@ -57,6 +57,17 @@ impl WorkspaceClient {
             discarded: false,
         }
     }
+    pub(super) fn open_checked(root: &Path) -> Result<Self, String> {
+        let client = Self::open(root);
+        if let Some(error) = &client.error {
+            return Err(error.clone());
+        }
+        if client.baseline.is_none() || client.lease.is_none() {
+            return Err("Another window owns this project's workspace session".into());
+        }
+        Ok(client)
+    }
+
     #[cfg(test)]
     pub(super) fn session_lease_identity(&self) -> Option<*const WorkspaceSessionLease> {
         self.lease.as_ref().map(|lease| lease as *const _)
@@ -266,7 +277,9 @@ impl IdeApp {
         Ok(())
     }
     pub(super) fn begin_workspace(&mut self, root: &Path) -> Workspace {
-        let mut client = WorkspaceClient::open(root);
+        self.install_workspace_client(WorkspaceClient::open(root))
+    }
+    pub(super) fn install_workspace_client(&mut self, mut client: WorkspaceClient) -> Workspace {
         let ws = client.effective();
         crate::breakpoints::BreakpointStore::from_workspace(&ws).write_to(&mut client.reference);
         self.workspace_client = Some(client);

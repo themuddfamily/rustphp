@@ -67,6 +67,7 @@ mod settings_ui;
 mod signature_ui;
 #[cfg(test)]
 mod source_inspection;
+mod startup_restore;
 mod structural_ui;
 #[cfg(test)]
 mod tab_state_tests;
@@ -896,6 +897,14 @@ impl IdeApp {
     // ----- project & files ---------------------------------------------------
 
     pub fn open_project(&mut self, root: &Path) {
+        self.open_project_prepared(root, None);
+    }
+
+    fn open_project_prepared(
+        &mut self,
+        root: &Path,
+        prepared: Option<startup_restore::PreparedStartupProject>,
+    ) {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         // Unsaved edits are saved first; edits that cannot be saved stop the switch.
         if !self.save_before_switching(&root) {
@@ -913,7 +922,13 @@ impl IdeApp {
         // discovery probes (executes) the project's own venvs only once it is trusted.
         let trusted =
             rustpy_settings::trust_all_from_env() || self.settings.is_project_trusted(&root);
-        let ws = self.begin_workspace(&root);
+        let (ws, prepared_model) = match prepared {
+            Some(prepared) => (
+                self.install_workspace_client(prepared.workspace),
+                Some((prepared.model, prepared.ignored_roots)),
+            ),
+            None => (self.begin_workspace(&root), None),
+        };
         self.encoding_generation = self.encoding_generation.wrapping_add(1);
         self.encoding_overrides = ws
             .file_encodings
@@ -969,7 +984,11 @@ impl IdeApp {
                 description: b.description.clone(),
             })
             .collect();
-        self.load_project_structure(&root);
+        if let Some((model, ignored)) = prepared_model {
+            self.install_prepared_project_structure(&root, model, &ignored);
+        } else {
+            self.load_project_structure(&root);
+        }
         self.apply_interpreter_paths();
         self.recent_files = ws.recent_files.clone();
         self.tasks = Some(rustpy_settings::tasks::TaskStore::load(&root));
