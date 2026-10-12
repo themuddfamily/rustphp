@@ -604,6 +604,7 @@ fn tag_label(tag: HighlightTag) -> String {
 
 const KNOWN_INTENTIONS: &[&str] = &[
     "Insert documentation string stub",
+    "Insert type placeholders in the documentation comment stub",
     "Optimize imports",
     "Invert 'if' condition",
     "Split 'if'",
@@ -1967,6 +1968,7 @@ impl IdeApp {
                     "Indent block",
                     rustpy_settings::ReformatOnPaste::IndentBlock,
                 ),
+                ("Reformat", rustpy_settings::ReformatOnPaste::Reformat),
             ] {
                 if ui
                     .selectable_label(e.reformat_on_paste == v, label)
@@ -1977,6 +1979,10 @@ impl IdeApp {
             }
         });
         ui.label(egui::RichText::new("Python").strong());
+        ui.checkbox(
+            &mut e.insert_type_placeholders_in_docstring_stub,
+            "Insert type placeholders in the documentation comment stub",
+        );
         ui.checkbox(
             &mut e.auto_close_triple_quotes,
             "Insert closing triple quotes",
