@@ -111,6 +111,11 @@ pub(super) struct FindBar {
     pub whole_words: bool,
     pub regex: bool,
     pub preserve_case: bool,
+    pub multiline: bool,
+    pub filter: find::SearchFilter,
+    preview: Option<find::ReplacementPreview>,
+    preview_error: Option<String>,
+    preview_key: Option<PreviewKey>,
     pub scope: Option<FindScope>,
     /// Matches in the active editor that are highlighted (excluded ones left out).
     pub matches: Vec<TextRange>,
@@ -132,7 +137,53 @@ pub(super) struct FindBar {
     owner: KeyboardOwner,
 }
 
-type SearchKey = (egui::Id, u64, String, FindOptions);
+type SearchKey = (
+    egui::Id,
+    rustpy_text::DocumentId,
+    u64,
+    crate::editor::Language,
+    String,
+    FindOptions,
+);
+type PreviewKey = (SearchKey, String, Vec<TextRange>);
+
+/// Multiline fields keep ordinary Enter for text input. Modified Enter belongs
+/// to the bar before TextEdit can insert a newline or surrender focus.
+fn take_navigation_enter(ui: &egui::Ui, multiline: bool) -> Option<egui::Modifiers> {
+    if !multiline {
+        return None;
+    }
+    ui.input_mut(|input| {
+        let at = input.events.iter().position(|event| {
+            matches!(event,
+            egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
+            if modifiers.ctrl || modifiers.command || modifiers.alt)
+        })?;
+        match input.events.remove(at) {
+            egui::Event::Key { modifiers, .. } => Some(modifiers),
+            _ => None,
+        }
+    })
+}
+fn preview_text(text: &str) -> String {
+    let mut output = String::new();
+    let mut chars = text.chars();
+    for character in chars.by_ref().take(120) {
+        match character {
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            other => output.push(other),
+        }
+    }
+    if chars.next().is_some() {
+        output.push('…');
+    }
+    if output.is_empty() {
+        output.push_str("(empty)");
+    }
+    output
+}
 
 /// Where the keyboard is while the find bar is shown. The bar's buttons, like
 /// PyCharm's, never keep it: a click on one gives it back to its owner.
@@ -176,6 +227,8 @@ impl FindBar {
             whole_words: self.whole_words,
             regex: self.regex,
             preserve_case: self.preserve_case && !self.regex,
+            multiline: self.multiline,
+            filter: self.filter,
             scope,
         }
     }
@@ -267,6 +320,9 @@ impl IdeApp {
         self.find.visible = false;
         self.find.matches.clear();
         self.find.computed = None;
+        self.find.preview = None;
+        self.find.preview_error = None;
+        self.find.preview_key = None;
         self.find.query_focused = false;
         self.find.replacement_focused = false;
         // F3 / Shift+F3 after closing search the whole file again.
@@ -319,7 +375,9 @@ impl IdeApp {
         };
         let key = (
             tab.view.id,
+            tab.state.doc.identity(),
             tab.state.doc.version(),
+            tab.state.language,
             self.find.query.clone(),
             opts.clone(),
         );
@@ -347,11 +405,62 @@ impl IdeApp {
         self.find.computed = Some(key);
     }
 
-    /// Keys the focused find bar handles itself (Alt+Enter selects all occurrences).
+    /// An immutable, bounded plan; typing in either field never edits the document.
+    fn refresh_replacement_preview(&mut self) {
+        if !self.find.visible || !self.find.replace_mode {
+            self.find.preview = None;
+            self.find.preview_error = None;
+            self.find.preview_key = None;
+            return;
+        }
+        let scope = self.current_find_scope();
+        let options = self.find.options(scope);
+        let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) else {
+            self.find.preview = None;
+            self.find.preview_error = None;
+            self.find.preview_key = None;
+            return;
+        };
+        let key = (
+            (
+                tab.view.id,
+                tab.state.doc.identity(),
+                tab.state.doc.version(),
+                tab.state.language,
+                self.find.query.clone(),
+                options.clone(),
+            ),
+            self.find.replacement.clone(),
+            self.find.excluded.clone(),
+        );
+        if self.find.preview_key.as_ref() == Some(&key) {
+            return;
+        }
+        match tab.state.replacement_preview(
+            &self.find.query,
+            &self.find.replacement,
+            &options,
+            &self.find.excluded,
+            3,
+        ) {
+            Ok(preview) => {
+                self.find.preview = Some(preview);
+                self.find.preview_error = None;
+            }
+            Err(error) => {
+                self.find.preview = None;
+                self.find.preview_error = Some(error);
+            }
+        }
+        self.find.preview_key = Some(key);
+    }
+
+    /// Keys handled by the focused find bar before global shortcut dispatch.
     pub(super) fn find_bar_owns_key(&self, action: Action) -> bool {
-        // Alt+Enter in either field (query or replacement) belongs to the bar.
+        // Multiline Ctrl+Shift+Enter belongs to navigation/replacement, not Complete Statement.
         self.find.visible
-            && action == Action::ShowIntentionActions
+            && (action == Action::ShowIntentionActions
+                || (self.find.multiline && action == Action::CompleteStatement))
             && (self.find.query_focused || self.find.replacement_focused)
     }
 
@@ -424,6 +533,22 @@ impl IdeApp {
         let scope_before = self.find.scope.is_some();
         egui::Frame::new().fill(theme.panel_bg).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
+                bar_click |= ui.checkbox(&mut self.find.multiline, "Multiline").on_hover_text("Enter inserts a newline; Ctrl+Enter finds next, Ctrl+Shift+Enter finds previous").changed();
+                let supported = self.active.and_then(|index| self.tabs.get(index)).is_some_and(|tab| find::supports_filter(tab.state.language));
+                egui::ComboBox::from_id_salt("find-context-filter").selected_text(self.find.filter.label()).show_ui(ui, |ui| {
+                    for filter in [find::SearchFilter::Anywhere, find::SearchFilter::Comments,
+                        find::SearchFilter::Strings, find::SearchFilter::ExceptComments,
+                        find::SearchFilter::ExceptStrings, find::SearchFilter::ExceptCommentsAndStrings] {
+                        let response = ui.add_enabled(supported || filter == find::SearchFilter::Anywhere,
+                            egui::Button::new(filter.label()).selected(self.find.filter == filter));
+                        if response.clicked() { self.find.filter = filter; bar_click = true; ui.close(); }
+                    }
+                });
+                if !supported && self.find.filter != find::SearchFilter::Anywhere {
+                    ui.label(egui::RichText::new("Context filtering is unavailable for this language").color(theme.error));
+                }
+            });
+            ui.horizontal(|ui| {
                 ui.menu_button("Recent", |ui| {
                     ui.label(egui::RichText::new("Recent searches").color(theme.text_dim).small());
                     let items = self.find.history().find.clone();
@@ -442,12 +567,18 @@ impl IdeApp {
                 })
                 .response
                 .on_hover_text("Search history");
-                let resp = ui.add(egui::TextEdit::singleline(&mut self.find.query).desired_width(260.0).hint_text(if self.find.regex { "Regex" } else { "Search" }));
+                let navigation_enter = if self.find.query_focused { take_navigation_enter(ui, self.find.multiline) } else { None };
+                let field = if self.find.multiline { egui::TextEdit::multiline(&mut self.find.query).desired_rows(3) }
+                    else { egui::TextEdit::singleline(&mut self.find.query) };
+                let resp = ui.add(field.id_salt("find-query-field").desired_width(260.0).hint_text(if self.find.regex { "Regex" } else { "Search" }));
                 query_id = Some(resp.id);
                 if self.find.focus_query {
                     resp.request_focus();
                     crate::theme::select_all_text(ui, &resp, &self.find.query);
                     self.find.focus_query = false;
+                    // A control clicked immediately after opening must retain
+                    // this field, even before an idle frame observes its focus.
+                    self.find.owner = KeyboardOwner::Query;
                     // The field takes the keyboard: a pending request for the
                     // editor (drawn after the bar) must not take it back.
                     self.focus_editor = false;
@@ -457,7 +588,7 @@ impl IdeApp {
                     do_find = Some(false);
                 }
                 if self.find.query_focused || resp.has_focus() {
-                    if let Some(mods) = take_enter(ui) {
+                    if let Some(mods) = navigation_enter.or_else(|| (!self.find.multiline).then(|| take_enter(ui)).flatten()) {
                         // Enter / Shift+Enter: next / previous (the field keeps focus); Alt+Enter: select all.
                         if mods.alt {
                             select_all = true;
@@ -529,11 +660,16 @@ impl IdeApp {
                     })
                     .response
                     .on_hover_text("Replacement history");
-                    let resp = ui.add(egui::TextEdit::singleline(&mut self.find.replacement).desired_width(260.0).hint_text("Replace"));
+                    let navigation_enter = if self.find.replacement_focused { take_navigation_enter(ui, self.find.multiline) } else { None };
+                    let field = if self.find.multiline { egui::TextEdit::multiline(&mut self.find.replacement).desired_rows(3) }
+                        else { egui::TextEdit::singleline(&mut self.find.replacement) };
+                    let resp = ui.add(field.id_salt("find-replacement-field").desired_width(260.0).hint_text("Replace with"));
                     replacement_id = Some(resp.id);
                     if self.find.replacement_focused || resp.has_focus() {
-                        if take_enter(ui).is_some() {
-                            replace_one = true;
+                        if let Some(modifiers) = navigation_enter.or_else(|| (!self.find.multiline).then(|| take_enter(ui)).flatten()) {
+                            if modifiers.alt { select_all = true; }
+                            else if modifiers.shift && self.find.multiline { replace_all = true; }
+                            else { replace_one = true; }
                             resp.request_focus();
                         }
                         if take_escape(ui) {
@@ -555,6 +691,22 @@ impl IdeApp {
                     }
                     bar_click |= ui.add_enabled(!self.find.regex, egui::Checkbox::new(&mut self.find.preserve_case, "Preserve case")).on_hover_text("foo → bar, Foo → Bar, FOO → BAR").on_disabled_hover_text("Not available with regular expressions").clicked();
                 });
+            }
+            self.refresh_find_matches();
+            self.refresh_replacement_preview();
+            if self.find.replace_mode {
+                if let Some(error) = &self.find.preview_error {
+                    ui.label(egui::RichText::new(format!("Replacement preview: {error}")).color(theme.error));
+                } else if let Some(preview) = &self.find.preview {
+                    ui.label(egui::RichText::new("Live replacement preview (document unchanged)").small().color(theme.text_dim));
+                    if preview.rows.is_empty() {
+                        ui.label(if preview.has_more { "Preview omitted due to size limit" } else { "No eligible occurrences" });
+                    }
+                    for row in &preview.rows {
+                        ui.label(egui::RichText::new(format!("{} → {}", preview_text(&row.original), preview_text(&row.replacement))).monospace());
+                    }
+                    if preview.has_more { ui.label("Preview is bounded; additional changes are not shown"); }
+                }
             }
         });
         if self.find.options(None) != options_before || self.find.scope.is_some() != scope_before {
@@ -619,6 +771,8 @@ impl IdeApp {
             };
             if let Some(id) = field {
                 ui.memory_mut(|m| m.request_focus(id));
+                self.find.query_focused = query_id == Some(id);
+                self.find.replacement_focused = replacement_id == Some(id);
             }
         }
     }
@@ -646,7 +800,11 @@ impl IdeApp {
         } else {
             moved_ranges(&tab.state.doc, version, &excluded)
         };
+        let refused = tab.state.doc.is_read_only() && tab.state.read_only_refused;
         match result {
+            Ok(_) if refused => {
+                self.set_status("Cannot replace: file is read-only");
+            }
             Ok(Some(n)) => {
                 self.find.message = format!("{n} replaced");
                 self.set_status(format!("Replaced {n} occurrence(s)"));
@@ -663,7 +821,9 @@ impl IdeApp {
             if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
                 self.find.excluded_for = Some((
                     tab.view.id,
+                    tab.state.doc.identity(),
                     tab.state.doc.version(),
+                    tab.state.language,
                     self.find.query.clone(),
                     opts,
                 ));
@@ -806,3 +966,7 @@ mod tests {
         assert_eq!(events, vec![egui::Event::Text("x".into())]);
     }
 }
+
+#[cfg(test)]
+#[path = "find_bar_connected_tests.rs"]
+mod connected_tests;

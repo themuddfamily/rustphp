@@ -188,6 +188,18 @@ impl Drop for Runtime {
     }
 }
 impl Runtime {
+    pub(super) fn gutter_catalogue(&mut self, index: &rustpy_search::FileIndex) -> Arc<[PathBuf]> {
+        self.catalogue(index)
+    }
+    /// Shared watcher/buffer authority remains usable with all Code Vision flags off.
+    pub(super) fn gutter_content_generation(
+        &mut self,
+        scope: Option<ProjectScope>,
+        buffers: Vec<(DocumentId, u64, Option<PathBuf>)>,
+    ) -> u64 {
+        self.clock.observe(scope, buffers);
+        self.clock.generation
+    }
     /// Root calls for every drained non-Access event BEFORE its .git/.rustpy
     /// filtering, and calls note_rescan for errors/overflow/manual refresh.
     pub fn note_fs_event(&mut self, event: &notify::Event) {

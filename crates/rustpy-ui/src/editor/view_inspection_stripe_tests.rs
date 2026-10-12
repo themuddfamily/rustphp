@@ -43,6 +43,8 @@ fn frame(
         exec_line: None,
         inline_values: &[],
         bookmarks: &[],
+        gutter_markers: &[],
+        gutter_quick_fixes: &[],
         code_vision: None,
         annotations: None,
         coverage: &[],

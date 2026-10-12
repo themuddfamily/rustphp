@@ -91,7 +91,7 @@ equivalent and are listed only for completeness.
 - [x] Syntax highlighting with color scheme attributes (Python: keywords, builtins, decorators, strings, bytes, f-strings expressions, numbers, operators, parameters, `self`, class/function definitions, dunder names, comments, docstrings, type annotations, keyword arguments)
 - [x] Semantic highlighting: rainbow local variables/parameters — Settings › Editor › Color Scheme toggle
 - [x] Line numbers (absolute / relative), current-line highlight, caret row
-- [~] Gutter: fold markers, breakpoints, bookmarks, run icons, VCS change markers, implementation/override icons, inspection quick-fix bulb
+- [x] Gutter: fold markers, breakpoints, bookmarks, run icons, VCS change markers, implementation/override icons, inspection quick-fix bulb
 - [x] Error stripe (right margin markers for errors/warnings/search results/VCS changes) with "inspection widget" summary
 - [x] Indent guides, right-margin visual guides (configurable columns), hard-wrap at right margin
 - [x] Soft wrap (all files / selected types), wrap indicator, soft-wrap indent
@@ -141,8 +141,8 @@ equivalent and are listed only for completeness.
 - [x] Paste-to-terminal confirmations, paste large text warning — multi-line terminal paste bar (skipped under bracketed paste), >2 MB editor paste dialog
 
 ### 1.4 Find / replace in editor
-- [~] Find bar (Ctrl+F): incremental, case sensitivity, whole words, regex (with `$1` groups), preserve case, find in selection only, multi-line mode, filter (anywhere / comments / strings / except comments / except strings / except comments & strings)
-- [~] Replace bar (Ctrl+R): replace, replace all, exclude occurrence, replace with live preview, regex replace with groups and case conversions (`\u`, `\l`, `\U`, `\L`, `\E`)
+- [x] Find bar (Ctrl+F): incremental, case sensitivity, whole words, regex (with `$1` groups), preserve case, find in selection only, multi-line mode, filter (anywhere / comments / strings / except comments / except strings / except comments & strings)
+- [x] Replace bar (Ctrl+R): replace, replace all, exclude occurrence, replace with live preview, regex replace with groups and case conversions (`\u`, `\l`, `\U`, `\L`, `\E`)
 - [x] Find next/previous (F3 / Shift+F3), find word at caret (Ctrl+F3), select all occurrences, add selection for next occurrence, "find in selection" mode
 - [x] Search history drop-downs, recent searches
 - [x] Occurrence counter, highlighting of all matches, error stripe marks

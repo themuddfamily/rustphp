@@ -7,6 +7,10 @@ use rustpy_core::{TextRange, TextSize};
 use rustpy_text::Edit;
 
 use super::state::{map_offset, Caret, EditorState, LastOp};
+#[path = "find_filter.rs"]
+mod find_filter;
+use find_filter::Contexts;
+pub use find_filter::{supports_filter, SearchFilter};
 
 /// How the find bar matches.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -14,6 +18,9 @@ pub struct FindOptions {
     pub case_sensitive: bool,
     pub whole_words: bool,
     pub regex: bool,
+    /// Query editor mode; regex dots can span line breaks when enabled.
+    pub multiline: bool,
+    pub filter: SearchFilter,
     /// Plain replacements take the case style of each match (`foo`/`Foo`/`FOO`).
     pub preserve_case: bool,
     /// Search only inside this range (find in selection).
@@ -62,6 +69,7 @@ pub fn compile(query: &str, opts: &FindOptions) -> Result<regex::Regex, String> 
     regex::RegexBuilder::new(&pattern)
         .case_insensitive(!opts.case_sensitive)
         .multi_line(true)
+        .dot_matches_new_line(opts.multiline)
         .build()
         .map_err(short)
 }
@@ -154,9 +162,11 @@ pub fn find_matches(text: &str, query: &str, opts: &FindOptions) -> Result<Vec<T
     }
     let re = compile(query, opts)?;
     let (start, end) = scope_bounds(text, opts.scope);
+    let contexts = Contexts::new(text, opts.filter);
     Ok(match_ranges(&re, text, start, end)
-        .take(MAX_MATCHES)
         .map(to_range)
+        .filter(|range| contexts.accepts(*range))
+        .take(MAX_MATCHES)
         .collect())
 }
 
@@ -327,9 +337,91 @@ fn replacement_for(
     }
 }
 
+/// One immutable planned replacement (current document byte range).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplacementOccurrence {
+    pub range: TextRange,
+    pub original: String,
+    pub replacement: String,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReplacementPreview {
+    pub rows: Vec<ReplacementOccurrence>,
+    /// More changed matches exist, or a large expansion was omitted safely.
+    pub has_more: bool,
+}
+const MAX_PREVIEW_ROWS: usize = 200;
+const MAX_PREVIEW_BYTES: usize = 256 * 1024;
+
 impl EditorState {
+    fn check_find_filter(&self, opts: &FindOptions) -> Result<(), String> {
+        if opts.filter != SearchFilter::Anywhere && !supports_filter(self.language) {
+            return Err("Comment/string search filters are available for Python and Cython".into());
+        }
+        Ok(())
+    }
+    /// Bounded immutable preview of the same filtered, non-excluded edits used
+    /// by Replace All. No document/caret/history or read-only refusal mutation.
+    pub fn replacement_preview(
+        &self,
+        query: &str,
+        template: &str,
+        opts: &FindOptions,
+        excluded: &[TextRange],
+        limit: usize,
+    ) -> Result<ReplacementPreview, String> {
+        self.check_find_filter(opts)?;
+        let mut preview = ReplacementPreview::default();
+        if query.is_empty() {
+            return Ok(preview);
+        }
+        let re = compile(query, opts)?;
+        let text = self.doc.text();
+        let (start, end) = scope_bounds(&text, opts.scope);
+        let contexts = Contexts::new(&text, opts.filter);
+        let limit = limit.min(MAX_PREVIEW_ROWS);
+        let mut used = 0usize;
+        for range in match_ranges(&re, &text, start, end)
+            .map(to_range)
+            .filter(|range| contexts.accepts(*range) && !excluded.contains(range))
+        {
+            let original = &text[usize::from(range.start())..usize::from(range.end())];
+            // A template character can reference an entire match. Unicode case
+            // expansion is conservatively bounded before allocating output.
+            let bound = if opts.regex {
+                template
+                    .len()
+                    .saturating_mul(original.len().max(1).saturating_mul(12).saturating_add(1))
+            } else if opts.preserve_case {
+                template.len().saturating_mul(12)
+            } else {
+                template.len()
+            };
+            if used.saturating_add(original.len()).saturating_add(bound) > MAX_PREVIEW_BYTES {
+                preview.has_more = true;
+                break;
+            }
+            let replacement = replacement_for(&re, &text, range, end, template, opts);
+            if replacement == original {
+                continue;
+            }
+            if preview.rows.len() == limit {
+                preview.has_more = true;
+                break;
+            }
+            used += original.len() + replacement.len();
+            preview.rows.push(ReplacementOccurrence {
+                range,
+                original: original.to_string(),
+                replacement,
+            });
+        }
+        Ok(preview)
+    }
+
     /// All matches of `query` in the document (inside `opts.scope`).
     pub fn find_matches(&self, query: &str, opts: &FindOptions) -> Result<Vec<TextRange>, String> {
+        self.check_find_filter(opts)?;
         find_matches(&self.doc.text(), query, opts)
     }
 
@@ -346,11 +438,17 @@ impl EditorState {
         if query.is_empty() {
             return Ok(None);
         }
+        self.check_find_filter(opts)?;
         let re = compile(query, opts)?;
         let text = self.doc.text();
         let (start, end) = scope_bounds(&text, opts.scope);
         // Every match counts (not only the first MAX_MATCHES that are highlighted).
-        let all = || match_ranges(&re, &text, start, end).map(to_range);
+        let contexts = Contexts::new(&text, opts.filter);
+        let all = || {
+            match_ranges(&re, &text, start, end)
+                .map(to_range)
+                .filter(|range| contexts.accepts(*range))
+        };
         let k = self.primary().range();
         let found = if backwards {
             // The last match before the selection, else (wrapping around) the last one.
@@ -395,12 +493,18 @@ impl EditorState {
         template: &str,
         opts: &FindOptions,
     ) -> Result<bool, String> {
+        if query.is_empty() {
+            return Ok(false);
+        }
+        self.check_find_filter(opts)?;
         let re = compile(query, opts)?;
         let text = self.doc.text();
         let (start, end) = scope_bounds(&text, opts.scope);
         let k = self.primary().range();
+        let contexts = Contexts::new(&text, opts.filter);
         let hit = match_ranges(&re, &text, start, end)
             .map(to_range)
+            .filter(|range| contexts.accepts(*range))
             .take_while(|m| m.start() <= k.start())
             .find(|m| *m == k);
         let mut replaced = false;
@@ -436,11 +540,17 @@ impl EditorState {
         opts: &FindOptions,
         excluded: &[TextRange],
     ) -> Result<usize, String> {
+        if query.is_empty() {
+            return Ok(0);
+        }
+        self.check_find_filter(opts)?;
         let re = compile(query, opts)?;
         let text = self.doc.text();
         let (start, end) = scope_bounds(&text, opts.scope);
+        let contexts = Contexts::new(&text, opts.filter);
         let edits: Vec<Edit> = match_ranges(&re, &text, start, end)
             .map(to_range)
+            .filter(|range| contexts.accepts(*range))
             .filter(|m| !excluded.contains(m))
             .map(|m| Edit::replace(m, replacement_for(&re, &text, m, end, template, opts)))
             .filter(|e| text[usize::from(e.range.start())..usize::from(e.range.end())] != *e.text)
@@ -455,8 +565,11 @@ impl EditorState {
             .map(|k| Caret::at(map_offset(&edits, k.head(), true)))
             .collect();
         let group = self.group_for(LastOp::Other);
-        self.apply(edits, carets, group, Some("Replace All"));
-        Ok(n)
+        if self.apply(edits, carets, group, Some("Replace All")) {
+            Ok(n)
+        } else {
+            Ok(0)
+        }
     }
 
     /// Alt+Enter in the find bar: one selection per match (at most [`MAX_MATCHES`]).
@@ -801,6 +914,14 @@ mod tests {
 mod review_tests {
     use super::*;
 
+    fn opts() -> FindOptions {
+        FindOptions::default()
+    }
+
+    fn ts(n: u32) -> TextSize {
+        TextSize::new(n)
+    }
+
     #[test]
     fn caret_does_not_match_after_the_final_newline_and_whole_words_allow_punctuation() {
         let opts = FindOptions {
@@ -818,5 +939,217 @@ mod review_tests {
                 .len(),
             2
         );
+    }
+    #[test]
+    fn all_six_filters_use_python_tokens_including_fstring_expression_code() {
+        let source = "needle = \"needle\" # needle\nf\"needle {needle} { 'needle' }\"\n'''needle\nneedle'''\n";
+        for (filter, count) in [
+            (SearchFilter::Anywhere, 8),
+            (SearchFilter::Comments, 1),
+            (SearchFilter::Strings, 5),
+            (SearchFilter::ExceptComments, 7),
+            (SearchFilter::ExceptStrings, 3),
+            (SearchFilter::ExceptCommentsAndStrings, 2),
+        ] {
+            let options = FindOptions { filter, ..opts() };
+            assert_eq!(
+                find_matches(source, "needle", &options).unwrap().len(),
+                count,
+                "{filter:?}"
+            );
+        }
+        let options = FindOptions {
+            filter: SearchFilter::Strings,
+            ..opts()
+        };
+        assert_eq!(
+            find_matches(
+                "x = r\"# needle\"; y = b'needle'; z = \"escaped \\\" needle\"\n# needle\n",
+                "needle",
+                &options
+            )
+            .unwrap()
+            .len(),
+            3
+        );
+        assert_eq!(
+            find_matches("x = 'unterminated needle\n# needle\n", "needle", &options)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    #[test]
+    fn filters_precede_highlight_cap_and_preserve_navigation_and_exclusions() {
+        let source = "needle = 0\n".repeat(MAX_MATCHES + 1) + "# needle\n# needle\n";
+        let mut state = EditorState::from_text(&source, super::super::Language::Python);
+        let options = FindOptions {
+            filter: SearchFilter::Comments,
+            ..opts()
+        };
+        let matches = state.find_matches("needle", &options).unwrap();
+        assert_eq!(matches.len(), 2);
+        assert_eq!(
+            state.find_with("needle", &options, false, false).unwrap(),
+            Some(matches[0])
+        );
+        assert_eq!(
+            state.find_with("needle", &options, true, false).unwrap(),
+            Some(matches[1])
+        );
+        assert_eq!(state.select_all_matches("needle", &options).unwrap(), 2);
+        assert_eq!(
+            state
+                .replace_all_with("needle", "changed", &options, &[matches[1]])
+                .unwrap(),
+            1
+        );
+        assert!(state.doc.text().ends_with("# changed\n# needle\n"));
+        assert!(state.doc.text().starts_with("needle = 0\n"));
+        assert!(state.undo());
+        assert_eq!(state.doc.text(), source);
+    }
+    #[test]
+    fn multiline_dot_and_cross_category_matches_have_explicit_boundaries() {
+        let source = "x = \"π\" # comment\ny = \"😀\"\n";
+        let regex = FindOptions {
+            regex: true,
+            ..opts()
+        };
+        assert!(find_matches(source, "π.*😀", &regex).unwrap().is_empty());
+        let multiline = FindOptions {
+            multiline: true,
+            ..regex.clone()
+        };
+        assert_eq!(find_matches(source, "π.*😀", &multiline).unwrap().len(), 1);
+        let strings = FindOptions {
+            filter: SearchFilter::Strings,
+            ..multiline.clone()
+        };
+        assert!(find_matches(source, "π.*😀", &strings).unwrap().is_empty());
+        let excluded = FindOptions {
+            filter: SearchFilter::ExceptComments,
+            ..multiline
+        };
+        assert!(find_matches(source, "π.*😀", &excluded).unwrap().is_empty());
+        assert_eq!(
+            find_matches(
+                "'π'",
+                "$",
+                &FindOptions {
+                    regex: true,
+                    filter: SearchFilter::Strings,
+                    ..opts()
+                }
+            )
+            .unwrap()
+            .len(),
+            0
+        );
+        assert_eq!(
+            find_matches(
+                "'π'",
+                "$",
+                &FindOptions {
+                    regex: true,
+                    filter: SearchFilter::ExceptStrings,
+                    ..opts()
+                }
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+    }
+    #[test]
+    fn immutable_preview_uses_actual_groups_case_scope_and_exclusions() {
+        let source = "snake_case snake_case\n# snake_case\n";
+        let mut state = EditorState::from_text(source, super::super::Language::Python);
+        let options = FindOptions {
+            regex: true,
+            filter: SearchFilter::ExceptComments,
+            ..opts()
+        };
+        let matches = state.find_matches(r"(\w+)_(\w+)", &options).unwrap();
+        let before = state.carets.clone();
+        let preview = state
+            .replacement_preview(r"(\w+)_(\w+)", r"\U$2\E-$1", &options, &[matches[1]], 3)
+            .unwrap();
+        assert_eq!(preview.rows.len(), 1);
+        assert_eq!(preview.rows[0].original, "snake_case");
+        assert_eq!(preview.rows[0].replacement, "CASE-snake");
+        assert!(!preview.has_more);
+        assert_eq!(state.carets, before);
+        assert_eq!(state.doc.text(), source);
+        assert!(!state.doc.can_undo());
+        assert_eq!(
+            state
+                .replace_all_with(r"(\w+)_(\w+)", r"\U$2\E-$1", &options, &[matches[1]])
+                .unwrap(),
+            1
+        );
+        assert_eq!(state.doc.text(), "CASE-snake snake_case\n# snake_case\n");
+        let state = EditorState::from_text("foo Foo FOO", super::super::Language::PlainText);
+        let options = FindOptions {
+            preserve_case: true,
+            scope: Some(TextRange::new(ts(4), ts(11))),
+            ..opts()
+        };
+        let preview = state
+            .replacement_preview("foo", "bar", &options, &[], 1)
+            .unwrap();
+        assert_eq!(preview.rows[0].replacement, "Bar");
+        assert!(preview.has_more);
+    }
+    #[test]
+    fn readonly_replace_all_reports_zero_and_preview_remains_available() {
+        let mut state = EditorState::from_text("foo foo", super::super::Language::PlainText);
+        state.doc.set_read_only(true);
+        let carets = state.carets.clone();
+        assert_eq!(
+            state
+                .replacement_preview("foo", "bar", &opts(), &[], 3)
+                .unwrap()
+                .rows
+                .len(),
+            2
+        );
+        assert!(!state.read_only_refused);
+        assert_eq!(
+            state.replace_all_with("foo", "bar", &opts(), &[]).unwrap(),
+            0
+        );
+        assert!(state.read_only_refused);
+        assert_eq!(state.doc.text(), "foo foo");
+        assert_eq!(state.carets, carets);
+        assert!(!state.doc.can_undo());
+        assert!(state
+            .replacement_preview("", "x", &opts(), &[], 3)
+            .unwrap()
+            .rows
+            .is_empty());
+        assert_eq!(state.replace_all_with("", "x", &opts(), &[]).unwrap(), 0);
+    }
+    #[test]
+    fn preview_output_is_bounded_and_unsupported_filter_is_explicit() {
+        let state =
+            EditorState::from_text("x ".repeat(500).as_str(), super::super::Language::PlainText);
+        let preview = state
+            .replacement_preview("x", "y", &opts(), &[], usize::MAX)
+            .unwrap();
+        assert_eq!(preview.rows.len(), MAX_PREVIEW_ROWS);
+        assert!(preview.has_more);
+        let preview = state
+            .replacement_preview("x", &"y".repeat(MAX_PREVIEW_BYTES + 1), &opts(), &[], 3)
+            .unwrap();
+        assert!(preview.rows.is_empty() && preview.has_more);
+        let options = FindOptions {
+            filter: SearchFilter::Comments,
+            ..opts()
+        };
+        assert!(state
+            .find_matches("x", &options)
+            .unwrap_err()
+            .contains("Python"));
     }
 }
