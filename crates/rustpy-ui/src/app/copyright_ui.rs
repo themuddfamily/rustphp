@@ -260,9 +260,9 @@ mod tests {
         assert!(updated.ends_with("π=1\n"));
         assert!(tab.state.doc.is_modified());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-        tab.state.doc.undo();
+        assert!(tab.state.doc.undo().is_some());
         assert_eq!(tab.state.doc.text(), original);
-        tab.state.doc.redo();
+        assert!(tab.state.doc.redo().is_some());
         assert_eq!(tab.state.doc.text(), updated);
         app.update_copyright_profile();
         assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), updated);
