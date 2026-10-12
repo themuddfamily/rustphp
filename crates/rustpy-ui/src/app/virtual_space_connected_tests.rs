@@ -14,7 +14,9 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
         |ui| {
             // Production ordering: keyboard owners run before editor input;
             // the real chooser paints after the editor and consumes its keys.
+            eprintln!("VIRTUAL FRAME {time}: before global focus={:?} editor={:?} virtual={:?} template={:?} keys={:?}", ui.memory(|m| m.focused()), app.tabs[app.active.unwrap()].view.id, app.tabs[app.active.unwrap()].state.virtual_caret(0), app.template_session.as_ref().map(|s| s.idx), ui.input(|i| i.events.clone()));
             app.global_shortcuts(ui);
+            eprintln!("VIRTUAL FRAME {time}: after global text={:?} template={:?} keys={:?}", app.tabs[app.active.unwrap()].state.doc.text(), app.template_session.as_ref().map(|s| s.idx), ui.input(|i| i.events.clone()));
             egui::CentralPanel::default().show(ui, |ui| {
                 let opts = app.edit_options();
                 let request_focus = std::mem::take(&mut app.focus_editor);
@@ -39,6 +41,7 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
                 };
                 let tab = &mut app.tabs[app.active.unwrap()];
                 let actions = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                eprintln!("VIRTUAL FRAME {time}: after view focused={} text={:?} actions={:?}", tab.view.focused, tab.state.doc.text(), actions);
                 for action in actions {
                     if let view::ViewEvent::Action(action) = action {
                         app.handle_action(action, ui.ctx());
