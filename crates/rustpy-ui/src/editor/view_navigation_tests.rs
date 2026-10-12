@@ -155,7 +155,8 @@ fn center_reveals_nested_folds_without_changing_selection_or_history() {
         state.hidden_line_ranges()
     );
     assert_eq!(state.primary(), caret);
-    let painted = frame(&ctx, &mut state, &mut view, 0.0, 180.0, vec![]);
+    frame(&ctx, &mut state, &mut view, 0.0, 180.0, vec![]);
+    let painted = frame(&ctx, &mut state, &mut view, 0.05, 180.0, vec![]);
     centered(&painted, &view);
     assert_eq!(state.primary(), caret);
     assert_eq!(state.doc.text(), source);
@@ -170,7 +171,8 @@ fn consumed_center_does_not_override_actual_manual_wheel_scroll() {
     state.set_carets(vec![Caret::at(at(&state, 60, 3))]);
     let mut view = EditorView::new(egui::Id::new("navigation-wheel"));
     view.request_center(&mut state);
-    let first = frame(&ctx, &mut state, &mut view, 0.0, 180.0, vec![]);
+    frame(&ctx, &mut state, &mut view, 0.0, 180.0, vec![]);
+    let first = frame(&ctx, &mut state, &mut view, 0.05, 180.0, vec![]);
     centered(&first, &view);
     let before = view.top_line;
     let (_, clip) = first.caret.unwrap();
@@ -212,8 +214,9 @@ fn center_request_is_owned_by_one_split_view() {
     let right_top = right.top_line;
     state.set_carets(vec![Caret::at(at(&state, 60, 3))]);
     left.request_center(&mut state);
+    frame(&ctx, &mut state, &mut left, 0.1, 180.0, vec![]);
     centered(
-        &frame(&ctx, &mut state, &mut left, 0.1, 180.0, vec![]),
+        &frame(&ctx, &mut state, &mut left, 0.15, 180.0, vec![]),
         &left,
     );
     frame(&ctx, &mut state, &mut right, 0.2, 180.0, vec![]);
