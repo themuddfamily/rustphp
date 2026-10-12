@@ -20,8 +20,10 @@ mod background;
 mod bottom_dock;
 mod choice_popup;
 mod cli_requests;
+mod clipboard_shortcuts;
 mod code_insight;
 mod console_exec;
+mod copy_reference_paths;
 mod copyright_ui;
 mod debugger_ui;
 mod diagnostics;
@@ -85,6 +87,7 @@ mod shell_lifecycle;
 mod signature_ui;
 #[cfg(test)]
 mod smartkeys_tests;
+mod string_paste_prompt;
 
 #[cfg(test)]
 mod live_templates_connected_tests;
@@ -444,6 +447,7 @@ enum Dialog {
     MoveSymbolPick(Box<FileBrowser>),
     /// Very large clipboard paste awaiting confirmation.
     ConfirmPaste(String),
+    StringPaste(string_paste_prompt::Prompt),
     OpenTask(Box<tasks_ui::OpenTaskState>),
     /// File › Manage IDE Settings: 0 = export, 1 = import, 2 = restore defaults.
     ManageSettings {
@@ -662,6 +666,7 @@ pub struct IdeApp {
     safe_mode: bool,
     /// Scripted input for headless smoke tests.
     pub input_player: Option<crate::input_script::InputPlayer>,
+    clipboard_shortcuts: clipboard_shortcuts::ClipboardShortcuts,
     /// Help › Learn IDE Features.
     learn: crate::learn_panel::LearnPanel,
     /// Help › Check for Updates…, the daily update check and What's New.
@@ -873,6 +878,7 @@ impl IdeApp {
             pending_tool: None,
             startup_tasks_done: false,
             input_player: None,
+            clipboard_shortcuts: Default::default(),
             deploy: Default::default(),
             ai_panel: Default::default(),
             endpoints_panel: Default::default(),
@@ -3430,31 +3436,34 @@ impl IdeApp {
                         }
                     });
                     let keyboard = self.editor_keyboard();
-                    let scheme = &self.scheme;
-                    let settings = &self.settings.editor;
-                    let tab = &mut self.tabs[i];
-                    tab.view.clipboard_payload = self.clipboard_payload.clone();
-                    let cfg = ViewConfig {
-                        scheme,
-                        theme: &theme,
-                        settings,
-                        opts: &opts,
-                        keymap: &keymap,
-                        font_size,
-                        search_highlights: &search_highlights,
-                        request_focus: false,
-                        run_lines: &run_lines,
-                        line_changes: &[],
-                        breakpoints: &bp_lines,
-                        exec_line: None,
-                        inline_values: &[],
-                        bookmarks: &bm_lines,
-                        annotations: None,
-                        coverage: &[],
-                        keyboard,
+                    let clipboard_events = {
+                        let scheme = &self.scheme;
+                        let settings = &self.settings.editor;
+                        let tab = &mut self.tabs[i];
+                        tab.view.clipboard_payload = self.clipboard_payload.clone();
+                        let cfg = ViewConfig {
+                            scheme,
+                            theme: &theme,
+                            settings,
+                            opts: &opts,
+                            keymap: &keymap,
+                            font_size,
+                            search_highlights: &search_highlights,
+                            request_focus: false,
+                            run_lines: &run_lines,
+                            line_changes: &[],
+                            breakpoints: &bp_lines,
+                            exec_line: None,
+                            inline_values: &[],
+                            bookmarks: &bm_lines,
+                            annotations: None,
+                            coverage: &[],
+                            keyboard,
+                        };
+                        view::show(ui, &mut tab.state, &mut tab.view, &cfg)
                     };
-                    let clipboard_events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
-                    self.record_clipboard_events(&clipboard_events);
+                    self.record_auxiliary_editor_events(i, &clipboard_events);
+                    self.string_paste_events(i, &clipboard_events);
                 });
         });
         self.reconcile_document_markers();
@@ -4181,54 +4190,6 @@ impl IdeApp {
             }
         }
         self.focus_editor = true;
-    }
-
-    fn open_copy_path(&mut self) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
-            return;
-        };
-        let Some(path) = tab.state.path.clone() else {
-            return;
-        };
-        let root = self.project.as_ref().map(|p| p.root.clone());
-        let line = tab.state.doc.line_of(tab.state.primary().head()) + 1;
-        let mut items: Vec<(String, String)> = Vec::new();
-        items.push(("Absolute Path".into(), path.display().to_string()));
-        if let Some(root) = &root {
-            if let Ok(rel) = path.strip_prefix(root) {
-                items.push(("Path From Content Root".into(), rel.display().to_string()));
-            }
-        }
-        items.push((
-            "Path With Line Number".into(),
-            format!("{}:{}", path.display(), line),
-        ));
-        items.push((
-            "File Name".into(),
-            path.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        ));
-        if let Some(root) = &root {
-            if let Some(module) = self
-                .project
-                .as_ref()
-                .and_then(|p| code_insight::reference_module(&p.analysis.resolver, root, &path))
-            {
-                let crumbs = tab.state.breadcrumbs();
-                let mut reference = module;
-                for (c, _) in &crumbs {
-                    reference.push('.');
-                    reference.push_str(c.trim_end_matches("()"));
-                }
-                items.push(("Reference".into(), reference));
-            }
-        }
-        self.choice = Some(ChoicePopup::new(
-            ChoiceKind::CopyPath,
-            "Copy Path / Reference".into(),
-            items,
-        ));
     }
 
     fn toggle_bookmark(&mut self, mnemonic: Option<char>) {
@@ -6610,8 +6571,8 @@ impl IdeApp {
                     ));
                 }
             }
-            CopyPath => self.open_copy_path(),
-            CopyReference => self.open_copy_path(),
+            CopyPath => self.open_copy_path_in_context(ctx),
+            CopyReference => self.copy_reference(ctx),
             CompleteStatement => self.complete_statement(),
             Unwrap => self.unwrap_statement(),
             ContextInfo => {
@@ -6883,13 +6844,19 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        if matches!(self.dialog, Dialog::StringPaste(_)) {
+            self.run_panel.launcher.reset_ctrl_gesture();
+            return;
+        }
         self.emacs_observe_frame(ui);
         // Settings › Keymap recording a shortcut owns every key (it is recorded, not run).
         if self.capture_shortcut_keys(ui.ctx()) {
+            self.run_panel.launcher.reset_ctrl_gesture();
             self.search_everywhere_gesture.reset();
             return;
         }
         if self.navigation_bar_keys(ui.ctx()) {
+            self.run_panel.launcher.reset_ctrl_gesture();
             self.search_everywhere_gesture.reset();
             return;
         }
@@ -7252,7 +7219,7 @@ impl IdeApp {
                     }
                 });
                 ui.separator();
-                for a in [Action::Cut, Action::Copy, Action::CopyAsRichText, Action::CopyAsPlainText, Action::Paste, Action::PasteFromHistory, Action::PasteSimple, Action::CopyPath, Action::CompareWithClipboard, Action::CompareFiles, Action::LocalHistory, Action::ReloadFromDisk, Action::Synchronize] {
+                for a in [Action::Cut, Action::Copy, Action::CopyAsRichText, Action::CopyAsPlainText, Action::Paste, Action::PasteFromHistory, Action::PasteSimple, Action::CopyPath, Action::CopyReference, Action::CompareWithClipboard, Action::CompareFiles, Action::LocalHistory, Action::ReloadFromDisk, Action::Synchronize] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -7864,6 +7831,7 @@ impl IdeApp {
                 .unwrap_or_default();
             let search_highlights = self.sticky_highlights_for(i);
             let focused_now;
+            let clipboard_events;
             let keyboard = self.editor_keyboard();
             {
                 let scheme = &self.scheme;
@@ -7889,10 +7857,11 @@ impl IdeApp {
                     coverage: &[],
                     keyboard,
                 };
-                let clipboard_events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                clipboard_events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
                 focused_now = tab.view.focused;
-                self.record_clipboard_events(&clipboard_events);
             }
+            self.record_auxiliary_editor_events(i, &clipboard_events);
+            self.string_paste_events(i, &clipboard_events);
             self.reconcile_document_markers();
             if focused_now {
                 self.active = Some(i);
@@ -8050,9 +8019,19 @@ impl IdeApp {
         let ctx = ui.ctx().clone();
         for ev in events {
             match ev {
-                ViewEvent::Action(a) => self.handle_action(a, &ctx),
+                ViewEvent::Action(a) => {
+                    // A context menu belongs to this rendered editor, including an inactive split.
+                    if a == Action::Paste {
+                        self.paste_for_rendered_tab(i);
+                    } else if !self.copy_action_for_tab(a, i) {
+                        self.handle_action(a, &ctx);
+                    }
+                }
                 ViewEvent::Zoom(d) => self.zoom += d,
                 ViewEvent::LargePaste(text) => self.dialog = Dialog::ConfirmPaste(text),
+                ViewEvent::StringPaste(text) => {
+                    self.open_string_paste(i, &text);
+                }
                 ViewEvent::Performed(a) => {
                     self.emacs_editing.interrupt();
                     self.editor_action_performed(i, a);
@@ -9548,6 +9527,7 @@ impl IdeApp {
         match dialog {
             Dialog::EncodingReload(request) => self.encoding_reload_dialog(ctx, request),
             Dialog::None => {}
+            Dialog::StringPaste(prompt) => self.draw_string_paste(ctx, prompt),
             Dialog::GoToLine(mut text) => {
                 let mut open = true;
                 let mut go = false;
@@ -11712,6 +11692,7 @@ impl eframe::App for IdeApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         // Smoke tests: replay scripted input only after startup settled.
         if self.frame_count < 10 {
+            self.clipboard_shortcuts.normalize(raw_input);
             if self.input_player.is_some() {
                 ctx.request_repaint();
             }
@@ -11724,6 +11705,7 @@ impl eframe::App for IdeApp {
             }
             ctx.request_repaint();
         }
+        self.clipboard_shortcuts.normalize(raw_input);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -11736,6 +11718,7 @@ impl eframe::App for IdeApp {
         }
         self.permissions_window_focused = focused;
         if self.coordinated_quit_committed || self.coordinated_quit_active() {
+            self.run_panel.launcher.reset_ctrl_gesture();
             self.emacs_editing.interrupt();
             // Committed draws only Close; uncommitted rejects native close and
             // renders the dedicated guard without ordinary publication callbacks.
@@ -11925,9 +11908,7 @@ impl eframe::App for IdeApp {
         if self.test_panel.poll() || self.test_panel.is_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
-        if let Some(text) = self.pending_copy.take() {
-            ctx.copy_text(text);
-        }
+        self.flush_pending_copy(&ctx);
         if let Some(a) = self.pending_action.take() {
             self.handle_action(a, &ctx);
         }
@@ -12318,8 +12299,14 @@ impl eframe::App for IdeApp {
                         Some(TreeAction::Delete(path)) => self.open_tree_delete(path),
                         Some(TreeAction::LocalHistory(path)) => self.open_path_history(&path),
                         Some(TreeAction::CopyPath(path)) => {
-                            self.pending_copy = Some(path.display().to_string());
-                            self.set_status(format!("Copied {}", path.display()));
+                            self.open_copy_path_target(copy_reference_paths::CopyTarget::path(
+                                path,
+                            ));
+                        }
+                        Some(TreeAction::CopyReference(path)) => {
+                            self.copy_reference_target(copy_reference_paths::CopyTarget::path(
+                                path,
+                            ));
                         }
                         Some(TreeAction::Run(path)) => {
                             self.launch_path(&path, crate::run_context::RunMode::Run)

@@ -73,6 +73,9 @@ impl IdeApp {
                     self.dialog = Dialog::ConfirmPaste(text);
                     return;
                 }
+                if action == Action::Paste && self.open_string_paste(i, &text) {
+                    return;
+                }
                 let opts = self.edit_options();
                 self.tabs[i]
                     .state

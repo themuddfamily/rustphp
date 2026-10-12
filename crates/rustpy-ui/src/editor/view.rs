@@ -15,6 +15,9 @@ use super::state::{Caret, EditOptions, EditorState};
 use crate::actions::{Action, Keymap};
 use crate::theme::{mono_family, rgb, UiTheme};
 
+#[path = "scrollbar_preview.rs"]
+mod scrollbar_preview;
+
 type ColorCache = (
     rustpy_text::DocumentId,
     u64,
@@ -27,6 +30,8 @@ type ColorCache = (
 pub struct EditorView {
     pub clipboard_payload: Option<super::commands::clipboard_payload::ClipboardPayload>,
     pub id: egui::Id,
+    smooth_scrolling: Option<bool>,
+    wheel_gesture: scrollbar_preview::WheelGesture,
     blink: super::caret::BlinkState,
     method_cache: Option<(
         rustpy_text::DocumentId,
@@ -105,6 +110,8 @@ impl EditorView {
     pub fn new(id: egui::Id) -> Self {
         Self {
             id,
+            smooth_scrolling: None,
+            wheel_gesture: Default::default(),
             clipboard_payload: None,
             blink: super::caret::BlinkState::default(),
             method_cache: None,
@@ -290,6 +297,7 @@ pub enum ViewEvent {
     ClipboardPayload(super::commands::clipboard_payload::ClipboardPayload),
     /// A paste larger than [`LARGE_PASTE_BYTES`] waits for confirmation.
     LargePaste(String),
+    StringPaste(String),
     /// An editor action ran inside the view (for the Features Trainer).
     Performed(Action),
     /// A link in rendered documentation was clicked (http, https or mailto).
@@ -725,6 +733,46 @@ pub fn show(
                 .find_map(|l| line_to_row.get(l).copied().flatten())?;
             (row != a.row).then(|| (a.offset + (row as f32 - a.row as f32) * line_h).max(0.0))
         });
+    // A changed preference cancels any previous scroll-to animation while
+    // retaining this view's actual offset. Other views have independent state.
+    if view.smooth_scrolling != Some(cfg.settings.smooth_scrolling) {
+        let id = ui.make_persistent_id(egui::IdSalt::new(view.id.with("scroll")));
+        if let Some(previous) = egui::scroll_area::State::load(ui.ctx(), id) {
+            let mut fresh = egui::scroll_area::State::default();
+            fresh.offset = previous.offset;
+            fresh.store(ui.ctx(), id);
+        }
+        view.smooth_scrolling = Some(cfg.settings.smooth_scrolling);
+    }
+    // egui smooths wheel input independently of ScrollArea::animated. Disable
+    // that easing only under this editor's pointer, keeping zoom and other panes
+    // on their normal routes; no wheel event is synthesized or replayed.
+    let options = ui.ctx().options(|options| options.input_options);
+    let immediate = ui.input(|input| {
+        view.wheel_gesture
+            .immediate_wheel(&input.events, &options, input.viewport_rect().height())
+    });
+    if !cfg.settings.smooth_scrolling
+        && ui.rect_contains_pointer(avail)
+        && ui.input(|input| !input.modifiers.ctrl && !input.modifiers.command)
+    {
+        ui.input_mut(|input| {
+            // A foreground widget may already have consumed either axis. Never
+            // reconstruct that consumed input from the original event catalogue.
+            input.smooth_scroll_delta = Vec2::new(
+                if input.smooth_scroll_delta.x != 0.0 {
+                    immediate.x
+                } else {
+                    0.0
+                },
+                if input.smooth_scroll_delta.y != 0.0 {
+                    immediate.y
+                } else {
+                    0.0
+                },
+            );
+        });
+    }
     // With rendered docstrings, scrolling is not animated: an animation heads for
     // a pixel offset, which rows changing above it (docstrings laid out late) would
     // turn into another line.
@@ -732,7 +780,7 @@ pub fn show(
         .id_salt(view.id.with("scroll"))
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-        .animated(!super::doc_render::renders_any(state));
+        .animated(cfg.settings.smooth_scrolling && !super::doc_render::renders_any(state));
     let restoring = if view.pending_session_caret.is_none() {
         view.pending_scroll_line
     } else {
@@ -1474,12 +1522,13 @@ pub fn show(
             }
         }
 
+        let mut stripe_consumed_pointer = false;
         // ---- error stripe (right margin markers) ------------------------------
         if !diagnostics.is_empty() {
             let stripe_x = clip.right() - 16.0;
             for d in &diagnostics {
                 let line = state.doc.line_of(d.range.start());
-                let Some(row) = line_row(line) else { continue };
+                let row = session_scroll_row(line as u32, &line_to_row, &rows);
                 let y = clip.top() + (row as f32 / row_count as f32) * (clip.height() - 4.0) + 2.0;
                 let color = if d.severity == rustpy_core::Severity::Error { rgb(cfg.scheme.editor.error_stripe_error) } else { rgb(cfg.scheme.editor.error_stripe_warning) };
                 painter.rect_filled(Rect::from_min_size(Pos2::new(stripe_x, y), Vec2::new(10.0, 3.0)), 1.0, color);
@@ -1491,13 +1540,59 @@ pub fn show(
             let color = if cfg.theme.dark { Color32::from_rgb(0x5F, 0xA8, 0x6E) } else { Color32::from_rgb(0x4C, 0xA8, 0x4C) };
             let mut drawn_y = f32::NEG_INFINITY;
             for r in cfg.search_highlights {
-                let Some(row) = line_row(state.doc.line_of(r.start())) else { continue };
+                let row = session_scroll_row(state.doc.line_of(r.start()) as u32, &line_to_row, &rows);
                 let y = clip.top() + (row as f32 / row_count as f32) * (clip.height() - 4.0) + 2.0;
                 if (y - drawn_y).abs() < 2.0 {
                     continue; // one mark per pixel row is enough for thousands of matches
                 }
                 drawn_y = y;
                 painter.rect_filled(Rect::from_min_size(Pos2::new(stripe_x + 2.0, y), Vec2::new(6.0, 2.0)), 0.0, color);
+            }
+        }
+
+        // Source preview/navigation overlays the existing overview stripe.
+        // Hidden diagnostic lines still map to their visible folded header;
+        // clicking navigates to the actual source location and reveals its fold.
+        if !diagnostics.is_empty() || !cfg.search_highlights.is_empty() {
+            let stripe = Rect::from_min_max(
+                Pos2::new(clip.right() - 18.0, clip.top()),
+                Pos2::new(clip.right() - 4.0, clip.bottom()));
+            let target = ui.input(|input| input.pointer.hover_pos()).filter(|point| stripe.contains(*point))
+                .map(|point| {
+                    let nearest = diagnostics.iter().map(|diagnostic| (diagnostic.range.start(), diagnostic.message.as_str()))
+                        .chain(cfg.search_highlights.iter().map(|range| (range.start(), "Search result")))
+                        .map(|(offset, message)| {
+                            let line = state.doc.line_of(offset);
+                            let row = session_scroll_row(line as u32, &line_to_row, &rows);
+                            let y = clip.top() + row as f32 / row_count.max(1) as f32 * (clip.height()-4.0) + 2.0;
+                            ((y-point.y).abs(), offset, message)
+                        }).min_by(|a,b| a.0.total_cmp(&b.0));
+                    if let Some((_, offset, message)) = nearest.filter(|entry| entry.0 <= 6.0) {
+                        (offset, message.to_owned())
+                    } else {
+                        let fraction = ((point.y-clip.top()) / clip.height().max(1.0)).clamp(0.0,1.0);
+                        let row = ((fraction * rows.len() as f32) as usize).min(rows.len().saturating_sub(1));
+                        let line = rows.get(row).copied().unwrap_or(0);
+                        (state.doc.line_range(line).start(), "Source preview".into())
+                    }
+                });
+            let response = ui.interact(stripe, view.id.with("stripe-preview"), Sense::click());
+            if let Some((offset, message)) = target {
+                let preview = scrollbar_preview::context(&state.doc, offset);
+                response.clone().on_hover_ui(|ui| {
+                    ui.label(message);
+                    ui.monospace(preview);
+                    ui.label("Click to navigate");
+                });
+                stripe_consumed_pointer = ui.input(|input|
+                    input.pointer.primary_down() || input.pointer.button_released(egui::PointerButton::Primary));
+                if response.clicked() {
+                    state.reveal_offset(offset);
+                    let position = state.doc.offset_to_position(offset);
+                    state.go_to_line(position.line as usize + 1, Some(position.column as usize + 1));
+                    view.blink.reset(ui.input(|input| input.time));
+                    ui.memory_mut(|memory| memory.request_focus(view.id));
+                }
             }
         }
 
@@ -1767,7 +1862,7 @@ pub fn show(
             crate::external_tools::context_submenu(ui, state.path.as_deref());
         });
         // Drag-and-drop: a drag that starts inside the (single) selection moves it (Ctrl copies).
-        if resp.drag_started_by(egui::PointerButton::Primary) && !view.sticky_consumed_click && !mods.shift && !mods.alt && !state.column_mode && state.carets.len() == 1 && state.primary().has_selection() {
+        if resp.drag_started_by(egui::PointerButton::Primary) && !view.sticky_consumed_click && !stripe_consumed_pointer && !mods.shift && !mods.alt && !state.column_mode && state.carets.len() == 1 && state.primary().has_selection() {
             if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
                 if origin.x >= text_origin.x - 2.0 {
                     let off = state.doc.position_to_offset(pos_from_pointer(origin));
@@ -1783,14 +1878,14 @@ pub fn show(
         // recognised the drag (a few pixels later).
         let press_pointer = if resp.drag_started_by(egui::PointerButton::Primary) { ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()) } else { resp.interact_pointer_pos() };
         // A link in rendered documentation opens in the browser.
-        let doc_link_click = if resp.clicked_by(egui::PointerButton::Primary) && !view.sticky_consumed_click { resp.interact_pointer_pos().and_then(doc_hit).and_then(|(p, rel)| p.doc.link_at(ui.ctx(), rel)).map(str::to_string) } else { None };
+        let doc_link_click = if resp.clicked_by(egui::PointerButton::Primary) && !view.sticky_consumed_click && !stripe_consumed_pointer { resp.interact_pointer_pos().and_then(doc_hit).and_then(|(p, rel)| p.doc.link_at(ui.ctx(), rel)).map(str::to_string) } else { None };
         if let Some(url) = doc_link_click.as_ref().filter(|u| is_openable_doc_link(u)) {
             // Opened by the app (Settings › Tools › Web Browsers, else the system opener).
             events.push(ViewEvent::OpenUrl(url.clone()));
         }
         // The gutter next to a rendered docstring only has its toggle.
         let doc_gutter_click = press_pointer.is_some_and(|p| p.x < text_origin.x - 6.0 && line_at_pointer(p).is_some_and(|l| doc_at_line(l).is_some()));
-        if doc_link_click.is_none() && !doc_gutter_click && !view.sticky_consumed_click && view.dnd.is_none() && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary)) {
+        if doc_link_click.is_none() && !doc_gutter_click && !view.sticky_consumed_click && !stripe_consumed_pointer && view.dnd.is_none() && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary)) {
             if let Some(pointer) = press_pointer {
                 let pos = pos_from_pointer(pointer);
                 // A click on a rendered docstring edits its source, at the clicked part's line.
@@ -1889,7 +1984,7 @@ pub fn show(
                 view.drag_anchor = None;
             }
         }
-        if resp.dragged_by(egui::PointerButton::Primary) && view.click_count <= 1 && view.dnd.is_none() {
+        if resp.dragged_by(egui::PointerButton::Primary) && !stripe_consumed_pointer && view.click_count <= 1 && view.dnd.is_none() {
             if let (Some(anchor), Some(pointer)) = (view.drag_anchor, ui.input(|i| i.pointer.interact_pos())) {
                 let pos = pos_from_pointer(pointer);
                 let off = state.doc.position_to_offset(pos);
@@ -1936,7 +2031,13 @@ pub fn show(
                         None => state.paste(&t, cfg.opts),
                     },
                     egui::Event::Paste(t) if t.len() > LARGE_PASTE_BYTES => events.push(ViewEvent::LargePaste(t)),
-                    egui::Event::Paste(t) => state.paste_payload(&t, view.clipboard_payload.as_ref(), cfg.opts),
+                    egui::Event::Paste(t) => {
+                        if super::string_paste::prepare(state, &t).is_some() && t.chars().any(|c| c == '\\' || c == '\'' || c == '"' || c.is_control()) {
+                            events.push(ViewEvent::StringPaste(t));
+                            break;
+                        }
+                        state.paste_payload(&t, view.clipboard_payload.as_ref(), cfg.opts);
+                    },
                     egui::Event::Copy => {
                         let payload = state.copy_payload();
                         let t = payload.text.clone();
@@ -3457,3 +3558,7 @@ mod multicaret_tests;
 #[cfg(test)]
 #[path = "view_smartkeys_tests.rs"]
 mod smartkeys_tests;
+
+#[cfg(test)]
+#[path = "view_scrollbar_tests.rs"]
+mod scrollbar_tests;

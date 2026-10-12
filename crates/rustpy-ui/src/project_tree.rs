@@ -38,6 +38,7 @@ pub enum TreeAction {
     Rename(PathBuf),
     Delete(PathBuf),
     CopyPath(PathBuf),
+    CopyReference(PathBuf),
     /// Run a script, a test file or the tests of a directory.
     Run(PathBuf),
     /// Debug a script, a test file or the tests of a directory.
@@ -736,10 +737,7 @@ impl ProjectTree {
                 ui.close();
             }
             ui.separator();
-            if ui.button("Copy Path").clicked() {
-                *action = Some(TreeAction::CopyPath(entry.path.clone()));
-                ui.close();
-            }
+            copy_target_menu(ui, entry, action);
         }
         if ui.button("Reveal in File Manager").clicked() {
             *action = Some(TreeAction::RevealInFiles(entry.path.clone()));
@@ -974,10 +972,7 @@ impl ProjectTree {
                     ui.close();
                 }
             }
-            if ui.button("Copy Path").clicked() {
-                *action = Some(TreeAction::CopyPath(entry.path.clone()));
-                ui.close();
-            }
+            copy_target_menu(ui, entry, action);
             if ui.button("Reveal in File Manager").clicked() {
                 *action = Some(TreeAction::RevealInFiles(entry.path.clone()));
                 ui.close();
@@ -1167,9 +1162,69 @@ fn paint_icon(
     }
 }
 
+/// Both project and scratch menus carry the clicked path into the same App routes.
+fn copy_target_actions(entry: &Entry) -> Vec<(&'static str, TreeAction)> {
+    let mut actions = vec![("Copy Path…", TreeAction::CopyPath(entry.path.clone()))];
+    if !entry.is_dir
+        && matches!(
+            entry.path.extension().and_then(|e| e.to_str()),
+            Some("py" | "pyi")
+        )
+    {
+        actions.push((
+            "Copy Reference",
+            TreeAction::CopyReference(entry.path.clone()),
+        ));
+    }
+    actions
+}
+fn copy_target_menu(ui: &mut egui::Ui, entry: &Entry, action: &mut Option<TreeAction>) {
+    for (label, selected) in copy_target_actions(entry) {
+        if ui.button(label).clicked() {
+            *action = Some(selected);
+            ui.close();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_and_scratch_copy_actions_bind_clicked_target_and_file_kind() {
+        let entry = Entry {
+            path: "/project/é.py".into(),
+            name: "é.py".into(),
+            is_dir: false,
+        };
+        assert_eq!(
+            copy_target_actions(&entry),
+            vec![
+                ("Copy Path…", TreeAction::CopyPath(entry.path.clone())),
+                (
+                    "Copy Reference",
+                    TreeAction::CopyReference(entry.path.clone())
+                ),
+            ]
+        );
+        for entry in [
+            Entry {
+                is_dir: true,
+                ..entry.clone()
+            },
+            Entry {
+                path: "/project/note.txt".into(),
+                name: "note.txt".into(),
+                is_dir: false,
+            },
+        ] {
+            assert_eq!(
+                copy_target_actions(&entry),
+                vec![("Copy Path…", TreeAction::CopyPath(entry.path.clone()))]
+            );
+        }
+    }
 
     /// `proj/{pkg/{a.py, b.py}, dnd.py, hints.py, main.py, shapes.py}` with
     /// the root expanded and `pkg` collapsed (no scratches node).

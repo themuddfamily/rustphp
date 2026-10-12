@@ -849,11 +849,29 @@ impl IdeApp {
     /// Launcher keys: double Ctrl opens Run Anything; while a launcher popup
     /// is open it owns the keyboard (returns true: skip other shortcuts).
     pub(super) fn launcher_shortcuts(&mut self, ui: &mut egui::Ui) -> bool {
-        if self.run_panel.launcher.double_ctrl(ui)
-            && matches!(self.dialog, Dialog::None)
-            && !self.run_panel.launcher.is_open()
-        {
-            self.open_run_anything();
+        let can_arm = self.editor_keyboard()
+            && !self.find_in_files.visible
+            && !self.nav.popup_visible()
+            && !self.completion.visible
+            && self.intentions.is_none()
+            && !self.coordinated_quit_active()
+            && !self.coordinated_quit_committed
+            && !self.run_panel.launcher.is_open();
+        if can_arm {
+            let editor = self
+                .active
+                .and_then(|index| self.tabs.get(index))
+                .map(|tab| (tab.state.doc.identity(), tab.view.id));
+            let owner = egui::Id::new((
+                "run-anything-owner",
+                editor,
+                ui.memory(|memory| memory.focused()),
+            ));
+            if self.run_panel.launcher.double_ctrl_for_owner(ui, owner) {
+                self.open_run_anything();
+            }
+        } else {
+            self.run_panel.launcher.reset_ctrl_gesture();
         }
         if !self.run_panel.launcher.is_open() {
             return false;
@@ -1172,6 +1190,150 @@ mod rerun_tests {
             git_branch: None,
         });
         app
+    }
+
+    #[test]
+    fn actual_launcher_frames_ignore_dirty_clipboard_ctrl_chords() {
+        let dir = scratch("clipboard-ctrl");
+        let ctx = egui::Context::default();
+        let mut app = app_with_project(&dir.0);
+        let ctrl = |pressed| egui::Event::Key {
+            key: egui::Key::ControlLeft,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: if pressed {
+                egui::Modifiers::CTRL
+            } else {
+                egui::Modifiers::NONE
+            },
+        };
+        for (time, events) in [
+            (1.0, vec![ctrl(true), egui::Event::Copy, ctrl(false)]),
+            (
+                1.1,
+                vec![
+                    ctrl(true),
+                    egui::Event::Paste("clipboard".into()),
+                    ctrl(false),
+                ],
+            ),
+        ] {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(!app.launcher_shortcuts(ui));
+                    assert!(!app.run_panel.launcher.is_open());
+                },
+            );
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join("srv.py")).unwrap(),
+            "print('serving')\n"
+        );
+    }
+
+    #[test]
+    fn launcher_ctrl_tap_does_not_cross_a_modal_owner() {
+        let dir = scratch("modal-ctrl");
+        let ctx = egui::Context::default();
+        let mut app = app_with_project(&dir.0);
+        let tap = || {
+            vec![true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::ControlLeft,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: if pressed {
+                        egui::Modifiers::CTRL
+                    } else {
+                        egui::Modifiers::NONE
+                    },
+                })
+                .collect()
+        };
+        for (time, modal, events) in [
+            (1.0, false, tap()),
+            (1.05, true, vec![]),
+            (1.1, false, tap()),
+        ] {
+            app.dialog = if modal {
+                Dialog::GoToLine(String::new())
+            } else {
+                Dialog::None
+            };
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(!app.launcher_shortcuts(ui));
+                },
+            );
+            output.drop_without_applying_deltas();
+            assert!(!app.run_panel.launcher.is_open());
+        }
+    }
+
+    #[test]
+    fn completed_tap_launcher_preserves_actual_held_ctrl_caret_clone() {
+        let dir = scratch("held-ctrl-clone");
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut app = app_with_project(&dir.0);
+        let source = "alpha π😀\nbeta π😀\n";
+        app.push_tab(EditorState::from_text(source, Language::PlainText));
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: if pressed {
+                egui::Modifiers::CTRL
+            } else {
+                egui::Modifiers::NONE
+            },
+        };
+        for (time, events) in [
+            (0.0, vec![]),
+            (0.01, vec![]),
+            (1.0, vec![key(egui::Key::ControlLeft, true)]),
+            (1.02, vec![key(egui::Key::ControlLeft, false)]),
+            (1.1, vec![key(egui::Key::ControlLeft, true)]),
+            (1.12, vec![key(egui::Key::ArrowDown, true)]),
+            (1.14, vec![key(egui::Key::ControlLeft, false)]),
+        ] {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 720.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.global_shortcuts(ui);
+                    egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
+                    assert!(!app.run_panel.launcher.is_open());
+                },
+            );
+            output.drop_without_applying_deltas();
+        }
+        let state = &app.tabs[app.active.unwrap()].state;
+        assert_eq!(state.carets.len(), 2);
+        assert_eq!(state.doc.text(), source);
+        assert!(!state.doc.can_undo());
     }
 
     /// A running Run session started from `cfg` (a long `sleep` stands in for its process).

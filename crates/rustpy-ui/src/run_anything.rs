@@ -289,8 +289,10 @@ pub enum Popup {
 #[derive(Default)]
 pub struct Launcher {
     pub popup: Option<Popup>,
-    last_ctrl: f64,
+    last_ctrl: Option<f64>,
     ctrl_clean: bool,
+    ctrl_down: Option<egui::Key>,
+    ctrl_owner: Option<egui::Id>,
     history: Vec<String>,
     history_root: Option<PathBuf>,
     /// Run Anything commands by Run-window session name (Rerun repeats them).
@@ -402,38 +404,84 @@ impl Launcher {
         }
     }
 
-    /// Double-Ctrl detection: true on the second clean Ctrl press within
-    /// 350 ms (no other key or click in between).
+    /// Interrupt a pending Ctrl gesture when another input owner takes over.
+    pub fn reset_ctrl_gesture(&mut self) {
+        self.last_ctrl = None;
+        self.ctrl_clean = false;
+        self.ctrl_down = None;
+        self.ctrl_owner = None;
+    }
+
+    /// Run Anything requires two completed clean Ctrl taps within 350 ms.
+    /// Waiting for release leaves a second held Ctrl available for caret cloning.
     pub fn double_ctrl(&mut self, ui: &egui::Ui) -> bool {
-        let now = ui.input(|i| i.time);
+        let owner = egui::Id::new(("run-anything-focus", ui.memory(|memory| memory.focused())));
+        self.double_ctrl_for_owner(ui, owner)
+    }
+
+    pub fn double_ctrl_for_owner(&mut self, ui: &egui::Ui, owner: egui::Id) -> bool {
+        if !ui.input(|input| input.focused) {
+            self.reset_ctrl_gesture();
+            return false;
+        }
+        if self.ctrl_owner != Some(owner) {
+            self.reset_ctrl_gesture();
+            self.ctrl_owner = Some(owner);
+        }
+        let now = ui.input(|input| input.time);
         let mut fired = false;
-        ui.input(|i| {
-            for e in &i.events {
-                match e {
+        ui.input(|input| {
+            for event in &input.events {
+                match event {
                     egui::Event::Key {
-                        key: egui::Key::ControlLeft | egui::Key::ControlRight,
+                        key: key @ (egui::Key::ControlLeft | egui::Key::ControlRight),
                         pressed: true,
                         repeat: false,
                         modifiers,
                         ..
-                    } if !modifiers.shift && !modifiers.alt => {
-                        if self.ctrl_clean && now - self.last_ctrl < 0.35 {
-                            fired = true;
+                    } => {
+                        if self.ctrl_down.is_some()
+                            || modifiers.shift
+                            || modifiers.alt
+                            || modifiers.mac_cmd
+                        {
+                            self.last_ctrl = None;
                             self.ctrl_clean = false;
-                            self.last_ctrl = -10.0;
                         } else {
                             self.ctrl_clean = true;
-                            self.last_ctrl = now;
                         }
+                        self.ctrl_down = Some(*key);
                     }
                     egui::Event::Key {
-                        key: egui::Key::ControlLeft | egui::Key::ControlRight,
+                        key: key @ (egui::Key::ControlLeft | egui::Key::ControlRight),
+                        pressed: false,
                         ..
-                    } => {}
-                    egui::Event::Key { pressed: true, .. }
-                    | egui::Event::PointerButton { pressed: true, .. }
-                    | egui::Event::Text(_) => self.ctrl_clean = false,
-                    _ => {}
+                    } => {
+                        if self.ctrl_down == Some(*key) && self.ctrl_clean {
+                            if self
+                                .last_ctrl
+                                .is_some_and(|last| now >= last && now - last < 0.35)
+                            {
+                                fired = true;
+                                self.last_ctrl = None;
+                            } else {
+                                self.last_ctrl = Some(now);
+                            }
+                        } else {
+                            self.last_ctrl = None;
+                        }
+                        self.ctrl_down = None;
+                        self.ctrl_clean = false;
+                    }
+                    egui::Event::ModifiersChanged(modifiers)
+                        if !modifiers.shift && !modifiers.alt && !modifiers.mac_cmd => {}
+                    egui::Event::PointerMoved(_) | egui::Event::Screenshot { .. } => {}
+                    _ => {
+                        // Clipboard transport, text/IME, all other keys, clicks,
+                        // wheel and focus transitions invalidate adjacency.
+                        self.ctrl_clean = false;
+                        self.last_ctrl = None;
+                    }
                 }
             }
         });
@@ -1122,6 +1170,160 @@ fn row(
 mod tests {
     use super::*;
     use crate::run_context::tests::ScratchDir;
+
+    fn ctrl(pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::ControlLeft,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: if pressed {
+                egui::Modifiers::CTRL
+            } else {
+                egui::Modifiers::NONE
+            },
+        }
+    }
+    fn gesture_frame(
+        ctx: &egui::Context,
+        launcher: &mut Launcher,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> bool {
+        let mut fired = false;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                fired = launcher.double_ctrl(ui);
+            },
+        );
+        output.drop_without_applying_deltas();
+        fired
+    }
+    #[test]
+    fn run_anything_requires_two_completed_clean_ctrl_taps() {
+        let ctx = egui::Context::default();
+        let mut launcher = Launcher::default();
+        assert!(!gesture_frame(&ctx, &mut launcher, 1.0, vec![ctrl(true)]));
+        assert!(!gesture_frame(&ctx, &mut launcher, 1.02, vec![ctrl(false)]));
+        assert!(
+            !gesture_frame(&ctx, &mut launcher, 1.10, vec![ctrl(true)]),
+            "second Ctrl press must stay available for held caret cloning"
+        );
+        assert!(gesture_frame(&ctx, &mut launcher, 1.369, vec![ctrl(false)]));
+        assert!(!gesture_frame(
+            &ctx,
+            &mut launcher,
+            2.0,
+            vec![ctrl(true), ctrl(false)]
+        ));
+        assert!(!gesture_frame(
+            &ctx,
+            &mut launcher,
+            2.351,
+            vec![ctrl(true), ctrl(false)]
+        ));
+    }
+    #[test]
+    fn clipboard_transport_interrupts_run_anything_ctrl_taps() {
+        for event in [
+            egui::Event::Copy,
+            egui::Event::Cut,
+            egui::Event::Paste("π😀".into()),
+        ] {
+            let ctx = egui::Context::default();
+            let mut launcher = Launcher::default();
+            assert!(!gesture_frame(
+                &ctx,
+                &mut launcher,
+                1.0,
+                vec![ctrl(true), event, ctrl(false)]
+            ));
+            assert!(
+                !gesture_frame(&ctx, &mut launcher, 1.1, vec![ctrl(true)]),
+                "clipboard chord cannot prime the Run Anything launcher"
+            );
+            assert!(!gesture_frame(&ctx, &mut launcher, 1.12, vec![ctrl(false)]));
+        }
+    }
+    #[test]
+    fn held_second_ctrl_arrow_is_dirty_and_does_not_launch_on_release() {
+        let ctx = egui::Context::default();
+        let mut launcher = Launcher::default();
+        assert!(!gesture_frame(
+            &ctx,
+            &mut launcher,
+            1.0,
+            vec![ctrl(true), ctrl(false)]
+        ));
+        assert!(!gesture_frame(&ctx, &mut launcher, 1.1, vec![ctrl(true)]));
+        assert!(!gesture_frame(
+            &ctx,
+            &mut launcher,
+            1.12,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowDown,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }]
+        ));
+        assert!(!gesture_frame(&ctx, &mut launcher, 1.14, vec![ctrl(false)]));
+    }
+
+    #[test]
+    fn ctrl_tap_resets_on_window_focus_and_keyboard_owner_change() {
+        let ctx = egui::Context::default();
+        let mut launcher = Launcher::default();
+        assert!(!gesture_frame(
+            &ctx,
+            &mut launcher,
+            1.0,
+            vec![ctrl(true), ctrl(false)]
+        ));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(1.05),
+                focused: false,
+                ..Default::default()
+            },
+            |ui| {
+                assert!(!launcher.double_ctrl(ui));
+            },
+        );
+        output.drop_without_applying_deltas();
+        assert!(!gesture_frame(
+            &ctx,
+            &mut launcher,
+            1.1,
+            vec![ctrl(true), ctrl(false)]
+        ));
+        let mut field = String::new();
+        for (time, expected) in [(1.2, false), (1.3, true)] {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events: vec![ctrl(true), ctrl(false)],
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut field)
+                            .id(egui::Id::new("another-input-owner")),
+                    );
+                    response.request_focus();
+                    assert!(ui.memory(|memory| memory.has_focus(response.id)));
+                    assert_eq!(launcher.double_ctrl(ui), expected);
+                },
+            );
+            output.drop_without_applying_deltas();
+        }
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
