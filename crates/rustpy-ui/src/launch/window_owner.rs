@@ -98,15 +98,14 @@ impl WindowOwnerLifetime {
             retired: false,
         })
     }
-    pub fn configuration(&self) -> &Path {
-        &self.config
-    }
     pub fn token(&self) -> &WindowToken {
         &self.token
     }
+    #[cfg(test)]
     pub fn store(&self) -> &WindowSessionStore {
         &self.store
     }
+    #[cfg(test)]
     pub fn project(&self) -> Option<&Path> {
         self.project.as_deref()
     }
