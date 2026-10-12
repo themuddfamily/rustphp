@@ -469,3 +469,67 @@ fn released_trackpad_modifier_keeps_actual_gesture_axis() {
     assert_eq!(state.doc.text(), source);
     assert!(!state.doc.can_undo());
 }
+
+#[test]
+fn overview_pointer_target_never_steals_tab_after_initial_or_reopened_editor_focus() {
+    let ctx = context();
+    let mut state = EditorState::from_text("π", Language::PlainText);
+    let mut view = EditorView::new(egui::Id::new("overview-tab-focus"));
+    let settings = EditorSettings::default();
+    let highlights = [TextRange::new(TextSize::new(0), TextSize::of("π"))];
+    state.set_carets(vec![Caret::at(state.doc.len())]);
+    for (phase, time) in [("initial", 0.0), ("reopened", 1.0)] {
+        // Simulate returning from an owning popup: the editor must acquire new
+        // focus, whose Tab lock is not yet established at egui begin_pass.
+        ctx.memory_mut(|memory| memory.surrender_focus(view.id));
+        frame(
+            &ctx,
+            &mut state,
+            &mut view,
+            &settings,
+            time,
+            vec![],
+            &highlights,
+        );
+        assert!(view.focused, "{phase} editor must acquire focus");
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(view.id));
+        frame(
+            &ctx,
+            &mut state,
+            &mut view,
+            &settings,
+            time + 0.1,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: Some(egui::Key::Tab),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: Some(egui::Key::Tab),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &highlights,
+        );
+        assert_eq!(
+            state.doc.text(),
+            "π   ",
+            "{phase} Tab must indent in the editor"
+        );
+        assert!(view.focused, "{phase} overview must not take focus");
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(view.id));
+        assert_ne!(
+            ctx.memory(|memory| memory.focused()),
+            Some(view.id.with("stripe-preview"))
+        );
+        assert!(state.undo());
+        assert_eq!(state.doc.text(), "π");
+        assert!(!state.doc.can_undo());
+    }
+}
