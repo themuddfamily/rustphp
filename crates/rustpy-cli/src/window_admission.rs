@@ -541,7 +541,35 @@ mod tests {
             gate.acquire_shared(deadline()),
             Err(AdmissionError::PreviousQuitPending)
         ));
+        os::unlock(&lease).unwrap();
         drop(lease);
+        gate.acquire_shared(deadline()).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn duplicate_description_requires_explicit_unlock_before_certified_absence() {
+        let config = tempfile::tempdir().unwrap();
+        certify(config.path(), "old-endpoint");
+        let directory = config
+            .path()
+            .join("windows")
+            .join(crate::ipc::new_token().unwrap());
+        std::fs::create_dir_all(&directory).unwrap();
+        let lease = crate::ipc::try_lock_file(&directory.join("lease"))
+            .unwrap()
+            .unwrap();
+        let duplicate = lease.try_clone().unwrap();
+        drop(lease);
+        let gate = WindowAdmission::new(config.path()).unwrap();
+        assert!(matches!(
+            gate.acquire_shared(deadline()),
+            Err(AdmissionError::PreviousQuitPending)
+        ));
+        os::unlock(&duplicate).unwrap();
+        // Descriptor remains open: explicit unlock, rather than last-close,
+        // establishes absence even with another reference to the description.
+        gate.acquire_shared(deadline()).unwrap();
+        drop(duplicate);
         gate.acquire_shared(deadline()).unwrap();
     }
     #[test]
