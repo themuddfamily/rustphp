@@ -142,3 +142,16 @@ fn adjacent_line_selections_coalesce_with_primary_direction() {
     assert!(e.undo());
     assert_eq!(e.selections(), before);
 }
+
+#[test]
+fn line_transforms_preserve_crlf_serialization_and_missing_final_newline() {
+    for (input, expected) in [("β\r\nα\r\n", "α\r\nβ\r\n"), ("β\r\nα", "α\r\nβ")] {
+        let mut e = EditorState::from_text(input, Language::PlainText);
+        e.sort_lines();
+        assert_eq!(e.doc.to_bytes().unwrap(), expected.as_bytes());
+        assert!(e.undo());
+        assert_eq!(e.doc.to_bytes().unwrap(), input.as_bytes());
+        assert!(e.redo());
+        assert_eq!(e.doc.to_bytes().unwrap(), expected.as_bytes());
+    }
+}
