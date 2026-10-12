@@ -1,11 +1,11 @@
 //! Private startup channel for the endpoint bound by this debuggee's debugpy.
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, unbounded};
+use crossbeam_channel::{unbounded, Receiver};
 use serde_json::Value;
 
 pub(crate) const PYTHON: &str = r#"import os, sys, runpy
@@ -340,13 +340,11 @@ mod tests {
         while child.0.try_wait().unwrap().is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(
-            child
-                .0
-                .try_wait()
-                .unwrap()
-                .is_some_and(|status| status.success())
-        );
+        assert!(child
+            .0
+            .try_wait()
+            .unwrap()
+            .is_some_and(|status| status.success()));
         let mut output = String::new();
         child
             .0

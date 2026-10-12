@@ -9,16 +9,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{unbounded, Receiver, Sender};
 use rustpy_project::{Interpreter, RunConfig};
 use rustpy_run::{OutputChunk, OutputKind};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::dap::{DapClient, Message};
 pub use crate::model::{
-    Breakpoint, ColumnEncoding, CompletionItem, Completions, DebugOptions, ExceptionBreakpoints,
-    ExceptionClassBreakpoint, StepInTarget, apply_completion, breakpoint_rejection,
-    completion_position, dap_breakpoints, debug_command, identifier_start, log_expression,
+    apply_completion, breakpoint_rejection, completion_position, dap_breakpoints, debug_command,
+    identifier_start, log_expression, Breakpoint, ColumnEncoding, CompletionItem, Completions,
+    DebugOptions, ExceptionBreakpoints, ExceptionClassBreakpoint, StepInTarget,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2004,17 +2004,15 @@ mod tests {
         let port = lease.port();
         let mut cfg = RunConfig::for_script(&dir.path().join("main.py"));
         cfg.interpreter = Some(dir.path().join("missing-interpreter"));
-        assert!(
-            DebugSession::launch_on_port(
-                9000,
-                &cfg,
-                None,
-                dir.path(),
-                LaunchSetup::default(),
-                lease
-            )
-            .is_err()
-        );
+        assert!(DebugSession::launch_on_port(
+            9000,
+            &cfg,
+            None,
+            dir.path(),
+            LaunchSetup::default(),
+            lease
+        )
+        .is_err());
         assert!(!crate::port::is_leased(port));
     }
 
