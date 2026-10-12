@@ -1287,8 +1287,9 @@ pub fn show(
             let rendered_doc = doc_at_line(line).is_some();
             if !rendered_doc {
                 if let Some(colors) = colors_per_line.get(&line) {
-                    let width = color_preview_w / colors.len() as f32;
-                    for (index, color) in colors.iter().enumerate() {
+                    let width = 12.0;
+                    let visible = if colors.len() > 8 { 7 } else { colors.len() };
+                    for (index, color) in colors.iter().take(visible).enumerate() {
                         let rect = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + width * (index as f32 + 0.5), y), Vec2::new((width - 2.0).max(1.0), 10.0));
                         painter.rect_filled(rect, 0.0, Color32::from_gray(210));
                         for (x, y) in [(0.0, 0.0), (0.5, 0.5)] {
@@ -1297,6 +1298,23 @@ pub fn show(
                         painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(color.rgba[0], color.rgba[1], color.rgba[2], color.rgba[3]));
                         painter.rect_stroke(rect, 0.0, Stroke::new(1.0, rgb(cfg.scheme.editor.gutter_separator)), egui::StrokeKind::Inside);
                         ui.interact(rect, view.id.with(("css_color", color.range.start())), Sense::hover()).on_hover_text(format!("{}\nRGBA({}, {}, {}, {})", state.doc.slice(color.range), color.rgba[0], color.rgba[1], color.rgba[2], color.rgba[3]));
+                    }
+                    if colors.len() > visible {
+                        let rect = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + width * 7.5, y), Vec2::new(10.0, 10.0));
+                        painter.text(rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(11.0), cfg.theme.text);
+                        ui.interact(rect, view.id.with(("css_color_overflow", line)), Sense::hover()).on_hover_ui(|ui| {
+                            ui.label(format!("{} more colors", colors.len() - visible));
+                            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                                for color in colors.iter().skip(visible) {
+                                    ui.horizontal(|ui| {
+                                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                        ui.painter().rect_filled(rect, 0.0, Color32::from_gray(150));
+                                        ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(color.rgba[0], color.rgba[1], color.rgba[2], color.rgba[3]));
+                                        ui.label(state.doc.slice(color.range));
+                                    });
+                                }
+                            });
+                        });
                     }
                 }
             }

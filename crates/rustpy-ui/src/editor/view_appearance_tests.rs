@@ -512,3 +512,42 @@ fn actual_definition_and_color_caches_invalidate_on_equal_version_document_swap(
     assert_eq!(state.doc.text(), "a { color: #12abef; }\n");
     assert!(!state.doc.is_modified());
 }
+
+#[test]
+fn actual_dense_color_line_uses_readable_swatches_and_explicit_overflow() {
+    let source = format!(
+        "a {{ background: linear-gradient({}); }}",
+        vec!["#123456"; 120].join(", ")
+    );
+    let mut state = EditorState::from_text(&source, Language::Css);
+    let mut view = EditorView::new(egui::Id::new("dense-color-preview"));
+    let ctx = context();
+    let frame = paint(
+        &ctx,
+        &mut state,
+        &mut view,
+        &EditorSettings::default(),
+        0.0,
+        false,
+        false,
+    );
+    let rects = frame
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.fill == Color32::from_rgb(0x12, 0x34, 0x56) => {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(rects.len(), 7);
+    assert!(rects.iter().all(|rect| rect.width() == 10.0));
+    assert!(rects
+        .windows(2)
+        .all(|pair| pair[0].right() < pair[1].left()));
+    assert!(frame.shapes.iter().any(
+        |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "+")
+    ));
+    assert_eq!(state.doc.text(), source);
+}
