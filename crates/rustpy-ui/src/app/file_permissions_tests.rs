@@ -131,7 +131,8 @@ fn refused_real_edit_opens_prompt_and_cancel_keeps_text_history_and_disk() {
     app.tabs[0].state.insert_text("refused", &opts);
     assert!(app.tabs[0].state.read_only_refused);
     let ctx = egui::Context::default();
-    let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.after_editor(ui, 0));
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.after_editor(ui, 0));
+    output.textures_delta.clear();
     assert!(matches!(app.dialog, Dialog::MakeWritable { .. }));
     answer(&mut app, false);
     assert_eq!(editor_proof(&app), before);
