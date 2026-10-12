@@ -5604,11 +5604,12 @@ impl IdeApp {
         self.bg.freeze.note_action(action.text());
         self.learn_observe(action);
         self.macro_record_action(action);
-        if self.emacs_action(action, ctx) {
-            return;
-        }
         use Action::*;
         match action {
+            EmacsKillLine | EmacsKillWordForward | EmacsKillWordBackward | EmacsKillRegion
+            | EmacsCopyRegion | EmacsYank | EmacsYankPop | EmacsTranspose => {
+                self.emacs_action(action, ctx);
+            }
             ScrollToCenter => {
                 if let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) {
                     tab.view.request_center(&mut tab.state);
