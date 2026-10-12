@@ -4,6 +4,10 @@ Current closure checkpoint: accepted source `5947a7b` completes Smart Keys, mult
 
 Current accepted candidate: production/testd749f75, full gate virtual-space-v2 passes strict Clippy,3,314 workspace tests (zero failures,17 ignored),10 doctests and desktop build. Four Root/independently viewed native cases close virtual space and sticky selection. Roadmap rows110/125 are complete and published on Main6953c4f. Earlier scrolling/Copy/string batch remains accepted. Virtual Tab/focus and exact column Undo metadata findings are fixed. Inlay/CodeVision and inspection private candidates are Source-approved; connected integration/runtime/native acceptance is pending.
 
+- FIXED (2026-10-12; integrated536a0d9, scoped tests accepted/full/native pending) — CodeVision author ranges included trailing blank parser trivia; bounded trim and byte-prefix newline counting preserve Unicode EOF safety. Original failed range assertion plus three variants pass.
+
+- FIXED (2026-10-12; integrated536a0d9, scoped tests accepted/full/native pending) — A visible usage header could be intercepted by the inspection summary in narrow editors. A separate24px inspection toolbar and correct header interaction ordering preserve actual source selection/history; all four full EditorView fixtures pass.
+
 - FIXED (2026-10-12; accepted d749f75, column Undo metadata) — Full gate initially failed two unchanged column-paste fixtures because virtual-history restoration reconstructed caret goal columns instead of restoring their saved values. Undo/rollback now restore the exact saved caret vector with associated virtual positions and authority. Original caret-equality assertions pass; strict/full gate and native histories accepted.
 
 - FIXED (2026-10-12; accepted d749f75, virtual-space real Tab route) — Actual App fixture leaves iter unchanged instead of materializing a virtual gap and indent. Root gate `/tmp/rustpy-virtual-space-focused-20261012-v3`; Root repaired actual editor/overview focus ownership; all original assertions pass in full gate and row110/125 are complete.
