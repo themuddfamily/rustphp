@@ -450,6 +450,8 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-12: Actual GLOBAL filewait Save accepted independently/all6 views/1817 checks/exact75-byte save/both original0/full guarded retirement. Main copied CLI111/0/0 and debug47/0/0 pass while original fullsuite failure stays recorded. Fixture-only cfde60be source-approved; disk-only preflight stops beforeCargo, guarded inactiveincremental reclamation pending. CLI finding added OPEN; no roadmap marks advance.
+
 - 2026-10-12: Mainb152 full gate closes101 after strictfmt/Clippy0:2855pass/oneCLI exit-response failure/17ignore/91actualtargets. Source identifies fixture queued-response/immediate process-exit ordering candidate; original executables/source all audited before reuse, isolated acknowledgment repair and copied replays pending. No Main publication, doctest/build success or roadmap mark changes.
 
 - 2026-10-12: Fresh lowercase GLOBAL file wait Cancel/Discard run2 independently accepts full buffers, exact pending/released waiter and guarded retirement (1805/1806); actual real managed Run Cancel/Commit independently accepts same-child survival and exact child absence before cleanup (1660/1674). Original uppercase failures preserved. Source map identifies real offline venv Setup task but its native child lifecycle remains unproved. Wider lifecycle/global Save/managed wait/multi-owner and Main79477 full gate remain pending; all291 marks unchanged.
