@@ -1044,3 +1044,6 @@ mod tests {
         assert_ne!(t, new_token().unwrap());
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod lock_fork_tests;
