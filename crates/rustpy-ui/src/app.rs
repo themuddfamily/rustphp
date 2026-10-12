@@ -11509,11 +11509,10 @@ impl eframe::App for IdeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if self.coordinated_quit_active() {
+        if self.coordinated_quit_committed || self.coordinated_quit_active() {
+            // Committed draws only Close; uncommitted rejects native close and
+            // renders the dedicated guard without ordinary publication callbacks.
             self.coordinated_quit_guard_ui(ui.ctx());
-            return;
-        }
-        if self.coordinated_quit_committed {
             return;
         }
         self.reconcile_document_markers();

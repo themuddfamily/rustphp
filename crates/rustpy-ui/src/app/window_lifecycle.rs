@@ -39,6 +39,7 @@ pub(super) struct WindowQuit {
     transaction: String,
     processes: Vec<String>,
     consent: bool,
+    consent_owners: String,
     discarded: HashMap<egui::Id, String>,
     guard: Option<QuitGuard>,
     error: Option<String>,
@@ -90,26 +91,13 @@ impl IdeApp {
                 message: "Finish the current dialog before quitting all windows".into(),
             };
         }
-        let (mut processes, _) = self.running_processes();
-        if self.pending_venv.is_some() {
-            processes.push("Project setup".into());
-        }
-        if self.pkg_panel.is_running() {
-            processes.push("Package operation".into());
-        }
-        for tab in &self.tabs {
-            if tab
-                .notebook
-                .as_ref()
-                .is_some_and(|notebook| notebook.owns_quit_process())
-            {
-                processes.push(format!("Notebook '{}'", tab.state.title()));
-            }
-        }
+        let processes = self.quit_process_labels();
+        let consent_owners = self.quit_process_stamp();
         self.coordinated_quit = Some(WindowQuit {
             transaction: transaction.into(),
             consent: !self.settings.confirm_exit && processes.is_empty(),
             processes,
+            consent_owners,
             discarded: HashMap::new(),
             guard: None,
             error: None,
@@ -117,6 +105,35 @@ impl IdeApp {
         self.poll_coordinated_quit(transaction)
     }
     pub fn poll_coordinated_quit(&mut self, transaction: &str) -> QuitProgress {
+        if self.coordinated_quit_committed {
+            return if self
+                .coordinated_quit
+                .as_ref()
+                .is_some_and(|quit| quit.transaction == transaction)
+            {
+                QuitProgress::Committed
+            } else {
+                QuitProgress::Rejected {
+                    message: "Committed quit transaction mismatch".into(),
+                }
+            };
+        }
+        if self
+            .coordinated_quit
+            .as_ref()
+            .is_some_and(|quit| quit.transaction == transaction && quit.guard.is_none())
+        {
+            let owners = self.quit_process_stamp();
+            let labels = self.quit_process_labels();
+            let quit = self.coordinated_quit.as_mut().unwrap();
+            if quit.consent_owners != owners {
+                quit.consent_owners = owners;
+                quit.processes = labels;
+                if !quit.processes.is_empty() {
+                    quit.consent = false;
+                }
+            }
+        }
         let Some(quit) = &self.coordinated_quit else {
             return QuitProgress::Aborted;
         };
@@ -302,6 +319,13 @@ impl IdeApp {
         Ok(())
     }
     pub fn coordinated_quit_guard_ui(&mut self, ctx: &egui::Context) {
+        if self.coordinated_quit_committed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.coordinated_quit_active() && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         let Some(transaction) = self
             .coordinated_quit
             .as_ref()
@@ -374,21 +398,56 @@ impl IdeApp {
             )
         )
     }
-    fn coordinated_quit_stamp(&self) -> String {
-        let tabs = self
-            .tabs
+    fn quit_process_labels(&self) -> Vec<String> {
+        let mut labels: Vec<_> = self
+            .run_panel
+            .sessions
             .iter()
-            .map(Self::quit_tab_stamp)
-            .collect::<Vec<_>>();
-        let workspace = self
-            .workspace_client
+            .filter(|session| session.is_running())
+            .map(|session| format!("Run '{}'", session.name))
+            .collect();
+        if self
+            .debug
             .as_ref()
-            .map(|client| client.quit_guard_state());
-        let setup = self
-            .pending_venv
-            .as_ref()
-            .map(|setup| setup.quit_guard_state());
-        let processes = format!(
+            .is_some_and(|session| session.is_active())
+        {
+            labels.push("Debug session".into());
+        }
+        if self.test_panel.is_running() {
+            labels.push("Tests".into());
+        }
+        if self.coverage_panel.is_running() {
+            labels.push("Coverage run".into());
+        }
+        if self.profiler_panel.is_running() {
+            labels.push("Profiler run".into());
+        }
+        if self.py_console.is_running() {
+            labels.push("Python Console".into());
+        }
+        // Retained terminal ownership is observed without polling/reaping the child.
+        for tab in &self.terminal_panel.tabs {
+            labels.push(format!("Terminal '{}'", tab.title));
+        }
+        if self.pending_venv.is_some() {
+            labels.push("Project setup".into());
+        }
+        if self.pkg_panel.is_running() {
+            labels.push("Package operation".into());
+        }
+        for tab in &self.tabs {
+            if tab
+                .notebook
+                .as_ref()
+                .is_some_and(|notebook| notebook.owns_quit_process())
+            {
+                labels.push(format!("Notebook '{}'", tab.state.title()));
+            }
+        }
+        labels
+    }
+    fn quit_process_stamp(&self) -> String {
+        let state = format!(
             "{:?}",
             (
                 self.run_panel
@@ -406,6 +465,9 @@ impl IdeApp {
                     .iter()
                     .map(|tab| tab.id)
                     .collect::<Vec<_>>(),
+                self.pending_venv
+                    .as_ref()
+                    .map(|setup| setup.quit_guard_state()),
                 self.test_panel.quit_process_state(),
                 self.py_console.quit_process_state(),
                 self.pkg_panel.quit_process_state(),
@@ -418,6 +480,23 @@ impl IdeApp {
                     .collect::<Vec<_>>()
             )
         );
+        digest(state.as_bytes())
+    }
+    fn coordinated_quit_stamp(&self) -> String {
+        let tabs = self
+            .tabs
+            .iter()
+            .map(Self::quit_tab_stamp)
+            .collect::<Vec<_>>();
+        let workspace = self
+            .workspace_client
+            .as_ref()
+            .map(|client| client.quit_guard_state());
+        let setup = self
+            .pending_venv
+            .as_ref()
+            .map(|setup| setup.quit_guard_state());
+        let processes = self.quit_process_stamp();
         let state = format!(
             "{:?}",
             (
@@ -643,5 +722,117 @@ mod tests {
             .is_some());
         assert_eq!(std::fs::read(path).unwrap(), corrupt);
         assert_eq!(app.abort_coordinated_quit("intent"), QuitProgress::Aborted);
+    }
+    #[test]
+    fn save_started_watcher_requires_fresh_process_consent_and_cancel_keeps_it_owned() {
+        let (dir, mut app) = fixture();
+        let provider = dir.path().join("owned_watcher.py");
+        let started = dir.path().join("watcher_started");
+        std::fs::write(&provider, "import pathlib, sys, time\npathlib.Path(sys.argv[1]).write_text('started')\ntime.sleep(60)\n").unwrap();
+        app.settings
+            .file_watchers
+            .push(rustpy_settings::FileWatcher {
+                name: "owned watcher".into(),
+                pattern: "*.py".into(),
+                program: "/usr/bin/python3".into(),
+                arguments: format!("{} {}", provider.display(), started.display()),
+                enabled: true,
+            });
+        assert!(app.run_panel.sessions.is_empty());
+        assert!(matches!(
+            app.prepare_coordinated_quit("watcher"),
+            QuitProgress::PendingDocument { .. }
+        ));
+        let QuitProgress::PendingProcesses { processes } =
+            app.answer_coordinated_quit("watcher", QuitAnswer::Save)
+        else {
+            panic!("new watcher did not require consent")
+        };
+        assert!(processes
+            .iter()
+            .any(|label| label.contains("owned watcher")));
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.run_panel.sessions.len(), 1);
+        let first_owner = app.run_panel.sessions[0].id;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !started.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(started.exists(), "actual watcher never started");
+        assert!(app.run_panel.sessions[0].is_running());
+        assert!(matches!(
+            app.answer_coordinated_quit("watcher", QuitAnswer::Continue),
+            QuitProgress::PendingDocument { .. }
+        ));
+        assert!(matches!(
+            app.answer_coordinated_quit("watcher", QuitAnswer::Save),
+            QuitProgress::PendingProcesses { .. }
+        ));
+        assert_eq!(app.run_panel.sessions.len(), 2);
+        assert_ne!(
+            app.run_panel.sessions[1].id, first_owner,
+            "same-label replacement must retain distinct ownership"
+        );
+        assert_eq!(
+            app.answer_coordinated_quit("watcher", QuitAnswer::Cancel),
+            QuitProgress::Aborted
+        );
+        assert_eq!(app.tabs.len(), 2);
+        assert!(app
+            .run_panel
+            .sessions
+            .iter()
+            .all(|session| session.is_running()));
+        // Explicit test cleanup after proving Cancel does not terminate owners.
+        app.terminate_processes();
+    }
+    #[test]
+    fn native_close_is_cancelled_until_verified_commit_then_only_close_is_emitted() {
+        let (_dir, mut app) = fixture();
+        app.prepare_coordinated_quit("native-close");
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let output = ctx.run_ui(input, |ui| app.coordinated_quit_guard_ui(ui.ctx()));
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::CancelClose)));
+        assert!(!commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::Close)));
+        output.drop_without_applying_deltas();
+        assert_eq!(app.tabs.len(), 2);
+        app.answer_coordinated_quit("native-close", QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } =
+            app.answer_coordinated_quit("native-close", QuitAnswer::Discard)
+        else {
+            panic!("not prepared")
+        };
+        let before = app.coordinated_quit_stamp();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            app.coordinated_quit_guard_ui(ui.ctx())
+        });
+        assert_eq!(
+            app.coordinated_quit_stamp(),
+            before,
+            "modal paint must not publish state"
+        );
+        output.drop_without_applying_deltas();
+        app.commit_coordinated_quit("native-close", &guard, |_, _| Ok(()))
+            .unwrap();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            app.coordinated_quit_guard_ui(ui.ctx())
+        });
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert_eq!(commands.len(), 1);
+        assert!(matches!(commands[0], egui::ViewportCommand::Close));
+        output.drop_without_applying_deltas();
+        assert_eq!(app.tabs.len(), 2);
     }
 }
