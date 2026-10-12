@@ -186,6 +186,7 @@ fn consumed_center_does_not_override_actual_manual_wheel_scroll() {
             egui::Event::PointerMoved(clip.center()),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
+                phase: egui::TouchPhase::Move,
                 delta: Vec2::new(0.0, -100.0),
                 modifiers: Default::default(),
             },
