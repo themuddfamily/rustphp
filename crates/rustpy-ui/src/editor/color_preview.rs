@@ -314,19 +314,9 @@ fn function(name: &str, s: &str) -> Option<[u8; 4]> {
         }
         return Some([channel(c[0])?, channel(c[1])?, channel(c[2])?, a]);
     }
-    let hue_token = c[0].to_ascii_lowercase();
-    let hue = if let Some(n) = hue_token.strip_suffix("turn") {
-        number(n)? * 360.0
-    } else if let Some(n) = hue_token.strip_suffix("grad") {
-        number(n)? * 0.9
-    } else if let Some(n) = hue_token.strip_suffix("rad") {
-        number(n)?.to_degrees()
-    } else {
-        number(hue_token.strip_suffix("deg").unwrap_or(&hue_token))?
-    };
     let sat = number(c[1].strip_suffix('%')?)?.clamp(0.0, 100.0) / 100.0;
     let light = number(c[2].strip_suffix('%')?)?.clamp(0.0, 100.0) / 100.0;
-    let h = hue.rem_euclid(360.0) / 60.0;
+    let h = hue(c[0])?.to_degrees() / 60.0;
     let chroma = (1.0 - (2.0 * light - 1.0).abs()) * sat;
     let x = chroma * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
     let (r, g, b) = match h as u8 {
@@ -680,19 +670,24 @@ fn scaled(s: &str, percent_scale: f64) -> Option<f64> {
 }
 fn hue(s: &str) -> Option<f64> {
     let s = s.to_ascii_lowercase();
-    let value = if s == "none" {
+    // Reduce in the source unit before multiplying: finite huge angles must
+    // not overflow to infinity and then silently cast NaN channels to bytes.
+    let radians = if s == "none" {
         0.0
     } else if let Some(n) = s.strip_suffix("turn") {
-        number(n)? * 360.0
+        number(n)?.rem_euclid(1.0) * std::f64::consts::TAU
     } else if let Some(n) = s.strip_suffix("grad") {
-        number(n)? * 0.9
+        number(n)?.rem_euclid(400.0) * (std::f64::consts::TAU / 400.0)
     } else if let Some(n) = s.strip_suffix("rad") {
-        number(n)?.to_degrees()
+        number(n)?.rem_euclid(std::f64::consts::TAU)
     } else {
         number(s.strip_suffix("deg").unwrap_or(&s))?
+            .rem_euclid(360.0)
+            .to_radians()
     };
-    Some(value.rem_euclid(360.0).to_radians())
+    radians.is_finite().then_some(radians)
 }
+
 fn matrix(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
     m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2])
 }
@@ -813,6 +808,12 @@ fn advanced(name: &str, s: &str) -> Option<[u8; 4]> {
         match fields[0].to_ascii_lowercase().as_str() {
             "srgb" => components,
             "srgb-linear" => components.map(gamma),
+            // P3 and sRGB share D65 and the transfer curve. Preserve their
+            // exact neutral identity instead of introducing matrix roundoff
+            // at 8-bit half-step boundaries (e.g. .5 must round to 128).
+            "display-p3" if components[0] == components[1] && components[1] == components[2] => {
+                components
+            }
             "display-p3" => xyz_srgb(p3_xyz(components.map(linear))),
             "display-p3-linear" => xyz_srgb(p3_xyz(components)),
             "a98-rgb" => xyz_srgb(matrix(
@@ -1132,5 +1133,46 @@ mod predefined_space_tests {
             assert_eq!(function("color", input), None, "{input}");
         }
         assert_eq!(function("color", "a98-rgb -1 -1 -1"), Some([0, 0, 0, 255]));
+    }
+}
+
+#[cfg(test)]
+mod numeric_precision_tests {
+    use super::*;
+    #[test]
+    fn p3_neutrals_match_srgb_at_half_byte_boundaries() {
+        for n in [0.5, 0.1, 0.9] {
+            assert_eq!(
+                function("color", &format!("display-p3 {n} {n} {n}")),
+                function("color", &format!("srgb {n} {n} {n}"))
+            );
+        }
+        assert_eq!(
+            function("color", "display-p3 .5 .5 .5"),
+            Some([128, 128, 128, 255])
+        );
+    }
+    #[test]
+    fn huge_finite_hues_reduce_before_turn_and_radian_conversion() {
+        assert_eq!(
+            function("hsl", "1e308turn 100% 50%"),
+            Some([255, 0, 0, 255])
+        );
+        for token in ["1e308rad", "1e308turn", "-1e308grad"] {
+            let reduced = hue(token).unwrap();
+            assert!(reduced.is_finite());
+            let expected = format!("{reduced}rad 100% 50%");
+            assert_eq!(
+                function("hsl", &format!("{token} 100% 50%")),
+                function("hsl", &expected)
+            );
+        }
+        let rad = function("hsl", "1e308rad 100% 50%").unwrap();
+        assert_ne!(
+            rad,
+            [255, 0, 0, 255],
+            "a finite radian remainder must not fabricate red via NaN"
+        );
+        assert!(function("hsl", "Infinityturn 100% 50%").is_none());
     }
 }
