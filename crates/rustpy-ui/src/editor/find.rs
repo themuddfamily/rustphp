@@ -914,6 +914,14 @@ mod tests {
 mod review_tests {
     use super::*;
 
+    fn opts() -> FindOptions {
+        FindOptions::default()
+    }
+
+    fn ts(n: u32) -> TextSize {
+        TextSize::new(n)
+    }
+
     #[test]
     fn caret_does_not_match_after_the_final_newline_and_whole_words_allow_punctuation() {
         let opts = FindOptions {
