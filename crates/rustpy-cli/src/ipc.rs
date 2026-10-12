@@ -557,7 +557,7 @@ pub fn read_info(config_dir: &Path) -> io::Result<InstanceInfo> {
 }
 
 /// A request received by the running IDE. Answer it with [`Incoming::accept`]
-/// (or drop it to refuse it).
+/// or [`Incoming::reject`] (dropping it also refuses it).
 #[derive(Debug)]
 pub struct Incoming {
     pub targets: Vec<OpenTarget>,
@@ -565,16 +565,23 @@ pub struct Incoming {
     pub cwd: Option<PathBuf>,
     /// Routed request precondition; validate again at the UI consumption boundary.
     pub expected_project: Option<PathBuf>,
-    reply: mpsc::Sender<Vec<PathBuf>>,
+    reply: mpsc::Sender<Result<Vec<PathBuf>, String>>,
     closed: Option<mpsc::Sender<()>>,
 }
 
 impl Incoming {
     /// Reports what was opened. For a `--wait` request the returned handle must
-    /// be finished once those files' tabs are closed.
+    /// be finished once those files' tabs are closed. If the server has stopped
+    /// waiting for this queued reply, no wait handle is returned.
     pub fn accept(self, opened: Vec<PathBuf>) -> Option<WaitHandle> {
-        let _ = self.reply.send(opened);
+        self.reply.send(Ok(opened)).ok()?;
         self.closed.map(|tx| WaitHandle { tx })
+    }
+
+    /// Refuses this OPEN request explicitly, including a `--wait` request.
+    /// No successful acknowledgement or wait handle is produced.
+    pub fn reject(self, message: impl Into<String>) {
+        let _ = self.reply.send(Err(message.into()));
     }
 }
 
@@ -995,16 +1002,8 @@ fn serve(
             wake();
         }
     }
-    let opened = match reply_rx.recv_timeout(UI_TIMEOUT) {
-        Ok(o) => o,
-        Err(_) => {
-            return write_line(
-                &mut stream,
-                &Response::Error {
-                    message: "the IDE did not handle the request".into(),
-                },
-            )
-        }
+    let Some(opened) = receive_open_reply(&mut stream, &reply_rx, UI_TIMEOUT)? else {
+        return Ok(());
     };
     write_line(&mut stream, &Response::Ok { opened })?;
     if request.wait {
@@ -1015,6 +1014,20 @@ fn serve(
         }
     }
     Ok(())
+}
+
+fn receive_open_reply(
+    stream: &mut TcpStream,
+    reply: &mpsc::Receiver<Result<Vec<PathBuf>, String>>,
+    timeout: Duration,
+) -> io::Result<Option<Vec<PathBuf>>> {
+    let message = match reply.recv_timeout(timeout) {
+        Ok(Ok(opened)) => return Ok(Some(opened)),
+        Ok(Err(message)) => message,
+        Err(_) => "the IDE did not handle the request".into(),
+    };
+    write_line(stream, &Response::Error { message })?;
+    Ok(None)
 }
 
 /// Why a request could not be forwarded.
@@ -1291,12 +1304,10 @@ pub fn forward(
                 };
                 match send(&info, &request) {
                     Ok(f) => return Ok(f),
-                    // A protocol mismatch will not change; a token mismatch can be a
-                    // stale file that is about to be rewritten.
-                    Err(SendError::Rejected(m)) if m.starts_with("protocol") => {
-                        return Err(ForwardError::Rejected(m))
-                    }
-                    Err(SendError::Rejected(m)) => last = m,
+                    // A token mismatch can be a stale file about to be rewritten.
+                    // An explicit UI refusal must not retry and duplicate OPEN.
+                    Err(SendError::Rejected(m)) if m == "invalid token" => last = m,
+                    Err(SendError::Rejected(m)) => return Err(ForwardError::Rejected(m)),
                     Err(SendError::Io(e)) => last = e.to_string(),
                 }
             }
@@ -1783,6 +1794,134 @@ mod control_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incoming_busy_is_an_explicit_rejection_without_primary_retry_or_wait_ack() {
+        let dir = tempfile::tempdir().unwrap();
+        let Probe::Free(lock) = probe(dir.path()).unwrap() else {
+            panic!("fresh directory")
+        };
+        let server = Server::start(lock).unwrap();
+        for wait in [false, true] {
+            let config = dir.path().to_path_buf();
+            let client = std::thread::spawn(move || {
+                forward(
+                    &config,
+                    &[target("/p/a.py", None)],
+                    wait,
+                    None,
+                    Duration::from_secs(5),
+                )
+            });
+            let incoming = server.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(incoming.wait, wait);
+            incoming.reject("Busy: quit is preparing");
+            assert!(
+                matches!(client.join().unwrap(), Err(ForwardError::Rejected(message)) if message == "Busy: quit is preparing")
+            );
+            assert!(
+                server.recv_timeout(Duration::from_millis(50)).is_none(),
+                "rejection must not enqueue a retry"
+            );
+        }
+        let window = crate::window_registry::live_windows(dir.path())
+            .unwrap()
+            .pop()
+            .unwrap();
+        let client = std::thread::spawn(move || {
+            forward_window(&window, &[target("/p/a.py", None)], true, None)
+        });
+        server
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .reject("Busy: quit is preparing");
+        assert!(
+            matches!(client.join().unwrap(), Err(ForwardError::Rejected(message)) if message == "Busy: quit is preparing")
+        );
+    }
+
+    #[test]
+    fn empty_acceptance_remains_success_and_wait_is_retained_until_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let Probe::Free(lock) = probe(dir.path()).unwrap() else {
+            panic!("fresh directory")
+        };
+        let server = Server::start(lock).unwrap();
+        for wait in [false, true] {
+            let config = dir.path().to_path_buf();
+            let client = std::thread::spawn(move || {
+                forward(
+                    &config,
+                    &[target("/p/a.py", None)],
+                    wait,
+                    None,
+                    Duration::from_secs(2),
+                )
+                .unwrap()
+            });
+            let handle = server
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .accept(Vec::new());
+            assert_eq!(handle.is_some(), wait);
+            let forwarded = client.join().unwrap();
+            assert!(forwarded.opened.is_empty());
+            if let Some(handle) = handle {
+                let (done, finished) = mpsc::channel();
+                let waiter =
+                    std::thread::spawn(move || done.send(forwarded.wait_closed()).unwrap());
+                assert!(matches!(
+                    finished.recv_timeout(Duration::from_millis(50)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ));
+                handle.finish();
+                finished
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap();
+                waiter.join().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn queued_open_expiry_writes_error_and_late_acceptance_has_no_wait_handle() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (reply, receiver) = mpsc::channel();
+        let (closed, _closed_receiver) = mpsc::channel();
+        let incoming = Incoming {
+            targets: vec![target("/p/a.py", None)],
+            wait: true,
+            cwd: None,
+            expected_project: None,
+            reply,
+            closed: Some(closed),
+        };
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            assert!(
+                receive_open_reply(&mut stream, &receiver, Duration::from_millis(25))
+                    .unwrap()
+                    .is_none()
+            );
+        });
+        let mut client = BufReader::new(TcpStream::connect(address).unwrap());
+        client
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut response = String::new();
+        assert!(
+            client.read_line(&mut response).unwrap() > 0,
+            "expiry must send an explicit response, not only EOF"
+        );
+        assert!(
+            matches!(serde_json::from_str::<Response>(&response).unwrap(), Response::Error { message } if message == "the IDE did not handle the request")
+        );
+        server.join().unwrap();
+        assert!(incoming.accept(vec![PathBuf::from("/p/a.py")]).is_none());
+    }
 
     fn target(p: &str, line: Option<u32>) -> OpenTarget {
         OpenTarget {

@@ -19,6 +19,7 @@ mod mini_xml;
 pub mod profile;
 pub mod report;
 pub mod style;
+pub mod window_admission;
 pub mod window_registry;
 pub mod window_sessions;
 

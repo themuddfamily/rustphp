@@ -95,6 +95,52 @@ pub struct RestartCheckpoint {
     pub generation: WindowGeneration,
     pub windows: Vec<CheckpointWindow>,
 }
+/// UI approval is opaque to the store. The caller must freeze actual documents,
+/// notebooks, workspace choices and ownership before supplying this stamp.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuitUiGuard {
+    pub nonce: String,
+    pub state: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardedQuitWindow {
+    pub owner: WindowOwnerId,
+    pub generation: WindowGeneration,
+    pub owner_revision: u64,
+    pub window_id: String,
+    pub project: Option<PathBuf>,
+    pub guard: QuitUiGuard,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardedQuitBinding {
+    pub transaction_id: String,
+    /// Must be in the accepted logical cohort order, including Welcome windows.
+    pub cohort: Vec<GuardedQuitWindow>,
+}
+/// This transportable value is not authorization until checked against the
+/// configured store and the still-frozen local UI guard.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardedQuitCertificate {
+    pub transaction_id: String,
+    pub checkpoint_generation: WindowGeneration,
+    pub checkpoint_revision: String,
+    pub cohort: Vec<GuardedQuitWindow>,
+}
+/// Constructed only after reading an exact, currently effective persisted
+/// binding. It proves store state at verification time, not future UI stability.
+#[derive(Clone, Debug)]
+pub struct VerifiedQuitCommit {
+    config: PathBuf,
+    certificate: GuardedQuitCertificate,
+}
+impl VerifiedQuitCommit {
+    pub fn configuration(&self) -> &Path {
+        &self.config
+    }
+    pub fn certificate(&self) -> &GuardedQuitCertificate {
+        &self.certificate
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowProjectStatus {
     Directory,
@@ -153,6 +199,7 @@ pub struct WindowSessionSnapshot {
     state: State,
     raw: Value,
     revision: Option<ContentRevision>,
+    guarded_quit: Option<GuardedQuitCertificate>,
 }
 impl WindowSessionSnapshot {
     pub fn generation(&self) -> WindowGeneration {
@@ -163,6 +210,12 @@ impl WindowSessionSnapshot {
     }
     pub fn checkpoint(&self) -> Option<&RestartCheckpoint> {
         self.state.checkpoint.as_ref()
+    }
+    /// Checked receipt for the persisted checkpoint, including historical
+    /// checkpoints after a new runtime generation starts. This is NOT Commit
+    /// authorization; use verify_guarded_quit and the actual frozen UI guard.
+    pub fn guarded_quit_certificate(&self) -> Option<&GuardedQuitCertificate> {
+        self.guarded_quit.as_ref()
     }
     pub fn live_windows(&self) -> Vec<LiveWindow> {
         let mut records: Vec<_> = self
@@ -247,6 +300,17 @@ pub enum WindowSessionError {
     ClaimLost,
     Exhausted,
     ExternalChange,
+    /// Replacement may already be visible. Never authorize Abort from this
+    /// error: retain the guards and retry the SAME transaction to reconcile.
+    QuitCommitUncertain {
+        certificate: GuardedQuitCertificate,
+        error: Box<WindowSessionError>,
+    },
+    /// Internal/publication diagnostic; guarded Quit wraps it with its receipt.
+    PublicationUncertain {
+        path: PathBuf,
+        error: std::io::Error,
+    },
 }
 impl std::fmt::Display for WindowSessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -280,6 +344,16 @@ impl std::fmt::Display for WindowSessionError {
             Self::ClaimLost => write!(f, "window restore claim was replaced"),
             Self::Exhausted => write!(f, "window session generation or revision is exhausted"),
             Self::ExternalChange => write!(f, "window session was changed by an external writer"),
+            Self::PublicationUncertain { path, error } => write!(
+                f,
+                "{} was replaced but durable publication is uncertain: {error}",
+                path.display()
+            ),
+            Self::QuitCommitUncertain { certificate, error } => write!(
+                f,
+                "Quit transaction {} may be committed; retry it without aborting: {error}",
+                certificate.transaction_id
+            ),
         }
     }
 }
@@ -338,6 +412,7 @@ impl WindowSessionStore {
             })?
         };
         validate_state(&state, &path)?;
+        let guarded_quit = stored_quit_certificate(&raw, &state, &path)?;
         for record in state.live.values_mut() {
             record.project = record.project.take().map(|path| self.project_path(&path));
         }
@@ -351,6 +426,7 @@ impl WindowSessionStore {
             state,
             raw,
             revision,
+            guarded_quit,
         })
     }
     fn project_path(&self, path: &Path) -> PathBuf {
@@ -472,6 +548,9 @@ impl WindowSessionStore {
                 return Err(WindowSessionError::CohortChanged);
             }
             let generation = current.generation().next()?;
+            if let Some(checkpoint) = current.raw["checkpoint"].as_object_mut() {
+                checkpoint.remove("guarded_quit");
+            }
             current.state.checkpoint = Some(RestartCheckpoint {
                 generation,
                 windows: plan
@@ -489,6 +568,129 @@ impl WindowSessionStore {
             Ok(())
         })
     }
+    /// Publish a transaction-bound checkpoint and retire its entire cohort in
+    /// one locked replacement. This does not run UI guards or prove liveness.
+    /// Exact retries are reconciled even after an uncertain post-rename result.
+    pub fn commit_guarded_quit(
+        &self,
+        plan: QuitPlan,
+        binding: GuardedQuitBinding,
+    ) -> Result<GuardedQuitCertificate, WindowSessionError> {
+        self.commit_guarded_quit_with_sync(plan, binding, sync_published)
+    }
+    fn commit_guarded_quit_with_sync(
+        &self,
+        plan: QuitPlan,
+        binding: GuardedQuitBinding,
+        sync: impl Fn(&Path) -> Result<(), WindowSessionError>,
+    ) -> Result<GuardedQuitCertificate, WindowSessionError> {
+        if plan.config != self.config {
+            return Err(WindowSessionError::WrongConfiguration);
+        }
+        validate_quit_binding(&binding, &plan, &self.path())?;
+        let generation = plan.generation.next()?;
+        let certificate = make_quit_certificate(generation, binding)?;
+        let result = self.mutate_inner_durable(
+            |current| {
+                if let Some(stored) =
+                    stored_quit_certificate(&current.raw, &current.state, &self.path())?
+                {
+                    if stored.transaction_id == certificate.transaction_id {
+                        if stored != certificate
+                            || current.generation() != generation
+                            || !current.state.live.is_empty()
+                            || current.state.next_order != 0
+                        {
+                            return Err(WindowSessionError::CohortChanged);
+                        }
+                        // Idempotent retry: retain exact raw bytes (including future
+                        // fields); only finish syncing the already published file.
+                        return Ok(false);
+                    }
+                }
+                check_generation(plan.generation, current.generation())?;
+                if current.revision != plan.revision || current.live_windows() != plan.cohort {
+                    return Err(WindowSessionError::CohortChanged);
+                }
+                current.state.checkpoint = Some(RestartCheckpoint {
+                    generation,
+                    windows: plan
+                        .cohort
+                        .iter()
+                        .map(|w| CheckpointWindow {
+                            owner: w.token.owner.clone(),
+                            project: w.project.clone(),
+                        })
+                        .collect(),
+                });
+                if !current.raw["checkpoint"].is_object() {
+                    current.raw["checkpoint"] = serde_json::json!({});
+                }
+                let encoded = serde_json::to_value(&certificate).map_err(|e| {
+                    WindowSessionError::Invalid {
+                        path: self.path(),
+                        reason: e.to_string(),
+                    }
+                })?;
+                overlay(&mut current.raw["checkpoint"]["guarded_quit"], &encoded);
+                current.state.generation = generation;
+                current.state.live.clear();
+                current.state.next_order = 0;
+                Ok(true)
+            },
+            &sync,
+        );
+        match result {
+            Ok(_) => Ok(certificate),
+            Err(error @ WindowSessionError::PublicationUncertain { .. }) => {
+                Err(WindowSessionError::QuitCommitUncertain {
+                    certificate,
+                    error: Box::new(error),
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+    /// Noncreating read. The complete certificate and local guard must match
+    /// persisted state; restoration/new membership makes late Commit stale.
+    pub fn verify_guarded_quit(
+        &self,
+        certificate: &GuardedQuitCertificate,
+        local: &GuardedQuitWindow,
+    ) -> Result<VerifiedQuitCommit, WindowSessionError> {
+        self.verify_guarded_quit_with_sync(certificate, local, sync_published)
+    }
+    fn verify_guarded_quit_with_sync(
+        &self,
+        certificate: &GuardedQuitCertificate,
+        local: &GuardedQuitWindow,
+        sync: impl FnOnce(&Path) -> Result<(), WindowSessionError>,
+    ) -> Result<VerifiedQuitCommit, WindowSessionError> {
+        let snapshot = self.load()?;
+        let stored = stored_quit_certificate(&snapshot.raw, &snapshot.state, &self.path())?
+            .ok_or(WindowSessionError::MissingCheckpoint)?;
+        if &stored != certificate
+            || snapshot.generation() != stored.checkpoint_generation
+            || !snapshot.state.live.is_empty()
+            || snapshot.state.next_order != 0
+            || !stored.cohort.contains(local)
+        {
+            return Err(WindowSessionError::CohortChanged);
+        }
+        sync(&self.path())?;
+        if read_checked(&self.path())?
+            .as_deref()
+            .map(ContentRevision::of)
+            != snapshot.revision
+        {
+            return Err(WindowSessionError::ExternalChange);
+        }
+        Ok(VerifiedQuitCommit {
+            config: self.config.clone(),
+            certificate: stored,
+        })
+    }
+
     /// Exclusive for this configuration, covering the requested checkpoint
     /// generation. Busy means another coordinator holds it; stale is an error.
     /// Acquiring a claim is read-only and does not imply that windows are dead.
@@ -565,6 +767,30 @@ impl WindowSessionStore {
         change: impl FnOnce(&mut WindowSessionSnapshot) -> Result<(), WindowSessionError>,
         before_publish: impl FnOnce(&Path) -> std::io::Result<()>,
     ) -> Result<WindowSessionSnapshot, WindowSessionError> {
+        self.mutate_mode(
+            |current| {
+                change(current)?;
+                Ok(true)
+            },
+            before_publish,
+            false,
+            &sync_published,
+        )
+    }
+    fn mutate_inner_durable(
+        &self,
+        change: impl FnOnce(&mut WindowSessionSnapshot) -> Result<bool, WindowSessionError>,
+        sync: &dyn Fn(&Path) -> Result<(), WindowSessionError>,
+    ) -> Result<WindowSessionSnapshot, WindowSessionError> {
+        self.mutate_mode(change, |_| Ok(()), true, sync)
+    }
+    fn mutate_mode(
+        &self,
+        change: impl FnOnce(&mut WindowSessionSnapshot) -> Result<bool, WindowSessionError>,
+        before_publish: impl FnOnce(&Path) -> std::io::Result<()>,
+        durable: bool,
+        sync: &dyn Fn(&Path) -> Result<(), WindowSessionError>,
+    ) -> Result<WindowSessionSnapshot, WindowSessionError> {
         let lock_path = self.config.join("window-session.lock");
         let deadline = Instant::now() + Duration::from_secs(2);
         let lock = loop {
@@ -581,7 +807,10 @@ impl WindowSessionStore {
         }
         let mut current = self.load()?;
         let revision = current.revision;
-        change(&mut current)?;
+        if !change(&mut current)? {
+            sync(&self.path())?;
+            return Ok(current);
+        }
         validate_state(&current.state, &self.path())?;
         let encoded =
             serde_json::to_value(&current.state).map_err(|e| WindowSessionError::Invalid {
@@ -618,6 +847,7 @@ impl WindowSessionStore {
             });
         }
         let path = self.path();
+        let guarded_quit = stored_quit_certificate(&raw, &current.state, &path)?;
         atomic_write(&path, &bytes, |temp| {
             before_publish(temp).map_err(|e| io(&path, e))?;
             if !same_lock(&lock_path, &lock)? {
@@ -628,11 +858,245 @@ impl WindowSessionStore {
             }
             Ok(())
         })?;
+        if durable {
+            sync(&path)?;
+        }
         current.raw = raw;
         current.revision = Some(ContentRevision::of(&bytes));
+        current.guarded_quit = guarded_quit;
         Ok(current)
     }
 }
+fn quit_invalid(path: &Path, reason: impl Into<String>) -> WindowSessionError {
+    WindowSessionError::Invalid {
+        path: path.into(),
+        reason: reason.into(),
+    }
+}
+fn compact_quit_value(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
+}
+fn validate_quit_binding(
+    binding: &GuardedQuitBinding,
+    plan: &QuitPlan,
+    path: &Path,
+) -> Result<(), WindowSessionError> {
+    if !compact_quit_value(&binding.transaction_id)
+        || binding.cohort.is_empty()
+        || binding.cohort.len() > 256
+        || binding.cohort.len() != plan.cohort.len()
+    {
+        return Err(quit_invalid(
+            path,
+            "invalid guarded Quit transaction/cohort",
+        ));
+    }
+    let mut ids = BTreeSet::new();
+    for (guarded, live) in binding.cohort.iter().zip(&plan.cohort) {
+        if guarded.owner != live.token.owner
+            || guarded.generation != live.token.generation
+            || guarded.owner_revision != live.token.revision
+            || guarded.project != live.project
+            || !compact_quit_value(&guarded.window_id)
+            || !ids.insert(&guarded.window_id)
+            || !compact_quit_value(&guarded.guard.nonce)
+            || !compact_quit_value(&guarded.guard.state)
+        {
+            return Err(quit_invalid(
+                path,
+                "guarded Quit cohort does not exactly bind accepted windows",
+            ));
+        }
+    }
+    Ok(())
+}
+fn make_quit_certificate(
+    generation: WindowGeneration,
+    binding: GuardedQuitBinding,
+) -> Result<GuardedQuitCertificate, WindowSessionError> {
+    // Fixed field order, domain and typed compact serialization. No self-hash,
+    // raw future metadata, filesystem canonicalization or mutable root revision.
+    let bytes = serde_json::to_vec(&("rustpy.guarded-quit.v1", generation, &binding))
+        .map_err(|e| quit_invalid(Path::new("window-session.json"), e.to_string()))?;
+    let digest = ContentRevision::of(&bytes)
+        .0
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(GuardedQuitCertificate {
+        transaction_id: binding.transaction_id,
+        checkpoint_generation: generation,
+        checkpoint_revision: digest,
+        cohort: binding.cohort,
+    })
+}
+fn stored_quit_certificate(
+    raw: &Value,
+    state: &State,
+    path: &Path,
+) -> Result<Option<GuardedQuitCertificate>, WindowSessionError> {
+    let Some(value) = raw.get("checkpoint").and_then(|c| c.get("guarded_quit")) else {
+        return Ok(None);
+    };
+    let require = |object: &Value, keys: &[&str]| -> Result<(), WindowSessionError> {
+        for key in keys {
+            if object.get(*key).is_none() {
+                return Err(quit_invalid(
+                    path,
+                    format!("missing guarded Quit field `{key}`"),
+                ));
+            }
+        }
+        Ok(())
+    };
+    require(
+        value,
+        &[
+            "transaction_id",
+            "checkpoint_generation",
+            "checkpoint_revision",
+            "cohort",
+        ],
+    )?;
+    if let Some(cohort) = value["cohort"].as_array() {
+        for window in cohort {
+            require(
+                window,
+                &[
+                    "owner",
+                    "generation",
+                    "owner_revision",
+                    "window_id",
+                    "project",
+                    "guard",
+                ],
+            )?;
+            require(&window["guard"], &["nonce", "state"])?;
+        }
+    }
+    let certificate: GuardedQuitCertificate = serde_json::from_value(value.clone())
+        .map_err(|e| quit_invalid(path, format!("invalid guarded Quit record: {e}")))?;
+    let checkpoint = state
+        .checkpoint
+        .as_ref()
+        .ok_or_else(|| quit_invalid(path, "guarded Quit without checkpoint"))?;
+    let prior = certificate
+        .cohort
+        .first()
+        .map(|w| w.generation)
+        .ok_or_else(|| quit_invalid(path, "empty guarded Quit cohort"))?;
+    let cohort: Vec<_> = certificate
+        .cohort
+        .iter()
+        .map(|w| LiveWindow {
+            token: WindowToken {
+                config: PathBuf::new(),
+                generation: w.generation,
+                owner: w.owner.clone(),
+                revision: w.owner_revision,
+            },
+            project: w.project.clone(),
+        })
+        .collect();
+    let plan = QuitPlan {
+        config: PathBuf::new(),
+        generation: prior,
+        cohort,
+        revision: None,
+    };
+    let binding = GuardedQuitBinding {
+        transaction_id: certificate.transaction_id.clone(),
+        cohort: certificate.cohort.clone(),
+    };
+    validate_quit_binding(&binding, &plan, path)?;
+    let mut owners = BTreeSet::new();
+    if prior.next()? != checkpoint.generation
+        || certificate.checkpoint_generation != checkpoint.generation
+        || certificate
+            .cohort
+            .iter()
+            .any(|w| w.generation != prior || !owners.insert(&w.owner))
+        || checkpoint.windows
+            != certificate
+                .cohort
+                .iter()
+                .map(|w| CheckpointWindow {
+                    owner: w.owner.clone(),
+                    project: w.project.clone(),
+                })
+                .collect::<Vec<_>>()
+        || make_quit_certificate(checkpoint.generation, binding)? != certificate
+    {
+        return Err(quit_invalid(
+            path,
+            "guarded Quit digest/checkpoint binding mismatch",
+        ));
+    }
+    Ok(Some(certificate))
+}
+/// The file was replaced already. Failures here must never be reported as a
+/// definitely uncommitted Quit. Retrying also repairs interrupted durability.
+fn sync_published(path: &Path) -> Result<(), WindowSessionError> {
+    let uncertain = |error| WindowSessionError::PublicationUncertain {
+        path: path.into(),
+        error,
+    };
+    let metadata = std::fs::symlink_metadata(path).map_err(uncertain)?;
+    if !metadata.is_file() {
+        return Err(uncertain(std::io::Error::other(
+            "published checkpoint is not a regular file",
+        )));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        options
+            .write(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT); // FlushFileBuffers needs GENERIC_WRITE.
+    }
+    let file = options.open(path).map_err(uncertain)?;
+    if !file.metadata().map_err(uncertain)?.is_file() {
+        return Err(uncertain(std::io::Error::other(
+            "published checkpoint changed to a nonregular file",
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let owned = file.metadata().map_err(uncertain)?;
+        if metadata.dev() != owned.dev() || metadata.ino() != owned.ino() {
+            return Err(uncertain(std::io::Error::other(
+                "published checkpoint identity changed before sync",
+            )));
+        }
+    }
+    file.sync_all().map_err(uncertain)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path.parent().unwrap())
+            .map_err(uncertain)?;
+        directory.sync_all().map_err(uncertain)?;
+    }
+    // Windows atomic replacement uses MOVEFILE_WRITE_THROUGH; file sync above
+    // additionally checks completion. There is no portable directory fsync.
+    Ok(())
+}
+
 /// Existing v1 files must contain their entire known state. In particular,
 /// omitted Option fields are not silently interpreted as explicit JSON null.
 fn validate_required_keys(raw: &Value, path: &Path) -> Result<(), WindowSessionError> {
@@ -1213,5 +1677,259 @@ mod tests {
             "logical owner release must not wait for inherited descriptor close"
         );
         drop(inherited);
+    }
+}
+
+#[cfg(test)]
+mod guarded_quit_publication_tests {
+    use super::*;
+
+    #[test]
+    fn post_rename_sync_failure_is_uncertain_and_same_transaction_repairs_durability() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = WindowSessionStore::new(dir.path());
+        let before = store
+            .accept_window(&store.load().unwrap(), WindowOwnerId::new(), None)
+            .unwrap()
+            .snapshot;
+        let live = &before.live_windows()[0];
+        let binding = GuardedQuitBinding {
+            transaction_id: "uncertain-quit".into(),
+            cohort: vec![GuardedQuitWindow {
+                owner: live.token.owner().clone(),
+                generation: live.token.generation(),
+                owner_revision: live.token.revision(),
+                window_id: "actual-endpoint".into(),
+                project: None,
+                guard: QuitUiGuard {
+                    nonce: "actual-ui-nonce".into(),
+                    state: "actual-ui-state".into(),
+                },
+            }],
+        };
+        let result = store.commit_guarded_quit_with_sync(
+            store.prepare_quit(&before).unwrap(),
+            binding.clone(),
+            |path| {
+                // Inject at the real post-replacement boundary. The complete receipt
+                // and ownership retirement already coexist on disk, never a sidecar.
+                let published = store.load().unwrap();
+                assert!(published.live_windows().is_empty());
+                assert!(published.raw["checkpoint"]["guarded_quit"].is_object());
+                Err(WindowSessionError::PublicationUncertain {
+                    path: path.into(),
+                    error: std::io::Error::other("injected directory sync failure"),
+                })
+            },
+        );
+        let Err(WindowSessionError::QuitCommitUncertain { certificate, .. }) = result else {
+            panic!("post-replacement failure must not permit Abort");
+        };
+        let bytes = std::fs::read(store.path()).unwrap();
+        let retry = store
+            .commit_guarded_quit(store.prepare_quit(&before).unwrap(), binding.clone())
+            .unwrap();
+        assert_eq!(retry, certificate);
+        assert_eq!(std::fs::read(store.path()).unwrap(), bytes);
+        assert!(store
+            .verify_guarded_quit(&retry, &binding.cohort[0])
+            .is_ok());
+    }
+
+    #[test]
+    fn publication_permission_failure_is_definitely_precommit_and_atomic() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = WindowSessionStore::new(dir.path());
+        let before = store
+            .accept_window(&store.load().unwrap(), WindowOwnerId::new(), None)
+            .unwrap()
+            .snapshot;
+        let live = &before.live_windows()[0];
+        let binding = GuardedQuitBinding {
+            transaction_id: "precommit-quit".into(),
+            cohort: vec![GuardedQuitWindow {
+                owner: live.token.owner().clone(),
+                generation: live.token.generation(),
+                owner_revision: live.token.revision(),
+                window_id: "actual-endpoint".into(),
+                project: None,
+                guard: QuitUiGuard {
+                    nonce: "actual-ui-nonce".into(),
+                    state: "actual-ui-state".into(),
+                },
+            }],
+        };
+        let bytes = std::fs::read(store.path()).unwrap();
+        let mut permissions = std::fs::metadata(store.path()).unwrap().permissions();
+        let original_permissions = permissions.clone();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(store.path(), permissions).unwrap();
+        let result = store.commit_guarded_quit(store.prepare_quit(&before).unwrap(), binding);
+        std::fs::set_permissions(store.path(), original_permissions).unwrap();
+        assert!(matches!(result, Err(WindowSessionError::Io { .. })));
+        assert_eq!(std::fs::read(store.path()).unwrap(), bytes);
+        assert_eq!(store.load().unwrap().live_windows(), before.live_windows());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod guarded_quit_swapped_path_tests {
+    use super::*;
+    use std::{
+        ffi::CString,
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{symlink, OpenOptionsExt},
+        },
+        sync::mpsc,
+    };
+
+    fn ready(store: &WindowSessionStore) -> (WindowSessionSnapshot, GuardedQuitBinding) {
+        let before = store
+            .accept_window(&store.load().unwrap(), WindowOwnerId::new(), None)
+            .unwrap()
+            .snapshot;
+        let live = &before.live_windows()[0];
+        let binding = GuardedQuitBinding {
+            transaction_id: "swapped-path-quit".into(),
+            cohort: vec![GuardedQuitWindow {
+                owner: live.token.owner().clone(),
+                generation: live.token.generation(),
+                owner_revision: live.token.revision(),
+                window_id: "actual-endpoint".into(),
+                project: None,
+                guard: QuitUiGuard {
+                    nonce: "actual-ui-nonce".into(),
+                    state: "actual-ui-state".into(),
+                },
+            }],
+        };
+        (before, binding)
+    }
+    // Rescue an old blocking open after a finite delay. This makes the test
+    // diagnose the old FIFO hang without hanging its runner or leaking a thread.
+    fn replace_with_fifo(path: &Path) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        std::fs::remove_file(path).unwrap();
+        let cpath = CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+        let (stop, stopped) = mpsc::channel();
+        let path = path.to_path_buf();
+        let rescue = std::thread::spawn(move || {
+            if stopped.recv_timeout(Duration::from_millis(400)).is_err() {
+                let _rescue = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                    .open(path)
+                    .unwrap();
+                let _ = stopped.recv_timeout(Duration::from_secs(2));
+            }
+        });
+        (stop, rescue)
+    }
+
+    #[test]
+    fn fifo_swapped_after_actual_publication_is_bounded_uncertain_then_retryable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = WindowSessionStore::new(dir.path());
+        let (before, binding) = ready(&store);
+        let backup = dir.path().join("installed-checkpoint-backup");
+        let result = store.commit_guarded_quit_with_sync(
+            store.prepare_quit(&before).unwrap(),
+            binding.clone(),
+            |path| {
+                std::fs::copy(path, &backup).unwrap();
+                let (stop, rescue) = replace_with_fifo(path);
+                let started = Instant::now();
+                let result = sync_published(path);
+                let elapsed = started.elapsed();
+                let _ = stop.send(());
+                rescue.join().unwrap();
+                assert!(
+                    elapsed < Duration::from_millis(300),
+                    "sync blocked on FIFO: {elapsed:?}"
+                );
+                result
+            },
+        );
+        let Err(WindowSessionError::QuitCommitUncertain { certificate, .. }) = result else {
+            panic!("a swapped published checkpoint must remain an uncertain commit");
+        };
+        std::fs::remove_file(store.path()).unwrap();
+        std::fs::rename(backup, store.path()).unwrap();
+        assert_eq!(
+            store
+                .commit_guarded_quit(store.prepare_quit(&before).unwrap(), binding)
+                .unwrap(),
+            certificate
+        );
+    }
+
+    #[test]
+    fn fifo_swapped_after_verification_read_is_bounded_and_never_verified() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = WindowSessionStore::new(dir.path());
+        let (before, binding) = ready(&store);
+        let certificate = store
+            .commit_guarded_quit(store.prepare_quit(&before).unwrap(), binding.clone())
+            .unwrap();
+        let result =
+            store.verify_guarded_quit_with_sync(&certificate, &binding.cohort[0], |path| {
+                let (stop, rescue) = replace_with_fifo(path);
+                let started = Instant::now();
+                let result = sync_published(path);
+                let elapsed = started.elapsed();
+                let _ = stop.send(());
+                rescue.join().unwrap();
+                assert!(
+                    elapsed < Duration::from_millis(300),
+                    "verification sync blocked on FIFO: {elapsed:?}"
+                );
+                result
+            });
+        assert!(matches!(
+            result,
+            Err(WindowSessionError::PublicationUncertain { .. })
+        ));
+    }
+
+    #[test]
+    fn symlink_swaps_at_publication_and_verification_do_not_sync_unowned_target() {
+        for verifying in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = WindowSessionStore::new(dir.path());
+            let (before, binding) = ready(&store);
+            let outside_dir = tempfile::tempdir().unwrap();
+            let outside = outside_dir.path().join("unowned");
+            std::fs::write(&outside, "unowned content").unwrap();
+            let swap = |path: &Path| {
+                std::fs::remove_file(path).unwrap();
+                symlink(&outside, path).unwrap();
+                sync_published(path)
+            };
+            if verifying {
+                let certificate = store
+                    .commit_guarded_quit(store.prepare_quit(&before).unwrap(), binding.clone())
+                    .unwrap();
+                assert!(matches!(
+                    store.verify_guarded_quit_with_sync(&certificate, &binding.cohort[0], swap),
+                    Err(WindowSessionError::PublicationUncertain { .. })
+                ));
+            } else {
+                assert!(matches!(
+                    store.commit_guarded_quit_with_sync(
+                        store.prepare_quit(&before).unwrap(),
+                        binding,
+                        swap
+                    ),
+                    Err(WindowSessionError::QuitCommitUncertain { .. })
+                ));
+            }
+            assert!(std::fs::symlink_metadata(store.path())
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert_eq!(std::fs::read_to_string(outside).unwrap(), "unowned content");
+        }
     }
 }
