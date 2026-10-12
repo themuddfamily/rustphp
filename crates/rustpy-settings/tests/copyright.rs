@@ -107,6 +107,11 @@ fn styles_wrap_border_and_no_body_scanning() {
 }
 #[test]
 fn unsafe_comment_delimiters_and_unsupported_formats_refuse() {
+    let separator = CopyrightProfile {
+        text: "Copyright license\n----------------\nmore".into(),
+        ..Default::default()
+    };
+    assert!(plan_update("", Path::new("a.py"), &separator, &vars()).is_err());
     let profile = CopyrightProfile {
         text: "Copyright */ unsafe".into(),
         style: CommentStyle::Block,

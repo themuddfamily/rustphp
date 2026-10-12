@@ -330,6 +330,15 @@ fn render(
     if notice.trim().is_empty() {
         return Err("Copyright notice must not be empty".into());
     }
+    if matches!(syntax, Syntax::Hash)
+        || matches!((syntax, profile.style), (Syntax::Slash, CommentStyle::Line))
+    {
+        if notice.lines().any(|line| line.trim() == "----------------") {
+            return Err(
+                "Use the border option instead of a standalone ---------------- notice line".into(),
+            );
+        }
+    }
     let lines = wrap(notice, profile.width);
     let (open, prefix, close) = match (syntax, profile.style) {
         (Syntax::Hash, CommentStyle::Block) => ("# ----------------", "# ", "# ----------------"),
