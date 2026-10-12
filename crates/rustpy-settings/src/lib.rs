@@ -906,6 +906,8 @@ pub struct Workspace {
     pub breakpoints: Vec<(PathBuf, Vec<usize>)>,
     pub watches: Vec<String>,
     pub bookmarks: Vec<BookmarkState>,
+    /// Named bookmark lists, including intentionally empty lists.
+    pub bookmark_lists: Vec<String>,
     pub recent_files: Vec<PathBuf>,
     /// Older builds: directories marked as Sources Root. The project structure now
     /// lives in the shareable `project.json` (owned by `rustpy-project`); these are
@@ -1042,9 +1044,22 @@ impl Default for ExceptionClassState {
     }
 }
 
+/// Bookmark target: only Line bookmarks participate in document line anchors.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BookmarkKind {
+    #[default]
+    Line,
+    File,
+    Folder,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct BookmarkState {
+    pub kind: BookmarkKind,
+    /// Empty in older workspaces: the default list.
+    pub list: String,
     pub path: PathBuf,
     /// 1-based line.
     pub line: usize,

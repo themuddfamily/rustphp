@@ -1,0 +1,526 @@
+//! Named bookmark lists and file/folder targets share the existing bookmark ledger.
+use super::*;
+use rustpy_settings::BookmarkKind;
+
+const DEFAULT_LIST: &str = "Default";
+#[derive(Default)]
+pub(super) struct BookmarkListsUi {
+    names: Vec<String>,
+    selected: String,
+    draft: String,
+    path_input: String,
+    preview: Option<usize>,
+}
+impl BookmarkListsUi {
+    pub(super) fn restore(&mut self, names: Vec<String>) {
+        self.names = vec![DEFAULT_LIST.into()];
+        for name in names {
+            self.insert_name(&name);
+        }
+        self.selected = DEFAULT_LIST.into();
+        self.preview = None;
+    }
+    pub(super) fn persisted_names(&self) -> Vec<String> {
+        self.names.clone()
+    }
+    fn insert_name(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty()
+            || name.len() > 128
+            || self.names.len() >= 64
+            || self.names.iter().any(|n| n == name)
+        {
+            return false;
+        }
+        self.names.push(name.into());
+        true
+    }
+}
+fn list_name(bookmark: &Bookmark) -> &str {
+    if bookmark.list.is_empty() {
+        DEFAULT_LIST
+    } else {
+        &bookmark.list
+    }
+}
+impl IdeApp {
+    pub(super) fn restore_bookmark_lists(&mut self, names: Vec<String>) {
+        self.bookmark_lists.restore(names);
+        for bookmark in &self.bookmarks {
+            self.bookmark_lists.insert_name(list_name(bookmark));
+        }
+    }
+    pub(super) fn add_bookmark_list(&mut self, name: &str) -> bool {
+        if self.bookmark_lists.names.is_empty() {
+            self.bookmark_lists.restore(Vec::new());
+        }
+        if !self.bookmark_lists.insert_name(name) {
+            return false;
+        }
+        self.bookmark_lists.selected = name.trim().into();
+        self.save_workspace();
+        true
+    }
+    pub(super) fn rename_bookmark_list(&mut self, old: &str, new: &str) -> bool {
+        let new = new.trim();
+        if old == DEFAULT_LIST
+            || new.is_empty()
+            || new.len() > 128
+            || self.bookmark_lists.names.iter().any(|n| n == new)
+        {
+            return false;
+        }
+        let Some(index) = self.bookmark_lists.names.iter().position(|n| n == old) else {
+            return false;
+        };
+        self.bookmark_lists.names[index] = new.into();
+        for bookmark in &mut self.bookmarks {
+            if list_name(bookmark) == old {
+                bookmark.list = new.into();
+            }
+        }
+        if self.bookmark_lists.selected == old {
+            self.bookmark_lists.selected = new.into();
+        }
+        self.save_workspace();
+        true
+    }
+    /// Deleting a list moves its entries to Default; it never discards bookmarks.
+    pub(super) fn delete_bookmark_list(&mut self, name: &str) -> bool {
+        if name == DEFAULT_LIST || !self.bookmark_lists.names.iter().any(|n| n == name) {
+            return false;
+        }
+        self.bookmark_lists.names.retain(|n| n != name);
+        for bookmark in &mut self.bookmarks {
+            if list_name(bookmark) == name {
+                bookmark.list.clear();
+            }
+        }
+        if self.bookmark_lists.selected == name {
+            self.bookmark_lists.selected = DEFAULT_LIST.into();
+        }
+        self.save_workspace();
+        true
+    }
+    pub(super) fn add_path_bookmark(&mut self, path: &Path) -> bool {
+        // User action only: never stat or read source while painting rows.
+        let Ok(metadata) = std::fs::metadata(path) else {
+            self.set_status("Bookmark target does not exist");
+            return false;
+        };
+        let kind = if metadata.is_dir() {
+            BookmarkKind::Folder
+        } else if metadata.is_file() {
+            BookmarkKind::File
+        } else {
+            return false;
+        };
+        let path = match path.canonicalize() {
+            Ok(path) => path,
+            Err(_) => return false,
+        };
+        if self
+            .bookmarks
+            .iter()
+            .any(|b| b.path == path && b.kind == kind)
+        {
+            return false;
+        }
+        if self.bookmark_lists.names.is_empty() {
+            self.bookmark_lists.restore(Vec::new());
+        }
+        self.bookmarks.push(Bookmark {
+            path,
+            line: 1,
+            mnemonic: None,
+            description: String::new(),
+            kind,
+            list: self.bookmark_lists.selected.clone(),
+        });
+        self.save_workspace();
+        true
+    }
+    pub(super) fn open_bookmark_target(&mut self, bookmark: &Bookmark) {
+        self.mark_nav_jump();
+        if bookmark.kind == BookmarkKind::Folder {
+            if let Some(project) = &mut self.project {
+                project.tree.reveal(&bookmark.path);
+                project.tree.expanded.insert(bookmark.path.clone());
+                self.left_tool = LeftTool::Project;
+            }
+            self.set_status(format!("Folder bookmark: {}", bookmark.path.display()));
+            return;
+        }
+        self.open_file(&bookmark.path);
+        if let Some(tab) = self
+            .opened_editor_index(&bookmark.path)
+            .and_then(|i| self.tabs.get_mut(i))
+        {
+            tab.view.cancel_session_restore();
+            if bookmark.kind == BookmarkKind::Line {
+                tab.state.go_to_line(bookmark.line, None);
+            }
+        }
+        self.focus_editor = true;
+    }
+    fn bookmark_preview(&self, bookmark: &Bookmark) -> String {
+        if bookmark.kind == BookmarkKind::Folder {
+            return bookmark.path.display().to_string();
+        }
+        let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.state.path.as_deref() == Some(bookmark.path.as_path()))
+        else {
+            return "Open bookmark to preview".into();
+        };
+        let line = bookmark
+            .line
+            .saturating_sub(1)
+            .min(tab.state.doc.line_count().saturating_sub(1));
+        (line.saturating_sub(2)..(line + 3).min(tab.state.doc.line_count()))
+            .map(|line| {
+                format!(
+                    "{}  {}",
+                    line + 1,
+                    tab.state
+                        .doc
+                        .line_text(line)
+                        .trim_end_matches(['\r', '\n'])
+                        .chars()
+                        .take(240)
+                        .collect::<String>()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    pub(super) fn bookmark_lists_view(&mut self, ui: &mut egui::Ui) {
+        if self.bookmark_lists.names.is_empty() {
+            self.restore_bookmark_lists(Vec::new());
+        }
+        let mut create = false;
+        let mut rename = false;
+        let mut delete = false;
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("bookmark_list")
+                .selected_text(&self.bookmark_lists.selected)
+                .show_ui(ui, |ui| {
+                    for name in &self.bookmark_lists.names {
+                        ui.selectable_value(&mut self.bookmark_lists.selected, name.clone(), name);
+                    }
+                });
+            ui.text_edit_singleline(&mut self.bookmark_lists.draft);
+            create = ui.button("New list").clicked();
+            rename = ui
+                .add_enabled(
+                    self.bookmark_lists.selected != DEFAULT_LIST,
+                    egui::Button::new("Rename list"),
+                )
+                .clicked();
+            delete = ui
+                .add_enabled(
+                    self.bookmark_lists.selected != DEFAULT_LIST,
+                    egui::Button::new("Delete list"),
+                )
+                .clicked();
+        });
+        let selected = self.bookmark_lists.selected.clone();
+        let draft = self.bookmark_lists.draft.clone();
+        if create && self.add_bookmark_list(&draft) {
+            self.bookmark_lists.draft.clear();
+        }
+        if rename && self.rename_bookmark_list(&selected, &draft) {
+            self.bookmark_lists.draft.clear();
+        }
+        if delete {
+            self.delete_bookmark_list(&selected);
+        }
+        let mut add = false;
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.bookmark_lists.path_input)
+                    .hint_text("File or folder path"),
+            );
+            add = ui.button("Add file or folder").clicked();
+        });
+        if add {
+            let path = PathBuf::from(&self.bookmark_lists.path_input);
+            self.add_path_bookmark(&path);
+        }
+        let mut open = None;
+        let mut remove = None;
+        let mut edit = None;
+        let mut membership = None;
+        egui::ScrollArea::vertical()
+            .id_salt("bookmark_lists_rows")
+            .max_height(350.0)
+            .show(ui, |ui| {
+                let mut rows: Vec<_> = self
+                    .bookmarks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| list_name(b) == self.bookmark_lists.selected)
+                    .collect();
+                rows.sort_by_key(|(_, b)| (&b.path, b.line));
+                if rows.is_empty() {
+                    ui.label("No bookmarks in this list");
+                }
+                for (index, bookmark) in rows {
+                    let kind = match bookmark.kind {
+                        BookmarkKind::Line => format!("line {}", bookmark.line),
+                        BookmarkKind::File => "file".into(),
+                        BookmarkKind::Folder => "folder".into(),
+                    };
+                    let label = format!(
+                        "{} · {} {}",
+                        bookmark
+                            .path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
+                        kind,
+                        bookmark.description
+                    );
+                    ui.push_id(index, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(self.bookmark_lists.preview == Some(index), label)
+                                .on_hover_text(self.bookmark_preview(bookmark))
+                                .clicked()
+                            {
+                                open = Some(index);
+                            }
+                            egui::ComboBox::from_id_salt("membership")
+                                .selected_text(list_name(bookmark))
+                                .show_ui(ui, |ui| {
+                                    for name in &self.bookmark_lists.names {
+                                        if ui
+                                            .selectable_label(list_name(bookmark) == name, name)
+                                            .clicked()
+                                        {
+                                            membership = Some((index, name.clone()));
+                                        }
+                                    }
+                                });
+                            if ui
+                                .small_button("…")
+                                .on_hover_text("Edit description")
+                                .clicked()
+                            {
+                                edit = Some(index);
+                            }
+                            if ui
+                                .small_button("×")
+                                .on_hover_text("Remove bookmark")
+                                .clicked()
+                            {
+                                remove = Some(index);
+                            }
+                        });
+                    });
+                }
+            });
+        if let Some(index) = open {
+            self.bookmark_lists.preview = Some(index);
+            let bookmark = self.bookmarks[index].clone();
+            self.open_bookmark_target(&bookmark);
+        }
+        if let Some((index, name)) = membership {
+            self.bookmarks[index].list = name;
+            self.save_workspace();
+        }
+        if let Some(index) = edit {
+            self.dialog = Dialog::BookmarkDescription {
+                index,
+                text: self.bookmarks[index].description.clone(),
+            };
+        }
+        if let Some(index) = remove {
+            self.bookmarks.remove(index);
+            self.bookmark_lists.preview = None;
+            self.save_workspace();
+        }
+        if let Some(bookmark) = self
+            .bookmark_lists
+            .preview
+            .and_then(|index| self.bookmarks.get(index))
+        {
+            ui.separator();
+            ui.label(self.bookmark_preview(bookmark));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn named_lists_move_rename_delete_and_keep_empty_lists_without_losing_bookmarks() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.restore_bookmark_lists(vec!["Empty".into()]);
+        assert!(app.add_bookmark_list("Review"));
+        app.bookmarks.push(Bookmark {
+            path: PathBuf::from("/p/a.py"),
+            line: 2,
+            mnemonic: Some('A'),
+            description: "π🙂".into(),
+            kind: BookmarkKind::Line,
+            list: "Review".into(),
+        });
+        assert!(app.rename_bookmark_list("Review", "Follow up"));
+        assert_eq!(app.bookmarks[0].list, "Follow up");
+        assert!(app.delete_bookmark_list("Follow up"));
+        assert_eq!(list_name(&app.bookmarks[0]), DEFAULT_LIST);
+        assert_eq!(app.bookmarks[0].description, "π🙂");
+        assert_eq!(app.bookmarks[0].mnemonic, Some('A'));
+        assert!(app
+            .bookmark_lists
+            .persisted_names()
+            .contains(&"Empty".to_string()));
+        assert!(!app.delete_bookmark_list(DEFAULT_LIST));
+        assert!(!app.add_bookmark_list("  "));
+        assert!(!app.rename_bookmark_list("Empty", DEFAULT_LIST));
+        let names = app.bookmark_lists.persisted_names();
+        app.restore_bookmark_lists(names.clone());
+        assert_eq!(app.bookmark_lists.persisted_names(), names);
+    }
+    #[test]
+    fn real_file_folder_navigation_and_current_unsaved_line_preview() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("unicode.py");
+        let folder = root.path().join("pkg");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(&file, "π = 1\nvalue = 2\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.safe_mode = true;
+        app.open_project(root.path());
+        assert!(app.add_bookmark_list("Navigation"));
+        assert!(app.add_path_bookmark(&file));
+        assert!(app.add_path_bookmark(&folder));
+        assert!(!app.add_path_bookmark(&folder));
+        let directory = app
+            .bookmarks
+            .iter()
+            .find(|b| b.kind == BookmarkKind::Folder)
+            .unwrap()
+            .clone();
+        let tabs_before = app.tabs.len();
+        app.open_bookmark_target(&directory);
+        assert_eq!(
+            app.tabs.len(),
+            tabs_before,
+            "folder must not become an editor document"
+        );
+        assert_eq!(
+            app.project.as_ref().unwrap().tree.selected.as_deref(),
+            Some(folder.as_path())
+        );
+        assert!(app
+            .project
+            .as_ref()
+            .unwrap()
+            .tree
+            .expanded
+            .contains(&folder));
+        let file_bookmark = app
+            .bookmarks
+            .iter()
+            .find(|b| b.kind == BookmarkKind::File)
+            .unwrap()
+            .clone();
+        app.open_bookmark_target(&file_bookmark);
+        let index = app.opened_editor_index(&file).unwrap();
+        app.tabs[index].state.go_to_line(2, None);
+        app.tabs[index]
+            .state
+            .insert_text("UNSAVED 🙂 ", &EditOptions::default());
+        let line = Bookmark {
+            path: file.clone(),
+            line: 2,
+            mnemonic: None,
+            description: String::new(),
+            kind: BookmarkKind::Line,
+            list: "Navigation".into(),
+        };
+        assert!(app
+            .bookmark_preview(&line)
+            .contains("2  UNSAVED 🙂 value = 2"));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "π = 1\nvalue = 2\n"
+        );
+        let ws = rustpy_settings::Workspace::load(root.path());
+        assert!(ws.bookmark_lists.contains(&"Navigation".to_string()));
+        assert!(ws
+            .bookmarks
+            .iter()
+            .any(|b| b.kind == BookmarkKind::Folder && b.path == folder));
+    }
+    #[test]
+    fn actual_tool_window_pointer_creates_empty_list() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.restore_bookmark_lists(Vec::new());
+        app.bookmark_lists.draft = "Review".into();
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut button = None;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.bookmark_lists_view(ui),
+        );
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                if text.galley.text() == "New list" {
+                    button = Some(text.pos + text.galley.rect.center().to_vec2());
+                }
+            }
+        }
+        output.drop_without_applying_deltas();
+        let pos = button.expect("real list creation button");
+        for pressed in [true, false] {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 700.0),
+                    )),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.bookmark_lists_view(ui),
+            )
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(app.bookmark_lists.selected, "Review");
+        assert!(app.bookmark_lists.names.contains(&"Review".to_string()));
+        assert!(app.bookmarks.is_empty());
+    }
+    #[test]
+    fn legacy_bookmark_workspace_defaults_to_line_and_default_list() {
+        let ws: rustpy_settings::Workspace = serde_json::from_str(
+            r#"{"bookmarks":[{"path":"a.py","line":2,"mnemonic":"A","description":"old"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(ws.bookmarks[0].kind, BookmarkKind::Line);
+        assert!(ws.bookmarks[0].list.is_empty());
+        assert!(ws.bookmark_lists.is_empty());
+        let restored: rustpy_settings::Workspace =
+            serde_json::from_slice(&serde_json::to_vec(&ws).unwrap()).unwrap();
+        assert_eq!(restored, ws);
+    }
+}
