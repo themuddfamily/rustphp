@@ -205,6 +205,43 @@ impl IdeApp {
     }
 }
 
+impl super::IdeApp {
+    pub(super) fn gutter_view_inputs(
+        &self,
+        index: usize,
+    ) -> (
+        Vec<crate::editor::view::GutterMarker>,
+        Vec<rustpy_core::TextSize>,
+    ) {
+        let state = &self.tabs[index].state;
+        let markers = self
+            .gutter_actions
+            .markers_for(state)
+            .iter()
+            .map(|m| crate::editor::view::GutterMarker {
+                offset: m.offset,
+                has_super: !m.supers.is_empty(),
+                has_implementations: !m.implementations.is_empty(),
+            })
+            .collect();
+        let mut fixes = super::gutter_actions::quick_fix_offsets(
+            &state.doc,
+            super::analysis_jobs::current_quick_fixes(state),
+        );
+        if crate::editor::doc_render::reader_mode(state)
+            && !self.settings.editor.reader_mode.show_warnings
+        {
+            fixes.retain(|offset| {
+                state.extra_diagnostics.iter().any(|d| {
+                    d.severity == rustpy_core::Severity::Error
+                        && state.doc.line_of(d.range.start()) == state.doc.line_of(*offset)
+                })
+            });
+        }
+        (markers, fixes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,42 +372,5 @@ mod tests {
             },
         );
         assert_eq!(app.tabs[0].state.primary().head(), before);
-    }
-}
-
-impl super::IdeApp {
-    pub(super) fn gutter_view_inputs(
-        &self,
-        index: usize,
-    ) -> (
-        Vec<crate::editor::view::GutterMarker>,
-        Vec<rustpy_core::TextSize>,
-    ) {
-        let state = &self.tabs[index].state;
-        let markers = self
-            .gutter_actions
-            .markers_for(state)
-            .iter()
-            .map(|m| crate::editor::view::GutterMarker {
-                offset: m.offset,
-                has_super: !m.supers.is_empty(),
-                has_implementations: !m.implementations.is_empty(),
-            })
-            .collect();
-        let mut fixes = super::gutter_actions::quick_fix_offsets(
-            &state.doc,
-            super::analysis_jobs::current_quick_fixes(state),
-        );
-        if crate::editor::doc_render::reader_mode(state)
-            && !self.settings.editor.reader_mode.show_warnings
-        {
-            fixes.retain(|offset| {
-                state.extra_diagnostics.iter().any(|d| {
-                    d.severity == rustpy_core::Severity::Error
-                        && state.doc.line_of(d.range.start()) == state.doc.line_of(*offset)
-                })
-            });
-        }
-        (markers, fixes)
     }
 }

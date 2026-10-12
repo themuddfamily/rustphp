@@ -125,7 +125,7 @@ impl Scheduler {
         let accepted =
             !job.handle.is_cancelled() && job.request.matches(current) && current.current();
         let output = if accepted {
-            let lenses = result.unwrap_or_else(|_| Markers::Unavailable);
+            let lenses = result.unwrap_or(Markers::Unavailable);
             self.published = Some((current.clone(), lenses.clone()));
             Some(lenses)
         } else {
