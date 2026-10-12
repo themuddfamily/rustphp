@@ -840,6 +840,12 @@ pub fn show(
         let line_row = |line: usize| line_to_row.get(line).copied().flatten();
 
         // Interaction surface covering the whole content.
+        if cfg.keyboard && ui.memory(|m| m.has_focus(view.id)) {
+            // A newly focused editor cannot install egui's focus filter until
+            // the following pass. Cancel navigation already planned from this
+            // frame's Tab/arrows before registering the editor interaction.
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
         let resp = ui.interact(content_rect, view.id, Sense::click_and_drag());
         if resp.hovered() {
             ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
