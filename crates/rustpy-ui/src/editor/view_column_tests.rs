@@ -12,7 +12,7 @@ fn frame(
     view: &mut EditorView,
     time: f64,
     modifiers: egui::Modifiers,
-    events: Vec<egui::Event>,
+    mut events: Vec<egui::Event>,
 ) -> Vec<egui::epaint::ClippedShape> {
     let settings = EditorSettings::default();
     let scheme = ColorScheme::darcula();
@@ -38,10 +38,10 @@ fn frame(
         coverage: &[],
         keyboard: true,
     };
+    events.insert(0, egui::Event::ModifiersChanged(modifiers));
     let output = ctx.run_ui(
         egui::RawInput {
             time: Some(time),
-            modifiers,
             events,
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 300.0))),
             ..Default::default()
