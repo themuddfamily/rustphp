@@ -20,6 +20,10 @@ pub struct CenterRequest {
     pending: bool,
 }
 impl CenterRequest {
+    pub fn is_pending(&self) -> bool {
+        self.pending
+    }
+
     pub fn request(&mut self, state: &mut EditorState) {
         state.reveal_offset(state.primary().head());
         self.pending = true;

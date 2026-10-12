@@ -260,6 +260,7 @@ actions! {
     NextTab => ("NextTab", "Select Next Tab", ["Alt+ArrowRight"]),
     PreviousTab => ("PreviousTab", "Select Previous Tab", ["Alt+ArrowLeft"]),
     MatchingBrace => ("EditorMatchBrace", "Move Caret to Matching Brace", ["Ctrl+Shift+M"]),
+    ScrollToCenter => ("EditorScrollToCenter", "Scroll to Center", ["Ctrl+M"]),
     CodeBlockStart => ("EditorCodeBlockStart", "Move Caret to Code Block Start", ["Ctrl+OpenBracket"]),
     CodeBlockEnd => ("EditorCodeBlockEnd", "Move Caret to Code Block End", ["Ctrl+CloseBracket"]),
     ToggleBookmark => ("ToggleBookmark", "Toggle Bookmark", ["F11"]),
