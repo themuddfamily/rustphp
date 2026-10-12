@@ -145,6 +145,30 @@ impl WindowOwnerLifetime {
         }
         Ok(())
     }
+    fn validate_or_invalidate(
+        &mut self,
+        server: &Server,
+        lease: &AdmissionLease,
+    ) -> io::Result<()> {
+        if let Err(validation) = self.validate(server, lease) {
+            // Revocation of our own published cache is required even when the
+            // admission capability was revoked. Never touch a foreign endpoint
+            // or an unbound restored owner that has published nothing yet.
+            if self
+                .endpoint
+                .as_ref()
+                .is_some_and(|(id, port)| *id == server.window_id() && *port == server.port())
+            {
+                if let Err(invalidation) = server.set_quit_state(None) {
+                    return Err(error(format!(
+                        "{validation}; owner discovery invalidation failed: {invalidation}"
+                    )));
+                }
+            }
+            return Err(validation);
+        }
+        Ok(())
+    }
     /// Validate even a no-op against the exact token. Never rebaseline a stale
     /// owner. Every failure clears discovery, including A -> failed B -> A.
     pub fn sync(
@@ -153,7 +177,7 @@ impl WindowOwnerLifetime {
         actual_project: Option<&Path>,
         lease: &AdmissionLease,
     ) -> io::Result<()> {
-        self.validate(server, lease)?;
+        self.validate_or_invalidate(server, lease)?;
         server.set_quit_state(None)?;
         if self.retired {
             return Err(error("window owner is retired"));
@@ -187,7 +211,7 @@ impl WindowOwnerLifetime {
     /// Ordinary close only. After a globally committed Quit the caller skips
     /// this method: an unknown/stale durable token is never treated as success.
     pub fn retire(&mut self, server: &Server, lease: &AdmissionLease) -> io::Result<()> {
-        self.validate(server, lease)?;
+        self.validate_or_invalidate(server, lease)?;
         server.set_quit_state(None)?;
         if self.retired {
             return Ok(());
