@@ -42,6 +42,7 @@ mod local_history;
 #[cfg(test)]
 mod menu_tests;
 mod navigation;
+mod navigation_bar;
 mod netsec_ui;
 mod notify_ui;
 mod param_info;
@@ -73,6 +74,7 @@ mod tab_state_tests;
 mod tab_strip;
 mod tasks_ui;
 mod textmate_bundles;
+mod tool_stripes;
 mod tools_ui;
 mod undo_history;
 mod updates_ui;
@@ -6656,6 +6658,7 @@ impl IdeApp {
                 }
             }
             JumpToLastToolWindow => self.jump_to_last_tool_window(),
+            JumpToNavigationBar => self.focus_navigation_bar(ctx),
             ToggleNotificationsView => self.toggle_bottom(BottomTool::Notifications),
             ToggleDistractionFree => self.toggle_view_mode(layout::ViewMode::DistractionFree, ctx),
             TogglePresentationMode => self.toggle_view_mode(layout::ViewMode::Presentation, ctx),
@@ -6788,6 +6791,9 @@ impl IdeApp {
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
         // Settings › Keymap recording a shortcut owns every key (it is recorded, not run).
         if self.capture_shortcut_keys(ui.ctx()) {
+            return;
+        }
+        if self.navigation_bar_keys(ui.ctx()) {
             return;
         }
         // Tab / Enter template keys act only in the editor that has the keyboard
@@ -7158,7 +7164,7 @@ impl IdeApp {
                     ui.checkbox(&mut self.settings.appearance.show_tool_window_bars, "Tool Window Bars");
                     ui.checkbox(&mut self.settings.appearance.show_status_bar, "Status Bar");
                     ui.checkbox(&mut self.settings.appearance.show_memory_indicator, crate::i18n::tr_static("Memory Indicator"));
-                    ui.add_enabled(false, egui::Checkbox::new(&mut self.settings.appearance.show_navigation_bar, crate::i18n::tr_static("Navigation Bar"))).on_disabled_hover_text(crate::i18n::tr_static("Not supported yet"));
+                    ui.checkbox(&mut self.settings.appearance.show_navigation_bar, crate::i18n::tr_static("Navigation Bar"));
                     ui.separator();
                     for a in [Action::ToggleFullScreen, Action::ToggleDistractionFree, Action::TogglePresentationMode] {
                         // "Exit … Mode" while that mode is on.
@@ -7182,7 +7188,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Navigate", |ui| {
-                for a in [Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
+                for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -11884,6 +11890,11 @@ impl eframe::App for IdeApp {
         if self.settings.appearance.show_status_bar && self.shows_chrome() {
             egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
         }
+        self.navigation_bar(ui);
+        // Reserve persistent edge bars before any dock consumes editor space.
+        self.left_tool_stripe(ui);
+        self.right_tool_stripe(ui);
+        self.bottom_tool_stripe(ui);
         if let Some((crate::ai_panel::Redirect::CommitMessage, text)) = self.ai_panel.poll(ui.ctx())
         {
             self.git_panel.message = text;
@@ -12164,7 +12175,6 @@ impl eframe::App for IdeApp {
         self.sync_tool_window_maximized();
         // A maximized docked tool window takes the editor's place.
         let editor_hidden = self.editor_behind_tool_window();
-        self.tool_window_stripe(ui);
         if self.bottom.is_some() {
             if self.floating_bottom {
                 let title = self

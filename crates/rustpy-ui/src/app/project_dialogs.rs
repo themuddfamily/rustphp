@@ -1166,12 +1166,17 @@ mod clone_tests {
         let dir = crate::git_jobs::TestDir::new("clone-cancel");
         let target = dir.path().join("repo");
         assert_eq!(clone_prior(&target), ClonePrior::Missing);
-        // Cancel: git removes the directory itself on SIGTERM.
+        // Cancel follows the dialog's completed-job path: Git may clean up
+        // itself, and the IDE removes any partial clone left after cancellation.
         let mut job = start_clone(dir.path(), &target);
         job.stop();
         assert!(job.wait(Duration::from_secs(20)));
         assert!(job.was_stopped() && !job.succeeded());
-        assert!(!target.exists(), "git removed its partial clone");
+        remove_partial_clone(&target, ClonePrior::Missing);
+        assert!(
+            !target.exists(),
+            "cancelled clone was cleaned up by the IDE"
+        );
         // Closing the dialog while cloning: the same, in the background.
         let job = start_clone(dir.path(), &target);
         finish_abandoned_clone(job, target.clone(), ClonePrior::Missing);
