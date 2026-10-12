@@ -210,3 +210,62 @@ fn read_only_super_lane_still_emits_navigation_without_refusing_an_edit() {
     assert!(!state.read_only_refused);
     assert_eq!(state.doc.text(), "def f():\n    pass\n");
 }
+
+#[test]
+fn gutter_press_owns_drag_and_release_after_pointer_leaves_the_lane() {
+    let ctx = context();
+    let source = "def f():\n    pass\n";
+    let mut state = EditorState::from_text(source, Language::Python);
+    let mut view = EditorView::new(egui::Id::new("gutter-drag"));
+    let markers = [marker(TextSize::new(0))];
+    let (shapes, _) = frame(&ctx, &mut state, &mut view, &markers, vec![], 0.0);
+    let press = glyph(&shapes, "↑")[0].center();
+    let target = glyph(&shapes, "def f():")[0].right_bottom();
+    let carets = state.carets.clone();
+    let version = state.doc.version();
+    frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &markers,
+        vec![
+            egui::Event::PointerMoved(press),
+            egui::Event::PointerButton {
+                pos: press,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ],
+        0.1,
+    );
+    // Ownership survives even if current marker inputs become unavailable mid-gesture.
+    frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &[],
+        vec![egui::Event::PointerMoved(target)],
+        0.2,
+    );
+    let (_, events) = frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &[],
+        vec![egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+        0.3,
+    );
+    assert_eq!(state.carets, carets);
+    assert_eq!(state.doc.text(), source);
+    assert_eq!(state.doc.version(), version);
+    assert!(!state.undo(), "gutter drag must create no history edit");
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, ViewEvent::GutterIntent(_))));
+}

@@ -338,7 +338,7 @@ mod tests {
     }
 }
 
-impl super::App {
+impl super::IdeApp {
     pub(super) fn gutter_view_inputs(
         &self,
         index: usize,

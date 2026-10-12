@@ -62,6 +62,8 @@ pub struct EditorView {
     pub typed: String,
     /// A click landed on a sticky header line this frame (ignore it for caret placement).
     pub sticky_consumed_click: bool,
+    /// A gutter intention owns its primary press through drag and release.
+    gutter_press_owned: bool,
     /// Soft-wrap cache: (doc version, wrap columns, visual rows per line).
     pub wrap_cache: Option<(u64, usize, Vec<u32>)>,
     wrap_hints: Vec<rustpy_semantic::features::InlayHint>,
@@ -132,6 +134,7 @@ impl EditorView {
             focused: false,
             typed: String::new(),
             sticky_consumed_click: false,
+            gutter_press_owned: false,
             wrap_cache: None,
             wrap_hints: Vec::new(),
             dnd: None,
@@ -491,6 +494,13 @@ pub fn show(
     view.hovered_offset = None;
     view.typed.clear();
     view.sticky_consumed_click = false;
+    if ui.input(|i| {
+        i.pointer.button_pressed(egui::PointerButton::Primary)
+            || !(i.pointer.primary_down()
+                || i.pointer.button_released(egui::PointerButton::Primary))
+    }) {
+        view.gutter_press_owned = false;
+    }
     let font_size = cfg.font_size;
     let font_id = FontId::new(font_size, mono_family(false, false));
     let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font_id, 'M'), f.row_height(&font_id)));
@@ -1435,7 +1445,7 @@ pub fn show(
             }
         }
         let num_font = FontId::new(font_size * 0.95, mono_family(false, false));
-        let mut gutter_pointer = false;
+        let mut gutter_pointer = view.gutter_press_owned;
         let mut fold_clicks: Vec<usize> = Vec::new();
         let gutter_hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| gutter_rect.contains(p));
         if !cfg.coverage.is_empty() {
@@ -1525,6 +1535,11 @@ pub fn show(
                 ] {
                     if let Some(offset) = offset {
                         let rect = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + color_preview_w + 9.0 + lane as f32 * 18.0, y), Vec2::new(16.0, line_h));
+                        if ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary)
+                            && input.pointer.press_origin().is_some_and(|origin| rect.intersect(ui.clip_rect()).contains(origin))) {
+                            view.gutter_press_owned = true;
+                            gutter_pointer = true;
+                        }
                         let output = super::gutter_actions::show(ui, rect, view.id.with(("gutter_intent", lane, offset)), super::gutter_actions::Intent { offset, kind }, cfg.theme.text);
                         gutter_pointer |= output.consumed_pointer;
                         if let Some(intent) = output.intent { events.push(ViewEvent::GutterIntent(intent)); }
