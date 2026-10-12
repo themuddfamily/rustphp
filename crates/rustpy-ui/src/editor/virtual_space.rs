@@ -5,11 +5,13 @@ use rustpy_core::{Position, TextSize};
 use rustpy_text::{DocumentId, Edit, EditGroup};
 
 const MAX_VIRTUAL_COLUMN: u32 = 100_000;
+type BlockStamp = (DocumentId, u64, Vec<Caret>, Position, Position);
 type VirtualHistory = (
     DocumentId,
     rustpy_text::HistoryId,
     Vec<Caret>,
     Vec<VirtualCaret>,
+    bool,
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +27,8 @@ pub struct VirtualSpace {
     stamp: Option<(DocumentId, u64, Vec<Caret>)>,
     positions: Vec<VirtualCaret>,
     history: std::collections::VecDeque<VirtualHistory>,
+    block_stamp: Option<BlockStamp>,
+    block_positions: bool,
 }
 
 impl Default for VirtualSpace {
@@ -35,11 +39,51 @@ impl Default for VirtualSpace {
             stamp: None,
             positions: Vec::new(),
             history: Default::default(),
+            block_stamp: None,
+            block_positions: false,
         }
     }
 }
 
 impl EditorState {
+    pub(in crate::editor) fn remember_virtual_block(&mut self, anchor: Position, head: Position) {
+        self.virtual_space.block_stamp = Some((
+            self.doc.identity(),
+            self.doc.version(),
+            self.carets.clone(),
+            anchor,
+            head,
+        ));
+    }
+    fn virtual_block_active(&self) -> bool {
+        self.virtual_space.allow_in_block
+            && self
+                .virtual_space
+                .block_stamp
+                .as_ref()
+                .is_some_and(|(id, version, carets, a, h)| {
+                    *id == self.doc.identity()
+                        && *version == self.doc.version()
+                        && *carets == self.carets
+                        && self.block == Some((*a, *h))
+                })
+    }
+    pub(in crate::editor) fn virtual_positions_enabled(&self) -> bool {
+        self.virtual_space.enabled
+            || self.virtual_block_active()
+            || (self.virtual_space.allow_in_block
+                && self.virtual_space.block_positions
+                && self
+                    .virtual_space
+                    .stamp
+                    .as_ref()
+                    .is_some_and(|(id, version, carets)| {
+                        *id == self.doc.identity()
+                            && *version == self.doc.version()
+                            && *carets == self.carets
+                    }))
+    }
+
     pub fn set_virtual_space_policy(&mut self, general: bool, block: bool) {
         self.virtual_space.allow_in_block = block;
         self.set_virtual_space_enabled(general || (self.column_mode && block));
@@ -63,7 +107,7 @@ impl EditorState {
     /// Actual source offset plus any authorized beyond-EOL scalar column.
     pub fn virtual_caret(&self, index: usize) -> VirtualCaret {
         let caret = &self.carets[index];
-        if self.virtual_space.enabled
+        if self.virtual_positions_enabled()
             && self
                 .virtual_space
                 .stamp
@@ -75,6 +119,14 @@ impl EditorState {
                 })
         {
             return self.virtual_space.positions[index];
+        }
+        if self.virtual_block_active() {
+            let (_, _, _, anchor, head) = self.virtual_space.block_stamp.as_ref().unwrap();
+            let line = self.doc.line_of(caret.head()) as u32;
+            return VirtualCaret {
+                anchor: Position::new(line, anchor.column),
+                head: Position::new(line, head.column),
+            };
         }
         let anchor = self.doc.offset_to_position(caret.sel.anchor);
         let mut head = self.doc.offset_to_position(caret.head());
@@ -96,6 +148,10 @@ impl EditorState {
     /// Pointer/navigation bridge. Virtual positions are clipped only when disabled;
     /// neither navigation nor selection inserts whitespace into the document.
     pub fn set_virtual_carets(&mut self, positions: Vec<VirtualCaret>) {
+        let authorized = self.virtual_positions_enabled();
+        self.set_virtual_carets_authorized(positions, authorized);
+    }
+    fn set_virtual_carets_authorized(&mut self, positions: Vec<VirtualCaret>, authorized: bool) {
         let last = self.doc.line_count().saturating_sub(1) as u32;
         let positions: Vec<_> = positions
             .into_iter()
@@ -103,11 +159,9 @@ impl EditorState {
                 for p in [&mut position.anchor, &mut position.head] {
                     p.line = p.line.min(last);
                     let end = self.doc.line_text(p.line as usize).chars().count() as u32;
-                    p.column = p.column.min(if self.virtual_space.enabled {
-                        MAX_VIRTUAL_COLUMN
-                    } else {
-                        end
-                    });
+                    p.column = p
+                        .column
+                        .min(if authorized { MAX_VIRTUAL_COLUMN } else { end });
                 }
                 position
             })
@@ -119,7 +173,7 @@ impl EditorState {
                     self.doc.position_to_offset(position.anchor),
                     self.doc.position_to_offset(position.head),
                 ),
-                goal_column: self.virtual_space.enabled.then(|| {
+                goal_column: authorized.then(|| {
                     if let Some(wrap) = self.soft_wrap {
                         let length = self
                             .doc
@@ -154,6 +208,7 @@ impl EditorState {
             .collect();
         self.virtual_space.stamp =
             Some((self.doc.identity(), self.doc.version(), self.carets.clone()));
+        self.virtual_space.block_positions = authorized && !self.virtual_space.enabled;
     }
 
     pub(in crate::editor) fn move_virtual_horizontal(&mut self, delta: i32, select: bool) -> bool {
@@ -199,13 +254,18 @@ impl EditorState {
     }
 
     pub(in crate::editor) fn virtual_excess(&self, index: usize) -> u32 {
+        if !self.virtual_positions_enabled() {
+            return 0;
+        }
         let head = self.virtual_caret(index).head;
         head.column
             .saturating_sub(self.doc.line_text(head.line as usize).chars().count() as u32)
     }
 
     pub(in crate::editor) fn restore_virtual_gaps(&mut self, carets: &[Caret], gaps: &[u32]) {
-        if !self.virtual_space.enabled {
+        if !self.virtual_space.enabled
+            && !(self.virtual_space.allow_in_block && gaps.iter().any(|gap| *gap > 0))
+        {
             return;
         }
         let positions = carets
@@ -217,11 +277,17 @@ impl EditorState {
                 VirtualCaret { anchor: head, head }
             })
             .collect();
-        self.set_virtual_carets(positions);
+        self.set_virtual_carets_authorized(positions, true);
     }
 
     pub(in crate::editor) fn selected_caret_text(&self, index: usize) -> String {
-        let position = self.virtual_caret(index);
+        if !self.virtual_positions_enabled() {
+            return self.doc.slice(self.carets[index].range());
+        }
+        self.virtual_selection_text(self.virtual_caret(index))
+    }
+
+    pub(in crate::editor) fn virtual_selection_text(&self, position: VirtualCaret) -> String {
         let (start, end) = if (position.anchor.line, position.anchor.column)
             <= (position.head.line, position.head.column)
         {
@@ -229,7 +295,10 @@ impl EditorState {
         } else {
             (position.head, position.anchor)
         };
-        let mut text = self.doc.slice(self.carets[index].range());
+        let mut text = self.doc.slice(rustpy_core::TextRange::new(
+            self.doc.position_to_offset(start),
+            self.doc.position_to_offset(end),
+        ));
         let length = self.doc.line_text(end.line as usize).chars().count() as u32;
         let excess = if start.line == end.line {
             end.column.saturating_sub(length.max(start.column))
@@ -261,7 +330,7 @@ impl EditorState {
     }
 
     pub(in crate::editor) fn restore_virtual_history(&mut self) {
-        if !self.virtual_space.enabled {
+        if !self.virtual_space.enabled && !self.virtual_space.allow_in_block {
             return;
         }
         let saved = self
@@ -269,8 +338,9 @@ impl EditorState {
             .history
             .iter()
             .rev()
-            .find(|(id, history, carets, _)| {
-                *id == self.doc.identity()
+            .find(|(id, history, carets, _, block)| {
+                (self.virtual_space.enabled || *block)
+                    && *id == self.doc.identity()
                     && *history == self.doc.current_history()
                     && carets
                         .iter()
@@ -282,7 +352,7 @@ impl EditorState {
             })
             .map(|entry| entry.3.clone());
         if let Some(positions) = saved {
-            self.set_virtual_carets(positions);
+            self.set_virtual_carets_authorized(positions, true);
         }
     }
 
@@ -295,6 +365,7 @@ impl EditorState {
                 (0..self.carets.len())
                     .map(|i| self.virtual_caret(i))
                     .collect(),
+                self.virtual_space.block_positions || self.virtual_block_active(),
             )
         })
     }
@@ -310,10 +381,11 @@ impl EditorState {
     pub(in crate::editor) fn clear_virtual_history(&mut self) {
         self.virtual_space.history.clear();
         self.virtual_space.stamp = None;
+        self.virtual_space.block_stamp = None;
     }
 
     pub(in crate::editor) fn has_virtual_padding(&self) -> bool {
-        self.virtual_space.enabled
+        self.virtual_positions_enabled()
             && (0..self.carets.len()).any(|i| {
                 let p = self.virtual_caret(i);
                 [p.anchor, p.head]
@@ -329,23 +401,32 @@ impl EditorState {
         label: &str,
         edit: impl FnOnce(&mut Self),
     ) -> bool {
+        self.try_edit_in_virtual_space(label, |state| {
+            edit(state);
+            true
+        })
+        .is_some()
+    }
+
+    pub(in crate::editor) fn try_edit_in_virtual_space(
+        &mut self,
+        label: &str,
+        edit: impl FnOnce(&mut Self) -> bool,
+    ) -> Option<bool> {
         if !self.has_virtual_padding() {
-            return false;
+            return None;
         }
         let positions: Vec<_> = (0..self.carets.len())
             .map(|i| self.virtual_caret(i))
             .collect();
-        let before = (
-            self.doc.identity(),
-            self.doc.current_history(),
-            self.carets.clone(),
-            positions.clone(),
-        );
+        let before = self
+            .virtual_history_snapshot()
+            .expect("virtual positions own this edit");
         let token = match self.begin_transaction(label) {
             Ok(token) => token,
             Err(_) => {
                 self.read_only_refused = true;
-                return true;
+                return Some(false);
             }
         };
         let mut columns = std::collections::BTreeMap::<u32, u32>::new();
@@ -383,14 +464,20 @@ impl EditorState {
         if !self.apply(edits, carets, EditGroup::Open, Some(label)) {
             self.rollback_transaction(token)
                 .expect("virtual edit owns transaction");
-            return true;
+            self.set_virtual_carets_authorized(positions, true);
+            return Some(false);
         }
-        edit(self);
+        if !edit(self) {
+            self.rollback_transaction(token)
+                .expect("virtual edit owns transaction");
+            self.set_virtual_carets_authorized(positions, true);
+            return Some(false);
+        }
         self.commit_transaction(token)
             .expect("virtual edit owns transaction");
         self.remember_virtual_history(Some(before));
         self.last_op = LastOp::Other;
-        true
+        Some(true)
     }
 }
 

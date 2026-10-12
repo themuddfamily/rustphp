@@ -1251,10 +1251,6 @@ impl EditorState {
 
     /// Paste: distributes lines over carets when counts match (PyCharm behavior).
     pub fn paste(&mut self, text: &str, opts: &EditOptions) {
-        if !text.is_empty() && self.edit_in_virtual_space("Paste", |state| state.paste(text, opts))
-        {
-            return;
-        }
         let text = rustpy_text::LineEnding::normalize_to_lf(text).into_owned();
         if self.virtual_space.allow_in_block
             && (self.column_mode
@@ -1263,6 +1259,10 @@ impl EditorState {
                     .is_some_and(|(a, h)| self.block_carets(a, h) == self.carets))
         {
             self.paste_column(&text);
+            return;
+        }
+        if !text.is_empty() && self.edit_in_virtual_space("Paste", |state| state.paste(&text, opts))
+        {
             return;
         }
         let group = self.group_for(LastOp::Other);
@@ -1397,6 +1397,7 @@ impl EditorState {
     pub fn set_block_selection(&mut self, anchor: Position, head: Position) {
         self.set_carets(self.block_carets(anchor, head));
         self.block = Some((anchor, head));
+        self.remember_virtual_block(anchor, head);
     }
 
     fn paste_column(&mut self, text: &str) {
@@ -2035,6 +2036,7 @@ impl EditorState {
         if !carets.is_empty() {
             self.set_carets(carets);
             self.block = Some((anchor, head));
+            self.remember_virtual_block(anchor, head);
             self.scroll_to_caret = true;
         }
     }

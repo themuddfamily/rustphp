@@ -520,7 +520,7 @@ impl EditorState {
 
     pub fn has_selection(&self) -> bool {
         self.carets.iter().any(Caret::has_selection)
-            || (self.virtual_space.enabled
+            || (self.virtual_positions_enabled()
                 && (0..self.carets.len()).any(|i| {
                     let position = self.virtual_caret(i);
                     position.anchor != position.head

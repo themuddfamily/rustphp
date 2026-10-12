@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use rustpy_core::TextRange;
 use rustpy_text::{DocumentId, Edit, EditGroup};
 
+use super::state::virtual_space::VirtualCaret;
 use super::state::{map_offset, Caret, EditOptions, EditorState, LastOp};
 
 const RING_ENTRIES: usize = 32;
@@ -23,6 +24,7 @@ struct Stamp {
     document: DocumentId,
     version: u64,
     carets: Vec<Caret>,
+    virtual_carets: Vec<VirtualCaret>,
 }
 impl Stamp {
     fn new(editor: &EditorState) -> Self {
@@ -30,12 +32,19 @@ impl Stamp {
             document: editor.doc.identity(),
             version: editor.doc.version(),
             carets: editor.carets.clone(),
+            virtual_carets: (0..editor.carets.len())
+                .map(|i| editor.virtual_caret(i))
+                .collect(),
         }
     }
     fn matches(&self, editor: &EditorState) -> bool {
         self.document == editor.doc.identity()
             && self.version == editor.doc.version()
             && self.carets == editor.carets
+            && self.virtual_carets
+                == (0..editor.carets.len())
+                    .map(|i| editor.virtual_caret(i))
+                    .collect::<Vec<_>>()
     }
 }
 
@@ -79,7 +88,8 @@ impl EmacsEditing {
         let entry: Vec<_> = editor
             .carets
             .iter()
-            .map(|caret| editor.doc.slice(caret.range()))
+            .enumerate()
+            .map(|(i, _)| editor.selected_caret_text(i))
             .collect();
         if entry.iter().map(String::len).sum::<usize>() > RING_BYTES {
             return false;
@@ -100,6 +110,9 @@ impl EmacsEditing {
     /// Selected regions take precedence over the directional movement target.
     /// Refuses an oversized kill rather than deleting text that cannot be retained.
     pub fn kill(&mut self, editor: &mut EditorState, command: Kill, options: &EditOptions) -> bool {
+        if editor.has_virtual_padding() {
+            return self.kill_virtual(editor, command, options);
+        }
         let chain = self
             .kill
             .as_ref()
@@ -228,7 +241,137 @@ impl EmacsEditing {
         true
     }
 
+    fn kill_virtual(
+        &mut self,
+        editor: &mut EditorState,
+        command: Kill,
+        options: &EditOptions,
+    ) -> bool {
+        let chain = self
+            .kill
+            .as_ref()
+            .is_some_and(|stamp| stamp.matches(editor));
+        self.yank = None;
+        if editor.doc.is_read_only() {
+            editor.read_only_refused = true;
+            self.kill = None;
+            return false;
+        }
+        let positions: Vec<_> = (0..editor.carets.len())
+            .map(|i| {
+                let p = editor.virtual_caret(i);
+                if p.anchor != p.head {
+                    return p;
+                }
+                let caret = &editor.carets[i];
+                let line = editor.doc.line_range(editor.doc.line_of(caret.head()));
+                let virtual_head = editor.virtual_excess(i) > 0;
+                let target = match command {
+                    Kill::WordForward if virtual_head => return p,
+                    Kill::LineForward if virtual_head => return p,
+                    Kill::WordBackward if virtual_head => line.end(),
+                    Kill::WordForward => editor.word_right(caret.head(), options),
+                    Kill::WordBackward => editor.word_left(caret.head(), options),
+                    Kill::LineForward => {
+                        if caret.head() == line.end() {
+                            editor.doc.next_boundary(caret.head())
+                        } else {
+                            line.end()
+                        }
+                    }
+                    Kill::LineBackward => {
+                        if caret.head() == line.start() {
+                            editor.doc.prev_boundary(caret.head())
+                        } else {
+                            line.start()
+                        }
+                    }
+                    Kill::Region => return p,
+                };
+                VirtualCaret {
+                    anchor: p.head,
+                    head: editor.doc.offset_to_position(target),
+                }
+            })
+            .collect();
+        if positions.iter().all(|p| p.anchor == p.head) {
+            self.kill = None;
+            return false;
+        }
+        let pieces: Vec<_> = positions
+            .iter()
+            .map(|p| editor.virtual_selection_text(*p))
+            .collect();
+        let backward = matches!(command, Kill::WordBackward | Kill::LineBackward);
+        let mut entry = pieces.clone();
+        if chain {
+            if let Some(previous) = self
+                .ring
+                .front()
+                .filter(|previous| previous.len() == pieces.len())
+            {
+                entry = previous
+                    .iter()
+                    .zip(&pieces)
+                    .map(|(old, new)| {
+                        if backward {
+                            format!("{new}{old}")
+                        } else {
+                            format!("{old}{new}")
+                        }
+                    })
+                    .collect();
+            }
+        }
+        if entry.iter().map(String::len).sum::<usize>() > RING_BYTES {
+            self.kill = None;
+            return false;
+        }
+        let before = editor.virtual_history_snapshot();
+        let token = match editor.begin_transaction("Kill") {
+            Ok(token) => token,
+            Err(_) => {
+                editor.read_only_refused = true;
+                self.kill = None;
+                return false;
+            }
+        };
+        editor.set_virtual_carets(positions);
+        // Selection normalization can coalesce overlapping kills. Capture the
+        // actual normalized pieces rather than carrying old caret indices.
+        let normalized: Vec<_> = (0..editor.carets.len())
+            .map(|i| editor.selected_caret_text(i))
+            .collect();
+        if normalized.len() != entry.len() {
+            entry = normalized;
+        }
+        editor.delete_selection();
+        editor
+            .commit_transaction(token)
+            .expect("virtual kill owns transaction");
+        editor.remember_virtual_history(before);
+        if chain
+            && self
+                .ring
+                .front()
+                .is_some_and(|old| old.len() == entry.len())
+        {
+            self.ring.pop_front();
+        }
+        self.ring.push_front(entry);
+        self.trim();
+        self.kill = Some(Stamp::new(editor));
+        editor.last_op = LastOp::Other;
+        true
+    }
+
     pub fn yank(&mut self, editor: &mut EditorState) -> bool {
+        if !self.ring.is_empty() {
+            if let Some(result) = editor.try_edit_in_virtual_space("Yank", |state| self.yank(state))
+            {
+                return result;
+            }
+        }
         self.interrupt();
         if self.ring.is_empty() {
             return false;
@@ -324,6 +467,11 @@ impl EmacsEditing {
     /// participates like any other character, matching Emacs transpose-chars.
     /// Overlapping multicaret swaps are performed once, not applied twice.
     pub fn transpose(&mut self, editor: &mut EditorState) -> bool {
+        if let Some(result) =
+            editor.try_edit_in_virtual_space("Transpose", |state| self.transpose(state))
+        {
+            return result;
+        }
         self.interrupt();
         let mut edits = Vec::new();
         let mut targets = Vec::new();

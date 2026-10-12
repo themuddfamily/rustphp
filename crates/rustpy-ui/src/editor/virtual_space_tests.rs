@@ -261,3 +261,77 @@ fn mixed_virtual_and_actual_cut_restores_selection_with_one_undo_and_readonly_re
     assert!(state.take_read_only_refusal());
     assert!(state.has_selection());
 }
+
+#[test]
+fn block_only_virtual_selection_exposes_both_endpoints_and_typing_has_one_undo() {
+    let mut state = EditorState::from_text("π\nx", Language::PlainText);
+    state.set_virtual_space_policy(false, true);
+    state.set_block_selection(Position::new(0, 3), Position::new(1, 5));
+    assert_eq!(state.virtual_caret(0).anchor.column, 3);
+    assert_eq!(state.virtual_caret(0).head.column, 5);
+    assert_eq!(state.copy_text(), "  \n  ");
+    state.insert_text("Ω", &EditOptions::default());
+    assert_eq!(state.doc.text(), "π  Ω\nx  Ω");
+    assert!(state.undo());
+    assert_eq!(state.doc.text(), "π\nx");
+    assert_eq!(state.virtual_caret(0).anchor.column, 3);
+    assert_eq!(state.virtual_caret(0).head.column, 5);
+    assert!(!state.doc.can_undo());
+}
+
+#[test]
+fn emacs_virtual_copy_kill_and_yank_pop_use_intended_columns_with_one_undo() {
+    use crate::editor::emacs::{EmacsEditing, Kill};
+    let mut ring = EmacsEditing::default();
+    let mut donor = EditorState::from_text("alpha beta", Language::PlainText);
+    donor.set_carets(vec![Caret::new(TextSize::new(0), TextSize::new(5))]);
+    assert!(ring.copy_region(&donor));
+    donor.set_carets(vec![Caret::new(TextSize::new(6), TextSize::new(10))]);
+    assert!(ring.copy_region(&donor));
+    let mut state = editor("π😀");
+    state.set_virtual_carets(vec![position(0, 4)]);
+    assert!(ring.yank(&mut state));
+    assert_eq!(state.doc.text(), "π😀  beta");
+    assert!(ring.yank_pop(&mut state));
+    assert_eq!(state.doc.text(), "π😀  alpha");
+    assert!(state.undo());
+    assert_eq!(state.doc.text(), "π😀  beta");
+    assert!(state.undo());
+    assert_eq!(state.doc.text(), "π😀");
+    assert_eq!(state.virtual_caret(0), position(0, 4));
+    assert!(!state.doc.can_undo());
+    state.set_virtual_carets(vec![position(0, 5)]);
+    assert!(ring.kill(&mut state, Kill::WordBackward, &EditOptions::default()));
+    assert_eq!(ring.latest_text(), Some("   ".into()));
+    assert_eq!(state.virtual_caret(0), position(0, 2));
+    assert_eq!(state.doc.text(), "π😀");
+    assert!(!state.doc.can_undo());
+    state.set_virtual_carets(vec![VirtualCaret {
+        anchor: Position::new(0, 3),
+        head: Position::new(0, 5),
+    }]);
+    assert!(ring.copy_region(&state));
+    assert_eq!(ring.latest_text(), Some("  ".into()));
+    assert!(ring.kill(&mut state, Kill::Region, &EditOptions::default()));
+    assert_eq!(state.doc.text(), "π😀");
+    assert_eq!(state.virtual_caret(0), position(0, 3));
+}
+
+#[test]
+fn emacs_virtual_transpose_and_refusal_do_not_mutate_clamped_source() {
+    use crate::editor::emacs::EmacsEditing;
+    let mut ring = EmacsEditing::default();
+    let mut state = editor("π😀");
+    state.set_virtual_carets(vec![position(0, 3)]);
+    assert!(ring.transpose(&mut state));
+    assert_eq!(state.doc.text(), "π 😀");
+    assert!(state.undo());
+    assert_eq!(state.doc.text(), "π😀");
+    assert_eq!(state.virtual_caret(0), position(0, 3));
+    assert!(!state.doc.can_undo());
+    state.doc.set_read_only(true);
+    assert!(!ring.transpose(&mut state));
+    assert!(state.take_read_only_refusal());
+    assert_eq!(state.doc.text(), "π😀");
+    assert_eq!(state.virtual_caret(0), position(0, 3));
+}
