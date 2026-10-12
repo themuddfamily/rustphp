@@ -800,6 +800,7 @@ mod tests {
                 egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0.0, -500.0),
+                    phase: egui::TouchPhase::Move,
                     modifiers: egui::Modifiers::NONE,
                 },
             ],
@@ -885,8 +886,9 @@ mod tests {
                         egui::Pos2::ZERO,
                         egui::vec2(1000.0, 720.0),
                     )),
-                    modifiers,
-                    events,
+                    events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                        .chain(events)
+                        .collect(),
                     ..Default::default()
                 },
                 |ui| {
@@ -991,8 +993,9 @@ mod tests {
                         egui::Pos2::ZERO,
                         egui::vec2(1000.0, 720.0),
                     )),
-                    modifiers,
-                    events,
+                    events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                        .chain(events)
+                        .collect(),
                     ..Default::default()
                 },
                 |ui| {
