@@ -450,6 +450,8 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-12: Fixture-repaired cfde gate fmt/strictCLIClippy/full111/0/0 passes and all source/original/copy pins audited. Independent fullCLI replay fails110/1 in unchanged immediate lock-release assertion; new findingOPEN, actual contender unknown, real gated-fork causal fixture in preparation. Managed Run+wait actualcases live; multi-owner and real Setup diagnostics prepared separately. Workspace-layout audit correction pending; no marks advance yet.
+
 - 2026-10-12: Actual GLOBAL filewait Save accepted independently/all6 views/1817 checks/exact75-byte save/both original0/full guarded retirement. Main copied CLI111/0/0 and debug47/0/0 pass while original fullsuite failure stays recorded. Fixture-only cfde60be source-approved; disk-only preflight stops beforeCargo, guarded inactiveincremental reclamation pending. CLI finding added OPEN; no roadmap marks advance.
 
 - 2026-10-12: Mainb152 full gate closes101 after strictfmt/Clippy0:2855pass/oneCLI exit-response failure/17ignore/91actualtargets. Source identifies fixture queued-response/immediate process-exit ordering candidate; original executables/source all audited before reuse, isolated acknowledgment repair and copied replays pending. No Main publication, doctest/build success or roadmap mark changes.
