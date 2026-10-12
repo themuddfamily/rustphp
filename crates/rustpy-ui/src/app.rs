@@ -26,6 +26,8 @@ mod debugger_ui;
 mod diagnostics;
 mod document_markers;
 mod editor_actions;
+#[cfg(test)]
+mod editor_transform_tests;
 mod encoding_ui;
 mod file_sync;
 mod file_templates_ui;
@@ -39,8 +41,6 @@ mod inplace_rename;
 mod install_package;
 mod layout;
 mod local_history;
-#[cfg(test)]
-mod editor_transform_tests;
 #[cfg(test)]
 mod menu_tests;
 mod navigation;
