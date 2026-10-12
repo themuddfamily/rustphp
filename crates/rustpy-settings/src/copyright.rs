@@ -96,6 +96,27 @@ pub struct CopyrightProfilesSettings {
     /// Ordered rules, first matching rule wins. Empty profile explicitly excludes.
     pub scopes: Vec<CopyrightScope>,
 }
+fn ambiguous_marker(marker: &str) -> bool {
+    let marker = marker.to_lowercase();
+    marker.chars().any(|c| c == '\r' || c == '\n')
+        || [
+            "#",
+            "# ---",
+            "# ----------------",
+            "//",
+            "// ---",
+            "// ----------------",
+            "/*",
+            " * ",
+            " */",
+            "<!--",
+            "  ",
+            "-->",
+        ]
+        .iter()
+        .any(|delimiter| delimiter.contains(marker.as_str()))
+}
+
 impl CopyrightProfilesSettings {
     /// Legacy fallback applies only to a genuinely unconfigured profile set.
     pub fn is_unconfigured(&self) -> bool {
@@ -138,6 +159,9 @@ impl CopyrightProfilesSettings {
             }
             if profile.marker.trim().is_empty() {
                 return Err("Copyright ownership marker must not be empty".into());
+            }
+            if ambiguous_marker(&profile.marker) {
+                return Err("Copyright ownership marker must identify notice text, not comment delimiters or multiple lines".into());
             }
             if profile.width > 240 {
                 return Err("Copyright wrapping width must be at most 240".into());
@@ -400,6 +424,9 @@ pub fn plan_update(
 ) -> Result<Option<CopyrightEdit>, String> {
     if profile.marker.trim().is_empty() {
         return Err("Copyright ownership marker must not be empty".into());
+    }
+    if ambiguous_marker(&profile.marker) {
+        return Err("Copyright ownership marker must identify notice text, not comment delimiters or multiple lines".into());
     }
     if profile.width > 240 {
         return Err("Copyright wrapping width must be at most 240".into());

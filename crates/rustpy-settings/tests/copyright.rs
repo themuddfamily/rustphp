@@ -300,3 +300,22 @@ fn copyright_before_second_line_cookie_is_refused_without_duplicate_or_moved_coo
         }
     }
 }
+
+#[test]
+fn delimiter_markers_are_refused_before_any_header_edit() {
+    for marker in ["-", "#", "/", "*", "<", "Copyright\n"] {
+        let profile = CopyrightProfile {
+            marker: marker.into(),
+            text: format!("Legal {marker} notice"),
+            ..Default::default()
+        };
+        let source = "x=1\n";
+        assert!(plan_update(source, Path::new("a.py"), &profile, &vars()).is_err());
+        let settings = CopyrightProfilesSettings {
+            profiles: vec![profile],
+            default_profile: Some("Default".into()),
+            scopes: vec![],
+        };
+        assert!(settings.validate().is_err());
+    }
+}
