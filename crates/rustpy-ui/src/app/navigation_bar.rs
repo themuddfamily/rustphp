@@ -850,6 +850,112 @@ mod tests {
     }
 
     #[test]
+    fn default_alt_home_dispatch_opens_sibling_and_escape_returns_editor() {
+        fn dispatch(
+            app: &mut IdeApp,
+            ctx: &egui::Context,
+            events: Vec<egui::Event>,
+            modifiers: egui::Modifiers,
+        ) -> Vec<egui::Event> {
+            let mut remaining = Vec::new();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 720.0),
+                    )),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    // Exercise the registered action and default keymap, never call
+                    // focus_navigation_bar directly in this integration fixture.
+                    app.global_shortcuts(ui);
+                    remaining = ui.input(|i| i.events.clone());
+                    app.navigation_bar(ui);
+                    egui::CentralPanel::default().show(ui, |_| {});
+                },
+            )
+            .drop_without_applying_deltas();
+            remaining
+        }
+        fn dispatch_key(
+            app: &mut IdeApp,
+            ctx: &egui::Context,
+            key: egui::Key,
+            modifiers: egui::Modifiers,
+        ) -> Vec<egui::Event> {
+            let mut remaining = Vec::new();
+            for pressed in [true, false] {
+                let events = dispatch(
+                    app,
+                    ctx,
+                    vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    modifiers,
+                );
+                if pressed {
+                    remaining = events;
+                }
+            }
+            remaining
+        }
+        let dir = Scratch::new();
+        let mut app = dir.app();
+        let ctx = egui::Context::default();
+        app.settings.appearance.show_navigation_bar = false;
+        let bottom_before = app.bottom;
+        dispatch(&mut app, &ctx, vec![], egui::Modifiers::NONE);
+        dispatch_key(&mut app, &ctx, egui::Key::Home, egui::Modifiers::ALT);
+        assert!(
+            app.nav_bar_state(&ctx).focused,
+            "default Alt+Home must dispatch navigation action"
+        );
+        assert!(!app.focus_editor);
+        dispatch_key(&mut app, &ctx, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        dispatch(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Text("sibling".into())],
+            egui::Modifiers::NONE,
+        );
+        dispatch_key(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(active_path(&app), dir.0.join("sibling.py"));
+        assert!(app.focus_editor);
+        assert!(!app.nav_bar_state(&ctx).focused);
+
+        dispatch_key(&mut app, &ctx, egui::Key::Home, egui::Modifiers::ALT);
+        dispatch_key(&mut app, &ctx, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        let events = dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    ..
+                }
+            )),
+            "navigation must consume Escape before another IDE action sees it"
+        );
+        assert!(!app.nav_bar_state(&ctx).focused);
+        assert!(app.focus_editor);
+        assert_eq!(active_path(&app), dir.0.join("sibling.py"));
+        assert_eq!(app.bottom, bottom_before);
+        assert!(matches!(app.dialog, Dialog::None));
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.doc.text(),
+            "value = 1\n"
+        );
+    }
+
+    #[test]
     fn unreadable_directory_reports_error_and_project_switch_resets_state() {
         let dir = Scratch::new();
         let mut app = dir.app();
