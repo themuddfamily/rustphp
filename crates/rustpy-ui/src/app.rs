@@ -3427,13 +3427,10 @@ impl IdeApp {
         let Some(i) = self.detached.take() else {
             return;
         };
-        let loaded = !self.is_large_file_placeholder(i);
         let Some(tab) = self.tabs.get_mut(i) else {
             return;
         };
-        let position = tab.view.session_position(&tab.state);
-        tab.view
-            .restore_session_position(&mut tab.state, position, loaded);
+        tab.view.reanchor_session_scroll(&tab.state);
         self.active = Some(i);
         self.focus_editor = true;
     }

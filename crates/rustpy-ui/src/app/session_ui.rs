@@ -835,6 +835,32 @@ mod workspace_recovery_tests {
 mod editor_layout_tests {
     use super::*;
     #[test]
+    fn reattachment_preserves_all_carets_selections_and_goal_columns() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("selected.txt");
+        std::fs::write(&path, "first selected line\nsecond selected line\n").unwrap();
+        let mut app = owned_app(root.path());
+        app.open_file(&path);
+        let mut primary = crate::editor::Caret::new(TextSize::new(1), TextSize::new(6));
+        primary.goal_column = Some(13);
+        let mut secondary = crate::editor::Caret::new(TextSize::new(24), TextSize::new(21));
+        secondary.goal_column = Some(9);
+        app.tabs[0].state.set_carets(vec![primary, secondary]);
+        let carets = app.tabs[0].state.carets.clone();
+        let version = app.tabs[0].state.doc.version();
+        let text = app.tabs[0].state.doc.text();
+        let view_id = app.tabs[0].view.id;
+        let last_op = format!("{:?}", app.tabs[0].state.last_op);
+        app.detached = Some(0);
+        app.reattach_editor();
+        assert_eq!(app.tabs[0].state.carets, carets);
+        assert_eq!(app.tabs[0].state.doc.version(), version);
+        assert_eq!(app.tabs[0].state.doc.text(), text);
+        assert_eq!(app.tabs[0].view.id, view_id);
+        assert_eq!(format!("{:?}", app.tabs[0].state.last_op), last_op);
+        assert!(app.detached.is_none());
+    }
+    #[test]
     fn reattaching_unloaded_large_file_retains_pending_session_positions() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("large.txt");

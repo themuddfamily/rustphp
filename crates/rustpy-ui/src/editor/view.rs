@@ -145,6 +145,19 @@ impl EditorView {
         self.doc_anchor = None;
     }
 
+    /// Preserve the viewport when the same editor moves to another ScrollArea.
+    /// Selection and caret ownership remain with the existing editor state.
+    pub fn reanchor_session_scroll(&mut self, state: &EditorState) {
+        let current = self.session_restore_is_current(state);
+        let position = self.session_position(state);
+        if !current {
+            self.pending_session_caret = None;
+        }
+        self.pending_scroll_line = Some(position.scroll_line);
+        self.session_restore_guard = Some((state.doc.version(), state.primary_position()));
+        self.doc_anchor = None;
+    }
+
     /// Called only after a guarded asynchronous load replaces the placeholder's
     /// state. An empty loaded file is still a completed load: clamp its caret.
     pub fn complete_session_load(&mut self, state: &mut EditorState) {
