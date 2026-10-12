@@ -50,6 +50,8 @@ pub struct PlaceEntry {
 pub enum PopupOutcome {
     Cancel,
     File(PathBuf),
+    /// An existing editor captured by stable identity, including unsaved buffers.
+    Editor(egui::Id),
     Tool(usize),
     Place(NavPoint),
 }
@@ -464,6 +466,7 @@ impl RecentFilesPopup {
 pub struct SwitcherPopup {
     pub visible: bool,
     files: Vec<FileEntry>,
+    editor_ids: Vec<egui::Id>,
     tools: Vec<ToolEntry>,
     /// Column: 0 = tool windows, 1 = files.
     col: usize,
@@ -493,12 +496,34 @@ impl SwitcherPopup {
         *self = Self {
             visible: true,
             files,
+            editor_ids: Vec::new(),
             tools,
             col,
             selected,
             hold,
             fresh: true,
         };
+    }
+
+    /// Opens editor rows bound to existing view identities rather than filesystem paths.
+    pub fn open_editors(
+        &mut self,
+        editors: Vec<(egui::Id, FileEntry)>,
+        tools: Vec<ToolEntry>,
+        hold: Modifiers,
+    ) {
+        let (ids, files) = editors.into_iter().unzip();
+        self.open(files, tools, hold);
+        self.editor_ids = ids;
+    }
+
+    fn file_outcome(&self, index: usize) -> Option<PopupOutcome> {
+        self.files.get(index).map(|file| {
+            self.editor_ids.get(index).map_or_else(
+                || PopupOutcome::File(file.path.clone()),
+                |id| PopupOutcome::Editor(*id),
+            )
+        })
     }
 
     fn len(&self, col: usize) -> usize {
@@ -527,10 +552,7 @@ impl SwitcherPopup {
     pub fn selection(&self) -> Option<PopupOutcome> {
         match self.col {
             0 => (self.selected < self.tools.len()).then_some(PopupOutcome::Tool(self.selected)),
-            _ => self
-                .files
-                .get(self.selected)
-                .map(|f| PopupOutcome::File(f.path.clone())),
+            _ => self.file_outcome(self.selected),
         }
     }
 
@@ -658,7 +680,7 @@ impl SwitcherPopup {
                                                 resp.scroll_to_me(None);
                                             }
                                             if resp.clicked() {
-                                                outcome = Some(PopupOutcome::File(f.path.clone()));
+                                                outcome = self.file_outcome(i);
                                             }
                                         }
                                         if self.files.is_empty() {
