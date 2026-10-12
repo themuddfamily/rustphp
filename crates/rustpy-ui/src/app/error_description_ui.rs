@@ -1,0 +1,280 @@
+//! Ctrl+F1 description and severity-filtered F2 navigation of current diagnostics.
+use super::*;
+use rustpy_core::{Diagnostic, Severity};
+
+#[derive(Default)]
+pub(super) struct ErrorDescriptionUi {
+    popup: Option<Description>,
+}
+struct Description {
+    view: egui::Id,
+    version: u64,
+    caret: TextSize,
+    diagnostics: Vec<Diagnostic>,
+}
+
+fn navigation_diagnostics(state: &mut EditorState, errors_only: bool) -> Vec<Diagnostic> {
+    let mut diagnostics = state.diagnostics();
+    diagnostics.retain(|d| {
+        d.range.end() <= state.doc.len()
+            && if errors_only {
+                d.severity == Severity::Error
+            } else {
+                matches!(
+                    d.severity,
+                    Severity::Error | Severity::Warning | Severity::WeakWarning
+                )
+            }
+    });
+    diagnostics.sort_by(|a, b| {
+        a.range
+            .start()
+            .cmp(&b.range.start())
+            .then_with(|| b.severity.cmp(&a.severity))
+            .then_with(|| a.range.end().cmp(&b.range.end()))
+            .then_with(|| a.code.cmp(&b.code))
+            .then_with(|| a.message.cmp(&b.message))
+    });
+    diagnostics
+}
+
+impl IdeApp {
+    pub(super) fn navigate_highlighted_error(&mut self, next: bool, errors_only: bool) {
+        self.error_description.popup = None;
+        let message = self
+            .active
+            .and_then(|i| self.tabs.get_mut(i))
+            .and_then(|tab| {
+                let head = tab.state.primary().head();
+                let diagnostics = navigation_diagnostics(&mut tab.state, errors_only);
+                let found = if next {
+                    diagnostics
+                        .iter()
+                        .find(|d| d.range.start() > head)
+                        .or_else(|| diagnostics.first())
+                } else {
+                    diagnostics
+                        .iter()
+                        .rev()
+                        .find(|d| d.range.start() < head)
+                        .or_else(|| diagnostics.last())
+                }?;
+                let start = found.range.start();
+                tab.state.reveal_offset(start);
+                tab.state
+                    .move_primary_to(tab.state.doc.offset_to_position(start));
+                Some(found.message.clone())
+            });
+        self.set_status(message.unwrap_or_else(|| {
+            if errors_only {
+                "No errors found"
+            } else {
+                "No errors or warnings found"
+            }
+            .into()
+        }));
+        self.focus_editor = true;
+    }
+
+    pub(super) fn show_error_description(&mut self) {
+        self.error_description.popup = None;
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
+        let caret = tab.state.primary().head();
+        let diagnostics = tab.state.diagnostics();
+        let mut at_caret: Vec<_> = diagnostics
+            .into_iter()
+            .filter(|d| {
+                d.range.end() <= tab.state.doc.len()
+                    && (d.range.contains(caret) || d.range.start() == caret)
+            })
+            .collect();
+        // A caret in indentation or after the underline can still describe its line.
+        if at_caret.is_empty() {
+            let line = tab.state.doc.line_of(caret);
+            at_caret = tab
+                .state
+                .diagnostics()
+                .into_iter()
+                .filter(|d| {
+                    d.range.end() <= tab.state.doc.len()
+                        && tab.state.doc.line_of(d.range.start()) == line
+                })
+                .collect();
+        }
+        at_caret.sort_by(|a, b| {
+            b.severity
+                .cmp(&a.severity)
+                .then_with(|| a.range.start().cmp(&b.range.start()))
+        });
+        if at_caret.is_empty() {
+            self.set_status("No highlighted problem at the caret");
+            return;
+        }
+        self.error_description.popup = Some(Description {
+            view: tab.view.id,
+            version: tab.state.doc.version(),
+            caret,
+            diagnostics: at_caret,
+        });
+    }
+
+    pub(super) fn error_description_keys(&mut self, ctx: &egui::Context) -> bool {
+        if self.error_description.popup.is_some()
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.error_description.popup = None;
+            self.focus_editor = true;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn error_description_ui(&mut self, ctx: &egui::Context) {
+        if self.error_description_keys(ctx) {
+            return;
+        }
+        let Some(description) = self.error_description.popup.as_ref() else {
+            return;
+        };
+        let current = self.active.and_then(|i| self.tabs.get(i));
+        if !matches!(self.dialog, Dialog::None)
+            || current.is_none_or(|tab| {
+                tab.view.id != description.view
+                    || tab.state.doc.version() != description.version
+                    || tab.state.primary().head() != description.caret
+            })
+        {
+            self.error_description.popup = None;
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Error Description")
+            .id(egui::Id::new("error_description"))
+            .collapsible(false)
+            .resizable(true)
+            .default_width(460.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        for diagnostic in &description.diagnostics {
+                            ui.label(format!(
+                                "{} · {}",
+                                diagnostic.severity.label(),
+                                diagnostic.code
+                            ));
+                            ui.label(&diagnostic.message);
+                        }
+                    });
+            });
+        if !open {
+            self.error_description.popup = None;
+            self.focus_editor = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn app() -> (IdeApp, tempfile::TempDir) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("problems.py");
+        std::fs::write(&path, "π = 1\nvalue = 2\nother = 3\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_file(&path);
+        let state = &mut app.tabs[0].state;
+        state.semantic_version = Some(state.doc.version());
+        let range = |start, end| TextRange::new(TextSize::new(start), TextSize::new(end));
+        state.extra_diagnostics = vec![
+            Diagnostic::warning(range(17, 22), "warning", "later warning"),
+            Diagnostic::new(range(0, 2), Severity::Info, "info", "information"),
+            Diagnostic::error(range(7, 12), "error", "actual error"),
+            Diagnostic::new(range(4, 5), Severity::WeakWarning, "weak", "weak warning"),
+        ];
+        state.set_carets(vec![Caret::at(TextSize::new(0))]);
+        (app, root)
+    }
+    #[test]
+    fn actual_app_navigation_sorts_wraps_filters_and_preserves_readonly_text() {
+        let (mut app, _root) = app();
+        app.tabs[0].state.doc.set_read_only(true);
+        let before = app.tabs[0].state.doc.text();
+        for expected in [4, 7, 17, 4] {
+            app.navigate_highlighted_error(true, false);
+            assert_eq!(app.tabs[0].state.primary().head(), TextSize::new(expected));
+        }
+        app.navigate_highlighted_error(false, false);
+        assert_eq!(app.tabs[0].state.primary().head(), TextSize::new(17));
+        for next in [true, true, false] {
+            app.navigate_highlighted_error(next, true);
+            assert_eq!(app.tabs[0].state.primary().head(), TextSize::new(7));
+        }
+        assert_eq!(app.tabs[0].state.doc.text(), before);
+        assert!(!app.tabs[0].state.doc.can_undo());
+        app.tabs[0]
+            .state
+            .extra_diagnostics
+            .retain(|d| d.severity != Severity::Error);
+        app.navigate_highlighted_error(true, true);
+        assert_eq!(app.tabs[0].state.primary().head(), TextSize::new(7));
+    }
+    fn frame(app: &mut IdeApp, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<String> {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |_ui| app.error_description_ui(ctx),
+        );
+        let labels = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        labels
+    }
+    #[test]
+    fn actual_description_popup_shows_problem_and_escape_and_document_changes_close_it() {
+        let (mut app, _root) = app();
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        app.tabs[0]
+            .state
+            .set_carets(vec![Caret::at(TextSize::new(8))]);
+        app.show_error_description();
+        frame(&mut app, &ctx, vec![]);
+        let labels = frame(&mut app, &ctx, vec![]);
+        assert!(labels.iter().any(|s| s == "Error Description"));
+        assert!(labels.iter().any(|s| s == "actual error"));
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(app.error_description.popup.is_none());
+        app.show_error_description();
+        app.tabs[0]
+            .state
+            .insert_text("changed", &EditOptions::default());
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.error_description.popup.is_none());
+    }
+}
