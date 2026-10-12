@@ -1,5 +1,7 @@
 //! Editor state: document + multiple carets + per-editor view flags.
 
+#[path = "todo_highlights.rs"]
+pub(super) mod todo_highlights;
 #[path = "virtual_space.rs"]
 pub mod virtual_space;
 
@@ -326,6 +328,7 @@ pub struct EditorState {
     pub last_op: LastOp,
     /// Highlight cache: (document version, spans).
     highlight: Option<(u64, Vec<Span>)>,
+    todo_highlights: todo_highlights::Cache,
     /// Syntax tree cache: (document version, parse, fold regions).
     syntax: Option<(u64, Parse, Vec<FoldRegion>)>,
     /// Current syntax projection; persistent fold intent lives in document markers.
@@ -405,6 +408,7 @@ impl EditorState {
             read_only_refused: false,
             last_op: LastOp::None,
             highlight: None,
+            todo_highlights: Default::default(),
             syntax: None,
             folded: HashSet::new(),
             fold_markers: HashMap::new(),
@@ -762,6 +766,20 @@ impl EditorState {
         self.auto_closers.clear();
         self.set_selections(selections);
         Ok(())
+    }
+
+    /// App supplies persisted TODO policy; unchanged settings never recompile.
+    pub fn set_todo_settings(&mut self, settings: &rustpy_settings::todo::TodoSettings) {
+        self.todo_highlights.configure(settings);
+    }
+
+    pub(super) fn todo_paint(&mut self, spans: &[Span]) -> Vec<todo_highlights::Paint> {
+        self.todo_highlights.paint(&self.doc, spans).to_vec()
+    }
+
+    #[cfg(test)]
+    pub(super) fn todo_cache_builds(&self) -> usize {
+        self.todo_highlights.builds
     }
 
     // ----- highlighting -----------------------------------------------------

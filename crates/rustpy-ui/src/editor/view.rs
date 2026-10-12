@@ -1005,6 +1005,7 @@ pub fn show(
         if highlighting {
             ui.ctx().request_repaint();
         }
+        let todo_paint = state.todo_paint(&spans);
         // Unused imports and locals read gray instead of underlined.
         let spans = if diagnostics.iter().any(|d| super::diag_style::look(d) == super::diag_style::Look::Unused) {
             let ranges = super::diag_style::unused_ranges(&diagnostics, state.syntax());
@@ -1064,10 +1065,16 @@ pub fn show(
                 if a == b {
                     return;
                 }
+                // Legacy hardcoded TODO tags become ordinary comments; only
+                // configured lexical matches receive TODO presentation.
+                let tag = tag.map(|tag| if tag == HighlightTag::TodoComment { HighlightTag::Comment } else { tag });
                 let style = tag.map(|t| cfg.scheme.style(t)).unwrap_or_default();
                 let color = style.fg.map(rgb).unwrap_or(default_color);
-                let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, italics: style.italic, underline: if style.underline { Stroke::new(1.0, color) } else { Stroke::NONE }, line_height: Some(line_h), ..Default::default() };
-                append_reader_segment(job, &text, a, b, fmt, hidden_comment, tab_size);
+                for (range, todo_color) in super::state::todo_highlights::segments(&todo_paint, super::state::todo_highlights::source_range(line_start, a, b)) {
+                    let color = todo_color.map(|color| Color32::from_rgb(color[0], color[1], color[2])).unwrap_or(color);
+                    let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, italics: style.italic, underline: if style.underline { Stroke::new(1.0, color) } else { Stroke::NONE }, line_height: Some(line_h), ..Default::default() };
+                    append_reader_segment(job, &text, usize::from(range.start()) - line_start, usize::from(range.end()) - line_start, fmt, hidden_comment, tab_size);
+                }
             };
             let push_hint = |job: &mut LayoutJob, label: &str| {
                 let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(false, false)), color: hint_color, italics: false, line_height: Some(line_h), ..Default::default() };
@@ -3780,3 +3787,7 @@ mod code_vision_tests;
 #[cfg(test)]
 #[path = "view_gutter_actions_tests.rs"]
 mod gutter_actions_tests;
+
+#[cfg(test)]
+#[path = "view_todo_tests.rs"]
+mod todo_tests;
