@@ -132,10 +132,12 @@ impl IdeApp {
                 let Ok(event) = rx.try_recv() else { break };
                 match event {
                     Err(error) => {
+                        self.code_vision.note_rescan();
                         log::warn!("file watcher: {error}");
                         rescan = true;
                     }
                     Ok(event) => {
+                        self.code_vision.note_fs_event(&event);
                         if matches!(event.kind, notify::EventKind::Access(_)) {
                             continue;
                         }
@@ -171,6 +173,7 @@ impl IdeApp {
             self.packages_changed();
         }
         if rescan {
+            self.code_vision.note_rescan();
             self.reload_analysis_from_disk();
             self.queue_open_file_reconciliation();
             self.refresh_project_files();
