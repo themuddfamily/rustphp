@@ -1029,7 +1029,8 @@ pub struct EditorGroupMember {
     pub group: u8,
 }
 
-/// Bounds in logical screen coordinates. Negative positions support monitors
+/// Outer window origin and inner client size in logical screen coordinates.
+/// Negative positions support monitors
 /// left of or above the primary display. Invalid bounds are discarded on load.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LogicalScreenBounds {

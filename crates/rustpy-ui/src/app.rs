@@ -3363,16 +3363,10 @@ impl IdeApp {
         }
         self.detached_bounds_pending = false;
         ctx.show_viewport_immediate(vp_id, builder, |ctx, class| {
-            if let Some(rect) = ctx
-                .input(|input| input.viewport().inner_rect)
-                .filter(|_| class != egui::ViewportClass::EmbeddedWindow)
-            {
-                self.detached_bounds = Some(rustpy_settings::LogicalScreenBounds {
-                    x: rect.min.x,
-                    y: rect.min.y,
-                    width: rect.width(),
-                    height: rect.height(),
-                });
+            if class != egui::ViewportClass::EmbeddedWindow {
+                let (inner, outer) =
+                    ctx.input(|input| (input.viewport().inner_rect, input.viewport().outer_rect));
+                self.update_detached_bounds(inner, outer);
             }
             if ctx.input(|i| i.viewport().close_requested()) {
                 reattach = true;

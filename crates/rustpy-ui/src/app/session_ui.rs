@@ -3,6 +3,21 @@ use super::*;
 use crate::editor::session::SessionPosition;
 
 impl IdeApp {
+    pub(super) fn update_detached_bounds(
+        &mut self,
+        inner: Option<egui::Rect>,
+        outer: Option<egui::Rect>,
+    ) {
+        if let Some(inner) = inner {
+            let origin = outer.unwrap_or(inner).min;
+            self.detached_bounds = Some(rustpy_settings::LogicalScreenBounds {
+                x: origin.x,
+                y: origin.y,
+                width: inner.width(),
+                height: inner.height(),
+            });
+        }
+    }
     pub(super) fn detached_viewport_id(&self, index: usize) -> egui::ViewportId {
         egui::ViewportId::from_hash_of(("detached", self.tabs[index].view.id))
     }
@@ -908,6 +923,7 @@ mod editor_layout_tests {
         let layout = app.capture_editor_layout();
         app.restore_editor_layout(Some(&layout));
         let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
         let id = app.editor_split_panel_id(false);
         ctx.data_mut(|data| {
             data.insert_persisted(
@@ -937,6 +953,42 @@ mod editor_layout_tests {
             app.split_fraction
         );
         assert!(!app.editor_layout_seed_pending);
+    }
+    #[test]
+    fn detached_capture_persists_outer_origin_and_inner_size_without_decoration_drift() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = files(root.path());
+        let mut app = owned_app(root.path());
+        app.open_file(&paths[0]);
+        app.detached = Some(0);
+        let outer = egui::Rect::from_min_size(egui::pos2(-100.0, 40.0), egui::vec2(816.0, 538.0));
+        let inner = egui::Rect::from_min_size(egui::pos2(-92.0, 70.0), egui::vec2(800.0, 500.0));
+        app.update_detached_bounds(Some(inner), Some(outer));
+        assert_eq!(
+            app.detached_bounds,
+            Some(rustpy_settings::LogicalScreenBounds {
+                x: -100.0,
+                y: 40.0,
+                width: 800.0,
+                height: 500.0
+            })
+        );
+        assert!(app.save_workspace());
+        assert_eq!(
+            Workspace::try_load(root.path())
+                .unwrap()
+                .editor_layout
+                .unwrap()
+                .detached
+                .unwrap()
+                .bounds,
+            app.detached_bounds
+        );
+        app.update_detached_bounds(None, None);
+        assert_eq!(app.detached_bounds.unwrap().x, -100.0);
+        app.update_detached_bounds(Some(inner), None);
+        assert_eq!(app.detached_bounds.unwrap().x, -92.0);
+        assert_eq!(app.detached_bounds.unwrap().width, 800.0);
     }
     #[test]
     fn old_session_and_missing_split_member_restore_valid_files_without_empty_group() {
