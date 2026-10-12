@@ -12744,15 +12744,9 @@ fn file_template(kind: &str, file_name: &str) -> String {
         .collect();
     let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     match kind {
-        "python" => format!(
-            "\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"
-        ),
-        "unittest" => format!(
-            "import unittest\n\n\nclass {class_name}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
-        ),
-        "pytest" => {
-            "import pytest\n\n\ndef test_something() -> None:\n    assert True\n".to_string()
-        }
+        "python" => format!("\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"),
+        "unittest" => format!("import unittest\n\n\nclass {class_name}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"),
+        "pytest" => "import pytest\n\n\ndef test_something() -> None:\n    assert True\n".to_string(),
         "stub" => "from typing import Any\n\ndef function(arg: Any) -> Any: ...\n".to_string(),
         "markdown" => format!("# {stem}\n\n"),
         "json" => "{\n}\n".to_string(),
