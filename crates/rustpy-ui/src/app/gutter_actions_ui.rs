@@ -88,9 +88,13 @@ impl IdeApp {
             .map(|r| r.stamp.source.clone())
             .unwrap_or_else(|| Arc::from(state.doc.text()));
         let analysis = project.analysis.clone();
-        if !analysis
-            .cached_file_for_path(&path)
-            .is_some_and(|f| f.is_open && f.text == source)
+        // Read-only buffers are deliberately excluded by sync_analysis. Their
+        // exact captured source is checked against the worker's bounded disk
+        // snapshot before publication; no UI parse or synthetic open sync.
+        if !state.doc.is_read_only()
+            && !analysis
+                .cached_file_for_path(&path)
+                .is_some_and(|f| f.is_open && f.text == source)
         {
             self.gutter_actions.cancel();
             return;
@@ -372,5 +376,79 @@ mod tests {
             },
         );
         assert_eq!(app.tabs[0].state.primary().head(), before);
+    }
+    #[test]
+    #[cfg(unix)]
+    fn initial_readonly_open_uses_normal_analysis_lifecycle_and_worker_snapshot() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = root.join("main.py");
+        let source="class Base:\n    def work(self):\n        return 1\nclass Child(Base):\n    def work(self):\n        return 2\n";
+        std::fs::write(&path, source).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.project = Some(Project {
+            root: root.clone(),
+            tree: ProjectTree::new(root.clone()),
+            analysis: Arc::new(Analysis::for_project(&root)),
+            run_configs: RunConfigStore::default(),
+            interpreters: vec![],
+            interpreter: None,
+            interpreter_rx: None,
+            git: None,
+            git_refreshed: -100.0,
+            git_branch: None,
+        });
+        app.start_fs_watcher(&root);
+        app.project_index
+            .files
+            .rebuild_now(app.project_scope().unwrap());
+        app.open_file(&path);
+        assert_eq!(app.tabs.len(), 1);
+        assert!(app.tabs[0].state.doc.is_read_only());
+        app.sync_analysis(1.0);
+        let analysis = app.project.as_ref().unwrap().analysis.clone();
+        assert!(
+            !analysis
+                .cached_file_for_path(&path)
+                .is_some_and(|file| file.is_open),
+            "normal readonly lifecycle must not force open text into Analysis"
+        );
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            app.gutter_actions_tick(&ctx);
+            if !app.gutter_actions.markers.is_empty() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "initial readonly file must publish semantic gutter destinations"
+            );
+            std::thread::yield_now();
+        }
+        let child = TextSize::new(source.rfind("work").unwrap() as u32);
+        let base = TextSize::new(source.find("work").unwrap() as u32);
+        assert!(app
+            .gutter_actions
+            .markers_for(&app.tabs[0].state)
+            .iter()
+            .any(|m| m.offset == child && !m.supers.is_empty()));
+        app.gutter_actions_intent(
+            0,
+            Intent {
+                offset: child,
+                kind: Kind::Super,
+            },
+        );
+        assert_eq!(app.tabs[0].state.primary().range().start(), base);
+        assert!(app.tabs[0].state.doc.is_read_only());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        assert!(!app.tabs[0].state.doc.can_undo());
+        assert!(!analysis
+            .cached_file_for_path(&path)
+            .is_some_and(|file| file.is_open));
     }
 }
