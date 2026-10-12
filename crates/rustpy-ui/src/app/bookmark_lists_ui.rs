@@ -141,16 +141,29 @@ impl IdeApp {
         true
     }
     pub(super) fn open_bookmark_target(&mut self, bookmark: &Bookmark) {
-        self.mark_nav_jump();
         if bookmark.kind == BookmarkKind::Folder {
+            if !bookmark.path.is_dir()
+                || !self
+                    .project
+                    .as_ref()
+                    .is_some_and(|project| bookmark.path.starts_with(&project.root))
+            {
+                self.set_status("Folder bookmark is unavailable in the current project");
+                return;
+            }
+            self.mark_nav_jump();
             if let Some(project) = &mut self.project {
                 project.tree.reveal(&bookmark.path);
                 project.tree.expanded.insert(bookmark.path.clone());
-                self.left_tool = LeftTool::Project;
+                project.tree.request_focus();
             }
+            self.left_tool = LeftTool::Project;
+            self.layout.left_visible = true;
+            self.focus_editor = false;
             self.set_status(format!("Folder bookmark: {}", bookmark.path.display()));
             return;
         }
+        self.mark_nav_jump();
         self.open_file(&bookmark.path);
         if let Some(tab) = self
             .opened_editor_index(&bookmark.path)
@@ -412,7 +425,22 @@ mod tests {
             .unwrap()
             .clone();
         let tabs_before = app.tabs.len();
+        app.layout.left_visible = false;
+        app.left_tool = LeftTool::Bookmarks;
         app.open_bookmark_target(&directory);
+        assert!(app.layout.left_visible);
+        assert!(matches!(app.left_tool, LeftTool::Project));
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.project
+                .as_mut()
+                .unwrap()
+                .tree
+                .ui(ui, &app.theme, &app.keymap, true);
+        })
+        .drop_without_applying_deltas();
+        assert!(crate::project_tree::ProjectTree::has_focus(&ctx));
         assert_eq!(
             app.tabs.len(),
             tabs_before,
@@ -463,6 +491,32 @@ mod tests {
             .iter()
             .any(|b| b.kind == BookmarkKind::Folder && b.path == folder));
     }
+    #[test]
+    fn external_folder_refusal_preserves_hidden_tool_and_project_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.safe_mode = true;
+        app.open_project(root.path());
+        app.layout.left_visible = false;
+        app.left_tool = LeftTool::Bookmarks;
+        let selected = app.project.as_ref().unwrap().tree.selected.clone();
+        let expanded = app.project.as_ref().unwrap().tree.expanded.clone();
+        let bookmark = Bookmark {
+            path: external.path().to_path_buf(),
+            line: 0,
+            mnemonic: None,
+            description: String::new(),
+            kind: BookmarkKind::Folder,
+            list: String::new(),
+        };
+        app.open_bookmark_target(&bookmark);
+        assert!(!app.layout.left_visible);
+        assert!(matches!(app.left_tool, LeftTool::Bookmarks));
+        assert_eq!(app.project.as_ref().unwrap().tree.selected, selected);
+        assert_eq!(app.project.as_ref().unwrap().tree.expanded, expanded);
+    }
+
     #[test]
     fn actual_tool_window_pointer_creates_empty_list() {
         let mut app = IdeApp::new(Settings::default(), None);
