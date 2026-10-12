@@ -143,10 +143,14 @@ impl IdeApp {
     pub(super) fn open_bookmark_target(&mut self, bookmark: &Bookmark) {
         if bookmark.kind == BookmarkKind::Folder {
             if !bookmark.path.is_dir()
-                || !self
-                    .project
-                    .as_ref()
-                    .is_some_and(|project| bookmark.path.starts_with(&project.root))
+                || !self.project.as_ref().is_some_and(|project| {
+                    bookmark.path.starts_with(&project.root)
+                        || project
+                            .tree
+                            .content_roots
+                            .iter()
+                            .any(|root| bookmark.path.starts_with(root))
+                })
             {
                 self.set_status("Folder bookmark is unavailable in the current project");
                 return;
@@ -491,6 +495,52 @@ mod tests {
             .iter()
             .any(|b| b.kind == BookmarkKind::Folder && b.path == folder));
     }
+    #[test]
+    fn external_configured_content_root_folder_is_revealed_and_focused() {
+        let root = tempfile::tempdir().unwrap();
+        let content = tempfile::tempdir().unwrap();
+        let folder = content.path().join("package");
+        std::fs::create_dir(&folder).unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.safe_mode = true;
+        app.open_project(root.path());
+        app.project
+            .as_mut()
+            .unwrap()
+            .tree
+            .content_roots
+            .push(content.path().to_path_buf());
+        app.layout.left_visible = false;
+        app.left_tool = LeftTool::Bookmarks;
+        let bookmark = Bookmark {
+            path: folder.clone(),
+            line: 0,
+            mnemonic: None,
+            description: String::new(),
+            kind: BookmarkKind::Folder,
+            list: String::new(),
+        };
+        app.open_bookmark_target(&bookmark);
+        assert!(app.layout.left_visible);
+        assert!(matches!(app.left_tool, LeftTool::Project));
+        let tree = &app.project.as_ref().unwrap().tree;
+        assert_eq!(tree.selected.as_deref(), Some(folder.as_path()));
+        assert!(tree.expanded.contains(&folder));
+        assert!(tree.expanded.contains(content.path()));
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.project
+                .as_mut()
+                .unwrap()
+                .tree
+                .ui(ui, &app.theme, &app.keymap, true);
+        })
+        .drop_without_applying_deltas();
+        assert!(crate::project_tree::ProjectTree::has_focus(&ctx));
+        assert!(app.tabs.is_empty());
+    }
+
     #[test]
     fn external_folder_refusal_preserves_hidden_tool_and_project_selection() {
         let root = tempfile::tempdir().unwrap();
