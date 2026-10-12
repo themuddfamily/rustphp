@@ -84,6 +84,11 @@ mod settings_ui;
 mod shell_lifecycle;
 mod signature_ui;
 #[cfg(test)]
+mod smartkeys_tests;
+
+#[cfg(test)]
+mod live_templates_connected_tests;
+#[cfg(test)]
 mod source_inspection;
 mod startup_restore;
 mod structural_ui;
@@ -599,6 +604,7 @@ pub struct IdeApp {
     template_session: Option<TemplateSession>,
     choice: Option<ChoicePopup>,
     clipboard_history: Vec<String>,
+    clipboard_payload: Option<crate::editor::commands::clipboard_payload::ClipboardPayload>,
     emacs_editing: crate::editor::emacs::EmacsEditing,
     emacs_owner: Option<(rustpy_text::DocumentId, egui::Id)>,
     emacs_frame_interrupted: bool,
@@ -819,6 +825,7 @@ impl IdeApp {
             template_session: None,
             choice: None,
             clipboard_history: Vec::new(),
+            clipboard_payload: None,
             emacs_editing: Default::default(),
             emacs_owner: None,
             emacs_frame_interrupted: false,
@@ -2829,12 +2836,14 @@ impl IdeApp {
             Some(r) => crate::editor::Caret::new(r.start(), r.end()),
             None => crate::editor::Caret::at(end),
         };
-        tab.state.apply(
+        if !tab.state.apply(
             vec![rustpy_text::Edit::replace(replace, exp.text.clone())],
             vec![caret],
             rustpy_text::EditGroup::Separate,
             Some("Live template"),
-        );
+        ) {
+            return;
+        }
         tab.state.last_op = crate::editor::state::LastOp::Other;
         self.template_session = if vars.is_empty() {
             None
@@ -3424,6 +3433,7 @@ impl IdeApp {
                     let scheme = &self.scheme;
                     let settings = &self.settings.editor;
                     let tab = &mut self.tabs[i];
+                    tab.view.clipboard_payload = self.clipboard_payload.clone();
                     let cfg = ViewConfig {
                         scheme,
                         theme: &theme,
@@ -3443,7 +3453,8 @@ impl IdeApp {
                         coverage: &[],
                         keyboard,
                     };
-                    let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                    let clipboard_events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                    self.record_clipboard_events(&clipboard_events);
                 });
         });
         self.reconcile_document_markers();
@@ -3527,8 +3538,18 @@ impl IdeApp {
         };
         let caret = self.tabs[i].state.primary().head();
         let fmt = self.docstring_format();
-        let result = rustpy_semantic::docstrings::generate(&analysis, &file, caret, fmt)
-            .or_else(|| rustpy_semantic::docstrings::update(&analysis, &file, caret, fmt));
+        let options = rustpy_semantic::docstrings::StubOptions {
+            type_placeholders: self
+                .settings
+                .editor
+                .insert_type_placeholders_in_docstring_stub,
+        };
+        let result = rustpy_semantic::docstrings::generate_with_options(
+            &analysis, &file, caret, fmt, options,
+        )
+        .or_else(|| {
+            rustpy_semantic::docstrings::update_with_options(&analysis, &file, caret, fmt, options)
+        });
         match result {
             Some((range, text)) => {
                 let start = range.start();
@@ -4086,7 +4107,9 @@ impl IdeApp {
                 let Some(i) = active else { return };
                 if let Some(text) = self.clipboard_history.get(idx).cloned() {
                     let opts = self.edit_options();
-                    self.tabs[i].state.paste(&text, &opts);
+                    self.tabs[i]
+                        .state
+                        .paste_payload(&text, self.clipboard_payload.as_ref(), &opts);
                     // Move the entry to the front like PyCharm.
                     self.clipboard_history.remove(idx);
                     self.clipboard_history.insert(0, text);
@@ -6908,6 +6931,16 @@ impl IdeApp {
                 let _ = key;
             }
         }
+        if self.completion.visible
+            && editor_focused
+            && self.editor_keyboard()
+            && self.caret_in_template_variable()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+        {
+            self.completion.visible = false;
+            self.import_completion = None;
+            self.next_template_stop();
+        }
         if self.completion.visible {
             let n = self.completion.items.len();
             let consume = |ui: &mut egui::Ui, key: egui::Key| {
@@ -7836,6 +7869,7 @@ impl IdeApp {
                 let scheme = &self.scheme;
                 let settings = &self.settings.editor;
                 let tab = &mut self.tabs[i];
+                tab.view.clipboard_payload = self.clipboard_payload.clone();
                 let cfg = ViewConfig {
                     scheme,
                     theme: &theme,
@@ -7855,8 +7889,9 @@ impl IdeApp {
                     coverage: &[],
                     keyboard,
                 };
-                let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                let clipboard_events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
                 focused_now = tab.view.focused;
+                self.record_clipboard_events(&clipboard_events);
             }
             self.reconcile_document_markers();
             if focused_now {
@@ -7982,6 +8017,7 @@ impl IdeApp {
             };
             search_highlights.extend(sticky_highlights);
             let tab = &mut self.tabs[i];
+            tab.view.clipboard_payload = self.clipboard_payload.clone();
             let line_changes: Vec<rustpy_vcs::LineChange> = self
                 .line_changes
                 .as_ref()
@@ -8021,6 +8057,7 @@ impl IdeApp {
                     self.emacs_editing.interrupt();
                     self.editor_action_performed(i, a);
                 }
+                ViewEvent::ClipboardPayload(payload) => self.clipboard_payload = Some(payload),
                 ViewEvent::Copied(text) => {
                     self.emacs_editing.interrupt();
                     self.remember_copied(text);
@@ -11005,7 +11042,11 @@ impl IdeApp {
                     Some(true) => {
                         let opts = self.edit_options();
                         if let Some(i) = self.active {
-                            self.tabs[i].state.paste(&text, &opts);
+                            self.tabs[i].state.paste_payload(
+                                &text,
+                                self.clipboard_payload.as_ref(),
+                                &opts,
+                            );
                         }
                         self.focus_editor = true;
                     }

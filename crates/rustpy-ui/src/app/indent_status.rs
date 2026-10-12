@@ -14,6 +14,17 @@ impl IdeApp {
                 let mut opts =
                     indent_options::file_edit_options(&self.settings.editor, &tab.state).0;
                 opts.page_lines = tab.view.page_lines;
+                let style = &self.settings.code_style;
+                opts.paste_format_options.indent = opts.indent_size.max(1);
+                opts.paste_format_options.max_line_length = opts.right_margin.max(40);
+                opts.paste_format_options.quote = match style.quote_style.as_str() {
+                    "double" => rustpy_format::QuoteStyle::Double,
+                    "single" => rustpy_format::QuoteStyle::Single,
+                    _ => rustpy_format::QuoteStyle::Preserve,
+                };
+                opts.paste_format_options.magic_trailing_comma = style.magic_trailing_comma;
+                opts.paste_format_options.blank_lines_top_level = style.blank_lines_top_level;
+                opts.paste_format_options.blank_lines_in_class = style.blank_lines_in_class;
                 opts
             }
             None => self.base_edit_options(),

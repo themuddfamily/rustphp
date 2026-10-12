@@ -7,8 +7,11 @@ use rustpy_text::util::{
 };
 use rustpy_text::{Edit, EditGroup};
 
+#[path = "clipboard_payload.rs"]
+pub mod clipboard_payload;
 #[path = "column_paste.rs"]
 mod column_paste;
+use clipboard_payload::ClipboardPayload;
 
 use super::soft_wrap::{SoftWrap, WrappedLine};
 use super::state::{map_offset, Caret, EditOptions, EditorState, LastOp};
@@ -1071,6 +1074,42 @@ impl EditorState {
         }
     }
 
+    pub fn copy_payload(&self) -> ClipboardPayload {
+        ClipboardPayload {
+            text: self.copy_text(),
+            pieces: self.has_selection().then(|| {
+                self.carets
+                    .iter()
+                    .map(|caret| self.doc.slice(caret.range()))
+                    .collect()
+            }),
+        }
+    }
+
+    pub fn paste_payload(
+        &mut self,
+        text: &str,
+        payload: Option<&ClipboardPayload>,
+        opts: &EditOptions,
+    ) {
+        let normalized = rustpy_text::LineEnding::normalize_to_lf(text);
+        let pieces = payload.and_then(|p| p.matching_pieces(&normalized, self.carets.len()));
+        if self.column_mode
+            || self
+                .block
+                .is_some_and(|(a, h)| self.block_carets(a, h) == self.carets)
+            || pieces.is_none()
+        {
+            self.paste(text, opts);
+            return;
+        }
+        self.paste_pieces(
+            pieces.unwrap(),
+            opts,
+            self.reindents_paste(&normalized, opts),
+        );
+    }
+
     /// Cut: returns the clipboard text and deletes it.
     pub fn cut(&mut self) -> String {
         let text = self.copy_text();
@@ -1116,6 +1155,11 @@ impl EditorState {
                 })
                 .collect();
             let edits = sorted(edits);
+            let edits = if let Some(format_options) = self.paste_reformat_options(opts) {
+                super::paste_format::reformat_replacements(&self.doc.text(), edits, &format_options)
+            } else {
+                edits
+            };
             let carets = carets_before
                 .iter()
                 .map(|k| Caret::at(map_offset(&edits, k.head(), true)))
@@ -1128,9 +1172,52 @@ impl EditorState {
         } else {
             vec![text.clone(); self.carets.len()]
         };
+        self.paste_pieces(&pieces, opts, reindent);
+    }
+
+    fn paste_reformat_options(
+        &mut self,
+        opts: &EditOptions,
+    ) -> Option<rustpy_format::FormatOptions> {
+        let carets_before = self.carets.clone();
+        // Cython's normal editor syntax cache is empty; use Python tokens only
+        // for conservative literal detection, never to change its language mode.
+        let cython_parse = (opts.paste_reformat
+            && self.language == super::Language::Cython
+            && !self.is_large_file())
+        .then(|| rustpy_syntax::parse(&self.doc.text()));
+        let reformat = opts.paste_reformat
+            && self.language.is_pythonic()
+            && !self.is_large_file()
+            && !carets_before.iter().any(|caret| {
+                let parse = match cython_parse.as_ref() {
+                    Some(parse) => parse,
+                    None => self.syntax(),
+                };
+                parse
+                    .syntax_node()
+                    .token_at_offset(caret.head())
+                    .any(|token| {
+                        matches!(
+                            token.kind(),
+                            rustpy_syntax::SyntaxKind::STRING
+                                | rustpy_syntax::SyntaxKind::FSTRING_MIDDLE
+                                | rustpy_syntax::SyntaxKind::TSTRING_MIDDLE
+                        )
+                    })
+            });
+        let mut format_options = opts.paste_format_options.clone();
+        format_options.indent = opts.indent_size.max(1);
+        format_options.max_line_length = opts.right_margin.max(40);
+        reformat.then_some(format_options)
+    }
+
+    fn paste_pieces(&mut self, pieces: &[String], opts: &EditOptions, reindent: bool) {
+        let group = self.group_for(LastOp::Other);
+        let carets_before = self.carets.clone();
         let mut edits: Vec<Edit> = carets_before
             .iter()
-            .zip(&pieces)
+            .zip(pieces)
             .map(|(k, p)| {
                 let (range, t) = if reindent {
                     self.reindented_paste(k.range(), p, opts)
@@ -1149,9 +1236,16 @@ impl EditorState {
             edits = sorted(
                 carets_before
                     .iter()
-                    .zip(&pieces)
+                    .zip(pieces)
                     .map(|(k, p)| Edit::replace(k.range(), p.clone()))
                     .collect(),
+            );
+        }
+        if let Some(format_options) = self.paste_reformat_options(opts) {
+            edits = super::paste_format::reformat_replacements(
+                &self.doc.text(),
+                edits,
+                &format_options,
             );
         }
         let carets = carets_before
@@ -1532,15 +1626,19 @@ impl EditorState {
     /// Ctrl+W: word → syntax node levels (expression, statement, block,
     /// definition) → whole document; plain text falls back to line levels.
     pub fn extend_selection(&mut self) {
+        self.extend_selection_with_opts(&EditOptions::default());
+    }
+
+    pub fn extend_selection_with_opts(&mut self, opts: &EditOptions) {
         // Moving the caret since the last Ctrl+W starts a new history.
         if self.selection_extended.as_ref() != Some(&self.carets) {
             self.selection_history.clear();
         }
-        self.extend_selection_once();
+        self.extend_selection_once(opts);
         self.selection_extended = Some(self.carets.clone());
     }
 
-    fn extend_selection_once(&mut self) {
+    fn extend_selection_once(&mut self, opts: &EditOptions) {
         self.selection_history.push(self.carets.clone());
         if self.language == super::Language::Python {
             let parse = self.syntax().clone();
@@ -1551,7 +1649,7 @@ impl EditorState {
                 .map(|k| {
                     let r = k.range();
                     if !k.has_selection() {
-                        if let Some(w) = self.doc.word_range_at(k.head()) {
+                        if let Some(w) = self.word_range_with_opts(k.head(), opts) {
                             return Caret::new(w.start(), w.end());
                         }
                     }
@@ -1571,7 +1669,7 @@ impl EditorState {
             .map(|k| {
                 let r = k.range();
                 if !k.has_selection() {
-                    if let Some(w) = self.doc.word_range_at(k.head()) {
+                    if let Some(w) = self.word_range_with_opts(k.head(), opts) {
                         return Caret::new(w.start(), w.end());
                     }
                 }

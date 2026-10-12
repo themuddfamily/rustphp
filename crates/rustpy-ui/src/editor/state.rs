@@ -217,6 +217,8 @@ pub struct EditOptions {
     pub page_lines: usize,
     /// Reformat on paste: shift pasted Python blocks to the caret's indentation.
     pub paste_indent_block: bool,
+    pub paste_reformat: bool,
+    pub paste_format_options: rustpy_format::FormatOptions,
     /// Typing `(` after `def name` inside a class inserts `self` (`cls` for class methods).
     pub insert_self: bool,
     /// Tab moves the caret past an auto-inserted closing bracket or quote.
@@ -244,6 +246,8 @@ impl Default for EditOptions {
             camel_humps: false,
             page_lines: 30,
             paste_indent_block: true,
+            paste_reformat: false,
+            paste_format_options: rustpy_format::FormatOptions::pep8(),
             insert_self: true,
             jump_outside_brackets_with_tab: true,
             close_triple_quotes: true,
@@ -269,8 +273,9 @@ impl EditOptions {
             smart_backspace: e.smart_backspace,
             camel_humps: e.camel_humps_words,
             page_lines: 30,
-            paste_indent_block: e.reformat_on_paste
-                == rustpy_settings::ReformatOnPaste::IndentBlock,
+            paste_indent_block: e.reformat_on_paste != rustpy_settings::ReformatOnPaste::None,
+            paste_reformat: e.reformat_on_paste == rustpy_settings::ReformatOnPaste::Reformat,
+            paste_format_options: rustpy_format::FormatOptions::pep8(),
             insert_self: e.insert_self_in_methods,
             jump_outside_brackets_with_tab: e.jump_outside_brackets_with_tab,
             close_triple_quotes: e.auto_close_triple_quotes,

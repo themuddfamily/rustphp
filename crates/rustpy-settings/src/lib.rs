@@ -190,6 +190,8 @@ pub struct EditorSettings {
     pub auto_close_triple_quotes: bool,
     /// Smart Keys › Enter: Enter inside `"""|"""` under a `def` inserts a docstring stub.
     pub insert_docstring_stub: bool,
+    /// Add editable type placeholders to generated structured docstrings.
+    pub insert_type_placeholders_in_docstring_stub: bool,
     pub show_breadcrumbs: bool,
     pub show_sticky_lines: bool,
     pub sticky_lines_limit: usize,
@@ -253,6 +255,8 @@ pub enum ReformatOnPaste {
     /// Shift the pasted block to the caret's indentation (Python files).
     #[default]
     IndentBlock,
+    /// Shift indentation, then safely format the pasted Python replacement.
+    Reformat,
 }
 
 impl Default for EditorSettings {
@@ -309,6 +313,7 @@ impl Default for EditorSettings {
             jump_outside_brackets_with_tab: true,
             auto_close_triple_quotes: true,
             insert_docstring_stub: true,
+            insert_type_placeholders_in_docstring_stub: false,
             show_breadcrumbs: true,
             show_sticky_lines: true,
             sticky_lines_limit: 5,
@@ -1958,6 +1963,41 @@ mod caret_settings_tests {
                 r#"{{"editor":{{"caret_width":{invalid}}}}}"#
             ))
             .is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod smart_paste_settings_tests {
+    use super::*;
+    #[test]
+    fn legacy_defaults_and_all_paste_modes_roundtrip() {
+        let legacy: EditorSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.reformat_on_paste, ReformatOnPaste::IndentBlock);
+        assert!(!legacy.insert_type_placeholders_in_docstring_stub);
+        for mode in [
+            ReformatOnPaste::None,
+            ReformatOnPaste::IndentBlock,
+            ReformatOnPaste::Reformat,
+        ] {
+            let settings = EditorSettings {
+                reformat_on_paste: mode,
+                insert_type_placeholders_in_docstring_stub: true,
+                ..Default::default()
+            };
+            let decoded: EditorSettings =
+                serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+            assert_eq!(decoded.reformat_on_paste, mode);
+            assert!(decoded.insert_type_placeholders_in_docstring_stub);
+        }
+        for (json, expected) in [
+            ("\"None\"", ReformatOnPaste::None),
+            ("\"IndentBlock\"", ReformatOnPaste::IndentBlock),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<ReformatOnPaste>(json).unwrap(),
+                expected
+            );
         }
     }
 }
