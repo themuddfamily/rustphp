@@ -26,6 +26,8 @@
     "EditorEmacsYankPop": ["Alt+Y"],
     "EditorEmacsTranspose": ["Ctrl+T"],
     "EditorEmacsKillRegion": ["Ctrl+W"],
-    "EditorEmacsCopyRegion": ["Alt+W"]
+    "EditorEmacsCopyRegion": ["Alt+W"],
+    "EditorDeleteToWordEnd": ["Ctrl+Delete"],
+    "EditorDeleteToWordStart": ["Ctrl+Backspace"]
   }
 }
