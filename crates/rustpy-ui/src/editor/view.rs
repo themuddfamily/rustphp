@@ -457,6 +457,10 @@ pub fn show(
     } else {
         Vec::new()
     };
+    let hidden = super::doc_render::merge_hidden(
+        &hidden,
+        super::doc_render::hidden_comment_lines(state).into_iter(),
+    );
     let avail_pre = ui.available_rect_before_wrap();
     let soft_wrap = cfg.settings.soft_wrap;
     let wrap_cols = if soft_wrap {
@@ -721,6 +725,9 @@ pub fn show(
         let mut span_idx = spans.partition_point(|s| s.range.end() <= state.doc.line_range(first_line).start());
         let mut layouts: Vec<LineLayout> = Vec::with_capacity(last_row.saturating_sub(first_row));
         let default_color = rgb(cfg.scheme.editor.foreground);
+        let hidden_comments: std::collections::HashMap<_, _> = rows.iter().take(last_row).skip(first_row)
+            .map(|&line| (line, super::doc_render::hidden_inline_comment_start(state, line)))
+            .collect();
         let all_hints = &state.inlay_hints;
         for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
             if (row_sub[row] != 0 && layouts.last().is_some_and(|l| l.line == line)) || doc_at_line(line).is_some() {
@@ -761,15 +768,16 @@ pub fn show(
                 }
                 span_idx += 1;
             }
+            let hidden_comment = hidden_comments.get(&line).copied().flatten();
             let hint_color = if cfg.theme.dark { Color32::from_rgb(0xA0, 0xA4, 0xA8) } else { Color32::from_rgb(0x70, 0x74, 0x78) };
-            let push_plain = |job: &mut LayoutJob, seg: &str, tag: Option<HighlightTag>| {
-                if seg.is_empty() {
+            let push_plain = |job: &mut LayoutJob, a: usize, b: usize, tag: Option<HighlightTag>| {
+                if a == b {
                     return;
                 }
                 let style = tag.map(|t| cfg.scheme.style(t)).unwrap_or_default();
                 let color = style.fg.map(rgb).unwrap_or(default_color);
                 let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, italics: style.italic, underline: if style.underline { Stroke::new(1.0, color) } else { Stroke::NONE }, line_height: Some(line_h), ..Default::default() };
-                job.append(&expand_tabs_simple(seg, tab_size), 0.0, fmt);
+                append_reader_segment(job, &text, a, b, fmt, hidden_comment, tab_size);
             };
             let push_hint = |job: &mut LayoutJob, label: &str| {
                 let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(false, false)), color: hint_color, italics: false, line_height: Some(line_h), ..Default::default() };
@@ -780,13 +788,13 @@ pub fn show(
                 let mut cur = a;
                 for (off, label) in line_hints.iter().filter(|(off, _)| *off >= a && *off < b) {
                     if cur < *off {
-                        push_plain(job, &text[cur..*off], tag);
+                        push_plain(job, cur, *off, tag);
                     }
                     push_hint(job, label);
                     cur = *off;
                 }
                 if cur < b {
-                    push_plain(job, &text[cur..b], tag);
+                    push_plain(job, cur, b, tag);
                 }
             };
             for (s, e, tag) in local_spans {
@@ -888,8 +896,10 @@ pub fn show(
         // ---- indent guides & right margin ----------------------------------
         if cfg.settings.show_right_margin {
             // The file's margin: EditorConfig `max_line_length` overrides the setting.
-            let x = text_origin.x + cfg.opts.right_margin as f32 * char_w;
-            painter.line_segment([Pos2::new(x, clip.top()), Pos2::new(x, clip.bottom())], Stroke::new(1.0, rgb(cfg.scheme.editor.right_margin)));
+            for column in super::hard_wrap::visual_guide_columns(cfg.opts.right_margin, &cfg.settings.visual_guides) {
+                let x = text_origin.x + column as f32 * char_w;
+                painter.line_segment([Pos2::new(x, clip.top()), Pos2::new(x, clip.bottom())], Stroke::new(1.0, rgb(cfg.scheme.editor.right_margin)));
+            }
         }
         if cfg.settings.show_indent_guides {
             let guide = Stroke::new(1.0, rgb(cfg.scheme.editor.indent_guide));
@@ -947,8 +957,13 @@ pub fn show(
                 let text = state.doc.line_text(ll.line);
                 let mut col = 0usize;
                 let ws = rgb(cfg.scheme.editor.whitespace);
-                for c in text.chars() {
+                let hidden_comment = super::doc_render::hidden_inline_comment_start(state, ll.line);
+                for (byte, c) in text.char_indices() {
                     let w = char_width(c, tab_size, col);
+                    if hidden_comment.is_some_and(|start| byte >= start) {
+                        col += w;
+                        continue;
+                    }
                     let x = ll.origin.x + col as f32 * char_w;
                     let cy = ll.origin.y + line_h / 2.0;
                     if c == ' ' {
@@ -1351,6 +1366,7 @@ pub fn show(
                     let y = top + k as f32 * line_h;
                     let lr = state.doc.line_range(line);
                     let text = state.doc.line_text(line);
+                    let hidden_comment = super::doc_render::hidden_inline_comment_start(state, line);
                     let line_start = usize::from(lr.start());
                     let mut job = LayoutJob::default();
                     job.wrap.max_width = f32::INFINITY;
@@ -1360,17 +1376,17 @@ pub fn show(
                         let a = (usize::from(s.range.start()).max(line_start) - line_start).min(text.len());
                         let b = (usize::from(s.range.end()).min(line_start + text.len()) - line_start).min(text.len());
                         if a > pos {
-                            job.append(&expand_tabs_simple(&text[pos..a], tab_size), 0.0, TextFormat { font_id: font_id.clone(), color: default_color, line_height: Some(line_h), ..Default::default() });
+                            append_reader_segment(&mut job, &text, pos, a, TextFormat { font_id: font_id.clone(), color: default_color, line_height: Some(line_h), ..Default::default() }, hidden_comment, tab_size);
                         }
                         if a < b {
                             let style = cfg.scheme.style(s.tag);
                             let color = style.fg.map(rgb).unwrap_or(default_color);
-                            job.append(&expand_tabs_simple(&text[a..b], tab_size), 0.0, TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, italics: style.italic, line_height: Some(line_h), ..Default::default() });
+                            append_reader_segment(&mut job, &text, a, b, TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, italics: style.italic, line_height: Some(line_h), ..Default::default() }, hidden_comment, tab_size);
                             pos = b;
                         }
                     }
                     if pos < text.len() {
-                        job.append(&expand_tabs_simple(&text[pos..], tab_size), 0.0, TextFormat { font_id: font_id.clone(), color: default_color, line_height: Some(line_h), ..Default::default() });
+                        append_reader_segment(&mut job, &text, pos, text.len(), TextFormat { font_id: font_id.clone(), color: default_color, line_height: Some(line_h), ..Default::default() }, hidden_comment, tab_size);
                     }
                     let galley = ui.fonts_mut(|f| f.layout_job(job));
                     let gutter_bg = rgb(cfg.scheme.editor.gutter_background);
@@ -2199,6 +2215,38 @@ fn place_docs(
     out
 }
 
+/// Suppress reader comments while retaining source text and hit-test geometry.
+fn append_reader_segment(
+    job: &mut LayoutJob,
+    text: &str,
+    start: usize,
+    end: usize,
+    format: TextFormat,
+    hidden_comment: Option<usize>,
+    tab_size: usize,
+) {
+    let split = hidden_comment.unwrap_or(end).clamp(start, end);
+    if start < split {
+        job.append(
+            &expand_tabs_simple(&text[start..split], tab_size),
+            0.0,
+            format.clone(),
+        );
+    }
+    if split < end {
+        let mut hidden = format;
+        hidden.color = Color32::TRANSPARENT;
+        hidden.underline = Stroke::NONE;
+        hidden.strikethrough = Stroke::NONE;
+        hidden.background = Color32::TRANSPARENT;
+        job.append(
+            &expand_tabs_simple(&text[split..end], tab_size),
+            0.0,
+            hidden,
+        );
+    }
+}
+
 /// The gutter icon toggling a docstring's rendered view: a page with lines,
 /// filled while the docstring is rendered.
 fn paint_doc_toggle(
@@ -2648,6 +2696,191 @@ mod clone_caret_gesture_tests {
             super::super::doc_render::shown_regions(&mut state, &[]).len(),
             1
         );
+    }
+
+    #[test]
+    fn actual_view_draws_distinct_file_margin_and_auxiliary_guides() {
+        let mut state = EditorState::from_text("value = 1\n", super::super::Language::Python);
+        let mut settings = EditorSettings {
+            right_margin: 120,
+            visual_guides: vec![120, 79, 80, 80, 0],
+            ..Default::default()
+        };
+        let scheme = ColorScheme::darcula();
+        let theme = UiTheme::dark();
+        let opts = EditOptions {
+            right_margin: 79,
+            ..Default::default()
+        };
+        let keymap = Keymap::default_keymap();
+        let mut view = EditorView::new(egui::Id::new("reader-fold-test"));
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let guide_xs = |settings: &EditorSettings,
+                        state: &mut EditorState,
+                        view: &mut EditorView| {
+            let cfg = ViewConfig {
+                scheme: &scheme,
+                theme: &theme,
+                settings,
+                opts: &opts,
+                keymap: &keymap,
+                font_size: 14.0,
+                search_highlights: &[],
+                request_focus: false,
+                run_lines: &[],
+                line_changes: &[],
+                breakpoints: &[],
+                exec_line: None,
+                inline_values: &[],
+                bookmarks: &[],
+                annotations: None,
+                coverage: &[],
+                keyboard: false,
+            };
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    show(ui, state, view, &cfg);
+                },
+            );
+            let mut xs = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::LineSegment { points, stroke }
+                        if stroke.color == rgb(scheme.editor.right_margin)
+                            && points[0].x == points[1].x
+                            && points[1].y - points[0].y > 100.0 =>
+                    {
+                        Some(points[0].x)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            xs.sort_by(f32::total_cmp);
+            output.drop_without_applying_deltas();
+            xs
+        };
+        let xs = guide_xs(&settings, &mut state, &mut view);
+        assert_eq!(
+            xs.len(),
+            3,
+            "zero and duplicate columns must not draw extra guides"
+        );
+        let char_w = ctx.fonts_mut(|fonts| {
+            fonts.glyph_width(&FontId::new(14.0, mono_family(false, false)), 'M')
+        });
+        assert!(
+            (xs[1] - xs[0] - char_w).abs() < 0.1,
+            "79 and 80 are adjacent columns"
+        );
+        assert!(
+            (xs[2] - xs[1] - 40.0 * char_w).abs() < 0.1,
+            "configured 120 remains an auxiliary guide"
+        );
+        settings.show_right_margin = false;
+        assert!(guide_xs(&settings, &mut state, &mut view).is_empty());
+    }
+
+    #[test]
+    fn actual_reader_view_hides_comments_and_reveals_caret_line() {
+        let source = "# hidden whole-line marker\nα = '# visible string'  # hidden inline marker\nresult = α\n";
+        let mut state = EditorState::from_text(source, super::super::Language::Python);
+        state.doc.set_read_only(true);
+        state.set_carets(vec![super::super::Caret::at(
+            state.doc.line_range(2).start(),
+        )]);
+        let settings = EditorSettings::default();
+        let scheme = ColorScheme::darcula();
+        let theme = UiTheme::dark();
+        let opts = EditOptions::default();
+        let keymap = Keymap::default_keymap();
+        let mut view = EditorView::new(egui::Id::new("reader-comments-view"));
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let paint = |state: &mut EditorState, view: &mut EditorView| {
+            let cfg = ViewConfig {
+                scheme: &scheme,
+                theme: &theme,
+                settings: &settings,
+                opts: &opts,
+                keymap: &keymap,
+                font_size: 14.0,
+                search_highlights: &[],
+                request_focus: false,
+                run_lines: &[],
+                line_changes: &[],
+                breakpoints: &[],
+                exec_line: None,
+                inline_values: &[],
+                bookmarks: &[],
+                annotations: None,
+                coverage: &[],
+                keyboard: false,
+            };
+
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    show(ui, state, view, &cfg);
+                },
+            );
+            let jobs = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            output.drop_without_applying_deltas();
+            jobs
+        };
+        let jobs = paint(&mut state, &mut view);
+        assert!(!jobs
+            .iter()
+            .any(|job| job.text.contains("hidden whole-line marker")));
+        let inline = jobs
+            .iter()
+            .find(|job| job.text.contains("hidden inline marker"))
+            .unwrap();
+        let comment = egui::text::ByteIndex(inline.text.find("# hidden inline").unwrap());
+        assert!(inline
+            .sections
+            .iter()
+            .filter(|section| section.byte_range.start >= comment)
+            .all(|section| section.format.color == Color32::TRANSPARENT));
+        assert!(inline
+            .sections
+            .iter()
+            .filter(|section| section.byte_range.end <= comment)
+            .all(|section| section.format.color != Color32::TRANSPARENT));
+        state.set_carets(vec![super::super::Caret::at(
+            state.doc.line_range(1).start(),
+        )]);
+        let jobs = paint(&mut state, &mut view);
+        let inline = jobs
+            .iter()
+            .find(|job| job.text.contains("hidden inline marker"))
+            .unwrap();
+        assert!(inline
+            .sections
+            .iter()
+            .all(|section| section.format.color != Color32::TRANSPARENT));
+        super::super::doc_render::toggle_reader_mode(&mut state);
+        let jobs = paint(&mut state, &mut view);
+        assert!(jobs
+            .iter()
+            .any(|job| job.text.contains("hidden whole-line marker")));
+        assert_eq!(state.doc.text(), source);
+        assert!(!state.doc.is_modified());
     }
 
     #[test]

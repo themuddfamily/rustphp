@@ -9,6 +9,8 @@
 //! files. A rendered docstring shows its source again while a caret is in it,
 //! so clicking it or moving the caret into it edits the source; it renders
 //! again once the caret leaves.
+//! Reader mode also hides ordinary comment-only lines; a caret on a comment
+//! reveals its source, and leaving reader mode restores every comment.
 //!
 //! The docstring → blocks conversion lives in [`rustpy_semantic::doc_blocks`];
 //! this module tracks which docstrings are rendered (the editor's default plus
@@ -80,6 +82,8 @@ pub struct DocRender {
     anchors_version: u64,
     /// Docstring regions of a document version.
     regions: Option<(u64, Arc<Vec<DocRegion>>)>,
+    /// Syntax-confirmed comments for this document version.
+    comments: Option<(rustpy_text::DocumentId, u64, Arc<Vec<ReaderComment>>)>,
     /// Laid-out docstrings by [`layout_key`] (each knows the width it was laid
     /// out for), kept for the docstrings drawn last frame.
     layouts: HashMap<u64, Arc<RenderedDoc>>,
@@ -244,6 +248,95 @@ fn remap_anchors(state: &mut EditorState) {
 /// Whether reader mode is on for this editor.
 pub fn reader_mode(state: &EditorState) -> bool {
     state.doc_render.reader
+}
+
+struct ReaderComment {
+    line: usize,
+    /// UTF-8 byte offset in the source line, before tab expansion or hints.
+    start: usize,
+    whole_line: bool,
+}
+
+fn reader_comments(state: &mut EditorState) -> Arc<Vec<ReaderComment>> {
+    let version = state.doc.version();
+    let identity = state.doc.identity();
+    if let Some((document, v, comments)) = &state.doc_render.comments {
+        if *document == identity && *v == version {
+            return comments.clone();
+        }
+    }
+    let syntax = state.syntax().syntax_node().clone();
+    let comments: Arc<Vec<ReaderComment>> = Arc::new(
+        syntax
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| token.kind() == SyntaxKind::COMMENT)
+            .map(|token| {
+                let start = token.text_range().start();
+                let line = state.doc.line_of(start);
+                let line_start = state.doc.line_range(line).start();
+                let before = state
+                    .doc
+                    .slice(rustpy_core::TextRange::new(line_start, start));
+                ReaderComment {
+                    line,
+                    start: usize::from(start - line_start),
+                    whole_line: before.trim().is_empty(),
+                }
+            })
+            .collect(),
+    );
+    state.doc_render.comments = Some((identity, version, comments.clone()));
+    comments
+}
+
+/// Start of an inline comment to suppress in painting, in UTF-8 source-line
+/// bytes. Keep its text and layout intact so selection, wrapping and hit tests
+/// still use the unchanged document. Any caret on the line reveals it.
+pub fn hidden_inline_comment_start(state: &mut EditorState, line: usize) -> Option<usize> {
+    if !supported(state)
+        || !reader_mode(state)
+        || state
+            .carets
+            .iter()
+            .any(|caret| state.doc.line_of(caret.head()) == line)
+    {
+        return None;
+    }
+    if folded_first_lines(state).contains(&line) {
+        return None;
+    }
+    reader_comments(state)
+        .iter()
+        .find(|comment| comment.line == line && !comment.whole_line)
+        .map(|comment| comment.start)
+}
+
+/// Hide ordinary comment-only lines while reading, without hiding code,
+/// docstring contents or the line of a caret. Leaving reader mode shows them
+/// again; the document itself is never changed.
+pub fn hidden_comment_lines(state: &mut EditorState) -> Vec<(usize, usize)> {
+    if !supported(state) || !reader_mode(state) {
+        return Vec::new();
+    }
+    let comments = reader_comments(state);
+    // A folded custom region uses its comment header as the visible
+    // placeholder and unfold control. Reader presentation must retain it.
+    let fold_headers = folded_first_lines(state);
+    let caret_lines: HashSet<_> = state
+        .carets
+        .iter()
+        .map(|caret| state.doc.line_of(caret.head()))
+        .collect();
+    merge_hidden(
+        &[],
+        comments
+            .iter()
+            .filter(|comment| comment.whole_line)
+            .map(|comment| comment.line)
+            .filter(|line| !caret_lines.contains(line) && !fold_headers.contains(line))
+            .map(|line| (line, line)),
+    )
 }
 
 /// Whether the reader-mode switch is offered: Python files that are read-only
@@ -1300,6 +1393,116 @@ mod tests {
             1,
             "only the module docstring is still switched"
         );
+    }
+
+    #[test]
+    fn reader_hides_only_comment_lines_and_keeps_caret_source_visible() {
+        let source = "\"\"\"Docs\n# doc text\n\"\"\"\n# first\n    # second\nvalue = \"# string\"  # inline\n# last\n";
+        let mut state = editor(source);
+        state.carets = vec![Caret::at(state.doc.line_range(5).start())];
+        sync(&mut state, &EditorSettings::default());
+        assert!(hidden_comment_lines(&mut state).is_empty());
+        state.doc.set_read_only(true);
+        sync(&mut state, &EditorSettings::default());
+        assert_eq!(hidden_comment_lines(&mut state), vec![(3, 4), (6, 6)]);
+        assert_eq!(shown(&mut state), vec![0], "docstrings still render");
+        state
+            .carets
+            .push(Caret::at(state.doc.line_range(3).start()));
+        assert_eq!(hidden_comment_lines(&mut state), vec![(4, 4), (6, 6)]);
+        toggle_reader_mode(&mut state);
+        assert!(hidden_comment_lines(&mut state).is_empty());
+        assert_eq!(state.doc.text(), source);
+        assert!(!state.doc.is_modified());
+    }
+
+    #[test]
+    fn reader_comment_cache_follows_document_edits() {
+        let mut state = editor("# old\nvalue = 1\n");
+        state.carets = vec![Caret::at(state.doc.line_range(1).start())];
+        sync(&mut state, &EditorSettings::default());
+        toggle_reader_mode(&mut state);
+        assert_eq!(hidden_comment_lines(&mut state), vec![(0, 0)]);
+        let prefix = "text = '# literal'\n";
+        let caret = state.carets[0].head() + TextSize::new(prefix.len() as u32);
+        insert(&mut state, TextSize::new(0), prefix, caret);
+        assert_eq!(hidden_comment_lines(&mut state), vec![(1, 1)]);
+    }
+
+    #[test]
+    fn reader_inline_comments_preserve_code_strings_selection_and_source() {
+        let source =
+            "\"\"\"Docs # preserved\"\"\"\nvalue = 'é # string'\t# hidden inline\nother = 2\n";
+        let mut state = editor(source);
+        let code = state.doc.line_range(2).start();
+        state.carets = vec![Caret::at(code)];
+        sync(&mut state, &EditorSettings::default());
+        assert_eq!(hidden_inline_comment_start(&mut state, 1), None);
+        state.doc.set_read_only(true);
+        sync(&mut state, &EditorSettings::default());
+        assert_eq!(hidden_inline_comment_start(&mut state, 0), None);
+        assert_eq!(hidden_inline_comment_start(&mut state, 2), None);
+        let expected = "value = 'é # string'\t".len();
+        assert_eq!(hidden_inline_comment_start(&mut state, 1), Some(expected));
+        let range = state.doc.line_range(1);
+        state.carets.push(Caret::at(range.start()));
+        assert_eq!(hidden_inline_comment_start(&mut state, 1), None);
+        state.carets.pop();
+        state.carets[0] = Caret::new(range.start() + TextSize::new(expected as u32), code);
+        assert!(state.carets[0].has_selection());
+        let carets = state.carets.clone();
+        assert_eq!(hidden_inline_comment_start(&mut state, 1), Some(expected));
+        assert_eq!(state.carets, carets);
+        toggle_reader_mode(&mut state);
+        assert_eq!(hidden_inline_comment_start(&mut state, 1), None);
+        assert_eq!(state.doc.text(), source);
+        assert!(!state.doc.is_modified());
+    }
+
+    #[test]
+    fn reader_inline_comment_cache_follows_edits() {
+        let mut state = editor("value = 1 # comment\nother = 2\n");
+        state.carets = vec![Caret::at(state.doc.line_range(1).start())];
+        sync(&mut state, &EditorSettings::default());
+        toggle_reader_mode(&mut state);
+        assert_eq!(hidden_inline_comment_start(&mut state, 0), Some(10));
+        let caret = state.carets[0].head() + TextSize::new(2);
+        insert(&mut state, TextSize::new(0), "é", caret);
+        assert_eq!(hidden_inline_comment_start(&mut state, 0), Some(12));
+    }
+
+    #[test]
+    fn reader_keeps_folded_custom_region_control_visible() {
+        let mut state = editor("# region Example\nvalue = 1\nother = 2\n# endregion\ntail = 3\n");
+        state.carets = vec![Caret::at(state.doc.line_range(4).start())];
+        sync(&mut state, &EditorSettings::default());
+        toggle_reader_mode(&mut state);
+        state.toggle_fold_at_line(0);
+        let folded = state.hidden_line_ranges();
+        assert_eq!(folded, vec![(1, 3)]);
+        let comments = hidden_comment_lines(&mut state);
+        assert_eq!(comments, vec![(3, 3)], "the region header remains visible");
+        assert_eq!(merge_hidden(&folded, comments.into_iter()), vec![(1, 3)]);
+        state.toggle_fold_at_line(0);
+        assert!(state.hidden_line_ranges().is_empty());
+        assert_eq!(hidden_comment_lines(&mut state), vec![(0, 0), (3, 3)]);
+        assert_eq!(state.doc.line_text(1), "value = 1");
+        assert_eq!(state.doc.line_text(2), "other = 2");
+    }
+
+    #[test]
+    fn reader_comment_cache_expires_on_equal_version_document_replacement() {
+        let mut state = editor("# old\nvalue = 1 # inline\ntail = 2\n");
+        state.carets = vec![Caret::at(state.doc.line_range(2).start())];
+        sync(&mut state, &EditorSettings::default());
+        toggle_reader_mode(&mut state);
+        assert_eq!(hidden_comment_lines(&mut state), vec![(0, 0)]);
+        assert_eq!(hidden_inline_comment_start(&mut state, 1), Some(10));
+        let other = editor("first = 1\nsecond = 2\ntail = 3\n");
+        assert_eq!(state.doc.version(), other.doc.version());
+        state.doc = other.doc;
+        assert!(hidden_comment_lines(&mut state).is_empty());
+        assert_eq!(hidden_inline_comment_start(&mut state, 1), None);
     }
 
     #[test]

@@ -136,6 +136,8 @@ pub struct EditorSettings {
     pub show_indent_guides: bool,
     pub highlight_current_line: bool,
     pub right_margin: usize,
+    /// Insert safe physical line breaks at the margin while typing.
+    pub wrap_on_typing: bool,
     pub show_right_margin: bool,
     pub visual_guides: Vec<usize>,
     pub soft_wrap: bool,
@@ -252,6 +254,7 @@ impl Default for EditorSettings {
             show_indent_guides: true,
             highlight_current_line: true,
             right_margin: 120,
+            wrap_on_typing: false,
             show_right_margin: true,
             visual_guides: Vec::new(),
             soft_wrap: false,

@@ -73,7 +73,7 @@ equivalent and are listed only for completeness.
 
 ### 0.3 GUI shell (`rustpy-ui`)
 - [x] eframe/egui application window with wgpu or glow backend, HiDPI/fractional scaling, Wayland + X11
-- [~] Main layout: title/menu bar, main toolbar, navigation bar, editor area, tool-window stripes, status bar
+- [x] Main layout: title/menu bar, main toolbar, navigation bar, editor area, tool-window stripes, status bar
 - [x] Open folder as project, restore last session, multiple windows
 - [x] Editor widget: text rendering with monospace font, ligatures toggle, font fallback, emoji
 - [x] Editor tabs with modified indicator
@@ -93,7 +93,7 @@ equivalent and are listed only for completeness.
 - [x] Line numbers (absolute / relative), current-line highlight, caret row
 - [~] Gutter: fold markers, breakpoints, bookmarks, run icons, VCS change markers, implementation/override icons, inspection quick-fix bulb
 - [~] Error stripe (right margin markers for errors/warnings/search results/VCS changes) with "inspection widget" summary
-- [~] Indent guides, right-margin visual guides (configurable columns), hard-wrap at right margin
+- [x] Indent guides, right-margin visual guides (configurable columns), hard-wrap at right margin
 - [x] Soft wrap (all files / selected types), wrap indicator, soft-wrap indent
 - [~] Show whitespace (leading/inner/trailing), show line separators, show method separators, show breadcrumbs, show CSS color preview
 - [x] Code folding regions with fold outline, placeholder text, fold imports/docstrings/collapsed by default options, custom `#region` / `#endregion` and `# <editor-fold>` folding
@@ -102,7 +102,7 @@ equivalent and are listed only for completeness.
 - [~] Blinking caret, block/thin/underscore caret, caret width, caret in insert/overwrite mode
 - [x] Zoom via Ctrl+wheel, per-editor and global font size reset
 - [x] Ligatures, fallback fonts, bold/italic attribute support
-- [~] Reader mode for library/read-only files (rendered docs, hidden comments)
+- [x] Reader mode for library/read-only files (rendered docs, hidden comments)
 - [x] Rendered documentation comments ("Render docs" toggle in gutter) — reader mode renders docstrings (reST/Google/NumPy/Markdown/Epytext) in library files; see docs/review-backlog.md
 - [~] Scrollbars with preview (mini-map-like error stripe), horizontal scroll, smooth scrolling, scroll beyond end
 - [x] Highlight matching brace / tag, highlight current scope
@@ -748,3 +748,5 @@ equivalent and are listed only for completeness.
 - 2026-10-12 — Delivered parallel batch merged into Main `61b3552`: Python syntax attributes/cached-parse highlighting and copyright profiles now complete, with independent source review, meaningful regression tests and actual Xvfb edit/Undo or saved-header/idempotence checks. Exact candidate `4559657` passed strict workspace all-target Clippy, 3,079 tests/zero failures/17 ignored, 10 doctests and desktop build; Main merge has an identical tree. Independent font/rendered-documentation audits found stale partial marks and verified their existing implementations against passing tests. Folder/session/multiple-window row completes on accepted project/Welcome and four-owner native Quit/ordinary Restore coverage; final two-owner run verifies all original exits and ordered Restore. Editor transformations are implemented/tested; native fixture correction is still collecting, so its row remains partial. Evidence: `/tmp/rustpy-parallel-feature-validation-20261012-v6`, `/tmp/rustpy-parallel-feature-validation-v6-independent-actual-review-20261012`, and corresponding feature-native review directories. Earlier failed runs remain recorded.
 
 - 2026-10-12 — Editor transformations row completed: fresh native v3 passes original exit0 and all28 ordered exact saved-byte checks for seven commands, Undo, Redo and original restoration. Independent acceptance: `/tmp/rustpy-editor-transform-native-v3-independent-actual-review-20261012/acceptance.json`. Earlier native cases remain preserved: save-time trimming invalidated v1 expectations; v2 exposed incorrect tab/space lexical sort expectations. Corrections retain all assertions and alter no production code. Current roadmap:87 complete/202 partial/two blank; all291 remain in scope.
+
+- 2026-10-12 — Delivered the next parallel GPT-6.1-sol batch: Reader Mode now hides standalone and inline comments, reveals caret lines, preserves folded-region controls and invalidates cached comments on document replacement. Margin guides render configured distinct columns; opt-in hard wrapping preserves Python statements/literals and tool directives, wraps prose/comments/implicit continuations in one typing transaction, and respects file margins. Exact source `0e24fa8` passes fmt, strict workspace all-target Clippy, 3,093 tests/zero failed/17 ignored across 94 targets, 10 doctests and desktop build. Six actual Xvfb cases independently verify exact wrap/Undo/Redo bytes, visible three-column guides, protected-library comment hide/reveal/hide and unchanged source. Main-layout audit maps all six listed components to existing connected rendering, tests and accepted captures; its stale partial mark is completed. Evidence: `/tmp/rustpy-reader-hardwrap-validation-20261012-v3`, `/tmp/rustpy-reader-hardwrap-gate-independent-review/acceptance.json`, `/tmp/rustpy-reader-hardwrap-native-independent-actual-review/acceptance.json`, `/tmp/rustpy-main-layout-independent-review/report.json`. Current counts: 90 complete, 199 partial, two blank; all 291 remain in scope. Caret appearance and whitespace controls are the next independent source lanes.
