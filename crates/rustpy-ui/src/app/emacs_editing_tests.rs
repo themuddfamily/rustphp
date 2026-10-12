@@ -75,6 +75,10 @@ impl Fixture {
                     self.app.navigation_bar(ui);
                     self.app.dialogs(ui.ctx());
                     egui::CentralPanel::default().show(ui, |ui| {
+                        if self.app.split.is_some() {
+                            self.app.editor_area(ui);
+                            return;
+                        }
                         let Some(index) = self.app.active else {
                             return;
                         };
@@ -208,4 +212,48 @@ fn owned_text_field_modal_and_no_active_editor_refuse_emacs_chords() {
     fixture.app.active = None;
     fixture.key(egui::Key::Y, egui::Modifiers::CTRL);
     assert_eq!(fixture.text(), before);
+}
+
+#[test]
+fn real_split_groups_preserve_active_owner_kill_chain_and_yank_pop() {
+    let mut fixture = Fixture::new();
+    fixture.app.push_tab(EditorState::from_text(
+        "passive pane\n",
+        Language::PlainText,
+    ));
+    fixture.app.tabs[1].group = 1;
+    fixture.app.active = Some(0);
+    fixture.app.split = Some(SplitDir::Horizontal);
+    fixture.app.group_active = [
+        Some(fixture.app.tabs[0].view.id),
+        Some(fixture.app.tabs[1].view.id),
+    ];
+    fixture.app.focus_editor = true;
+    fixture.time = 1.0;
+    fixture.frame(1.0, vec![]);
+    fixture.frame(1.01, vec![]);
+    assert_eq!(fixture.app.group_active_tab(0), Some(0));
+    assert_eq!(fixture.app.group_active_tab(1), Some(1));
+    assert!(fixture.app.tabs[0].view.focused);
+    assert!(!fixture.app.tabs[1].view.focused);
+    fixture.key(egui::Key::K, egui::Modifiers::CTRL);
+    fixture.key(egui::Key::K, egui::Modifiers::CTRL);
+    assert_eq!(fixture.text(), "gamma delta\n");
+    assert_eq!(fixture.app.emacs_editing.ring_len(), 1);
+    assert_eq!(
+        fixture.app.emacs_editing.latest_text().as_deref(),
+        Some("alpha beta\n")
+    );
+    fixture.key(egui::Key::Home, egui::Modifiers::NONE);
+    fixture.key(egui::Key::K, egui::Modifiers::CTRL);
+    assert_eq!(fixture.app.emacs_editing.ring_len(), 2);
+    assert_eq!(fixture.text(), "\n");
+    fixture.key(egui::Key::Y, egui::Modifiers::CTRL);
+    assert_eq!(fixture.text(), "gamma delta\n");
+    fixture.key(egui::Key::Y, egui::Modifiers::ALT);
+    assert_eq!(fixture.text(), "alpha beta\n\n");
+    assert_eq!(fixture.app.active, Some(0));
+    assert!(fixture.app.tabs[0].view.focused);
+    assert!(!fixture.app.tabs[1].view.focused);
+    assert_eq!(fixture.app.tabs[1].state.doc.text(), "passive pane\n");
 }

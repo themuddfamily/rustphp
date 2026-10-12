@@ -8046,7 +8046,9 @@ impl IdeApp {
     /// Semantic interactions after the editor was drawn: Ctrl+click navigation,
     /// completion auto-popup and rendering, hover documentation, quick doc.
     fn after_editor(&mut self, ui: &mut egui::Ui, i: usize) {
-        if self.emacs_frame_interrupted || !self.tabs[i].view.focused {
+        let owns_emacs =
+            self.emacs_owner == Some((self.tabs[i].state.doc.identity(), self.tabs[i].view.id));
+        if self.emacs_frame_interrupted || (owns_emacs && !self.tabs[i].view.focused) {
             self.emacs_editing.interrupt();
         }
         // Typing into a library or stub file: say why nothing happens (once per refusal).
