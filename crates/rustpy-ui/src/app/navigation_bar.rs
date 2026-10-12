@@ -830,11 +830,26 @@ mod tests {
             initial_offset < 100.0,
             "selected main.py begins near the top"
         );
+        // egui reports the pre-shrink inner rect, while wheel hit testing uses
+        // the area shrunk to content width. Use a real visible row's x position.
+        let row_x = ctx
+            .data(|d| {
+                d.get_temp::<Vec<(PathBuf, bool, egui::Rect)>>(egui::Id::new("nav_bar_test_hits"))
+            })
+            .unwrap()
+            .iter()
+            .find(|(path, crumb, rect)| {
+                !crumb && *path == dir.0.join("main.py") && viewport.intersects(*rect)
+            })
+            .unwrap()
+            .2
+            .center()
+            .x;
         frame(
             &mut app,
             &ctx,
             vec![
-                egui::Event::PointerMoved(viewport.center()),
+                egui::Event::PointerMoved(egui::pos2(row_x, viewport.center().y)),
                 egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0.0, -500.0),
