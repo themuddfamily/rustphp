@@ -17,6 +17,7 @@ pub mod launcher;
 pub mod logging;
 mod mini_xml;
 pub mod profile;
+pub mod quit_coordinator;
 pub mod report;
 pub mod style;
 pub mod window_admission;
