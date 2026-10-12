@@ -455,11 +455,12 @@ impl IdeApp {
         self.find.preview_key = Some(key);
     }
 
-    /// Keys the focused find bar handles itself (Alt+Enter selects all occurrences).
+    /// Keys handled by the focused find bar before global shortcut dispatch.
     pub(super) fn find_bar_owns_key(&self, action: Action) -> bool {
-        // Alt+Enter in either field (query or replacement) belongs to the bar.
+        // Multiline Ctrl+Shift+Enter belongs to navigation/replacement, not Complete Statement.
         self.find.visible
-            && action == Action::ShowIntentionActions
+            && (action == Action::ShowIntentionActions
+                || (self.find.multiline && action == Action::CompleteStatement))
             && (self.find.query_focused || self.find.replacement_focused)
     }
 
@@ -695,7 +696,9 @@ impl IdeApp {
                     ui.label(egui::RichText::new(format!("Replacement preview: {error}")).color(theme.error));
                 } else if let Some(preview) = &self.find.preview {
                     ui.label(egui::RichText::new("Live replacement preview (document unchanged)").small().color(theme.text_dim));
-                    if preview.rows.is_empty() { ui.label("No eligible occurrences"); }
+                    if preview.rows.is_empty() {
+                        ui.label(if preview.has_more { "Preview omitted due to size limit" } else { "No eligible occurrences" });
+                    }
                     for row in &preview.rows {
                         ui.label(egui::RichText::new(format!("{} → {}", preview_text(&row.original), preview_text(&row.replacement))).monospace());
                     }

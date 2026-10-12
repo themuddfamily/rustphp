@@ -328,3 +328,92 @@ fn readonly_replace_all_preserves_preview_and_reports_refusal_not_replaced_count
     );
     assert!(app.tabs[0].state.read_only_refused);
 }
+
+#[test]
+fn multiline_control_shift_enter_owns_query_navigation_before_global_dispatch() {
+    let source = "foo()\nfoo()";
+    let (mut app, ctx) = fixture(source, Language::Python);
+    let painted = open_replace(&mut app, &ctx);
+    click(&mut app, &ctx, 0.15, painted.point("Multiline"));
+    query(&mut app, &ctx, "foo");
+    frame(
+        &mut app,
+        &ctx,
+        0.4,
+        key(egui::Key::Enter, egui::Modifiers::CTRL),
+    );
+    assert_eq!(
+        app.tabs[0].state.primary().range().start(),
+        TextSize::new(6)
+    );
+    let version = app.tabs[0].state.doc.version();
+    frame(
+        &mut app,
+        &ctx,
+        0.6,
+        key(
+            egui::Key::Enter,
+            egui::Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        ),
+    );
+    assert_eq!(
+        app.tabs[0].state.primary().range().start(),
+        TextSize::new(0)
+    );
+    assert_eq!(app.tabs[0].state.doc.text(), source);
+    assert_eq!(app.tabs[0].state.doc.version(), version);
+    assert!(!app.tabs[0].state.doc.can_undo());
+    assert!(app.find.query_focused);
+}
+
+#[test]
+fn multiline_control_shift_enter_replaces_all_once_before_global_dispatch() {
+    let (mut app, ctx) = fixture("foo foo", Language::PlainText);
+    let painted = open_replace(&mut app, &ctx);
+    let painted = click(&mut app, &ctx, 0.15, painted.point("Multiline"));
+    click(&mut app, &ctx, 0.2, painted.point("Replace with"));
+    frame(&mut app, &ctx, 0.3, vec![egui::Event::Text("bar".into())]);
+    frame(
+        &mut app,
+        &ctx,
+        0.4,
+        key(
+            egui::Key::Enter,
+            egui::Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        ),
+    );
+    assert_eq!(app.tabs[0].state.doc.text(), "bar bar");
+    assert!(app.find.replacement_focused);
+    app.tabs[0].state.undo();
+    assert_eq!(app.tabs[0].state.doc.text(), "foo foo");
+    assert!(!app.tabs[0].state.doc.can_undo());
+}
+
+#[test]
+fn oversized_live_preview_reports_omission_without_claiming_no_occurrences() {
+    let (mut app, ctx) = fixture("foo", Language::PlainText);
+    let painted = open_replace(&mut app, &ctx);
+    click(&mut app, &ctx, 0.2, painted.point("Replace with"));
+    let version = app.tabs[0].state.doc.version();
+    let painted = frame(
+        &mut app,
+        &ctx,
+        0.3,
+        vec![egui::Event::Text("x".repeat(256 * 1024 + 1))],
+    );
+    let preview = app.find.preview.as_ref().unwrap();
+    assert!(preview.rows.is_empty() && preview.has_more);
+    assert!(painted.contains("Preview omitted due to size limit"));
+    assert!(!painted.contains("No eligible occurrences"));
+    assert_eq!(app.tabs[0].state.doc.text(), "foo");
+    assert_eq!(app.tabs[0].state.doc.version(), version);
+    assert!(!app.tabs[0].state.doc.can_undo());
+}
