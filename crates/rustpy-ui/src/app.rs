@@ -62,6 +62,8 @@ mod save_pipeline;
 mod save_pipeline_tests;
 mod save_ui;
 mod scratches_ui;
+#[cfg(test)]
+mod search_everywhere_gesture_tests;
 mod session_ui;
 mod settings_ui;
 mod shell_lifecycle;
