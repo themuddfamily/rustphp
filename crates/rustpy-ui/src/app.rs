@@ -20,6 +20,7 @@ mod background;
 mod bottom_dock;
 mod choice_popup;
 mod cli_requests;
+mod clipboard_shortcuts;
 mod code_insight;
 mod console_exec;
 mod copy_reference_paths;
@@ -665,6 +666,7 @@ pub struct IdeApp {
     safe_mode: bool,
     /// Scripted input for headless smoke tests.
     pub input_player: Option<crate::input_script::InputPlayer>,
+    clipboard_shortcuts: clipboard_shortcuts::ClipboardShortcuts,
     /// Help › Learn IDE Features.
     learn: crate::learn_panel::LearnPanel,
     /// Help › Check for Updates…, the daily update check and What's New.
@@ -876,6 +878,7 @@ impl IdeApp {
             pending_tool: None,
             startup_tasks_done: false,
             input_player: None,
+            clipboard_shortcuts: Default::default(),
             deploy: Default::default(),
             ai_panel: Default::default(),
             endpoints_panel: Default::default(),
@@ -6842,15 +6845,18 @@ impl IdeApp {
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
         if matches!(self.dialog, Dialog::StringPaste(_)) {
+            self.launcher.reset_ctrl_gesture();
             return;
         }
         self.emacs_observe_frame(ui);
         // Settings › Keymap recording a shortcut owns every key (it is recorded, not run).
         if self.capture_shortcut_keys(ui.ctx()) {
+            self.launcher.reset_ctrl_gesture();
             self.search_everywhere_gesture.reset();
             return;
         }
         if self.navigation_bar_keys(ui.ctx()) {
+            self.launcher.reset_ctrl_gesture();
             self.search_everywhere_gesture.reset();
             return;
         }
@@ -11686,6 +11692,7 @@ impl eframe::App for IdeApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         // Smoke tests: replay scripted input only after startup settled.
         if self.frame_count < 10 {
+            self.clipboard_shortcuts.normalize(raw_input);
             if self.input_player.is_some() {
                 ctx.request_repaint();
             }
@@ -11698,6 +11705,7 @@ impl eframe::App for IdeApp {
             }
             ctx.request_repaint();
         }
+        self.clipboard_shortcuts.normalize(raw_input);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -11710,6 +11718,7 @@ impl eframe::App for IdeApp {
         }
         self.permissions_window_focused = focused;
         if self.coordinated_quit_committed || self.coordinated_quit_active() {
+            self.launcher.reset_ctrl_gesture();
             self.emacs_editing.interrupt();
             // Committed draws only Close; uncommitted rejects native close and
             // renders the dedicated guard without ordinary publication callbacks.
