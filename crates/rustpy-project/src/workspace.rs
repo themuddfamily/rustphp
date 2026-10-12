@@ -27,7 +27,9 @@ impl WorkspaceSnapshot {
         for (index, folder) in snapshot.folders.iter().enumerate() {
             let (model, warnings) = ProjectModel::try_load_reporting(folder)?;
             if index == 0 {
-                snapshot.ide_interpreter = Workspace::load(folder).interpreter;
+                snapshot.ide_interpreter = Workspace::try_load(folder)
+                    .map_err(|error| error.to_string())?
+                    .interpreter;
             }
             extend_unique(&mut snapshot.content_roots, model.content_roots);
             extend_unique(&mut snapshot.source_roots, model.source_roots);

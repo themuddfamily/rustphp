@@ -48,6 +48,7 @@ impl NotificationKind {
 /// What a notification link does; the application carries it out.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NotificationAction {
+    RetrySetupWorkspace,
     /// Open a file (at a 0-based line).
     OpenFile(PathBuf, Option<usize>),
     RunAction(Action),

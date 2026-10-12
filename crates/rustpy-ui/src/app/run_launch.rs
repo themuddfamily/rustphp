@@ -350,7 +350,7 @@ impl IdeApp {
         self.next_session_id += 1;
         match DebugSession::launch(id, &launch, interp.as_ref(), &root, setup) {
             Ok(mut s) => {
-                let ws = Workspace::load(&root);
+                let ws = self.effective_workspace();
                 for w in ws.watches {
                     s.watches.push(rustpy_debug::session::Watch {
                         expression: w,

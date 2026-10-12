@@ -7,6 +7,15 @@ use super::*;
 use rustpy_cli::args::OpenTarget;
 
 impl IdeApp {
+    pub(crate) fn actual_current_project_root(&self) -> Option<&Path> {
+        self.project.as_ref().map(|project| project.root.as_path())
+    }
+    // The independently integrated launch registry bridge consumes this method.
+    #[allow(dead_code)]
+    pub(crate) fn registry_error(&mut self, error: String) {
+        self.notify_error("Project", "Window registration failed", error);
+    }
+
     /// Opens command-line targets: a file in an editor tab with the caret at its
     /// line and column; a folder as the project (asking "This Window / New
     /// Window" like File › Open when another project is open; further folders

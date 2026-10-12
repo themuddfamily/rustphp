@@ -799,8 +799,12 @@ impl IdeApp {
             return false;
         }
         if !self.exit_questions_open() {
-            let unsaved = self.tabs.iter().any(|t| t.state.doc.is_modified());
+            let unsaved = self.tabs.iter().any(|t| t.has_unsaved_changes());
             if !unsaved && self.exit_prompt_needed().is_none() {
+                if !self.workspace_transition(workspace_ui::WorkspaceTransition::Exit) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    return true;
+                }
                 return false;
             }
             self.request_exit();
@@ -827,7 +831,7 @@ impl IdeApp {
     /// last question is answered, so cancelling any of them keeps every run,
     /// console and terminal session alive.
     pub(super) fn continue_exit(&mut self) {
-        match self.tabs.iter().position(|t| t.state.doc.is_modified()) {
+        match self.tabs.iter().position(|t| t.has_unsaved_changes()) {
             Some(i) => {
                 self.dialog = Dialog::ConfirmClose {
                     tab: i,
@@ -835,6 +839,9 @@ impl IdeApp {
                 }
             }
             None => {
+                if !self.workspace_transition(workspace_ui::WorkspaceTransition::Exit) {
+                    return;
+                }
                 self.terminate_processes();
                 self.exit_requested = true;
             }

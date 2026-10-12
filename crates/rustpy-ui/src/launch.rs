@@ -51,13 +51,61 @@ struct IdeShell {
     server: Option<Server>,
     /// `--wait` launchers and the paths they wait for.
     waits: Vec<(Vec<PathBuf>, WaitHandle)>,
+    registered_project: Option<Option<PathBuf>>,
+    registry_failure: Option<String>,
 }
 
 impl IdeShell {
-    fn serve(&mut self, ctx: &egui::Context) {
+    fn sync_project_registration(&mut self) {
         let Some(server) = &self.server else { return };
+        let project = self
+            .app
+            .actual_current_project_root()
+            .map(Path::to_path_buf);
+        if self.registered_project.as_ref() == Some(&project) {
+            return;
+        }
+        match server.set_project(project.as_deref()) {
+            Ok(()) => {
+                self.registered_project = Some(project);
+                self.registry_failure = None;
+            }
+            Err(error) => {
+                // set_project may have updated endpoint truth before publication failed.
+                // Even a return to the last published project needs a fresh update.
+                self.registered_project = None;
+                let error = format!("Cannot register this window's project: {error}");
+                if self.registry_failure.as_ref() != Some(&error) {
+                    self.app.registry_error(error.clone());
+                }
+                self.registry_failure = Some(error);
+            }
+        }
+    }
+
+    fn accept_request(&mut self, request: rustpy_cli::ipc::Incoming) -> bool {
+        if request
+            .expected_project
+            .as_deref()
+            .is_some_and(|expected| self.app.actual_current_project_root() != Some(expected))
+        {
+            log::warn!("refusing a queued request for a project this window no longer owns");
+            return false;
+        }
+        let opened = self.app.open_cli_targets(&request.targets, false);
+        if let Some(handle) = request.accept(opened.clone()) {
+            self.waits.push((opened, handle));
+        }
+        true
+    }
+
+    fn serve(&mut self, ctx: &egui::Context) {
+        self.sync_project_registration();
+        if self.server.is_none() {
+            return;
+        }
         let mut raise = false;
-        while let Some(request) = server.try_recv() {
+        while let Some(request) = self.server.as_ref().and_then(Server::try_recv) {
             log::info!(
                 "single instance: open {:?} (wait: {})",
                 request
@@ -67,11 +115,7 @@ impl IdeShell {
                     .collect::<Vec<_>>(),
                 request.wait
             );
-            let opened = self.app.open_cli_targets(&request.targets, false);
-            if let Some(handle) = request.accept(opened.clone()) {
-                self.waits.push((opened, handle));
-            }
-            raise = true;
+            raise |= self.accept_request(request);
         }
         if raise {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -106,10 +150,12 @@ impl eframe::App for IdeShell {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.serve(ctx);
         self.app.logic(ctx, frame);
+        self.sync_project_registration();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui, frame);
+        self.sync_project_registration();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -227,11 +273,15 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
                 let ctx = cc.egui_ctx.clone();
                 server.set_waker(move || ctx.request_repaint());
             }
-            Ok(Box::new(IdeShell {
+            let mut shell = IdeShell {
                 app,
                 server,
                 waits: Vec::new(),
-            }))
+                registered_project: None,
+                registry_failure: None,
+            };
+            shell.sync_project_registration();
+            Ok(Box::new(shell))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -246,6 +296,248 @@ pub fn is_ide_project(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn registered_shell(config: &Path, project: &Path) -> IdeShell {
+        let mut settings = rustpy_settings::Settings {
+            reopen_last_project: false,
+            ..Default::default()
+        };
+        settings.set_open_project_in(rustpy_settings::OpenProjectIn::Ask);
+        let mut shell = IdeShell {
+            app: IdeApp::new(settings, Some(project.to_path_buf())),
+            server: Some(Server::start_secondary(config).unwrap()),
+            waits: Vec::new(),
+            registered_project: None,
+            registry_failure: None,
+        };
+        shell.sync_project_registration();
+        shell
+    }
+
+    #[test]
+    fn registry_tracks_accepted_project_changes_and_ignores_pending_questions() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(first.join(".rustpy")).unwrap();
+        std::fs::create_dir_all(second.join(".rustpy")).unwrap();
+        let mut shell = registered_shell(&config, &first);
+        let original = rustpy_cli::window_registry::find_project(&config, &first)
+            .unwrap()
+            .unwrap();
+        shell
+            .app
+            .open_cli_targets(&[OpenTarget::new(second.clone())], false);
+        shell.sync_project_registration();
+        assert_eq!(
+            shell.app.actual_current_project_root(),
+            Some(first.canonicalize().unwrap().as_path())
+        );
+        assert_eq!(
+            rustpy_cli::window_registry::find_project(&config, &first)
+                .unwrap()
+                .unwrap()
+                .id,
+            original.id
+        );
+        assert!(rustpy_cli::window_registry::find_project(&config, &second)
+            .unwrap()
+            .is_none());
+        shell.app.open_project(&second);
+        shell.sync_project_registration();
+        assert!(rustpy_cli::window_registry::find_project(&config, &first)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            rustpy_cli::window_registry::find_project(&config, &second)
+                .unwrap()
+                .unwrap()
+                .id,
+            original.id
+        );
+    }
+
+    #[test]
+    fn registration_publication_failure_retains_truth_and_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(first.join(".rustpy")).unwrap();
+        std::fs::create_dir_all(second.join(".rustpy")).unwrap();
+        let mut shell = registered_shell(&config, &first);
+        let original = rustpy_cli::window_registry::find_project(&config, &first)
+            .unwrap()
+            .unwrap();
+        let record = config
+            .join("windows")
+            .join(&original.id)
+            .join("window.json");
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        shell.app.open_project(&second);
+        shell.sync_project_registration();
+        assert!(
+            shell.registry_failure.is_some(),
+            "publication errors remain visible and pending"
+        );
+        assert_eq!(
+            shell.app.actual_current_project_root(),
+            Some(second.canonicalize().unwrap().as_path())
+        );
+        assert!(matches!(rustpy_cli::ipc::forward_window(&original, &[], false, None), Err(rustpy_cli::ipc::ForwardError::Rejected(_))), "endpoint proof must retain the accepted new project even when metadata publication fails");
+        std::fs::remove_dir(&record).unwrap();
+        shell.sync_project_registration();
+        assert!(shell.registry_failure.is_none());
+        assert_eq!(
+            shell.registered_project,
+            Some(Some(second.canonicalize().unwrap()))
+        );
+        assert_eq!(
+            rustpy_cli::window_registry::find_project(&config, &second)
+                .unwrap()
+                .unwrap()
+                .id,
+            original.id
+        );
+    }
+
+    #[test]
+    fn returning_to_previous_project_after_failed_publication_retries_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(first.join(".rustpy")).unwrap();
+        std::fs::create_dir_all(second.join(".rustpy")).unwrap();
+        let mut shell = registered_shell(&config, &first);
+        let original = rustpy_cli::window_registry::find_project(&config, &first)
+            .unwrap()
+            .unwrap();
+        let record = config
+            .join("windows")
+            .join(&original.id)
+            .join("window.json");
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        shell.app.open_project(&second);
+        shell.sync_project_registration();
+        assert!(shell.registry_failure.is_some());
+        std::fs::remove_dir(&record).unwrap();
+        shell.app.open_project(&first);
+        shell.sync_project_registration();
+        assert!(
+            shell.registry_failure.is_none(),
+            "returning to the earlier project must retry the failed publication"
+        );
+        let restored = rustpy_cli::window_registry::find_project(&config, &first)
+            .unwrap()
+            .expect("the restored project must have a published, authenticated endpoint");
+        assert_eq!(restored.id, original.id);
+        assert!(rustpy_cli::window_registry::find_project(&config, &second)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn routed_request_acknowledges_and_releases_wait_on_project_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(first.join(".rustpy")).unwrap();
+        std::fs::create_dir_all(second.join(".rustpy")).unwrap();
+        let file = first.join("wait.py");
+        std::fs::write(&file, "answer = 42\n").unwrap();
+        let mut shell = registered_shell(&config, &first);
+        let destination = rustpy_cli::window_registry::find_project(&config, &file)
+            .unwrap()
+            .unwrap();
+        let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
+        let forward = std::thread::spawn(move || {
+            let forwarded =
+                rustpy_cli::ipc::forward_window(&destination, &[OpenTarget::new(file)], true, None)
+                    .unwrap();
+            accepted_tx.send(forwarded.opened.clone()).unwrap();
+            forwarded.wait_closed()
+        });
+        let request = shell
+            .server
+            .as_ref()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(shell.accept_request(request));
+        assert_eq!(
+            accepted_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+            vec![first.join("wait.py").canonicalize().unwrap()]
+        );
+        assert_eq!(shell.waits.len(), 1);
+        shell.app.open_project(&second);
+        shell.serve(&egui::Context::default());
+        assert!(shell.waits.is_empty());
+        forward.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn queued_project_request_is_refused_after_an_accepted_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(first.join(".rustpy")).unwrap();
+        std::fs::create_dir_all(second.join(".rustpy")).unwrap();
+        let file = first.join("queued.py");
+        std::fs::write(&file, "answer = 42\n").unwrap();
+        let file = file.canonicalize().unwrap();
+        let server = Server::start_secondary(&dir.path().join("config")).unwrap();
+        server.set_project(Some(&first)).unwrap();
+        let destination =
+            rustpy_cli::window_registry::find_project(&dir.path().join("config"), &file)
+                .unwrap()
+                .unwrap();
+        let forward = std::thread::spawn(move || {
+            rustpy_cli::ipc::forward_window(&destination, &[OpenTarget::new(file)], true, None)
+        });
+        let request = server
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let settings = rustpy_settings::Settings {
+            reopen_last_project: false,
+            ..Default::default()
+        };
+        let mut shell = IdeShell {
+            app: IdeApp::new(settings, Some(first.clone())),
+            server: Some(server),
+            waits: Vec::new(),
+            registered_project: None,
+            registry_failure: None,
+        };
+        // The network thread accepted this request before the user switched.
+        shell.app.open_project(&second);
+        assert!(shell
+            .app
+            .cli_target_is_open(&second.canonicalize().unwrap()));
+        shell.accept_request(request);
+        let opened = shell
+            .app
+            .cli_target_is_open(&first.join("queued.py").canonicalize().unwrap());
+        let result = forward.join().unwrap();
+        assert!(
+            !opened,
+            "a queued request must not open files in the replacement project"
+        );
+        assert!(
+            result.is_err(),
+            "a stale destination must be refused rather than ACKed"
+        );
+        assert!(
+            shell.waits.is_empty(),
+            "refused requests must not install wait handles"
+        );
+    }
 
     #[test]
     fn startup_project_for_targets() {

@@ -290,6 +290,9 @@ impl IdeApp {
 
     pub(super) fn handle_notification_event(&mut self, ev: NotificationEvent, ctx: &egui::Context) {
         match ev {
+            NotificationEvent::Action(NotificationAction::RetrySetupWorkspace) => {
+                self.retry_setup_workspace_choice();
+            }
             NotificationEvent::Action(NotificationAction::OpenFile(path, line)) => match line {
                 Some(l) => self.goto_file_line(&path, l),
                 None => self.open_file(&path),

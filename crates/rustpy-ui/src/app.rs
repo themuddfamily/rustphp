@@ -77,6 +77,7 @@ mod tools_ui;
 mod undo_history;
 mod updates_ui;
 mod vcs_gutter;
+mod workspace_ui;
 
 use find_bar::FindBar;
 use local_history::{DiffDialog, LocalHistoryState, MarkdownMode};
@@ -462,6 +463,7 @@ enum Dialog {
     CloneRepo(Box<CloneState>),
     /// "This Window / New Window" or "discard unsaved changes" before a project opens.
     OpenProject(Box<project_open::OpenProjectState>),
+    WorkspacePersistence(workspace_ui::WorkspaceTransition),
     /// A message with OK; `then` is the dialog it interrupted.
     Notice {
         title: String,
@@ -599,6 +601,7 @@ pub struct IdeApp {
     /// Explicit per-file decoding choices, including unknown keys for round-trip compatibility.
     encoding_overrides: std::collections::HashMap<PathBuf, String>,
     encoding_generation: u64,
+    workspace_client: Option<workspace_ui::WorkspaceClient>,
     external_watches: std::collections::HashSet<PathBuf>,
     /// Macro recording: steps collected since Start.
     macro_recording: Option<Vec<String>>,
@@ -782,6 +785,7 @@ impl IdeApp {
             file_session: 0,
             encoding_overrides: Default::default(),
             encoding_generation: 0,
+            workspace_client: None,
             external_watches: Default::default(),
             macro_recording: None,
             macro_playing: false,
@@ -886,7 +890,9 @@ impl IdeApp {
         if !self.save_before_switching(&root) {
             return;
         }
-        self.save_workspace();
+        if !self.workspace_transition(workspace_ui::WorkspaceTransition::Switch(root.clone())) {
+            return;
+        }
         self.cancel_startup_terminal();
         self.forget_all_tabs();
         self.cancel_project_tasks();
@@ -896,7 +902,7 @@ impl IdeApp {
         // discovery probes (executes) the project's own venvs only once it is trusted.
         let trusted =
             rustpy_settings::trust_all_from_env() || self.settings.is_project_trusted(&root);
-        let ws = Workspace::load(&root);
+        let ws = self.begin_workspace(&root);
         self.encoding_generation = self.encoding_generation.wrapping_add(1);
         self.encoding_overrides = ws
             .file_encodings
@@ -982,6 +988,8 @@ impl IdeApp {
         self.start_indexing();
         self.restore_tool_window_layout(&ws.tool_windows);
         self.rebuild_file_index();
+        self.acknowledge_loaded_workspace_roots();
+        self.report_workspace_error();
     }
 
     fn record_recent(&mut self, path: &Path) {
@@ -1303,6 +1311,7 @@ impl IdeApp {
 
     /// Receives interpreter discovery results and applies the workspace choice.
     fn poll_interpreters(&mut self) {
+        let ws = self.effective_workspace();
         let Some(p) = &mut self.project else { return };
         let Some(rx) = &p.interpreter_rx else { return };
         let found = match rx.try_recv() {
@@ -1312,7 +1321,6 @@ impl IdeApp {
         };
         {
             p.interpreters = found;
-            let ws = Workspace::load(&p.root);
             let preferred = ws
                 .interpreter
                 .and_then(|path| p.interpreters.iter().find(|i| i.path == path).cloned());
@@ -1360,8 +1368,8 @@ impl IdeApp {
             p.interpreter = Some(i);
         }
         self.apply_interpreter_paths();
-        self.save_workspace();
         self.record_interpreter_choice(&path);
+        self.save_workspace();
     }
 
     /// Runs a configuration, opening the Run tool window.
@@ -5406,44 +5414,30 @@ impl IdeApp {
 
     /// Save per-file encoding choices without changing the editor session.
     /// Ordinary Save does not turn current tabs into startup session records.
-    fn persist_encoding_overrides(&self) {
-        let Some(project) = &self.project else { return };
-        let mut workspace = Workspace::load(&project.root);
-        let mut records: std::collections::BTreeMap<PathBuf, String> = workspace
-            .file_encodings
+    fn persist_encoding_overrides(&mut self) {
+        let mut workspace = self.effective_workspace();
+        workspace.file_encodings = self
+            .encoding_overrides
             .iter()
-            .map(|entry| (entry.path.clone(), entry.encoding.clone()))
+            .map(|(path, encoding)| rustpy_settings::FileEncodingOverride {
+                path: path.clone(),
+                encoding: encoding.clone(),
+            })
             .collect();
-        records.extend(
-            self.encoding_overrides
-                .iter()
-                .map(|(path, encoding)| (path.clone(), encoding.clone())),
-        );
-        workspace.file_encodings = records
-            .into_iter()
-            .map(|(path, encoding)| rustpy_settings::FileEncodingOverride { path, encoding })
-            .collect();
-        if let Err(error) = workspace.save(&project.root) {
-            log::warn!("cannot save file encoding choices: {error}");
-        }
+        self.commit_workspace(workspace, false);
     }
 
-    fn save_workspace(&self) {
-        let Some(p) = &self.project else { return };
-        let on_disk = Workspace::load(&p.root);
+    fn save_workspace(&mut self) -> bool {
+        let Some(p) = &self.project else { return true };
+        let on_disk = self.effective_workspace();
         let legacy_roots = !rustpy_project::project::ProjectModel::exists(&p.root);
         // Choices belong to files, including files that currently have no tab.
         // Retain unknown keys and records written while this session was open.
-        let mut file_encodings: std::collections::BTreeMap<PathBuf, String> = on_disk
-            .file_encodings
+        let file_encodings: std::collections::BTreeMap<PathBuf, String> = self
+            .encoding_overrides
             .iter()
-            .map(|entry| (entry.path.clone(), entry.encoding.clone()))
+            .map(|(path, encoding)| (path.clone(), encoding.clone()))
             .collect();
-        file_encodings.extend(
-            self.encoding_overrides
-                .iter()
-                .map(|(path, encoding)| (path.clone(), encoding.clone())),
-        );
         let mut ws = Workspace {
             open_files: self
                 .tabs
@@ -5475,7 +5469,7 @@ impl IdeApp {
                 .debug
                 .as_ref()
                 .map(|d| d.watches.iter().map(|w| w.expression.clone()).collect())
-                .unwrap_or_default(),
+                .unwrap_or_else(|| on_disk.watches.clone()),
             bookmarks: self
                 .bookmarks
                 .iter()
@@ -5508,9 +5502,7 @@ impl IdeApp {
             ..Default::default()
         };
         self.breakpoints.write_to(&mut ws);
-        if let Err(e) = ws.save(&p.root) {
-            log::warn!("cannot save workspace: {e}");
-        }
+        self.commit_workspace(ws, true)
     }
 
     fn set_status(&mut self, msg: impl Into<String>) {
@@ -11453,6 +11445,9 @@ impl IdeApp {
             Dialog::NewProject(st) => self.new_project_dialog(ctx, st),
             Dialog::CloneRepo(st) => self.clone_dialog(ctx, st),
             Dialog::OpenProject(st) => self.open_project_dialog(ctx, st),
+            Dialog::WorkspacePersistence(transition) => {
+                self.workspace_persistence_dialog(ctx, transition)
+            }
             Dialog::Notice { title, text, then } => self.notice_dialog(ctx, title, text, then),
             Dialog::QuickSwitch(st) => self.quick_switch_dialog(ctx, st),
         }
@@ -11739,12 +11734,7 @@ impl eframe::App for IdeApp {
             && self.frame_count > 5
         {
             self.startup_tasks_done = true;
-            let root = self
-                .project
-                .as_ref()
-                .map(|p| p.root.clone())
-                .unwrap_or_default();
-            let tasks = Workspace::load(&root).startup_tasks;
+            let tasks = self.effective_workspace().startup_tasks;
             let cfgs: Vec<RunConfig> = self
                 .project
                 .as_ref()

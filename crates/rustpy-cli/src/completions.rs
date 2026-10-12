@@ -340,7 +340,9 @@ mod tests {
     fn bash_completes_commands_options_and_values() {
         let Ok(bash) = which("bash") else { return };
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("rustpy.bash"), script(Shell::Bash)).unwrap();
+        // Keep the generated shell behavior while giving its probe an owned sink.
+        let fixture = script(Shell::Bash).replace("/dev/null", "./completion-probe.log");
+        std::fs::write(dir.path().join("rustpy.bash"), fixture).unwrap();
         std::fs::write(dir.path().join("project.py"), "").unwrap();
         let driver = r#"source ./rustpy.bash
 c() { COMP_WORDS=("$@"); COMP_CWORD=$((${#COMP_WORDS[@]} - 1)); COMPREPLY=(); _rustpy; echo "${COMPREPLY[*]}"; }

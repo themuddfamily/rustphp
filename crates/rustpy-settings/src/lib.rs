@@ -10,6 +10,11 @@ pub mod network;
 pub mod persist;
 pub mod tasks;
 pub mod ui_themes;
+pub mod workspace_store;
+pub use workspace_store::{
+    WorkspaceBreakpoints, WorkspaceError, WorkspaceLegacyRoots, WorkspacePatch, WorkspaceSession,
+    WorkspaceSessionLease, WorkspaceSnapshot, WorkspaceStore,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -1050,12 +1055,25 @@ impl Workspace {
     }
 
     pub fn load(project: &Path) -> Workspace {
-        let mut ws: Workspace = std::fs::read_to_string(Self::path_for(project))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
-        let saved_root = ws.root.take();
-        ws.map_paths(|p| {
+        match WorkspaceStore::new(project).load() {
+            Ok(snapshot) => snapshot.workspace().clone(),
+            Err(error) => {
+                log::warn!("cannot load workspace: {error}");
+                Self::default()
+            }
+        }
+    }
+
+    /// Checked loading; unlike the compatibility loader, errors are not defaults.
+    pub fn try_load(project: &Path) -> Result<Workspace, WorkspaceError> {
+        WorkspaceStore::new(project)
+            .load()
+            .map(|snapshot| snapshot.workspace().clone())
+    }
+
+    pub(crate) fn resolve_paths(&mut self, project: &Path) {
+        let saved_root = self.root.take();
+        self.map_paths(|p| {
             if p.is_relative() {
                 return Some(project.join(p));
             }
@@ -1072,29 +1090,18 @@ impl Workspace {
                 None => p.starts_with(project).then(|| p.to_path_buf()),
             }
         });
-        ws
     }
 
+    /// Checked atomic compatibility replacement. For concurrent edits use
+    /// WorkspaceStore patches; this legacy API has no caller baseline.
     pub fn save(&self, project: &Path) -> anyhow::Result<()> {
-        let path = Self::path_for(project);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut ws = self.clone();
-        ws.map_paths(|p| {
-            Some(
-                p.strip_prefix(project)
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|_| p.to_path_buf()),
-            )
-        });
-        ws.root = Some(project.to_path_buf());
-        std::fs::write(&path, serde_json::to_string_pretty(&ws)?)?;
-        Ok(())
+        WorkspaceStore::new(project)
+            .replace_compat(self)
+            .map_err(anyhow::Error::msg)
     }
 
     /// Applies `f` to every stored path; entries mapped to `None` are dropped.
-    fn map_paths(&mut self, f: impl Fn(&Path) -> Option<PathBuf>) {
+    pub(crate) fn map_paths(&mut self, f: impl Fn(&Path) -> Option<PathBuf>) {
         self.open_files = std::mem::take(&mut self.open_files)
             .into_iter()
             .filter_map(|mut o| {

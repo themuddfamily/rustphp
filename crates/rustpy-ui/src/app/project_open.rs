@@ -47,11 +47,11 @@ pub(super) fn decide_open(
 /// handing the folder back to this IDE (the single-instance launcher).
 pub(super) fn spawn_new_window(root: &Path) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
-    let mut child = std::process::Command::new(exe)
-        .arg("--new-window")
-        .arg(root)
-        .stdin(std::process::Stdio::null())
-        .spawn()?;
+    let mut child = rustpy_cli::instance::spawn_detached(
+        &exe,
+        &["--new-window".into(), root.display().to_string()],
+        &std::env::current_dir()?,
+    )?;
     // Reap the child when it exits so it does not linger as a zombie.
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -84,7 +84,11 @@ impl IdeApp {
     pub(super) fn open_in_new_window(&mut self, root: &Path) {
         // The new process reads settings.json: write this window's state first.
         let _ = self.settings.save();
-        self.save_workspace();
+        if !self.workspace_transition(workspace_ui::WorkspaceTransition::NewWindow(
+            root.to_path_buf(),
+        )) {
+            return;
+        }
         match spawn_new_window(root) {
             Ok(()) => self.set_status(format!("Opening {} in a new window", root.display())),
             Err(e) => self.set_status(format!("Cannot start a new window: {e}")),
@@ -232,22 +236,6 @@ impl IdeApp {
         self.save_workspace();
         self.set_status("Project trusted");
     }
-
-    /// Writes an explicitly chosen interpreter to `workspace.json` (`save_workspace`
-    /// keeps the recorded one in safe mode and while discovery runs).
-    pub(super) fn record_interpreter_choice(&self, path: &Path) {
-        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
-            return;
-        };
-        let mut ws = Workspace::load(&root);
-        if ws.interpreter.as_deref() == Some(path) {
-            return;
-        }
-        ws.interpreter = Some(path.to_path_buf());
-        if let Err(e) = ws.save(&root) {
-            log::warn!("cannot save workspace: {e}");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -328,7 +316,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = Settings::default();
         settings.trust_project(dir.path());
-        let mut app = IdeApp::new(settings, Some(dir.path().to_path_buf()));
         let (tx, rx) = crossbeam_channel::unbounded();
         let interpreter = rustpy_project::Interpreter {
             path: dir.path().join("external/bin/python"),
@@ -345,6 +332,7 @@ mod tests {
         }
         .save(dir.path())
         .unwrap();
+        let mut app = IdeApp::new(settings, Some(dir.path().to_path_buf()));
         app.project.as_mut().unwrap().interpreter_rx = Some(rx);
         app.terminal_on_start = Some("echo ready".into());
         assert!(app.take_startup_terminal(5.0).is_none());
