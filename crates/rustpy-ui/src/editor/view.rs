@@ -725,6 +725,9 @@ pub fn show(
         let mut span_idx = spans.partition_point(|s| s.range.end() <= state.doc.line_range(first_line).start());
         let mut layouts: Vec<LineLayout> = Vec::with_capacity(last_row.saturating_sub(first_row));
         let default_color = rgb(cfg.scheme.editor.foreground);
+        let hidden_comments: std::collections::HashMap<_, _> = rows.iter().take(last_row).skip(first_row)
+            .map(|&line| (line, super::doc_render::hidden_inline_comment_start(state, line)))
+            .collect();
         let all_hints = &state.inlay_hints;
         for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
             if (row_sub[row] != 0 && layouts.last().is_some_and(|l| l.line == line)) || doc_at_line(line).is_some() {
@@ -765,7 +768,7 @@ pub fn show(
                 }
                 span_idx += 1;
             }
-            let hidden_comment = super::doc_render::hidden_inline_comment_start(state, line);
+            let hidden_comment = hidden_comments.get(&line).copied().flatten();
             let hint_color = if cfg.theme.dark { Color32::from_rgb(0xA0, 0xA4, 0xA8) } else { Color32::from_rgb(0x70, 0x74, 0x78) };
             let push_plain = |job: &mut LayoutJob, a: usize, b: usize, tag: Option<HighlightTag>| {
                 if a == b {

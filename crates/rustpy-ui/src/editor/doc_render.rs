@@ -1482,7 +1482,7 @@ mod tests {
         assert_eq!(folded, vec![(1, 3)]);
         let comments = hidden_comment_lines(&mut state);
         assert_eq!(comments, vec![(3, 3)], "the region header remains visible");
-        assert_eq!(merge_hidden(&folded, comments), vec![(1, 3)]);
+        assert_eq!(merge_hidden(&folded, comments.into_iter()), vec![(1, 3)]);
         state.toggle_fold_at_line(0);
         assert!(state.hidden_line_ranges().is_empty());
         assert_eq!(hidden_comment_lines(&mut state), vec![(0, 0), (3, 3)]);
