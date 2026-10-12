@@ -1547,6 +1547,41 @@ pub fn absolute_targets(targets: &[OpenTarget], cwd: &Path) -> Vec<OpenTarget> {
 #[cfg(test)]
 mod control_tests {
     #[test]
+    fn tracked_response_queued_before_deadline_cannot_emit_after_expiry() {
+        use super::*;
+        let (_dir, _server, window) = fixture();
+        let request = request(&window, QuitControl::Prepare);
+        let (sender, receiver) = mpsc::channel();
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let incoming = IncomingControl {
+            request,
+            deadline,
+            expired: Arc::new(AtomicBool::new(false)),
+            reply: sender,
+        };
+        let delivery = incoming.respond_tracked(ControlStatus::Pending).unwrap();
+        let reply = receiver.recv().unwrap();
+        assert!(delivery.try_result().is_none());
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut socket, _) = listener.accept().unwrap();
+        while Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(deliver_control_reply(&mut socket, reply).is_err());
+        assert_eq!(
+            delivery.try_result().unwrap().unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        peer.set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let mut byte = [0];
+        assert!(
+            peer.read(&mut byte).is_err(),
+            "expired response reached the peer"
+        );
+    }
+    #[test]
     fn tracked_response_waits_for_real_write_and_reports_closed_socket_failure() {
         use super::*;
         let (_dir, _server, window) = fixture();
