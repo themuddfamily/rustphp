@@ -430,4 +430,68 @@ mod tests {
             s.style(HighlightTag::Comment).fg
         );
     }
+
+    #[test]
+    fn every_python_attribute_has_a_style_in_every_builtin_scheme() {
+        use HighlightTag::*;
+        let attributes = [
+            Keyword,
+            SoftKeyword,
+            Builtin,
+            Decorator,
+            String,
+            Bytes,
+            FString,
+            FStringBrace,
+            EscapeSequence,
+            Number,
+            Operator,
+            Parameter,
+            SelfParameter,
+            ClassDefinition,
+            FunctionDefinition,
+            Dunder,
+            Comment,
+            TodoComment,
+            Docstring,
+            TypeAnnotation,
+            KeywordArgument,
+        ];
+        for name in ColorScheme::builtin_names() {
+            let scheme = ColorScheme::by_name(name).unwrap();
+            for attribute in attributes {
+                assert!(
+                    scheme.styles.contains_key(&attribute),
+                    "{name}: {attribute:?}"
+                );
+                assert!(
+                    scheme.style(attribute).fg.is_some(),
+                    "{name}: {attribute:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn actual_python_spans_select_custom_context_styles() {
+        use HighlightTag::*;
+        let mut scheme = ColorScheme::darcula();
+        let parameter = TextStyle::fg(0x123456).bold();
+        let annotation = TextStyle::fg(0x654321).italic();
+        let keyword = TextStyle::fg(0xABCDEF);
+        scheme.styles.insert(Parameter, parameter);
+        scheme.styles.insert(TypeAnnotation, annotation);
+        scheme.styles.insert(KeywordArgument, keyword);
+        let source = "def f(value: User = 1): pass\nf(argument=1)\n";
+        let spans = crate::highlight_python(source);
+        for (needle, expected) in [
+            ("value", parameter),
+            ("User", annotation),
+            ("argument", keyword),
+        ] {
+            let offset = rustpy_core::TextSize::new(source.find(needle).unwrap() as u32);
+            let tag = crate::python::tag_at(&spans, offset).unwrap();
+            assert_eq!(scheme.style(tag), expected);
+        }
+    }
 }
