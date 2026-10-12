@@ -30,6 +30,27 @@ impl IdeApp {
         }
     }
 
+    /// New Scratch Buffer: reuse one of five numbered real files, never truncate.
+    pub(super) fn create_scratch_buffer(&mut self) {
+        self.create_scratch_buffer_in(&scratches::scratch_dir());
+    }
+    fn create_scratch_buffer_in(&mut self, dir: &Path) {
+        match scratches::next_buffer(dir) {
+            Ok(path) => {
+                self.open_file(&path); // Existing tab retains unsaved contents/history.
+                if let Some(project) = &mut self.project {
+                    project.tree.invalidate(dir);
+                    project.tree.expanded.insert(dir.to_path_buf());
+                }
+                self.set_status(format!(
+                    "Scratch buffer {}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+            Err(error) => self.set_status(format!("Cannot open scratch buffer: {error}")),
+        }
+    }
+
     /// Scratch file › Change Language: renames the extension and re-highlights open editors.
     pub(super) fn change_scratch_language(&mut self, path: &Path, ext: &str) {
         if let Some(i) = self
@@ -142,5 +163,37 @@ impl IdeApp {
         } else {
             self.focus_editor = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn actual_app_reuses_numbered_buffers_without_losing_unsaved_text_or_undo() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("scratches");
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.create_scratch_buffer_in(&dir);
+        assert_eq!(app.tabs.len(), 1);
+        let first = app.tabs[0].view.id;
+        app.tabs[0]
+            .state
+            .insert_text("π🙂 unsaved", &crate::editor::EditOptions::default());
+        assert!(app.tabs[0].state.doc.is_modified());
+        for _ in 1..scratches::BUFFER_COUNT {
+            app.create_scratch_buffer_in(&dir);
+        }
+        assert_eq!(app.tabs.len(), scratches::BUFFER_COUNT);
+        app.create_scratch_buffer_in(&dir);
+        assert_eq!(app.tabs[app.active.unwrap()].view.id, first);
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.doc.text(),
+            "π🙂 unsaved"
+        );
+        assert_eq!(std::fs::read(dir.join("buffer1.txt")).unwrap(), b"");
+        assert!(app.tabs[app.active.unwrap()].state.undo());
+        assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), "");
+        assert_eq!(app.tabs.len(), scratches::BUFFER_COUNT);
     }
 }

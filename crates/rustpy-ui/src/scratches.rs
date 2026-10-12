@@ -111,6 +111,59 @@ pub fn language_of(path: &Path) -> &'static str {
         .unwrap_or("Text")
 }
 
+/// Five numbered scratch buffers are reused without clearing their contents.
+/// Cursor lives outside the scratches listing; renamed language extensions are
+/// found by slot stem so a language change does not create a sixth buffer.
+pub const BUFFER_COUNT: usize = 5;
+pub fn next_buffer(dir: &Path) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let parent = dir.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "scratch directory has no parent",
+        )
+    })?;
+    let cursor = parent.join("scratch-buffer-next-slot");
+    let slot = match std::fs::read_to_string(&cursor) {
+        Ok(value) => value
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|slot| *slot < BUFFER_COUNT)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "invalid scratch buffer cursor")
+            })?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(error),
+    };
+    let stem = format!("buffer{}", slot + 1);
+    let mut matching = list(dir)
+        .into_iter()
+        .filter(|path| path.file_stem().is_some_and(|name| name == stem.as_str()));
+    let path = match matching.next() {
+        Some(path) => {
+            if matching.next().is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "multiple files occupy scratch buffer slot",
+                ));
+            }
+            path
+        }
+        None => {
+            let path = dir.join(format!("{stem}.txt"));
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            path
+        }
+    };
+    // This metadata never contains source text. Existing buffer bytes are untouched.
+    std::fs::write(cursor, format!("{}\n", (slot + 1) % BUFFER_COUNT))?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +220,26 @@ mod tests {
             "same language: unchanged"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn buffer_slots_reuse_contents_and_preserve_changed_language() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("scratches");
+        let first = next_buffer(&dir).unwrap();
+        std::fs::write(&first, "π🙂 preserved").unwrap();
+        let renamed = change_language(&first, "py").unwrap();
+        for n in 2..=BUFFER_COUNT {
+            assert_eq!(
+                next_buffer(&dir).unwrap().file_name().unwrap(),
+                format!("buffer{n}.txt").as_str()
+            );
+        }
+        assert_eq!(next_buffer(&dir).unwrap(), renamed);
+        assert_eq!(std::fs::read_to_string(renamed).unwrap(), "π🙂 preserved");
+        assert_eq!(list(&dir).len(), BUFFER_COUNT);
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("scratch-buffer-next-slot")).unwrap(),
+            "1\n"
+        );
     }
 }
