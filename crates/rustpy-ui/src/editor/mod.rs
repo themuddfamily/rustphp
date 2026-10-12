@@ -7,6 +7,7 @@ pub mod commands;
 pub mod console_code;
 pub mod diag_style;
 pub mod doc_render;
+pub mod emacs;
 pub mod find;
 pub mod hard_wrap;
 pub mod indent_options;
