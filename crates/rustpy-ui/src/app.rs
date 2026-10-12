@@ -30,6 +30,9 @@ mod editor_actions;
 #[cfg(test)]
 mod editor_transform_tests;
 mod encoding_ui;
+mod file_permissions;
+#[cfg(test)]
+mod file_permissions_tests;
 mod file_sync;
 mod file_templates_ui;
 mod find_bar;
@@ -354,6 +357,10 @@ enum LeftTool {
 enum Dialog {
     None,
     GoToLine(String),
+    MakeWritable {
+        document: rustpy_text::DocumentId,
+        request: file_permissions::WritableRequest,
+    },
     FileStructure {
         query: String,
         selected: usize,
@@ -611,6 +618,10 @@ pub struct IdeApp {
     external_changes: Vec<PathBuf>,
     /// Raw byte revisions of open files as last loaded, saved or acknowledged.
     disk_revisions: std::collections::HashMap<PathBuf, Option<rustpy_core::vfs::ContentRevision>>,
+    file_permissions:
+        std::collections::HashMap<rustpy_text::DocumentId, file_permissions::FilePermissionState>,
+    permission_viewers: std::collections::HashSet<rustpy_text::DocumentId>,
+    permissions_window_focused: bool,
     observed_revisions:
         std::collections::HashMap<PathBuf, Option<rustpy_core::vfs::ContentRevision>>,
     vfs: Arc<rustpy_core::vfs::Vfs>,
@@ -816,6 +827,9 @@ impl IdeApp {
             fs_dirty_since: None,
             external_changes: Vec::new(),
             disk_revisions: Default::default(),
+            file_permissions: Default::default(),
+            permission_viewers: Default::default(),
+            permissions_window_focused: false,
             observed_revisions: Default::default(),
             vfs: Arc::new(rustpy_core::vfs::Vfs::new()),
             fs_overflow: Default::default(),
@@ -1107,6 +1121,7 @@ impl IdeApp {
         {
             self.active = Some(i);
             self.focus_editor = true;
+            self.refresh_file_permissions(i);
             return;
         }
         // Only when the file is loaded: re-activating a tab must not hide a change made on disk since.
@@ -1224,6 +1239,7 @@ impl IdeApp {
                 let mut state = EditorState::from_text(&out, Language::PlainText);
                 state.path = Some(path.to_path_buf());
                 state.doc.set_read_only(true);
+                self.permission_viewers.insert(state.doc.identity());
                 self.push_tab(state);
                 self.set_status(format!("{} is a binary file (hex view)", path.display()));
                 return;
@@ -1289,6 +1305,9 @@ impl IdeApp {
                 );
                 self.attach_textmate_grammar(&mut state);
                 self.push_tab(state);
+                if let Some(index) = self.active {
+                    self.bind_file_permissions(index);
+                }
             }
             Err(e) => self.set_status(format!("Cannot open {}: {e}", path.display())),
         }
@@ -1422,6 +1441,9 @@ impl IdeApp {
         }
         if let Some(p) = &mut self.project {
             p.analysis = analysis;
+        }
+        for index in 0..self.tabs.len() {
+            self.refresh_file_permissions(index);
         }
     }
 
@@ -1752,6 +1774,9 @@ impl IdeApp {
                     }
                 }
             } else if let Some(text) = step.strip_prefix("text:") {
+                if let Some(index) = self.active {
+                    self.refresh_file_permissions(index);
+                }
                 if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                     tab.state.insert_text(text, &opts);
                 }
@@ -1762,6 +1787,9 @@ impl IdeApp {
 
     /// Runs editor-level actions (caret moves, edits) directly on the active editor state.
     fn dispatch_editor_action(&mut self, action: Action) -> bool {
+        if let Some(index) = self.active {
+            self.refresh_file_permissions(index);
+        }
         let opts = self.edit_options();
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
             return false;
@@ -2505,7 +2533,14 @@ impl IdeApp {
         let import_scope =
             index_ui::import_completion_scope(explicit, second_press, items.is_empty(), prefix);
         if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
-            log::info!("debug-completion: open explicit={explicit} prefix={prefix:?} prefix_start={prefix_start} caret={caret:?} first={:?}", items.iter().take(3).map(|i| (i.label.to_string(), i.insert.clone())).collect::<Vec<_>>());
+            log::info!(
+                "debug-completion: open explicit={explicit} prefix={prefix:?} prefix_start={prefix_start} caret={caret:?} first={:?}",
+                items
+                    .iter()
+                    .take(3)
+                    .map(|i| (i.label.to_string(), i.insert.clone()))
+                    .collect::<Vec<_>>()
+            );
         }
         self.completion = CompletionPopup {
             visible: !items.is_empty(),
@@ -3337,6 +3372,19 @@ impl IdeApp {
         }
         self.detached_bounds_pending = false;
         ctx.show_viewport_immediate(vp_id, builder, |ctx, class| {
+            if ctx.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Text(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::Key { pressed: true, .. }
+                            | egui::Event::PointerButton { pressed: true, .. }
+                    )
+                })
+            }) {
+                self.refresh_file_permissions(i);
+            }
             if class != egui::ViewportClass::EmbeddedWindow {
                 let (inner, outer) =
                     ctx.input(|input| (input.viewport().inner_rect, input.viewport().outer_rect));
@@ -4845,7 +4893,10 @@ impl IdeApp {
                     .iter()
                     .map(|f| format!("{f}={{self.{f}!r}}"))
                     .collect();
-                format!("{ind}def __repr__(self) -> str:\n{ind}    return f\"{{type(self).__name__}}({})\"\n", parts.join(", "))
+                format!(
+                    "{ind}def __repr__(self) -> str:\n{ind}    return f\"{{type(self).__name__}}({})\"\n",
+                    parts.join(", ")
+                )
             }
             "__str__" => format!("{ind}def __str__(self) -> str:\n{ind}    return repr(self)\n"),
             "__eq__" => {
@@ -4859,7 +4910,14 @@ impl IdeApp {
                 } else {
                     cmp.join(" and ")
                 };
-                format!("{ind}def __eq__(self, other: object) -> bool:\n{ind}    if not isinstance(other, type(self)):\n{ind}        return NotImplemented\n{ind}    return {cmp_expr}\n\n{ind}def __hash__(self) -> int:\n{ind}    return hash(({}))\n", if hash.is_empty() { "()".to_string() } else { format!("{},", hash.join(", ")) })
+                format!(
+                    "{ind}def __eq__(self, other: object) -> bool:\n{ind}    if not isinstance(other, type(self)):\n{ind}        return NotImplemented\n{ind}    return {cmp_expr}\n\n{ind}def __hash__(self) -> int:\n{ind}    return hash(({}))\n",
+                    if hash.is_empty() {
+                        "()".to_string()
+                    } else {
+                        format!("{},", hash.join(", "))
+                    }
+                )
             }
             "__lt__" => {
                 let key_expr = if fields.is_empty() {
@@ -4888,7 +4946,9 @@ impl IdeApp {
             }
             "property" => {
                 let name = fields.first().cloned().unwrap_or_else(|| "value".into());
-                format!("{ind}@property\n{ind}def {name}(self):\n{ind}    return self._{name}\n\n{ind}@{name}.setter\n{ind}def {name}(self, value) -> None:\n{ind}    self._{name} = value\n")
+                format!(
+                    "{ind}@property\n{ind}def {name}(self):\n{ind}    return self._{name}\n\n{ind}@{name}.setter\n{ind}def {name}(self, value) -> None:\n{ind}    self._{name} = value\n"
+                )
             }
             _ => {
                 format!("{ind}def test_something(self) -> None:\n{ind}    self.assertTrue(True)\n")
@@ -5167,6 +5227,7 @@ impl IdeApp {
                 if view::is_editor_action(a) {
                     let opts = self.edit_options();
                     if let Some(i) = self.active {
+                        self.refresh_file_permissions(i);
                         view::handle_editor_action(a, &mut self.tabs[i].state, &opts);
                     }
                     self.learn_observe(a);
@@ -5238,6 +5299,7 @@ impl IdeApp {
             notebook: None,
         });
         self.reconcile_document_markers();
+        self.prune_file_permissions();
         self.active = Some(self.tabs.len() - 1);
         self.focus_editor = true;
         if let (Some(p), Some(path)) = (
@@ -5355,6 +5417,7 @@ impl IdeApp {
     ) {
         self.snapshot_text(&path, pre_save_text, "Before Save");
         self.disk_revisions.insert(path.clone(), Some(revision));
+        self.bind_file_permissions(i);
         let written_encoding = self.tabs[i].state.doc.encoding();
         self.publish_encoding_override(&path, written_encoding);
         self.persist_encoding_overrides();
@@ -5541,6 +5604,16 @@ impl IdeApp {
         self.macro_record_action(action);
         use Action::*;
         match action {
+            ToggleReadOnly => {
+                if let Some(index) = self.active {
+                    self.toggle_file_read_only(index);
+                }
+            }
+            MakeWritable => {
+                if let Some(index) = self.active {
+                    self.request_make_writable(index);
+                }
+            }
             Save => {
                 if let Some(i) = self.active {
                     self.save_tab(i);
@@ -7059,6 +7132,8 @@ impl IdeApp {
                 item(ui, &mut pending, Action::CopyFile);
                 item(ui, &mut pending, Action::TrustProject);
                 item(ui, &mut pending, Action::CloseProject);
+                item(ui, &mut pending, Action::ToggleReadOnly);
+                item(ui, &mut pending, Action::MakeWritable);
                 item(ui, &mut pending, Action::InvalidateCaches);
                 let mut power_save = self.settings.power_save_mode;
                 if ui.checkbox(&mut power_save, Action::TogglePowerSaveMode.text()).on_hover_text("No background code analysis, completion popups while typing or semantic highlighting").clicked() {
@@ -7274,6 +7349,7 @@ impl IdeApp {
         for a in pending {
             if view::is_editor_action(a) {
                 if let Some(i) = self.active {
+                    self.refresh_file_permissions(i);
                     view::handle_editor_action(a, &mut self.tabs[i].state, &opts);
                     self.focus_editor = true;
                 }
@@ -7482,13 +7558,9 @@ impl IdeApp {
                     self.line_separator_widget(ui);
                     self.encoding_widget(ui);
                     self.indent_status_widget(ui);
-                    if read_only {
-                        let lock = ui.add(egui::Label::new(egui::RichText::new("read-only").color(theme.warning)).sense(Sense::click())).on_hover_text("This file is read-only (library/stub). Click to make a library source file writable.");
-                        if lock.clicked() {
-                            if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                                crate::editor::doc_render::make_writable(&mut t.state);
-                            }
-                        }
+                    let lock = ui.add(egui::Label::new(egui::RichText::new(if read_only { "🔒 read-only" } else { "🔓 writable" }).color(if read_only { theme.warning } else { theme.text_dim })).sense(Sense::click())).on_hover_text("Toggle the disk read-only attribute. Making a file writable asks for confirmation; protected viewers remain read-only.");
+                    if lock.clicked() {
+                        if let Some(index) = self.active { self.toggle_file_read_only(index); }
                     }
                     ui.label(egui::RichText::new(lang_name).color(theme.text_dim));
                     if overwrite {
@@ -7665,6 +7737,21 @@ impl IdeApp {
                 .rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
             return;
         };
+        if self.focus_editor
+            || ui.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Text(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::Key { pressed: true, .. }
+                            | egui::Event::PointerButton { pressed: true, .. }
+                    )
+                })
+            })
+        {
+            self.refresh_file_permissions(i);
+        }
         if self.detached == Some(i) {
             // A detached tab has one rendering owner. Rendering its EditorView
             // here as well would overwrite viewport state from the OS window.
@@ -7919,7 +8006,7 @@ impl IdeApp {
     fn after_editor(&mut self, ui: &mut egui::Ui, i: usize) {
         // Typing into a library or stub file: say why nothing happens (once per refusal).
         if self.tabs[i].state.take_read_only_refusal() {
-            self.set_status("This file is read-only (a library or stub file). Click \"read-only\" in the status bar to edit it");
+            self.request_make_writable(i);
         }
         let now = ui.input(|inp| inp.time);
         let (ctrl_click, typed, caret_rect, hovered, focused, version, caret) = {
@@ -7993,7 +8080,10 @@ impl IdeApp {
                     .all(rustpy_core::is_ident_continue))
         {
             if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
-                log::info!("debug-completion: lookup closed focused={focused} on_lookup={on_lookup} caret={caret:?} prefix_start={:?}", self.completion.prefix_start);
+                log::info!(
+                    "debug-completion: lookup closed focused={focused} on_lookup={on_lookup} caret={caret:?} prefix_start={:?}",
+                    self.completion.prefix_start
+                );
             }
             self.completion.visible = false;
             self.import_completion = None;
@@ -9859,6 +9949,39 @@ impl IdeApp {
                     self.dialog = Dialog::InterpreterPicker;
                 }
             }
+            Dialog::MakeWritable {
+                document,
+                mut request,
+            } => {
+                let mut answer = None;
+                let mut cancel_focused = false;
+                let mut open = true;
+                egui::Window::new("Make File Writable")
+                    .collapsible(false).resizable(false).open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.label("Change the file's disk attribute and allow editing?");
+                        ui.label(request.path().display().to_string());
+                        ui.label("Other permissions are preserved. Library reader protection is released only for this file.");
+                        ui.horizontal(|ui| {
+                            let make = ui.button("Make Writable");
+                            if request.take_initial_focus() { make.request_focus(); }
+                            if make.clicked() { answer = Some(true); }
+                            let cancel = ui.button("Cancel");
+                            cancel_focused = cancel.has_focus();
+                            if cancel.clicked() { answer = Some(false); }
+                        });
+                    });
+                if !open || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+                    answer = Some(false);
+                } else if ctx.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    answer = Some(!cancel_focused);
+                }
+                if let Some(confirm) = answer {
+                    self.answer_make_writable(document, request, confirm);
+                } else {
+                    self.dialog = Dialog::MakeWritable { document, request };
+                }
+            }
             Dialog::ConfirmClose { tab, then_exit } => {
                 let title = self
                     .tabs
@@ -11018,9 +11141,26 @@ impl IdeApp {
                         python.trim().to_string()
                     };
                     let script = match kind.as_str() {
-                        "ssh" => format!("#!/bin/sh\nexec ssh -o BatchMode=yes {} {} \"$@\"\n", target.trim(), py),
-                        "docker" => format!("#!/bin/sh\nexec docker run --rm -i -v {}:/work -w /work {} {} \"$@\"\n", root.display(), target.trim(), py),
-                        _ => format!("#!/bin/sh\nexec wsl.exe {} {} \"$@\"\n", if target.trim().is_empty() { String::new() } else { format!("-d {}", target.trim()) }, py),
+                        "ssh" => format!(
+                            "#!/bin/sh\nexec ssh -o BatchMode=yes {} {} \"$@\"\n",
+                            target.trim(),
+                            py
+                        ),
+                        "docker" => format!(
+                            "#!/bin/sh\nexec docker run --rm -i -v {}:/work -w /work {} {} \"$@\"\n",
+                            root.display(),
+                            target.trim(),
+                            py
+                        ),
+                        _ => format!(
+                            "#!/bin/sh\nexec wsl.exe {} {} \"$@\"\n",
+                            if target.trim().is_empty() {
+                                String::new()
+                            } else {
+                                format!("-d {}", target.trim())
+                            },
+                            py
+                        ),
                     };
                     let dir = Settings::config_dir().join("interpreters");
                     let _ = std::fs::create_dir_all(&dir);
@@ -11512,6 +11652,14 @@ impl eframe::App for IdeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.prune_file_permissions();
+        let focused = ui.input(|input| input.viewport().focused.unwrap_or(false));
+        if focused && !self.permissions_window_focused {
+            if let Some(index) = self.active {
+                self.refresh_file_permissions(index);
+            }
+        }
+        self.permissions_window_focused = focused;
         if self.coordinated_quit_committed || self.coordinated_quit_active() {
             // Committed draws only Close; uncommitted rejects native close and
             // renders the dedicated guard without ordinary publication callbacks.
@@ -11797,7 +11945,13 @@ impl eframe::App for IdeApp {
             }
         }
         let now_t = ctx.input(|i| i.time);
+        let previous_fs_dirty = self.fs_dirty_since;
         self.poll_fs_events(now_t);
+        if self.fs_dirty_since != previous_fs_dirty {
+            if let Some(index) = self.active {
+                self.refresh_file_permissions(index);
+            }
+        }
         if self.fs_dirty_since.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -12274,6 +12428,7 @@ impl eframe::App for IdeApp {
                 if view::is_editor_action(a) {
                     let opts = self.edit_options();
                     if let Some(i) = self.active {
+                        self.refresh_file_permissions(i);
                         view::handle_editor_action(a, &mut self.tabs[i].state, &opts);
                     }
                 } else {
@@ -12540,9 +12695,15 @@ fn file_template(kind: &str, file_name: &str) -> String {
         .collect();
     let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     match kind {
-        "python" => format!("\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"),
-        "unittest" => format!("import unittest\n\n\nclass {class_name}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"),
-        "pytest" => "import pytest\n\n\ndef test_something() -> None:\n    assert True\n".to_string(),
+        "python" => format!(
+            "\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"
+        ),
+        "unittest" => format!(
+            "import unittest\n\n\nclass {class_name}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+        ),
+        "pytest" => {
+            "import pytest\n\n\ndef test_something() -> None:\n    assert True\n".to_string()
+        }
         "stub" => "from typing import Any\n\ndef function(arg: Any) -> Any: ...\n".to_string(),
         "markdown" => format!("# {stem}\n\n"),
         "json" => "{\n}\n".to_string(),

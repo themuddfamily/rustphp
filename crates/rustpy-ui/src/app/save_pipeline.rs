@@ -263,6 +263,9 @@ impl IdeApp {
         })
     }
     pub(super) fn save_tab_prepared(&mut self, index: usize) -> bool {
+        if !self.refresh_file_permissions(index) {
+            return false;
+        }
         let Some(tab) = self.tabs.get(index) else {
             return false;
         };
@@ -272,6 +275,9 @@ impl IdeApp {
         if tab.image.is_some() || tab.state.doc.is_read_only() {
             let modified = tab.state.doc.is_modified()
                 || tab.notebook.as_ref().is_some_and(|notebook| notebook.dirty);
+            if modified && matches!(self.dialog, Dialog::None) {
+                self.request_make_writable(index);
+            }
             self.set_status(format!(
                 "{} is read-only{}",
                 path.display(),

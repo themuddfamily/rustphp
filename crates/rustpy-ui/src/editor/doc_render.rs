@@ -71,6 +71,8 @@ pub struct DocRender {
     library_source: bool,
     /// The user made this read-only library file writable ([`make_writable`]).
     unlocked: bool,
+    /// Filesystem/viewer guards are independent of reader-mode protection.
+    file_read_only: bool,
     /// The settings' "render by default" value last applied (`None`: apply it again).
     settings_default: Option<bool>,
     /// Whether docstrings render unless switched: the settings' default, or the
@@ -185,7 +187,7 @@ pub fn sync(state: &mut EditorState, settings: &EditorSettings) {
     }
     if state.doc_render.library_source && !state.doc_render.unlocked {
         if !settings.reader_mode.protect_library_sources {
-            state.doc.set_read_only(false);
+            state.doc.set_read_only(state.doc_render.file_read_only);
         } else if !state.doc.is_modified() {
             state.doc.set_read_only(true);
         }
@@ -623,9 +625,27 @@ pub fn make_writable(state: &mut EditorState) -> bool {
     if !library_source || !state.doc.is_read_only() {
         return false;
     }
-    state.doc.set_read_only(false);
+    state.doc.set_read_only(state.doc_render.file_read_only);
     state.doc_render.unlocked = true;
     true
+}
+
+/// Explicit reader protection, distinct from the filesystem lock.
+pub fn library_protected(state: &EditorState, settings: &EditorSettings) -> bool {
+    state.doc_render.library_source
+        && !state.doc_render.unlocked
+        && settings.reader_mode.protect_library_sources
+}
+
+/// Refresh a filesystem/viewer guard without allowing reader-mode sync to
+/// unlock it. The caller applies any independent library protection afterward.
+pub fn file_read_only(state: &EditorState) -> bool {
+    state.doc_render.file_read_only
+}
+
+pub fn set_file_read_only(state: &mut EditorState, read_only: bool) {
+    state.doc_render.file_read_only = read_only;
+    state.doc.set_read_only(read_only);
 }
 
 /// Once the interpreter's search paths are known, an open and unmodified
@@ -647,7 +667,7 @@ pub fn lock_library_file(
         return;
     }
     if !protect {
-        state.doc.set_read_only(false);
+        state.doc.set_read_only(state.doc_render.file_read_only);
     } else if !state.doc.is_modified() {
         state.doc.set_read_only(true);
     }
