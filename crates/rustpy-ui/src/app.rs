@@ -22,6 +22,7 @@ mod choice_popup;
 mod cli_requests;
 mod code_insight;
 mod console_exec;
+mod copy_reference_paths;
 mod copyright_ui;
 mod debugger_ui;
 mod diagnostics;
@@ -4183,54 +4184,6 @@ impl IdeApp {
         self.focus_editor = true;
     }
 
-    fn open_copy_path(&mut self) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
-            return;
-        };
-        let Some(path) = tab.state.path.clone() else {
-            return;
-        };
-        let root = self.project.as_ref().map(|p| p.root.clone());
-        let line = tab.state.doc.line_of(tab.state.primary().head()) + 1;
-        let mut items: Vec<(String, String)> = Vec::new();
-        items.push(("Absolute Path".into(), path.display().to_string()));
-        if let Some(root) = &root {
-            if let Ok(rel) = path.strip_prefix(root) {
-                items.push(("Path From Content Root".into(), rel.display().to_string()));
-            }
-        }
-        items.push((
-            "Path With Line Number".into(),
-            format!("{}:{}", path.display(), line),
-        ));
-        items.push((
-            "File Name".into(),
-            path.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        ));
-        if let Some(root) = &root {
-            if let Some(module) = self
-                .project
-                .as_ref()
-                .and_then(|p| code_insight::reference_module(&p.analysis.resolver, root, &path))
-            {
-                let crumbs = tab.state.breadcrumbs();
-                let mut reference = module;
-                for (c, _) in &crumbs {
-                    reference.push('.');
-                    reference.push_str(c.trim_end_matches("()"));
-                }
-                items.push(("Reference".into(), reference));
-            }
-        }
-        self.choice = Some(ChoicePopup::new(
-            ChoiceKind::CopyPath,
-            "Copy Path / Reference".into(),
-            items,
-        ));
-    }
-
     fn toggle_bookmark(&mut self, mnemonic: Option<char>) {
         self.reconcile_document_markers();
         let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
@@ -6610,8 +6563,8 @@ impl IdeApp {
                     ));
                 }
             }
-            CopyPath => self.open_copy_path(),
-            CopyReference => self.open_copy_path(),
+            CopyPath => self.open_copy_path_in_context(ctx),
+            CopyReference => self.copy_reference(ctx),
             CompleteStatement => self.complete_statement(),
             Unwrap => self.unwrap_statement(),
             ContextInfo => {
@@ -7252,7 +7205,7 @@ impl IdeApp {
                     }
                 });
                 ui.separator();
-                for a in [Action::Cut, Action::Copy, Action::CopyAsRichText, Action::CopyAsPlainText, Action::Paste, Action::PasteFromHistory, Action::PasteSimple, Action::CopyPath, Action::CompareWithClipboard, Action::CompareFiles, Action::LocalHistory, Action::ReloadFromDisk, Action::Synchronize] {
+                for a in [Action::Cut, Action::Copy, Action::CopyAsRichText, Action::CopyAsPlainText, Action::Paste, Action::PasteFromHistory, Action::PasteSimple, Action::CopyPath, Action::CopyReference, Action::CompareWithClipboard, Action::CompareFiles, Action::LocalHistory, Action::ReloadFromDisk, Action::Synchronize] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -8050,7 +8003,12 @@ impl IdeApp {
         let ctx = ui.ctx().clone();
         for ev in events {
             match ev {
-                ViewEvent::Action(a) => self.handle_action(a, &ctx),
+                ViewEvent::Action(a) => {
+                    // A context menu belongs to this rendered editor, including an inactive split.
+                    if !self.copy_action_for_tab(a, i) {
+                        self.handle_action(a, &ctx);
+                    }
+                }
                 ViewEvent::Zoom(d) => self.zoom += d,
                 ViewEvent::LargePaste(text) => self.dialog = Dialog::ConfirmPaste(text),
                 ViewEvent::Performed(a) => {
@@ -11925,9 +11883,7 @@ impl eframe::App for IdeApp {
         if self.test_panel.poll() || self.test_panel.is_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
-        if let Some(text) = self.pending_copy.take() {
-            ctx.copy_text(text);
-        }
+        self.flush_pending_copy(&ctx);
         if let Some(a) = self.pending_action.take() {
             self.handle_action(a, &ctx);
         }
@@ -12318,8 +12274,14 @@ impl eframe::App for IdeApp {
                         Some(TreeAction::Delete(path)) => self.open_tree_delete(path),
                         Some(TreeAction::LocalHistory(path)) => self.open_path_history(&path),
                         Some(TreeAction::CopyPath(path)) => {
-                            self.pending_copy = Some(path.display().to_string());
-                            self.set_status(format!("Copied {}", path.display()));
+                            self.open_copy_path_target(copy_reference_paths::CopyTarget::path(
+                                path,
+                            ));
+                        }
+                        Some(TreeAction::CopyReference(path)) => {
+                            self.copy_reference_target(copy_reference_paths::CopyTarget::path(
+                                path,
+                            ));
                         }
                         Some(TreeAction::Run(path)) => {
                             self.launch_path(&path, crate::run_context::RunMode::Run)

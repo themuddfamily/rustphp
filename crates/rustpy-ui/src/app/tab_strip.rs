@@ -26,6 +26,7 @@ enum TabEvent {
     SplitDown(usize),
     MoveToOppositeGroup(usize),
     CopyPath(usize),
+    CopyReference(usize),
     SelectInProject(usize),
     /// Drop the tab `id` next to tab `target` (after it when `after`), or at the
     /// end of `group` when there is no target.
@@ -406,9 +407,13 @@ impl IdeApp {
                 self.handle_action(action, ctx);
             }
             TabEvent::CopyPath(i) => {
-                if let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) {
-                    self.pending_copy = Some(path.display().to_string());
-                    self.set_status(format!("Copied {}", path.display()));
+                if let Some(target) = self.copy_target_for_tab(i) {
+                    self.open_copy_path_target(target);
+                }
+            }
+            TabEvent::CopyReference(i) => {
+                if let Some(target) = self.copy_target_for_tab(i) {
+                    self.copy_reference_target(target);
                 }
             }
             TabEvent::Move {
@@ -664,7 +669,8 @@ impl IdeApp {
                         }
                         if has_path {
                             ui.separator();
-                            item(ui, "Copy Path", TabEvent::CopyPath(i));
+                            item(ui, "Copy Path…", TabEvent::CopyPath(i));
+                            item(ui, "Copy Reference", TabEvent::CopyReference(i));
                             item(ui, "Select in Project View", TabEvent::SelectInProject(i));
                         }
                     });
@@ -746,6 +752,34 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_menus_use_clicked_background_tab_without_activation() {
+        let (directory, paths) = temp_files("copy-path-target", &["first.py", "other.py"]);
+        std::fs::write(
+            &paths[0],
+            "class Sample:\n    def method(self):\n        pass\n",
+        )
+        .unwrap();
+        let mut app = app_with(&paths);
+        let first = app.opened_editor_index(&paths[0]).unwrap();
+        app.tabs[first].state.go_to_line(3, Some(9));
+        let active = app.active;
+        let ctx = egui::Context::default();
+        app.handle_tab_event(TabEvent::CopyPath(first), &ctx);
+        let items = &app.choice.as_ref().unwrap().items;
+        assert!(items
+            .iter()
+            .any(|(name, value)| name == "Path With Line Number"
+                && value == &format!("{}:3", paths[0].display())));
+        assert_eq!(app.active, active);
+        // No project in this fixture: copying a reference cannot invent a module.
+        app.pending_copy = Some("old clipboard".into());
+        app.handle_tab_event(TabEvent::CopyReference(first), &ctx);
+        assert_eq!(app.pending_copy.as_deref(), Some("old clipboard"));
+        assert_eq!(app.active, active);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn identical_names_get_the_shortest_distinguishing_folders() {
