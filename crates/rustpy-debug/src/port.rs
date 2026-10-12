@@ -44,6 +44,7 @@ impl DebugPortLease {
         anyhow::bail!("Cannot allocate an unleased debug adapter port")
     }
 
+    #[cfg(test)]
     pub(crate) fn port(&self) -> u16 {
         self.port
     }
