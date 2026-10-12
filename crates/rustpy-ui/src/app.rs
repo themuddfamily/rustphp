@@ -33,8 +33,6 @@ mod encoding_ui;
 mod file_permissions;
 #[cfg(test)]
 mod file_permissions_tests;
-#[cfg(test)]
-mod navigation_scroll_tests;
 mod file_sync;
 mod file_templates_ui;
 mod find_bar;
@@ -51,6 +49,8 @@ mod local_history;
 mod menu_tests;
 mod navigation;
 mod navigation_bar;
+#[cfg(test)]
+mod navigation_scroll_tests;
 mod netsec_ui;
 mod notify_ui;
 mod param_info;

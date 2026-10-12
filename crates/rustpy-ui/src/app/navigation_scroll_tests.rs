@@ -34,13 +34,11 @@ fn app_center_requests_only_active_view_and_preserves_editor_state() {
     let mut app = app_with_two_tabs();
     let before: Vec<_> = app.tabs.iter().map(|t| t.state.selections()).collect();
     app.handle_action(Action::ScrollToCenter, &egui::Context::default());
-    assert!(
-        app.tabs[0]
-            .view
-            .center_request
-            .take_offset(100.0, 20.0, 100.0, 1000.0)
-            .is_some()
-    );
+    assert!(app.tabs[0]
+        .view
+        .center_request
+        .take_offset(100.0, 20.0, 100.0, 1000.0)
+        .is_some());
     assert_eq!(
         app.tabs[1]
             .view
