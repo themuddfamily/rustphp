@@ -105,6 +105,7 @@ impl StartupState {
             || (self.round.is_some()
                 && self.progress.as_ref().is_none_or(|progress| {
                     progress.pending != 0
+                        || progress.unsubmitted != 0
                         || progress.issues.iter().any(|issue| {
                             matches!(
                                 issue,
@@ -174,10 +175,19 @@ impl StartupState {
                 .progress
                 .as_ref()
                 .is_some_and(|progress| progress.pending == 0)
+            && self
+                .round
+                .as_ref()
+                .is_some_and(|round| round.unsubmitted_count() == 0)
         {
             return;
         }
-        if self.round.is_none() || (!self.started && server.is_none()) {
+        let submitting = !self.started
+            || self
+                .round
+                .as_ref()
+                .is_some_and(|round| round.unsubmitted_count() != 0);
+        if self.round.is_none() || (submitting && server.is_none()) {
             return;
         }
         let Ok(admission) = WindowAdmission::new(config)
@@ -191,14 +201,18 @@ impl StartupState {
         let global = self.global.clone();
         let program = self.program.clone();
         let cwd = self.cwd.clone();
-        // Initial spawning briefly owns the real Server, whose listener and waker
-        // remain live. Later receipt polling needs no Server and leaves GUI IPC live.
-        let parent = if started { None } else { server.take() };
+        // Each bounded submission pass briefly owns the real Server; its listener
+        // and waker remain live. Poll-only passes leave it in the GUI.
+        let parent = if submitting { server.take() } else { None };
         self.worker = Some(std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 admission.validate_identity().map_err(|error| error.to_string())?;
                 let progress = if let Some(parent) = &parent {
-                    round.restore_children(parent, &program, &global, &cwd, Duration::from_millis(500))
+                    if started {
+                        round.resume_children(parent, &program, &global, &cwd, Duration::from_millis(500))
+                    } else {
+                        round.restore_children(parent, &program, &global, &cwd, Duration::from_millis(500))
+                    }
                 } else {
                     round.poll_children(Duration::from_millis(50))
                 }.map_err(|error| error.to_string())?;
