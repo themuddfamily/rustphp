@@ -863,6 +863,18 @@ mod tests {
     fn prepared_guard_rechecks_current_workspace_domains() {
         type Change = fn(&mut IdeApp, &Path);
         let changes: &[(&str, Change)] = &[
+            ("disk baseline", |app, root| {
+                app.disk_revisions.insert(
+                    root.join("first.py"),
+                    Some(rustpy_core::vfs::ContentRevision::of(b"changed baseline")),
+                );
+            }),
+            ("observed disk revision", |app, root| {
+                app.observed_revisions.insert(
+                    root.join("first.py"),
+                    Some(rustpy_core::vfs::ContentRevision::of(b"observed change")),
+                );
+            }),
             ("tool layout", |app, _| app.layout.left_width += 31.0),
             ("recent files", |app, root| {
                 app.recent_files.push(root.join("recent.py"))
@@ -1029,6 +1041,59 @@ mod tests {
             token.is_cancelled(),
             "verified commit did not cancel actual owner"
         );
+        assert_eq!(app.tabs.len(), 2);
+    }
+    #[test]
+    fn prepared_guard_rechecks_current_debug_watch_expressions() {
+        let Some(python) = ["python3", "python"]
+            .into_iter()
+            .find_map(|name| which::which(name).ok())
+        else {
+            return;
+        };
+        let available = std::process::Command::new(&python)
+            .args(["-c", "import debugpy"])
+            .stdin(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        if !available.status.success() {
+            return;
+        }
+        let (dir, mut app) = fixture();
+        let script = dir.path().join("watch_owner.py");
+        std::fs::write(&script, "import time\ntime.sleep(60)\n").unwrap();
+        let mut cfg = rustpy_project::RunConfig::for_script(&script);
+        cfg.interpreter = Some(python);
+        app.debug = Some(
+            rustpy_debug::DebugSession::launch(777, &cfg, None, dir.path(), Default::default())
+                .unwrap(),
+        );
+        assert!(matches!(
+            app.prepare_coordinated_quit("watches"),
+            QuitProgress::PendingProcesses { .. }
+        ));
+        app.answer_coordinated_quit("watches", QuitAnswer::Continue);
+        app.answer_coordinated_quit("watches", QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } =
+            app.answer_coordinated_quit("watches", QuitAnswer::Discard)
+        else {
+            panic!("not prepared")
+        };
+        app.validate_coordinated_quit("watches", &guard)
+            .expect("unchanged retained debug owner matches");
+        app.debug
+            .as_mut()
+            .unwrap()
+            .watches
+            .push(rustpy_debug::Watch {
+                expression: "changed_watch".into(),
+                result: None,
+                error: None,
+            });
+        let rejected = app.validate_coordinated_quit("watches", &guard).is_err();
+        app.abort_coordinated_quit("watches");
+        app.debug.as_mut().unwrap().stop();
+        assert!(rejected, "prepared guard missed current watch expressions");
         assert_eq!(app.tabs.len(), 2);
     }
 }
