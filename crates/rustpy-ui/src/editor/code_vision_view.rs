@@ -188,7 +188,7 @@ pub fn paint(
                     usage.range.start(),
                     "code-vision-usages",
                 )),
-                Sense::click(),
+                Sense::CLICK,
             );
             ui.painter().galley(rect.min, galley, color);
             let response = response.on_hover_text(format!(
