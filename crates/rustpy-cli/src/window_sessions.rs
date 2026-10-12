@@ -1919,6 +1919,35 @@ mod tests {
     fn actual_newborn_unknown_is_polled_without_resubmission() {
         assert_eq!(actual_transport(1, true).len(), 1);
     }
+    #[test]
+    fn restore_checkpoint_preserves_distinct_welcome_logical_owners() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = [dir.path().join("project-0"), dir.path().join("project-1")];
+        for project in &projects {
+            std::fs::create_dir(project).unwrap();
+        }
+        let expected_projects = vec![Some(projects[0].clone()), Some(projects[1].clone()), None, None];
+        let store = checkpoint(dir.path(), &expected_projects);
+        let checkpoint = store.load().unwrap().checkpoint().unwrap().clone();
+        assert_eq!(checkpoint.windows.len(), 4);
+        let welcome_owners: Vec<_> = checkpoint.windows.iter()
+            .filter(|window| window.project.is_none())
+            .map(|window| window.owner.clone()).collect();
+        assert_eq!(welcome_owners.len(), 2);
+        assert_ne!(welcome_owners[0], welcome_owners[1]);
+        // The real TCP Server and Store feed production prepare_startup; no
+        // restoration planner is substituted by the fixture.
+        let own = ipc::Server::start_secondary(dir.path()).unwrap();
+        let round = round(dir.path(), &own);
+        let actual: Vec<_> = std::iter::once(round.primary())
+            .chain(round.children.iter())
+            .map(|plan| (plan.owner().clone(), plan.project.clone())).collect();
+        let expected: Vec<_> = checkpoint.windows.iter()
+            .map(|window| (window.owner.clone(), window.project.clone())).collect();
+        assert_eq!(actual, expected);
+        assert!(!round.issues().iter().any(|issue| matches!(issue, RestoreIssue::DuplicateProject(None))));
+    }
+
     // A short drive must not strand the remaining logical owners after the
     // first real OS child spends the budget in unpublished registry presence.
     #[cfg(unix)]
