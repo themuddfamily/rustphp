@@ -1893,19 +1893,7 @@ pub fn show(
                 if state.column_mode || mods.alt {
                     // Block selection: one caret per line between the anchor and the pointer.
                     let a = state.doc.offset_to_position(anchor);
-                    let (l0, l1) = (a.line.min(pos.line), a.line.max(pos.line));
-                    let mut carets = Vec::new();
-                    for line in l0..=l1 {
-                        let len = state.doc.line_text(line as usize).chars().count() as u32;
-                        let c0 = a.column.min(len);
-                        let c1 = pos.column.min(len);
-                        let s = state.doc.position_to_offset(Position::new(line, c0));
-                        let e = state.doc.position_to_offset(Position::new(line, c1));
-                        carets.push(Caret::new(s, e));
-                    }
-                    if !carets.is_empty() {
-                        state.set_carets(carets);
-                    }
+                    state.set_block_selection(a, pos);
                 } else {
                     let mut carets = state.carets.clone();
                     carets[0] = Caret::new(anchor, off);
@@ -3448,3 +3436,7 @@ mod appearance_tests;
 #[cfg(test)]
 #[path = "view_navigation_tests.rs"]
 mod navigation_tests;
+
+#[cfg(test)]
+#[path = "view_column_tests.rs"]
+mod column_tests;
