@@ -1,5 +1,8 @@
 //! Editor state: document + multiple carets + per-editor view flags.
 
+#[path = "virtual_space.rs"]
+pub mod virtual_space;
+
 use std::path::{Path, PathBuf};
 
 use std::collections::{HashMap, HashSet};
@@ -211,6 +214,8 @@ pub struct EditOptions {
     pub auto_close_quotes: bool,
     pub surround_selection: bool,
     pub smart_home: bool,
+    pub allow_caret_after_end_of_line: bool,
+    pub allow_caret_after_end_of_line_in_block_selection: bool,
     pub smart_backspace: bool,
     pub camel_humps: bool,
     /// Lines visible in the viewport (for page movement).
@@ -242,6 +247,8 @@ impl Default for EditOptions {
             auto_close_quotes: true,
             surround_selection: true,
             smart_home: true,
+            allow_caret_after_end_of_line: false,
+            allow_caret_after_end_of_line_in_block_selection: true,
             smart_backspace: true,
             camel_humps: false,
             page_lines: 30,
@@ -270,6 +277,9 @@ impl EditOptions {
             auto_close_quotes: e.auto_close_quotes,
             surround_selection: e.surround_selection_on_typing,
             smart_home: e.smart_home_end,
+            allow_caret_after_end_of_line: e.allow_caret_after_end_of_line,
+            allow_caret_after_end_of_line_in_block_selection: e
+                .allow_caret_after_end_of_line_in_block_selection,
             smart_backspace: e.smart_backspace,
             camel_humps: e.camel_humps_words,
             page_lines: 30,
@@ -303,6 +313,8 @@ pub struct EditorState {
     pub carets: Vec<Caret>,
     pub overwrite_mode: bool,
     pub column_mode: bool,
+    pub virtual_space: virtual_space::VirtualSpace,
+    pub sticky_selection: bool,
     /// Rainbow identifiers (set from settings each frame; changes invalidate the highlight cache).
     pub semantic_highlighting: bool,
     pub rainbow_brackets: bool,
@@ -385,6 +397,8 @@ impl EditorState {
             carets: vec![Caret::at(TextSize::new(0))],
             overwrite_mode: false,
             column_mode: false,
+            virtual_space: Default::default(),
+            sticky_selection: false,
             semantic_highlighting: false,
             rainbow_brackets: false,
             scroll_to_caret: true,
@@ -461,6 +475,8 @@ impl EditorState {
     /// [`EditorState::reload_from_bytes`] with a document decoded elsewhere
     /// (a background reload of a large file): the carets stay where they were.
     pub fn reload_from_document(&mut self, loaded: Document) {
+        self.clear_virtual_history();
+        self.sticky_selection = false;
         let carets: Vec<_> = self
             .carets
             .iter()
@@ -511,6 +527,11 @@ impl EditorState {
 
     pub fn has_selection(&self) -> bool {
         self.carets.iter().any(Caret::has_selection)
+            || (self.virtual_positions_enabled()
+                && (0..self.carets.len()).any(|i| {
+                    let position = self.virtual_caret(i);
+                    position.anchor != position.head
+                }))
     }
 
     /// Replaces all carets, clamping to the document and merging overlaps.
@@ -540,6 +561,7 @@ impl EditorState {
                             && (last.has_selection() && c.has_selection()))
                 } else {
                     c.sel.head == last.sel.head
+                        && (!self.virtual_space.enabled || c.goal_column == last.goal_column)
                 };
                 if overlaps {
                     let start = last.range().start().min(c.range().start());
@@ -556,7 +578,10 @@ impl EditorState {
             }
             merged.push(c);
         }
-        if let Some(idx) = merged.iter().position(|c| c.sel == primary.sel) {
+        if let Some(idx) = merged.iter().position(|c| {
+            c.sel == primary.sel
+                && (!self.virtual_space.enabled || c.goal_column == primary.goal_column)
+        }) {
             merged.swap(0, idx);
         }
         self.carets = merged;
@@ -615,6 +640,7 @@ impl EditorState {
         group: EditGroup,
         label: Option<&str>,
     ) -> bool {
+        let virtual_before = self.virtual_history_snapshot();
         let before = self.selections();
         let after: Vec<Selection> = new_carets.iter().map(|c| c.sel).collect();
         let mut sorted_edits = if self.auto_closers.is_empty() {
@@ -624,6 +650,7 @@ impl EditorState {
         };
         match self.doc.edit(edits, &before, &after, group, label) {
             Ok(()) => {
+                self.remember_virtual_history(virtual_before);
                 if !self.auto_closers.is_empty() {
                     // Closers move with the text; a closer whose character was replaced is gone.
                     sorted_edits.sort_by_key(|e| (e.range.start(), e.range.end()));
@@ -670,6 +697,7 @@ impl EditorState {
         match self.doc.undo() {
             Some(sels) => {
                 self.set_selections(sels);
+                self.restore_virtual_history();
                 true
             }
             None => false,
@@ -682,6 +710,7 @@ impl EditorState {
         match self.doc.redo() {
             Some(sels) => {
                 self.set_selections(sels);
+                self.restore_virtual_history();
                 true
             }
             None => false,
@@ -706,6 +735,7 @@ impl EditorState {
         self.last_op = LastOp::Other;
         self.auto_closers.clear();
         self.set_selections(selections);
+        self.restore_virtual_history();
         Ok(())
     }
 

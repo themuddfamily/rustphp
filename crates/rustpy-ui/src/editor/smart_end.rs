@@ -9,6 +9,10 @@ impl EditorState {
     /// retain the existing physical-end behavior. Whitespace-only lines toggle
     /// between column zero and their physical end; no trailing bytes are edited.
     pub fn move_line_end_with_opts(&mut self, select: bool, opts: &EditOptions) {
+        let select = select || self.sticky_selection;
+        let virtual_before: Vec<_> = (0..self.carets.len())
+            .map(|i| self.virtual_caret(i))
+            .collect();
         let carets: Vec<_> = self
             .carets
             .iter()
@@ -40,7 +44,25 @@ impl EditorState {
         for caret in &carets {
             self.reveal_offset(caret.head());
         }
-        self.set_carets(carets);
+        if self.virtual_space.enabled {
+            let positions = carets
+                .iter()
+                .zip(virtual_before)
+                .map(
+                    |(caret, before)| super::state::virtual_space::VirtualCaret {
+                        anchor: if select {
+                            before.anchor
+                        } else {
+                            self.doc.offset_to_position(caret.head())
+                        },
+                        head: self.doc.offset_to_position(caret.head()),
+                    },
+                )
+                .collect();
+            self.set_virtual_carets(positions);
+        } else {
+            self.set_carets(carets);
+        }
         self.last_op = LastOp::Other;
         self.scroll_to_caret = true;
     }

@@ -28,6 +28,11 @@ pub(crate) fn prepare(state: &EditorState, clipboard: &str) -> Option<StringPast
         || state.carets.len() != 1
         || state.column_mode
         || state.block.is_some()
+        || (0..state.carets.len()).any(|i| {
+            let virtual_caret = state.virtual_caret(i);
+            virtual_caret.anchor != state.doc.offset_to_position(state.carets[i].sel.anchor)
+                || virtual_caret.head != state.doc.offset_to_position(state.carets[i].head())
+        })
         || clipboard.is_empty()
     {
         return None;

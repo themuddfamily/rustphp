@@ -104,6 +104,7 @@ actions! {
     // As in PyCharm: press Ctrl twice and hold it, then Up/Down (see `EditorView::clones_caret`).
     AddCaretAbove => ("EditorCloneCaretAbove", "Clone Caret Above", []),
     AddCaretBelow => ("EditorCloneCaretBelow", "Clone Caret Below", []),
+    ToggleStickySelection => ("EditorToggleStickySelection", "Sticky Selection", []),
     ToggleColumnSelectionMode => ("EditorToggleColumnMode", "Column Selection Mode", ["Alt+Shift+Insert"]),
     DuplicateLine => ("EditorDuplicate", "Duplicate Line or Selection", ["Ctrl+D"]),
     DeleteLine => ("EditorDeleteLine", "Delete Line", ["Ctrl+Y"]),
