@@ -76,15 +76,30 @@ impl Patterns {
                 let base = offset + (raw.trim_end_matches(['\r', '\n']).len() - content.len());
                 let indent = content.len() - content.trim_start().len();
                 let mut matches = Vec::new();
-                for (priority, (regex, color)) in self.regex.iter().enumerate() {
-                    for found in regex.find_iter(content) {
-                        if matches.len() >= 5000 {
-                            break;
-                        }
-                        if !found.is_empty() {
-                            matches.push((found.start(), found.end(), priority, *color));
-                        }
-                    }
+                let mut iterators = self
+                    .regex
+                    .iter()
+                    .map(|(regex, color)| (regex.find_iter(content).peekable(), *color))
+                    .collect::<Vec<_>>();
+                // Merge bounded iterator heads: a dense earlier configured regex
+                // cannot hide an earlier source match from a later regex.
+                while matches.len() < 5000 {
+                    let next = iterators
+                        .iter_mut()
+                        .enumerate()
+                        .filter_map(|(priority, (iter, color))| {
+                            while iter.peek().is_some_and(|found| found.is_empty()) {
+                                iter.next();
+                            }
+                            iter.peek()
+                                .map(|found| (found.start(), found.end(), priority, *color))
+                        })
+                        .min_by_key(|entry| (entry.0, entry.2));
+                    let Some(candidate) = next else {
+                        break;
+                    };
+                    iterators[candidate.2].0.next();
+                    matches.push(candidate);
                 }
                 matches.sort_by_key(|entry| (entry.0, entry.2));
                 matches.dedup_by_key(|entry| entry.0);
@@ -256,6 +271,32 @@ mod tests {
             &source[usize::from(items[0].range.start())..usize::from(items[0].range.start()) + 4],
             "😀"
         );
+    }
+    #[test]
+    fn dense_late_first_pattern_cannot_hide_early_later_pattern() {
+        let settings = TodoSettings {
+            patterns: vec![
+                TodoPattern {
+                    regex: "z".into(),
+                    color: [1, 2, 3],
+                    ..Default::default()
+                },
+                TodoPattern {
+                    regex: "^ TODO".into(),
+                    color: [4, 5, 6],
+                    ..Default::default()
+                },
+            ],
+            multiline: false,
+        };
+        let source = format!("# TODO {}", "z".repeat(6000));
+        let items = Patterns::compile(&settings)
+            .unwrap()
+            .scan(&source, &python_comments(&source));
+        assert_eq!(items[0].color, [4, 5, 6]);
+        assert_eq!(items[0].range.start(), TextSize::new(1));
+        assert!(items[0].text.starts_with("TODO "));
+        assert!(items.len() <= 5000);
     }
     #[test]
     fn invalid_patterns_fail_and_empty_configuration_disables_matches() {
