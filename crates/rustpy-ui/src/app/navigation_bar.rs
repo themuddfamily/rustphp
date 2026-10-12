@@ -365,28 +365,47 @@ impl IdeApp {
                     if entries.is_empty() {
                         ui.label("No matching files or folders");
                     }
-                    egui::ScrollArea::vertical()
-                        .max_height(350.0)
-                        .show(ui, |ui| {
-                            for (index, entry) in entries.into_iter().enumerate() {
-                                let label = format!(
-                                    "{}{}",
-                                    entry.name,
-                                    if entry.directory { "/" } else { "" }
-                                );
-                                let response = ui
-                                    .selectable_label(index == state.selected, label)
-                                    .on_hover_text(entry.path.display().to_string());
-                                if index == state.selected {
-                                    response.scroll_to_me(Some(egui::Align::Center));
+                    let chooser_scroll =
+                        egui::ScrollArea::vertical()
+                            .max_height(350.0)
+                            .show(ui, |ui| {
+                                for (index, entry) in entries.into_iter().enumerate() {
+                                    let label = format!(
+                                        "{}{}",
+                                        entry.name,
+                                        if entry.directory { "/" } else { "" }
+                                    );
+                                    let response = ui
+                                        .selectable_label(index == state.selected, label)
+                                        .on_hover_text(entry.path.display().to_string());
+                                    if index == state.selected {
+                                        response.scroll_to_me(Some(egui::Align::Center));
+                                    }
+                                    #[cfg(test)]
+                                    remember_nav_hit(
+                                        &ctx,
+                                        entry.path.clone(),
+                                        false,
+                                        response.rect,
+                                    );
+                                    if response.clicked() {
+                                        self.nav_bar_choose(&mut state, entry);
+                                    }
                                 }
-                                #[cfg(test)]
-                                remember_nav_hit(&ctx, entry.path.clone(), false, response.rect);
-                                if response.clicked() {
-                                    self.nav_bar_choose(&mut state, entry);
-                                }
-                            }
-                        });
+                            });
+                    #[cfg(test)]
+                    ctx.data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::new("nav_bar_test_scroll"),
+                            (
+                                chooser_scroll.state.offset.y,
+                                chooser_scroll.inner_rect,
+                                chooser_scroll.content_size.y,
+                            ),
+                        )
+                    });
+                    #[cfg(not(test))]
+                    let _ = chooser_scroll;
                 });
             if let Some(window) = window {
                 regions.push(window.response.rect);
@@ -690,6 +709,84 @@ mod tests {
         assert!(!app.nav_bar_state(&ctx).focused);
         assert!(!app.navigation_bar_keys(&ctx));
         assert_eq!(active_path(&app), dir.0.join("main.py"));
+    }
+
+    #[test]
+    fn manual_wheel_offset_survives_idle_frames_and_keyboard_reveals_selection() {
+        let dir = Scratch::new();
+        for n in 0..100 {
+            std::fs::write(dir.0.join(format!("zfile_{n:03}.py")), "value = 1\n").unwrap();
+        }
+        let mut app = dir.app();
+        let ctx = egui::Context::default();
+        app.focus_navigation_bar(&ctx);
+        key(&mut app, &ctx, egui::Key::ArrowDown);
+        for _ in 0..20 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let scroll = |ctx: &egui::Context| {
+            ctx.data(|d| d.get_temp::<(f32, egui::Rect, f32)>(egui::Id::new("nav_bar_test_scroll")))
+                .unwrap()
+        };
+        let (initial_offset, viewport, content_height) = scroll(&ctx);
+        assert!(
+            content_height > viewport.height() * 3.0,
+            "fixture must need scrolling"
+        );
+        assert!(
+            initial_offset < 100.0,
+            "selected main.py begins near the top"
+        );
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(viewport.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -500.0),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        // Let egui's smooth wheel motion finish before measuring persistence.
+        for _ in 0..40 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let manual_offset = scroll(&ctx).0;
+        assert!(
+            manual_offset > 200.0,
+            "wheel must move away from selected row: {manual_offset}"
+        );
+        for _ in 0..12 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        assert!(
+            (scroll(&ctx).0 - manual_offset).abs() < 1.0,
+            "idle render must preserve manual browsing offset"
+        );
+        key(&mut app, &ctx, egui::Key::End);
+        for _ in 0..40 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let (keyboard_offset, viewport, _) = scroll(&ctx);
+        let state = app.nav_bar_state(&ctx);
+        let entries = state.matches();
+        assert_eq!(state.selected, entries.len() - 1);
+        assert!(
+            keyboard_offset > manual_offset + 200.0,
+            "keyboard must reveal distant selection"
+        );
+        let hits = frame(&mut app, &ctx, vec![]);
+        let row = hits
+            .iter()
+            .find(|(path, crumb, _)| !crumb && path == &entries[state.selected].path)
+            .unwrap()
+            .2;
+        assert!(
+            viewport.intersects(row),
+            "keyboard-selected row must be visible"
+        );
     }
 
     #[test]
