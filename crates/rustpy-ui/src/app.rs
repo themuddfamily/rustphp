@@ -6931,6 +6931,16 @@ impl IdeApp {
                 let _ = key;
             }
         }
+        if self.completion.visible
+            && editor_focused
+            && self.editor_keyboard()
+            && self.caret_in_template_variable()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+        {
+            self.completion.visible = false;
+            self.import_completion = None;
+            self.next_template_stop();
+        }
         if self.completion.visible {
             let n = self.completion.items.len();
             let consume = |ui: &mut egui::Ui, key: egui::Key| {
