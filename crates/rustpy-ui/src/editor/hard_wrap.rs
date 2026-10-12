@@ -44,6 +44,16 @@ impl EditorState {
                         && usize::from(t.range.start()) == start + indent.len()
                 });
             let prose = self.language == Language::PlainText;
+            // Directives attach to physical lines, even when trailing Python code.
+            if self.language.is_pythonic()
+                && tokens.iter().any(|token| {
+                    token.kind == SyntaxKind::COMMENT
+                        && range.contains(token.range.start())
+                        && protected_comment(&self.doc.slice(token.range))
+                })
+            {
+                continue;
+            }
             // Interpreter headers must remain on their original physical lines.
             if comment
                 && line < 2
@@ -137,6 +147,28 @@ impl EditorState {
         self.apply(edits, carets, EditGroup::Separate, Some("Hard Wrap"));
     }
 }
+fn protected_comment(comment: &str) -> bool {
+    let text = comment.to_ascii_lowercase();
+    // Conservatively preserve prose mentioning these markers too: wrapping a
+    // line directive can change inspections, type checking, formatting or folds.
+    [
+        "noqa",
+        "type: ignore",
+        "pylint:",
+        "fmt:",
+        "ruff:",
+        "editor-fold",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+        || text
+            .trim_start_matches('#')
+            .trim_start()
+            .split_whitespace()
+            .next()
+            .is_some_and(|word| matches!(word, "region" | "endregion"))
+}
+
 fn width(s: &str, tab: usize) -> usize {
     s.chars()
         .fold(0, |col, c| col + char_width(c, tab.max(1), col))
@@ -270,5 +302,28 @@ mod tests {
             visual_guide_columns(79, &[120, 0, 79, 80, 80]),
             vec![79, 80, 120]
         );
+    }
+    #[test]
+    fn physical_line_directives_are_preserved_while_comment_prose_wraps() {
+        for text in [
+            "# noqa: E501 a long explanation that must remain attached",
+            "# type: ignore[assignment] a long explanation of the suppression",
+            "# pylint: disable=invalid-name a long explanation",
+            "# fmt: skip a deliberately formatted long line",
+            "# ruff: noqa: E501 a long suppression explanation",
+            "#region a long named folding section that must stay intact",
+            "# endregion a long named folding section",
+            "# <editor-fold desc=\"a long named section\">",
+            "values = [alpha, beta, gamma]  # noqa: E501",
+        ] {
+            let mut e = EditorState::from_text(text, Language::Python);
+            end(&mut e);
+            e.insert_text(" more", &opts(20));
+            assert_eq!(e.doc.text(), format!("{text} more"));
+        }
+        let mut prose = EditorState::from_text("# ordinary comment prose", Language::Python);
+        end(&mut prose);
+        prose.insert_text(" continues", &opts(20));
+        assert_eq!(prose.doc.text(), "# ordinary comment\n# prose continues");
     }
 }
