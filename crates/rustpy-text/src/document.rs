@@ -107,6 +107,16 @@ pub struct ContentCheckpoint {
     incarnation: Arc<()>,
 }
 
+impl ContentCheckpoint {
+    pub(crate) fn quit_guard_state(&self) -> (u64, u64, *const ()) {
+        (
+            self.content_id,
+            self.save_generation,
+            Arc::as_ptr(&self.incarnation),
+        )
+    }
+}
+
 /// A fully validated conversion prepared without changing the document.
 /// Bytes are the exact disk representation; edits use normalized document
 /// coordinates. Publication consumes the plan and rejects stale revisions.
@@ -527,6 +537,29 @@ impl Document {
         self.mixed_line_endings = format.mixed_line_endings;
     }
 
+    /// Observational identity/history state for staged close coordination; no text copy.
+    pub fn quit_guard_state(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.identity(),
+                self.version,
+                self.content_id,
+                self.next_content_id,
+                self.saved_content_id,
+                self.save_generation,
+                self.format(),
+                self.saved_format,
+                self.read_only,
+                self.undo.quit_guard_state(),
+                &self.markers,
+                self.marker_frames
+                    .iter()
+                    .map(|(token, markers)| (token, markers))
+                    .collect::<Vec<_>>()
+            )
+        )
+    }
     pub fn version(&self) -> u64 {
         self.version
     }

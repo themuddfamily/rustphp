@@ -20,6 +20,7 @@ pub struct NotebookTab {
     editing: Option<usize>,
     focus_cell: Option<usize>,
     kernel: Option<CellRunner>,
+    process_epoch: u64,
     pub kernel_error: Option<String>,
     /// The model changed since the document text was last synced.
     pub dirty: bool,
@@ -128,6 +129,23 @@ fn highlight_job(
 }
 
 impl NotebookTab {
+    /// Observational identity of the retained process owner; does not poll it.
+    pub(crate) fn quit_process_state(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.process_epoch,
+                self.kernel.as_ref().map(|owner| owner as *const _)
+            )
+        )
+    }
+    pub(crate) fn stop_quit_process(&mut self) {
+        self.shutdown();
+    }
+    pub(crate) fn owns_quit_process(&self) -> bool {
+        self.kernel.is_some()
+    }
+
     pub fn open(path: &Path) -> anyhow::Result<NotebookTab> {
         let mut nb = Notebook::load(path)?;
         if nb.cells.is_empty() {
@@ -152,6 +170,7 @@ impl NotebookTab {
             editing: None,
             focus_cell: None,
             kernel: None,
+            process_epoch: 0,
             kernel_error: None,
             dirty: false,
             textures: HashMap::new(),
@@ -191,6 +210,7 @@ impl NotebookTab {
         }
         match CellRunner::start(interpreter, cwd, &[], "") {
             Ok(k) => {
+                self.process_epoch = crate::app::window_lifecycle::next_process_owner();
                 self.kernel = Some(k);
                 self.kernel_error = None;
                 true
