@@ -372,3 +372,145 @@ fn actual_typing_restarts_blink_and_insert_dispatch_preserves_unicode_undo() {
     assert_eq!(state.doc.text(), "界x\nnext");
     assert_eq!(state.primary().head(), TextSize::new(0));
 }
+
+fn method_stripes(frame: &Frame) -> Vec<[Pos2; 2]> {
+    let color = rgb(ColorScheme::darcula().editor.gutter_separator);
+    frame
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.color == color
+                    && (points[0].y - points[1].y).abs() < 0.01
+                    && points[1].x - points[0].x > 100.0 =>
+            {
+                Some(*points)
+            }
+            _ => None,
+        })
+        .collect()
+}
+fn filled_color_rects(frame: &Frame, color: Color32) -> Vec<Rect> {
+    frame
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == color && (r.rect.height() - 10.0).abs() < 0.01 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn actual_definition_stripes_follow_settings_and_hidden_fold_headers() {
+    let ctx = context();
+    let source =
+        "# heading\nclass Outer:\n    def inner(self):\n        pass\n\ndef after():\n    pass\n";
+    let mut state = EditorState::from_text(source, Language::Python);
+    let mut view = EditorView::new(egui::Id::new("appearance-methods"));
+    let mut settings = EditorSettings {
+        show_method_separators: true,
+        ..Default::default()
+    };
+    let expanded = paint(&ctx, &mut state, &mut view, &settings, 0.0, false, false);
+    let stripes = method_stripes(&expanded);
+    assert_eq!(
+        stripes.len(),
+        3,
+        "class, nested method and later function boundaries"
+    );
+    assert!(stripes.windows(2).all(|s| s[0][0].y < s[1][0].y));
+    state.toggle_fold_at_line(1);
+    let folded = paint(&ctx, &mut state, &mut view, &settings, 0.1, false, false);
+    assert_eq!(
+        method_stripes(&folded).len(),
+        2,
+        "hidden nested header must not paint"
+    );
+    settings.show_method_separators = false;
+    assert!(method_stripes(&paint(
+        &ctx, &mut state, &mut view, &settings, 0.2, false, false
+    ))
+    .is_empty());
+    assert_eq!(state.doc.text(), source);
+    assert!(!state.doc.is_modified());
+}
+
+#[test]
+fn actual_css_swatches_are_distinct_exact_gutter_colors_and_obey_language_and_setting() {
+    let ctx = context();
+    let source = "a { color: #ff1234; background: #12abef; }\n";
+    let mut state = EditorState::from_text(source, Language::Css);
+    let mut view = EditorView::new(egui::Id::new("appearance-css"));
+    let mut settings = EditorSettings {
+        show_css_color_preview: true,
+        ..Default::default()
+    };
+    let shown = paint(&ctx, &mut state, &mut view, &settings, 0.0, false, false);
+    let red = filled_color_rects(&shown, Color32::from_rgb(255, 18, 52));
+    let blue = filled_color_rects(&shown, Color32::from_rgb(18, 171, 239));
+    assert_eq!(red.len(), 1);
+    assert_eq!(blue.len(), 1);
+    assert!(
+        red[0].right() <= blue[0].left(),
+        "two source colors get distinct swatch slots"
+    );
+    settings.show_css_color_preview = false;
+    let disabled = paint(&ctx, &mut state, &mut view, &settings, 0.1, false, false);
+    assert!(filled_color_rects(&disabled, Color32::from_rgb(255, 18, 52)).is_empty());
+    settings.show_css_color_preview = true;
+    state.language = Language::Python;
+    let python = paint(&ctx, &mut state, &mut view, &settings, 0.2, false, false);
+    assert!(filled_color_rects(&python, Color32::from_rgb(18, 171, 239)).is_empty());
+    assert_eq!(state.doc.text(), source);
+    assert!(!state.doc.is_modified());
+}
+
+#[test]
+fn actual_definition_and_color_caches_invalidate_on_equal_version_document_swap() {
+    let ctx = context();
+    let mut view = EditorView::new(egui::Id::new("appearance-cache-swap"));
+    let settings = EditorSettings {
+        show_method_separators: true,
+        show_css_color_preview: true,
+        ..Default::default()
+    };
+    let mut state = EditorState::from_text("# heading\ndef old(): pass\n", Language::Python);
+    let original_version = state.doc.version();
+    assert_eq!(
+        method_stripes(&paint(
+            &ctx, &mut state, &mut view, &settings, 0.0, false, false
+        ))
+        .len(),
+        1
+    );
+    let replacement = EditorState::from_text("plain = 1\n", Language::Python);
+    assert_eq!(replacement.doc.version(), original_version);
+    state = replacement;
+    assert!(method_stripes(&paint(
+        &ctx, &mut state, &mut view, &settings, 0.1, false, false
+    ))
+    .is_empty());
+    state = EditorState::from_text("a { color: #ff1234; }\n", Language::Css);
+    assert_eq!(
+        filled_color_rects(
+            &paint(&ctx, &mut state, &mut view, &settings, 0.2, false, false),
+            Color32::from_rgb(255, 18, 52)
+        )
+        .len(),
+        1
+    );
+    let replacement = EditorState::from_text("a { color: #12abef; }\n", Language::Css);
+    assert_eq!(replacement.doc.version(), state.doc.version());
+    state = replacement;
+    let final_frame = paint(&ctx, &mut state, &mut view, &settings, 0.3, false, false);
+    assert!(filled_color_rects(&final_frame, Color32::from_rgb(255, 18, 52)).is_empty());
+    assert_eq!(
+        filled_color_rects(&final_frame, Color32::from_rgb(18, 171, 239)).len(),
+        1
+    );
+    assert_eq!(state.doc.text(), "a { color: #12abef; }\n");
+    assert!(!state.doc.is_modified());
+}
