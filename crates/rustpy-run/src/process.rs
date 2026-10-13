@@ -7,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use once_cell::sync::Lazy;
 use regex::Regex;
 
@@ -647,10 +647,11 @@ mod tests {
         assert_eq!(s.status, SessionStatus::Exited(3));
         let text = s.text();
         assert!(text.contains("hello\n"), "{text}");
-        assert!(s
-            .output
-            .iter()
-            .any(|c| c.kind == OutputKind::Stderr && c.text.contains("err")));
+        assert!(
+            s.output
+                .iter()
+                .any(|c| c.kind == OutputKind::Stderr && c.text.contains("err"))
+        );
         assert!(text.contains("exit code 3"));
     }
 
@@ -745,9 +746,10 @@ mod tests {
         // A missing file is reported before launching; if it disappears in
         // between, the process reads an empty input instead of waiting forever.
         cfg.redirect_input = Some(PathBuf::from("missing.txt"));
-        assert!(cfg
-            .input_problem(dir.path())
-            .is_some_and(|p| p.contains("missing.txt")));
+        assert!(
+            cfg.input_problem(dir.path())
+                .is_some_and(|p| p.contains("missing.txt"))
+        );
         let mut s = RunSession::spawn(4, &cfg, None, dir.path());
         wait_for_exit(&mut s);
         assert_eq!(s.status, SessionStatus::Exited(0), "{}", s.text());
@@ -851,6 +853,24 @@ mod tests {
                 s.text()
             );
         }
+    }
+
+    #[test]
+    fn actual_command_receives_quoted_env_values_and_never_invalid_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(".env"),
+            "\u{feff}'TOKEN'='it\\'s'\nBAD=\"lost\"suffix\nUNICODE=λ🙂\n",
+        )
+        .unwrap();
+        let cfg = RunConfig {
+            env_files: vec![PathBuf::from(".env")],
+            ..Default::default()
+        };
+        let (_, _, _, env) = RunSession::command_for(&cfg, None, dir.path());
+        assert_eq!(env.get("TOKEN").map(String::as_str), Some("it's"));
+        assert_eq!(env.get("UNICODE").map(String::as_str), Some("λ🙂"));
+        assert!(!env.contains_key("BAD"));
     }
 
     #[test]

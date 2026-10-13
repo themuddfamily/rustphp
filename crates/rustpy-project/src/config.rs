@@ -382,7 +382,9 @@ fn lexical(path: &Path) -> PathBuf {
 /// Supported syntax (a python-dotenv compatible subset): `KEY=VALUE` lines
 /// with an optional `export ` prefix; blank lines and `#` comments (also after
 /// an unquoted value when preceded by whitespace); single-quoted values taken
-/// literally; double-quoted values with the escapes `\n`, `\t`, `\r`, `\"`,
+/// literally except escaped quote/backslash; single-quoted keys and a leading
+/// UTF-8 BOM are supported. Quoted values reject trailing non-comment text.
+/// Double-quoted values support the escapes `\n`, `\t`, `\r`, `\"`,
 /// `\\` and `\$`; `${VAR}` / `${VAR:-default}` expansion in unquoted and
 /// double-quoted values. Variables defined earlier in the file are visible
 /// to later lines, anything else is resolved with `lookup`. Lines without
@@ -397,7 +399,11 @@ pub fn parse_env_file(
     text: &str,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> (Vec<(String, String)>, Vec<String>) {
-    let chars: Vec<char> = text.chars().collect();
+    let chars: Vec<char> = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .chars()
+        .collect();
     let n = chars.len();
     let mut out: Vec<(String, String)> = Vec::new();
     let mut problems = Vec::new();
@@ -437,6 +443,10 @@ pub fn parse_env_file(
                 key = rest.trim().to_string();
             }
         }
+        let quoted_key = key.starts_with('\'') && key.ends_with('\'') && key.len() > 2;
+        if quoted_key {
+            key = key[1..key.len() - 1].to_string();
+        }
         i += 1; // '='
         while i < n && matches!(chars[i], ' ' | '\t') {
             i += 1;
@@ -453,7 +463,14 @@ pub fn parse_env_file(
             i += 1;
             let mut raw = String::new();
             while i < n && chars[i] != quote {
-                if quote == '"' && chars[i] == '\\' && i + 1 < n {
+                if quote == '\''
+                    && chars[i] == '\\'
+                    && i + 1 < n
+                    && matches!(chars[i + 1], '\\' | '\'')
+                {
+                    i += 1;
+                    raw.push(chars[i]);
+                } else if quote == '"' && chars[i] == '\\' && i + 1 < n {
                     i += 1;
                     match chars[i] {
                         'n' => raw.push('\n'),
@@ -492,6 +509,18 @@ pub fn parse_env_file(
                 skip_line(&mut i);
                 continue;
             }
+            let mut after = i + 1;
+            while after < n && matches!(chars[after], ' ' | '\t' | '\r') {
+                after += 1;
+            }
+            if after < n && chars[after] != '\n' && chars[after] != '#' {
+                problems.push(format!(
+                    "line {}: unexpected text after the quoted value of {key}; the line is ignored",
+                    line_of(open)
+                ));
+                skip_line(&mut i);
+                continue;
+            }
             skip_line(&mut i);
             if quote == '"' {
                 expand_env_refs(&raw, |name| resolve(name, &out)).replace('\u{E000}', "$")
@@ -510,7 +539,7 @@ pub fn parse_env_file(
             i = (i + 1).min(n);
             expand_env_refs(v.trim(), |name| resolve(name, &out))
         };
-        if key.is_empty() || key.contains(char::is_whitespace) {
+        if key.is_empty() || (!quoted_key && key.contains(char::is_whitespace)) {
             continue;
         }
         out.push((key, value));
@@ -878,6 +907,57 @@ mod tests {
     }
 
     #[test]
+    fn env_file_single_quote_escapes_and_quoted_keys_preserve_literal_expansion() {
+        assert_eq!(
+            parse(
+                "\u{feff}'TOKEN'='it\\'s \\\\ ${HOME_DIR}' # comment\n'WITH SPACE'=ok\nNEXT=visible\n"
+            ),
+            pairs(&[
+                ("TOKEN", "it's \\ ${HOME_DIR}"),
+                ("WITH SPACE", "ok"),
+                ("NEXT", "visible")
+            ])
+        );
+        assert_eq!(
+            parse("A='literal\\n\\q'\n"),
+            pairs(&[("A", "literal\\n\\q")])
+        );
+    }
+
+    #[test]
+    fn env_file_quoted_trailing_junk_is_reported_and_never_published() {
+        let (vars, problems) = parse_env_file(
+            "A=\"secret\"junk\nB='also' junk\nC=\"valid\" # comment\nAFTER=ready\n",
+            |_| None,
+        );
+        assert_eq!(vars, pairs(&[("C", "valid"), ("AFTER", "ready")]));
+        assert_eq!(problems.len(), 2);
+        assert!(problems[0].contains("line 1: unexpected text"));
+        assert!(problems[1].contains("line 2: unexpected text"));
+    }
+
+    #[test]
+    fn actual_env_file_loading_reports_bad_binding_and_preserves_override_order() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(".env"),
+            "\u{feff}'TOKEN'='it\\'s'\nBAD=\"lost\"suffix\nNEXT=λ🙂\n",
+        )
+        .unwrap();
+        let mut cfg = RunConfig {
+            env_files: vec![PathBuf::from(".env")],
+            ..Default::default()
+        };
+        cfg.env.insert("NEXT".into(), "explicit wins".into());
+        let (env, problems) = cfg.load_env(dir.path());
+        assert_eq!(env.get("TOKEN").map(String::as_str), Some("it's"));
+        assert_eq!(env.get("NEXT").map(String::as_str), Some("explicit wins"));
+        assert!(!env.contains_key("BAD"));
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains(".env: line 2: unexpected text"));
+    }
+
+    #[test]
     fn env_file_quotes_and_escapes() {
         let text = "S='single ${HOME_DIR} \\n kept'\nD=\"tab\\there\\nnew \\\"q\\\" \\$HOME_DIR\" # c\nM=\"line1\nline2\"\nAFTER=x\n";
         assert_eq!(
@@ -1068,10 +1148,14 @@ mod tests {
             ..Default::default()
         };
         // A relative script runs from the working directory (default: the root).
-        assert!(script("main.py", None)
-            .same_target(&RunConfig::for_script(Path::new("/proj/main.py")), root));
-        assert!(script("../app/main.py", Some("/proj/tools"))
-            .same_target(&script("/proj/app/./main.py", None), root));
+        assert!(
+            script("main.py", None)
+                .same_target(&RunConfig::for_script(Path::new("/proj/main.py")), root)
+        );
+        assert!(
+            script("../app/main.py", Some("/proj/tools"))
+                .same_target(&script("/proj/app/./main.py", None), root)
+        );
         assert!(
             !script("main.py", Some("/proj/app")).same_target(&script("/proj/main.py", None), root)
         );
@@ -1086,11 +1170,15 @@ mod tests {
             },
             ..Default::default()
         };
-        assert!(pytest("tests/test_a.py::TestK::test_x", "")
-            .same_target(&pytest("./tests/test_a.py::TestK::test_x", ""), root));
+        assert!(
+            pytest("tests/test_a.py::TestK::test_x", "")
+                .same_target(&pytest("./tests/test_a.py::TestK::test_x", ""), root)
+        );
         assert!(pytest("/proj/tests", "").same_target(&pytest("tests", ""), root));
-        assert!(!pytest("tests/test_a.py::test_x", "")
-            .same_target(&pytest("tests/test_a.py::test_y", ""), root));
+        assert!(
+            !pytest("tests/test_a.py::test_x", "")
+                .same_target(&pytest("tests/test_a.py::test_y", ""), root)
+        );
         // A `-k` / `-m` selection makes it another run (it can deselect the target's tests).
         assert!(!pytest("tests", "slow").same_target(&pytest("tests", ""), root));
         assert!(pytest("tests", "slow").same_target(&pytest("tests", " slow "), root));
@@ -1229,9 +1317,10 @@ mod tests {
         cfg.redirect_input = Some(PathBuf::from("in.txt"));
         assert_eq!(cfg.input_problem(dir.path()), None);
         cfg.redirect_input = Some(PathBuf::from("missing.txt"));
-        assert!(cfg
-            .input_problem(dir.path())
-            .is_some_and(|p| p.contains("missing.txt")));
+        assert!(
+            cfg.input_problem(dir.path())
+                .is_some_and(|p| p.contains("missing.txt"))
+        );
     }
 
     fn script_cfg(name: &str, script: &str, temporary: bool) -> RunConfig {
