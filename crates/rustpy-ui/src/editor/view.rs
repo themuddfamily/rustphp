@@ -1614,15 +1614,22 @@ pub fn show(
                 let cell = state.language == super::Language::Python && super::console_code::is_cell_marker(&state.doc.line_text(line));
                 if state.language == super::Language::Python && !cell {
                     // Python: a Run / Debug / Coverage / Profile menu below the icon.
-                    let menu = egui::Popup::menu(&r).show(|ui| {
-                        let mut chosen = None;
-                        for mode in crate::run_context::RunMode::ALL {
-                            if ui.button(format!("{}  {}", mode.icon(), mode.label())).clicked() {
-                                chosen = Some(mode);
+                    // The editor is rendered before navigation popups consume their keys.
+                    // A retained focused gutter response must not turn their Enter into a click.
+                    let menu = if cfg.keyboard {
+                        egui::Popup::menu(&r).show(|ui| {
+                            let mut chosen = None;
+                            for mode in crate::run_context::RunMode::ALL {
+                                if ui.button(format!("{}  {}", mode.icon(), mode.label())).clicked() {
+                                    chosen = Some(mode);
+                                }
                             }
-                        }
-                        chosen
-                    });
+                            chosen
+                        })
+                    } else {
+                        egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&r));
+                        None
+                    };
                     if let Some(mode) = menu.and_then(|m| m.inner) {
                         events.push(ViewEvent::GutterRunWith(line, mode));
                     }
