@@ -8,6 +8,77 @@ pub(super) enum ToolDimension {
 }
 
 impl IdeApp {
+    /// Annotate egui's real panel handles, preserving their pointer interaction
+    /// and Tab order while giving their focused keyboard owner resize commands.
+    pub(super) fn tool_panel_resize_accessibility(&mut self, ctx: &egui::Context) {
+        let keyboard = self.editor_keyboard() && !egui::Popup::is_any_open(ctx);
+        for (panel, dimension, visible, label, orientation, increase, decrease) in [
+            (
+                "project_panel",
+                ToolDimension::LeftWidth,
+                self.layout.left_visible,
+                "Left tool window width",
+                egui::accesskit::Orientation::Vertical,
+                egui::Key::ArrowRight,
+                egui::Key::ArrowLeft,
+            ),
+            (
+                "bottom_tools",
+                ToolDimension::BottomHeight,
+                self.bottom.is_some() && !self.floating_bottom && !self.bottom_maximized,
+                "Bottom tool window height",
+                egui::accesskit::Orientation::Horizontal,
+                egui::Key::ArrowUp,
+                egui::Key::ArrowDown,
+            ),
+        ] {
+            if !visible {
+                continue;
+            }
+            let id = egui::Id::new(panel).with("__resize");
+            let Some(response) = ctx.read_response(id) else {
+                continue;
+            };
+            if keyboard && response.has_focus() {
+                ctx.memory_mut(|memory| {
+                    memory.set_focus_lock_filter(
+                        id,
+                        egui::EventFilter {
+                            horizontal_arrows: matches!(dimension, ToolDimension::LeftWidth),
+                            vertical_arrows: matches!(dimension, ToolDimension::BottomHeight),
+                            ..Default::default()
+                        },
+                    )
+                });
+                for (key, increase) in [(increase, true), (decrease, false)] {
+                    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key)) {
+                        self.resize_tool_window_keyboard(dimension, increase, ctx);
+                        // Cancel cardinal traversal already queued for this key.
+                        ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+                    }
+                }
+            }
+            let size = match dimension {
+                ToolDimension::LeftWidth => self.layout.left_width,
+                ToolDimension::BottomHeight => self.layout.bottom_height,
+            };
+            ctx.accesskit_node_builder(id, |node| {
+                node.set_role(egui::accesskit::Role::Splitter);
+                node.set_label(label);
+                node.set_orientation(orientation);
+                node.set_numeric_value(f64::from(size));
+                node.set_description(match dimension {
+                    ToolDimension::LeftWidth => {
+                        "Use Left and Right arrow keys to resize; Tab moves to the next control."
+                    }
+                    ToolDimension::BottomHeight => {
+                        "Use Up and Down arrow keys to resize; Tab moves to the next control."
+                    }
+                });
+            });
+        }
+    }
+
     pub(super) fn resize_tool_window_keyboard(
         &mut self,
         dimension: ToolDimension,

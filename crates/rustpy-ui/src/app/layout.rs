@@ -659,6 +659,7 @@ impl IdeApp {
                 }
             }
         }
+        self.tool_panel_resize_accessibility(ctx);
     }
 
     /// The central editor area: centered at the right margin in the view modes.
