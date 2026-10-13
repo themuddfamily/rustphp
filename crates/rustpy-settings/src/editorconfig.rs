@@ -35,6 +35,9 @@ pub struct IdeCodeStyle {
     pub continuation_collections: Option<bool>,
     pub formatter_enabled: Option<bool>,
     pub smart_tabs: Option<bool>,
+    pub formatter_tags_enabled: Option<bool>,
+    pub formatter_off_tag: Option<String>,
+    pub formatter_on_tag: Option<String>,
     pub blank_lines_top_level: Option<usize>,
     pub blank_lines_in_class: Option<usize>,
 }
@@ -59,6 +62,15 @@ impl IdeCodeStyle {
                 .and_then(|v| parse_visual_guides(v)),
             formatter_enabled: boolean("ij_formatter_enabled"),
             smart_tabs: boolean("ij_smart_tabs"),
+            formatter_tags_enabled: boolean("ij_formatter_tags_enabled"),
+            formatter_off_tag: values
+                .get("ij_formatter_off_tag")
+                .filter(|v| v.len() <= 256 && !v.eq_ignore_ascii_case("unset"))
+                .cloned(),
+            formatter_on_tag: values
+                .get("ij_formatter_on_tag")
+                .filter(|v| v.len() <= 256 && !v.eq_ignore_ascii_case("unset"))
+                .cloned(),
             continuation_indent_size: if python {
                 values
                     .get("ij_continuation_indent_size")
@@ -290,6 +302,9 @@ pub fn resolve(file: &Path) -> EditorConfigProps {
         .extension()
         .is_some_and(|e| matches!(e.to_str(), Some("py" | "pyi" | "pyx" | "pxd")));
     let known = [
+        "ij_formatter_tags_enabled",
+        "ij_formatter_off_tag",
+        "ij_formatter_on_tag",
         "ij_smart_tabs",
         "ij_continuation_indent_size",
         "ij_python_use_continuation_indent_for_parameters",
@@ -573,5 +588,32 @@ mod smart_tabs_tests {
             assert_eq!(ec.ide.smart_tabs, expected);
             assert!(!ec.unsupported_ide.contains_key("ij_smart_tabs"));
         }
+    }
+}
+
+#[cfg(test)]
+mod formatter_control_tags_tests {
+    use super::*;
+    #[test]
+    fn tags_are_case_preserved_bounded_unset_and_bool_enabled() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".editorconfig"),"root=true\n[*]\nij_formatter_tags_enabled=TRUE\nij_formatter_off_tag=KEEP π\nij_formatter_on_tag=RESUME π\n[*.pyi]\nij_formatter_off_tag=unset\n").unwrap();
+        let ec = resolve(&root.path().join("a.py"));
+        assert_eq!(ec.ide.formatter_tags_enabled, Some(true));
+        assert_eq!(ec.ide.formatter_off_tag.as_deref(), Some("KEEP π"));
+        assert_eq!(ec.ide.formatter_on_tag.as_deref(), Some("RESUME π"));
+        assert_eq!(
+            resolve(&root.path().join("a.pyi")).ide.formatter_off_tag,
+            None
+        );
+        std::fs::write(
+            root.path().join(".editorconfig"),
+            format!("root=true\n[*]\nij_formatter_off_tag={}\n", "x".repeat(257)),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve(&root.path().join("a.py")).ide.formatter_off_tag,
+            None
+        );
     }
 }

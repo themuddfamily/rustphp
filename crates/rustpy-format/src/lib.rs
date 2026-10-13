@@ -49,6 +49,27 @@ pub enum QuoteStyle {
     Preserve,
 }
 
+/// Plain-text markers in actual Python comments; never matched inside strings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormatterTags {
+    pub off: String,
+    pub on: String,
+}
+impl FormatterTags {
+    fn is_off(&self, comment: &str) -> bool {
+        !self.off.is_empty() && comment.contains(&self.off)
+    }
+    fn is_on(&self, comment: &str) -> bool {
+        !self.on.is_empty() && comment.contains(&self.on)
+    }
+    pub fn has_start(&self, source: &str) -> bool {
+        let (tokens, _) = rustpy_syntax::tokenize(source);
+        tokens
+            .iter()
+            .any(|t| t.kind == COMMENT && self.is_off(&source[t.range]))
+    }
+}
+
 /// Tab indentation distinguishes syntactic block columns from alignment.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TabIndent {
@@ -99,6 +120,7 @@ pub struct FormatOptions {
     pub indent: usize,
     pub continuation_indent: Option<ContinuationIndent>,
     pub tabs: Option<TabIndent>,
+    pub formatter_tags: Option<FormatterTags>,
     pub max_line_length: usize,
     pub quote: QuoteStyle,
     /// A trailing comma inside brackets forces one element per line.
@@ -114,6 +136,7 @@ impl FormatOptions {
             indent: 4,
             continuation_indent: None,
             tabs: None,
+            formatter_tags: None,
             max_line_length: 88,
             quote: QuoteStyle::Double,
             magic_trailing_comma: true,
@@ -128,6 +151,7 @@ impl FormatOptions {
             indent: 4,
             continuation_indent: None,
             tabs: None,
+            formatter_tags: None,
             max_line_length: 120,
             quote: QuoteStyle::Preserve,
             magic_trailing_comma: true,
@@ -214,7 +238,12 @@ fn format_lf(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
         )));
     }
     let (tokens, _) = rustpy_syntax::tokenize(src);
-    let black_mode = uses_black_engine(opts).then(|| black::Mode {
+    let has_custom_tags = opts.formatter_tags.as_ref().is_some_and(|tags| {
+        tokens
+            .iter()
+            .any(|t| t.kind == COMMENT && tags.is_off(&src[t.range]))
+    });
+    let black_mode = (uses_black_engine(opts) && !has_custom_tags).then(|| black::Mode {
         line_length: opts.max_line_length,
         string_normalization: opts.quote == QuoteStyle::Double,
         magic_trailing_comma: opts.magic_trailing_comma,
@@ -600,6 +629,7 @@ enum Item {
     Verbatim {
         level: usize,
         text: String,
+        preserve_tail: bool,
     },
     Blank {
         count: usize,
@@ -792,6 +822,15 @@ impl<'a> Scanner<'a> {
             match t.kind {
                 WHITESPACE | EOF => {}
                 COMMENT => {
+                    if self
+                        .opts
+                        .formatter_tags
+                        .as_ref()
+                        .is_some_and(|tags| tags.is_off(self.text(t)))
+                    {
+                        i = self.scan_verbatim_region(i);
+                        continue;
+                    }
                     if self.cur.is_empty() && self.depth == 0 {
                         if is_fmt_off(self.text(t)) {
                             i = self.scan_verbatim_region(i);
@@ -971,7 +1010,29 @@ impl<'a> Scanner<'a> {
     /// Copies everything from the `# fmt: off` line through the `# fmt: on`
     /// line verbatim; returns the index of the first token after the region.
     fn scan_verbatim_region(&mut self, i: usize) -> usize {
-        let start_line = self.line_of(&self.tokens[i]);
+        let start_line = self
+            .cur
+            .first()
+            .map_or_else(|| self.line_of(&self.tokens[i]), |t| t.src_line);
+        // An inline marker opts out its whole logical statement, including
+        // an already-emitted one-line-suite header on the same physical line.
+        while self.items.last().is_some_and(|item| matches!(item, Item::Line {toks, ..} if toks.first().is_some_and(|t| t.src_line >= start_line))) {
+            self.items.pop();
+        }
+        self.cur.clear();
+        self.cur_trailing = None;
+        self.cur_preserve = false;
+        self.cur_skip = false;
+        self.partial_line = false;
+        self.virtual_levels = 0;
+        let first_comment = self.text(&self.tokens[i]);
+        let mut black_active = is_fmt_off(first_comment);
+        let mut custom_active = self
+            .opts
+            .formatter_tags
+            .as_ref()
+            .is_some_and(|tags| tags.is_off(first_comment));
+        let mut custom_region = custom_active;
         let level = self.comment_level(i, self.comment_column(&self.tokens[i]));
         let mut j = i + 1;
         let mut end_line = self.line_starts.len() - 1;
@@ -987,7 +1048,32 @@ impl<'a> Scanner<'a> {
                     self.level = self.level.saturating_sub(1);
                     self.indent_cols.pop();
                 }
-                COMMENT if is_fmt_on(self.text(tj)) => {
+                COMMENT => {
+                    let comment = self.text(tj);
+                    if is_fmt_off(comment) {
+                        black_active = true;
+                    }
+                    if is_fmt_on(comment) {
+                        black_active = false;
+                    }
+                    if let Some(tags) = &self.opts.formatter_tags {
+                        if tags.is_off(comment) {
+                            custom_active = true;
+                            custom_region = true;
+                        }
+                        if tags.is_on(comment) {
+                            custom_active = false;
+                        }
+                    }
+                    if !black_active && !custom_active && self.depth == 0 {
+                        end_line = self.line_of(tj);
+                        found = Some(j);
+                        break;
+                    }
+                }
+                L_PAREN | L_BRACK | L_BRACE => self.depth += 1,
+                R_PAREN | R_BRACK | R_BRACE => self.depth = self.depth.saturating_sub(1),
+                NEWLINE if !black_active && !custom_active && self.depth == 0 => {
                     end_line = self.line_of(tj);
                     found = Some(j);
                     break;
@@ -1000,10 +1086,14 @@ impl<'a> Scanner<'a> {
         let end = self.line_end(end_line);
         self.flush_blank();
         let mut text = self.src[start..end].to_string();
-        if !text.ends_with('\n') {
+        if !custom_region && !text.ends_with('\n') {
             text.push('\n');
         }
-        self.items.push(Item::Verbatim { level, text });
+        self.items.push(Item::Verbatim {
+            level,
+            text,
+            preserve_tail: custom_region && end == self.src.len(),
+        });
         self.after_comment_nl = true;
         found.map(|f| f + 1).unwrap_or(self.tokens.len())
     }
@@ -1042,7 +1132,11 @@ impl<'a> Scanner<'a> {
             if !text.ends_with('\n') {
                 text.push('\n');
             }
-            self.items.push(Item::Verbatim { level, text });
+            self.items.push(Item::Verbatim {
+                level,
+                text,
+                preserve_tail: false,
+            });
             return;
         }
         let mut attrs = LineAttrs::default();
@@ -1541,7 +1635,7 @@ impl<'a> Emitter<'a> {
         for (idx, item) in items.iter().enumerate() {
             match item {
                 Item::Blank { count } => self.pending_blank += count,
-                Item::Verbatim { level, text } => {
+                Item::Verbatim { level, text, .. } => {
                     let n = self.blank_lines_before(*level, &LineAttrs::default(), false);
                     self.push_blank_lines(n);
                     self.out.push_str(text);
@@ -1647,11 +1741,22 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
-        while self.out.ends_with("\n\n") {
-            self.out.pop();
-        }
-        if !self.out.is_empty() && !self.out.ends_with('\n') {
-            self.out.push('\n');
+        let preserve_tail = items.last().is_some_and(|item| {
+            matches!(
+                item,
+                Item::Verbatim {
+                    preserve_tail: true,
+                    ..
+                }
+            )
+        });
+        if !preserve_tail {
+            while self.out.ends_with("\n\n") {
+                self.out.pop();
+            }
+            if !self.out.is_empty() && !self.out.ends_with('\n') {
+                self.out.push('\n');
+            }
         }
         self.out
     }
@@ -2163,5 +2268,95 @@ mod smart_tabs_tests {
             "{out}"
         );
         assert_eq!(semantic_fingerprint(source), semantic_fingerprint(&out));
+    }
+}
+
+#[cfg(test)]
+mod formatter_control_tags_tests {
+    use super::*;
+    fn options(off: &str, on: &str) -> FormatOptions {
+        FormatOptions {
+            formatter_tags: Some(FormatterTags {
+                off: off.into(),
+                on: on.into(),
+            }),
+            ..FormatOptions::pep8()
+        }
+    }
+    #[test]
+    fn configured_default_and_custom_comment_regions_are_byte_preserved() {
+        for (off, on) in [("@formatter:off", "@formatter:on"), ("KEEP π", "RESUME π")] {
+            let source = format!("before=1\n# {off}\nuntidy = [ 1,2 ]\n# {on}\nafter=2\n");
+            let out = format_source(&source, &options(off, on)).unwrap();
+            assert_eq!(
+                out,
+                format!("before = 1\n# {off}\nuntidy = [ 1,2 ]\n# {on}\nafter = 2\n")
+            );
+            assert_eq!(semantic_fingerprint(&source), semantic_fingerprint(&out));
+            assert_eq!(format_source(&out, &options(off, on)).unwrap(), out);
+        }
+    }
+    #[test]
+    fn strings_disabled_empty_and_unterminated_markers_obey_authority() {
+        let source = "text = '@formatter:off'\ny=2\n";
+        assert!(!options("@formatter:off", "@formatter:on")
+            .formatter_tags
+            .unwrap()
+            .has_start(source));
+        assert!(
+            format_source(source, &options("@formatter:off", "@formatter:on"))
+                .unwrap()
+                .contains("y = 2\n")
+        );
+        let controlled = "# KEEP\nuntidy = [ 1,2 ]\n# RESUME\n";
+        assert!(format_source(controlled, &FormatOptions::pep8())
+            .unwrap()
+            .contains("untidy = [1, 2]"));
+        assert!(format_source(controlled, &options("", "RESUME"))
+            .unwrap()
+            .contains("untidy = [1, 2]"));
+        for tail in ["", "\n\n"] {
+            let source = format!("before=1\n# KEEP\nuntidy = [ 1,2 ]{tail}");
+            assert_eq!(
+                format_source(&source, &options("KEEP", "RESUME")).unwrap(),
+                format!("before = 1\n# KEEP\nuntidy = [ 1,2 ]{tail}")
+            );
+        }
+    }
+    #[test]
+    fn inline_bracket_and_one_line_suite_markers_protect_whole_logical_statement() {
+        for source in [
+            "before=1 # KEEP\nuntidy = [ 1,2 ]\n# RESUME\nafter=2\n",
+            "values = [ # KEEP\n  1,2, # RESUME\n]\nafter=2\n",
+            "def f(): value=1 # KEEP\n# RESUME\nafter=2\n",
+        ] {
+            let out = format_source(source, &options("KEEP", "RESUME")).unwrap();
+            let prefix = source.split("after=2").next().unwrap();
+            assert!(out.starts_with(prefix), "{out}");
+            assert!(out.ends_with("after = 2\n"), "{out}");
+            assert_eq!(semantic_fingerprint(source), semantic_fingerprint(&out));
+        }
+    }
+    #[test]
+    fn black_and_custom_controls_remain_independently_active() {
+        let source = "# fmt: off\none= 1\n# KEEP\n# fmt: on\ntwo= 2\n# RESUME\nafter=3\n";
+        let out = format_source(source, &options("KEEP", "RESUME")).unwrap();
+        assert_eq!(
+            out,
+            "# fmt: off\none= 1\n# KEEP\n# fmt: on\ntwo= 2\n# RESUME\nafter = 3\n"
+        );
+    }
+    #[test]
+    fn selected_range_does_not_mutate_protected_region_or_other_unselected_bytes() {
+        let source = "before=1\n# KEEP\nuntidy = [ 1,2 ]\n# RESUME\nafter=2\n";
+        let start = source.find("untidy").unwrap();
+        let end = source.find("# RESUME").unwrap();
+        assert!(format_range(
+            source,
+            TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)),
+            &options("KEEP", "RESUME")
+        )
+        .unwrap()
+        .is_empty());
     }
 }
