@@ -87,9 +87,10 @@ fn actual_surround_preview_paints_unicode_and_apply_is_one_undo_cancel_preserves
         )]);
     let before = app.tabs[index].state.carets.clone();
     TEST_CONFIGURATION.with(|value| *value.borrow_mut() = Some(dir.path().join("snippets.json")));
-    app.handle_action(Action::SurroundWithEmmet);
+    app.handle_action(Action::SurroundWithEmmet, &ctx);
     app.emmet_ui.preview.as_mut().unwrap().abbreviation = "section>p".into();
-    let labels = frame(&mut app, &ctx, 0., vec![]);
+    frame(&mut app, &ctx, 0., vec![]);
+    let labels = frame(&mut app, &ctx, 0.01, vec![]);
     assert!(labels.iter().any(|(text, _)| text.contains(source)));
     assert!(labels.iter().any(|(text, _)| text == "Apply"));
     frame(&mut app, &ctx, 0.1, key(egui::Key::Escape));
@@ -97,7 +98,7 @@ fn actual_surround_preview_paints_unicode_and_apply_is_one_undo_cancel_preserves
     assert_eq!(app.tabs[index].state.doc.text(), source);
     assert_eq!(app.tabs[index].state.carets, before);
     TEST_CONFIGURATION.with(|value| *value.borrow_mut() = Some(dir.path().join("snippets.json")));
-    app.handle_action(Action::SurroundWithEmmet);
+    app.handle_action(Action::SurroundWithEmmet, &ctx);
     app.emmet_ui.preview.as_mut().unwrap().abbreviation = "section>p".into();
     frame(&mut app, &ctx, 0.2, vec![]);
     frame(&mut app, &ctx, 0.3, key(egui::Key::Enter));
@@ -170,9 +171,10 @@ fn actual_preview_action_and_tab_use_persisted_custom_snippet() {
     app.tabs[index]
         .state
         .set_carets(vec![crate::editor::Caret::at(TextSize::new(4))]);
-    app.handle_action(Action::EmmetPreview);
+    app.handle_action(Action::EmmetPreview, &ctx);
     assert!(!app.editor_keyboard());
-    let labels = frame(&mut app, &ctx, 0., vec![]);
+    frame(&mut app, &ctx, 0., vec![]);
+    let labels = frame(&mut app, &ctx, 0.01, vec![]);
     assert!(labels.iter().any(|(text, _)| text.contains("π😀")));
     frame(&mut app, &ctx, 0.1, key(egui::Key::Enter));
     let expected = "<section>\n    <p>π😀</p>\n</section>";
@@ -181,4 +183,34 @@ fn actual_preview_action_and_tab_use_persisted_custom_snippet() {
     assert_eq!(app.tabs[index].state.doc.text(), "card");
     assert!(app.try_expand_emmet());
     assert_eq!(app.tabs[index].state.doc.text(), expected);
+}
+
+#[test]
+fn same_version_path_language_column_and_virtual_retarget_refuse_preview() {
+    for kind in 0..4 {
+        let (dir, mut app, _) = fixture("div", Language::Html);
+        let index = app.active.unwrap();
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(3))]);
+        app.open_emmet_at(false, dir.path().join("snippets.json"));
+        let preview = app.emmet_ui.preview.take().unwrap();
+        let state = &mut app.tabs[index].state;
+        match kind {
+            0 => state.path = Some(dir.path().join("changed.xml")),
+            1 => state.language = Language::Css,
+            2 => state.column_mode = true,
+            _ => {
+                state.set_virtual_space_enabled(true);
+                state.set_virtual_carets(vec![crate::editor::state::virtual_space::VirtualCaret {
+                    anchor: rustpy_core::Position::new(0, 8),
+                    head: rustpy_core::Position::new(0, 8),
+                }]);
+            }
+        }
+        assert_eq!(state.doc.version(), preview.version);
+        assert!(app.apply_emmet_preview(&preview).is_err());
+        assert_eq!(app.tabs[index].state.doc.text(), "div");
+        assert!(!app.tabs[index].state.undo());
+    }
 }

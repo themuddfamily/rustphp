@@ -71,6 +71,10 @@ struct Preview {
     id: rustpy_text::DocumentId,
     version: u64,
     carets: Vec<crate::editor::Caret>,
+    path: Option<PathBuf>,
+    source_language: Language,
+    virtual_carets: Vec<crate::editor::state::virtual_space::VirtualCaret>,
+    column_mode: bool,
     text: String,
     range: TextRange,
     language: String,
@@ -273,6 +277,12 @@ impl IdeApp {
             id: state.doc.identity(),
             version: state.doc.version(),
             carets: state.carets.clone(),
+            path: state.path.clone(),
+            source_language: state.language,
+            virtual_carets: (0..state.carets.len())
+                .map(|i| state.virtual_caret(i))
+                .collect(),
+            column_mode: state.column_mode,
             text,
             range,
             language: language.into(),
@@ -406,6 +416,13 @@ impl IdeApp {
         if state.doc.identity() != preview.id
             || state.doc.version() != preview.version
             || state.carets != preview.carets
+            || state.path != preview.path
+            || state.language != preview.source_language
+            || state.column_mode != preview.column_mode
+            || (0..state.carets.len())
+                .map(|i| state.virtual_caret(i))
+                .collect::<Vec<_>>()
+                != preview.virtual_carets
             || state.doc.is_read_only()
         {
             return Err("Source changed; reopen the Emmet preview".into());
