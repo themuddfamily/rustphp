@@ -8794,8 +8794,8 @@ impl IdeApp {
     }
 
     fn bottom_panel(&mut self, ui: &mut egui::Ui) {
-        let terminal_announcement_owner = self.component_menu_owner_available(false)
-            && self.editor_accessibility.owner.is_none();
+        let terminal_announcement_owner =
+            self.component_menu_owner_available(false) && self.editor_accessibility.owner.is_none();
         self.terminal_panel
             .set_announcement_owner(terminal_announcement_owner);
         self.run_panel
