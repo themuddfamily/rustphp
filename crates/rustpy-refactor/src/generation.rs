@@ -460,6 +460,7 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
                                     && !own
                                         .syntax()
                                         .ancestors()
+                                        .take_while(|node| node != target.class.syntax())
                                         .any(|node| node.kind() == SyntaxKind::FUNC_DEF) =>
                             {
                                 if let Some(token) = own.name() {
@@ -502,12 +503,21 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
         if crate::refactor2::defined_names(&target.class).contains("__slots__") {
             return Err("'__slots__' already exists".into());
         }
+        if ordinary
+            .iter()
+            .any(|field| target.methods.contains(&storage_name(request, &field.name)))
+        {
+            return Err("A selected slot conflicts with an existing method".into());
+        }
         for stmt in target
             .class
             .body()
             .into_iter()
             .flat_map(|body| body.statements())
         {
+            if let ast::Stmt::Assign(assign) = &stmt {
+                if assign.targets().any(|target|matches!(target,ast::Expr::Name(name)if ordinary.iter().any(|field|field.name==name.name_text()))){return Err("Move unannotated class defaults into the constructor before generating slots".into());}
+            }
             let ast::Stmt::AnnAssign(assign) = stmt else {
                 continue;
             };
@@ -649,6 +659,7 @@ fn instance_receiver(attr: &ast::AttributeExpr, class: &SyntaxNode) -> bool {
         .syntax()
         .ancestors()
         .skip(1)
+        .take_while(|node| node != class)
         .any(|node| node.kind() == SyntaxKind::FUNC_DEF)
     {
         return false;
@@ -1234,6 +1245,44 @@ mod tests {
     fn output(target: &ClassTarget, request: Request) -> String {
         let edits = generate(target, &request).unwrap();
         rustpy_syntax::printer::apply_text_edits(target.source(), &edits).unwrap()
+    }
+    #[test]
+    fn property_preserves_local_class_receiver_and_declaration_ownership() {
+        let source="def make():\n    class Record:\n        value: int = 1\n        def update(self):\n            self.value = 2\n            return self.value\n    return Record\n";
+        let target = target_capture(source);
+        let text = output(
+            &target,
+            Request {
+                property: Some(Property {
+                    field: "value".into(),
+                    getter: true,
+                    setter: true,
+                    deleter: false,
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(text.contains("        _value: int = 1"));
+        assert!(text.contains("            self._value = 2"));
+        assert!(text.contains("return self.value"));
+    }
+    #[test]
+    fn slots_refuse_plain_class_default_collisions_without_changing_source() {
+        let source =
+            "class Record:\n    value = 1\n    def set(self, value):\n        self.value = value\n";
+        let target = target_capture(source);
+        assert!(generate(
+            &target,
+            &Request {
+                fields: vec!["value".into()],
+                slots: true,
+                constructor: true,
+                ..Default::default()
+            }
+        )
+        .unwrap_err()
+        .contains("unannotated class defaults"));
+        assert_eq!(target.source(), source);
     }
     #[test]
     fn property_keeps_method_locals_and_unrelated_static_receivers() {
