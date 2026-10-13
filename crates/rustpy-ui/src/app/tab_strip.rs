@@ -1212,10 +1212,11 @@ mod tests {
         let (dir, paths) = temp_files("limit", &["a.py", "b.py", "c.py"]);
         let mut app = app_with(&[]);
         app.settings.editor.tab_limit = 2;
-        app.detached = Some(1);
-        for p in &paths {
-            app.open_file(p);
-        }
+        app.open_file(&paths[0]);
+        app.open_file(&paths[1]);
+        // Detach an actual B editor before C triggers the limit/LRU close path.
+        app.handle_action(Action::DetachTab, &egui::Context::default());
+        app.open_file(&paths[2]);
         assert_eq!(titles(&app), ["b.py", "c.py"]);
         assert_eq!(
             app.closed_tabs.last().map(|c| c.path.clone()),
