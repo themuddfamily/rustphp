@@ -636,7 +636,9 @@ impl ProjectTree {
                 m.set_focus_lock_filter(
                     Self::focus_id(),
                     egui::EventFilter {
-                        tab: true,
+                        // Tree input has no Tab command: let egui move to the
+                        // next component instead of locking focus in the tree.
+                        tab: false,
                         horizontal_arrows: true,
                         vertical_arrows: true,
                         escape: true,
