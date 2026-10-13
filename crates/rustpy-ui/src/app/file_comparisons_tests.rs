@@ -81,10 +81,7 @@ fn checked_decoder_handles_cookie_and_refuses_missing_invalid_and_oversized() {
     app.compare_captured_file(&source, &latin).unwrap();
     let bad = dir.path().join("bad.txt");
     std::fs::write(&bad, [0xff]).unwrap();
-    assert_eq!(
-        app.capture_comparison(Some(&bad), false).unwrap().text,
-        "ÿ"
-    );
+    assert_eq!(app.capture_comparison(Some(&bad), false).unwrap().text, "ÿ");
     std::fs::write(&bad, [0xef, 0xbb, 0xbf, 0xff]).unwrap();
     assert!(app.compare_captured_file(&source, &bad).is_err());
     assert!(app
@@ -110,7 +107,10 @@ fn closed_operand_alias_uses_normalized_saved_encoding_like_editor_open() {
     assert_eq!(captured.path.as_deref(), Some(path.as_path()));
     assert_eq!(captured.text, "pé");
     app.open_file(&alias);
-    assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), captured.text);
+    assert_eq!(
+        app.tabs[app.active.unwrap()].state.doc.text(),
+        captured.text
+    );
     assert_eq!(std::fs::read(&path).unwrap(), [b'p', 0, 0xe9, 0]);
 }
 
