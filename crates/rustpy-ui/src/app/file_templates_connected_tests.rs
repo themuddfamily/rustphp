@@ -367,9 +367,26 @@ fn native_transport_live_end_after_expression_uses_nested_style_and_separate_fin
     let final_text = "def created():\n   value = \"π\"\n   return \"π\"+ 1\n";
     assert_eq!(app.tabs[index].state.doc.text(), final_text);
     assert!(app.template_session.is_none());
-    app.handle_action(Action::Undo, &ctx);
+    // Undo/Redo are editor keyboard actions, not IdeApp::handle_action arms.
+    // Use the same fresh native script transport as the accepted runner.
+    let mut transport =
+        crate::input_script::InputPlayer::new(crate::input_script::parse("key Z ctrl\n").unwrap());
+    while transport.is_active() {
+        time += 0.1;
+        let mut raw = egui::RawInput::default();
+        transport.feed(&mut raw);
+        frame(&mut app, &ctx, time, raw.events);
+    }
     assert_eq!(app.tabs[index].state.doc.text(), linked);
-    app.handle_action(Action::Redo, &ctx);
+    let mut transport = crate::input_script::InputPlayer::new(
+        crate::input_script::parse("key Z ctrl shift\n").unwrap(),
+    );
+    while transport.is_active() {
+        time += 0.1;
+        let mut raw = egui::RawInput::default();
+        transport.feed(&mut raw);
+        frame(&mut app, &ctx, time, raw.events);
+    }
     assert_eq!(app.tabs[index].state.doc.text(), final_text);
     assert_eq!(
         std::fs::read_to_string(root.path().join("pkg/created.py")).unwrap(),
