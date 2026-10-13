@@ -469,6 +469,7 @@ impl IdeApp {
         if !self.workspace_transition(workspace_ui::WorkspaceTransition::Close) {
             return;
         }
+        self.reset_documentation();
         self.cancel_startup_terminal();
         self.cancel_project_tasks();
         self.forget_all_tabs();

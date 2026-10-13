@@ -135,6 +135,7 @@ const BOTTOM_TOOLS: &[BottomTool] = &[
     BottomTool::Git,
     BottomTool::Find,
     BottomTool::Notifications,
+    BottomTool::Documentation,
 ];
 
 const LEFT_TOOLS: [(LeftTool, &str); 3] = [
@@ -394,6 +395,8 @@ impl IdeApp {
         } else {
             None
         };
+        self.documentation.docked =
+            bottom_tool_by_title(&l.bottom_tab) == Some(BottomTool::Documentation);
         self.floating_bottom = l.bottom_floating && self.bottom.is_some();
         self.bottom_maximized = l.bottom_maximized;
         self.layout.left_width = if l.project_width.is_finite() {

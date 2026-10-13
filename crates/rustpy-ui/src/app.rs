@@ -82,6 +82,9 @@ mod project_problems;
 mod project_setup;
 mod project_structure;
 mod push_dialog;
+#[cfg(test)]
+mod quick_documentation_connected_tests;
+mod quick_documentation_ui;
 mod refactor_ui;
 mod remotes_dialog;
 mod rename_ui;
@@ -323,16 +326,6 @@ struct ChoicePopup {
     filter: String,
 }
 
-/// Hover documentation state.
-#[derive(Default)]
-struct HoverState {
-    offset: Option<TextSize>,
-    since: f64,
-    info: Option<HoverInfo>,
-    /// Document version the hover was computed for (edits invalidate it).
-    version: u64,
-}
-
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum BottomTool {
     Terminal,
@@ -354,12 +347,14 @@ enum BottomTool {
     Git,
     Find,
     Notifications,
+    Documentation,
 }
 
 impl BottomTool {
     /// The tool window title in the UI language.
     fn title(self) -> &'static str {
         crate::i18n::tr_static(match self {
+            BottomTool::Documentation => "Documentation",
             BottomTool::Notifications => "Notifications",
             BottomTool::Terminal => "Terminal",
             BottomTool::Run => "Run",
@@ -577,7 +572,7 @@ pub struct IdeApp {
     left_tool: LeftTool,
     completion: CompletionPopup,
     import_completion: Option<index_ui::ImportCompletionJob>,
-    hover: HoverState,
+    documentation: quick_documentation_ui::DocumentationUi,
     quick_doc: Option<HoverInfo>,
     run_panel: RunPanel,
     terminal_panel: TerminalPanel,
@@ -816,7 +811,7 @@ impl IdeApp {
             left_tool: LeftTool::Project,
             completion: CompletionPopup::default(),
             import_completion: None,
-            hover: HoverState::default(),
+            documentation: Default::default(),
             quick_doc: None,
             run_panel: RunPanel::default(),
             terminal_panel: TerminalPanel::default(),
@@ -1019,6 +1014,7 @@ impl IdeApp {
         if !self.workspace_transition(workspace_ui::WorkspaceTransition::Switch(root.clone())) {
             return;
         }
+        self.reset_documentation();
         self.cancel_startup_terminal();
         self.forget_all_tabs();
         self.cancel_project_tasks();
@@ -5178,19 +5174,10 @@ impl IdeApp {
     }
 
     fn quick_documentation(&mut self) {
-        let Some(i) = self.active else { return };
-        let Some((analysis, file)) = self.analysis_file(i) else {
-            return;
-        };
-        let off = self.tabs[i].state.primary().head();
-        match features::hover_at(&analysis, &file, off) {
-            Some(info) => {
-                self.quick_doc = Some(info);
-                self.quick_doc_at =
-                    Some((self.tabs[i].view.id, self.tabs[i].state.doc.version(), off));
-                self.docs.quick_doc_url = self.external_doc_url_at_caret();
-            }
-            None => self.set_status("No documentation found"),
+        self.show_quick_documentation();
+        if self.documentation.docked {
+            self.bottom = Some(BottomTool::Documentation);
+            self.quick_doc = None;
         }
     }
 
@@ -6701,6 +6688,11 @@ impl IdeApp {
             }
             ToggleProblemsView => self.toggle_bottom(BottomTool::Problems),
             ToggleTodoView => self.toggle_bottom(BottomTool::Todo),
+            ToggleDocumentationView => {
+                self.documentation.docked = true;
+                self.quick_doc = None;
+                self.toggle_bottom(BottomTool::Documentation);
+            }
             HideAllToolWindows => self.hide_all_tool_windows(),
             ZoomIn => self.zoom += 1.0,
             ZoomOut => self.zoom -= 1.0,
@@ -8197,7 +8189,11 @@ impl IdeApp {
         {
             self.update_param_info(false);
         }
-        if self.quick_doc.is_some() && active && self.quick_doc_at != here {
+        if self.quick_doc.is_some()
+            && active
+            && !self.documentation.pinned
+            && self.quick_doc_at != here
+        {
             self.quick_doc = None;
         }
         if active && self.param_info.is_some() {
@@ -8251,103 +8247,26 @@ impl IdeApp {
         } else {
             hovered
         };
-        if self.hover.version != self.tabs[i].state.doc.version() {
-            self.hover.info = None;
-            self.hover.version = self.tabs[i].state.doc.version();
-            self.hover.since = now;
-        }
-        if hovered != self.hover.offset {
-            self.hover = HoverState {
-                offset: hovered,
-                since: now,
-                info: None,
-                version: self.tabs[i].state.doc.version(),
-            };
-        } else if let Some(off) = hovered {
-            if now - self.hover.since > 0.6 {
-                if self.hover.info.is_none() {
-                    if let Some((analysis, file)) = self.analysis_file(i) {
-                        self.hover.info = features::hover_at(&analysis, &file, off);
-                        if self.hover.info.is_none() {
-                            self.hover.info = Some(HoverInfo::default());
-                        }
-                    }
-                }
-                if let Some(info) = self.hover.info.clone().filter(|h| !h.signature.is_empty()) {
-                    let theme = self.theme.clone();
-                    // The problems there head the popup (it covers the editor's problem tooltip).
-                    let problems = crate::editor::diag_style::messages_at(
-                        &self.tabs[i].state.diagnostics(),
-                        off,
-                    );
-                    egui::Tooltip::always_open(
-                        ui.ctx().clone(),
-                        ui.layer_id(),
-                        ui.id().with("hover_doc"),
-                        egui::PopupAnchor::Pointer,
-                    )
-                    .show(|ui| {
-                        ui.set_max_width(520.0);
-                        for m in &problems {
-                            ui.label(egui::RichText::new(m).color(theme.text));
-                        }
-                        if !problems.is_empty() {
-                            ui.separator();
-                        }
-                        doc_ui(ui, &info, &theme);
-                    });
-                }
-            }
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
-        }
-        // Quick documentation popup (Ctrl+Q).
-        if let Some(info) = self.quick_doc.clone().filter(|_| active) {
-            let theme = self.theme.clone();
-            let anchor = caret_rect
-                .map(|r| r.left_bottom() + Vec2::new(0.0, 4.0))
-                .unwrap_or(Pos2::new(200.0, 200.0));
-            let mut close = false;
-            let external = self.docs.quick_doc_url.clone();
-            let mut open_external = false;
-            egui::Area::new(ui.id().with("quick_doc"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(anchor)
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style())
-                        .fill(theme.panel_bg)
-                        .show(ui, |ui| {
-                            ui.set_max_width(560.0);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new("Documentation")
-                                        .strong()
-                                        .color(theme.text_dim),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button("×").clicked() {
-                                            close = true;
-                                        }
-                                    },
-                                );
-                            });
-                            ui.separator();
-                            doc_ui(ui, &info, &theme);
-                            if let Some(url) = &external {
-                                ui.separator();
-                                open_external = ui
-                                    .link("External documentation (Shift+F1)")
-                                    .on_hover_text(url)
-                                    .clicked();
-                            }
-                        });
-                });
-            if let (true, Some(url)) = (open_external, &external) {
-                self.open_url(url);
-            }
-            if close {
+        let enabled = active
+            && hovered.is_some()
+            && self.settings.editor.documentation_on_hover
+            && matches!(self.dialog, Dialog::None)
+            && self.editor_keyboard()
+            && !self.find_in_files.visible
+            && !self.nav.popup_visible()
+            && self.intentions.is_none()
+            && !self.coordinated_quit_active()
+            && !self.completion.visible;
+        self.tick_documentation_hover(ui, i, enabled, self.settings.editor.documentation_delay_ms);
+        if active {
+            let was_docked = self.documentation.docked;
+            self.draw_quick_documentation(
+                ui,
+                caret_rect
+                    .unwrap_or_else(|| Rect::from_min_size(Pos2::new(200.0, 200.0), Vec2::ZERO)),
+            );
+            if !was_docked && self.documentation.docked {
+                self.bottom = Some(BottomTool::Documentation);
                 self.quick_doc = None;
             }
         }
@@ -8870,6 +8789,7 @@ impl IdeApp {
                 BottomTool::Todo,
                 BottomTool::Endpoints,
                 BottomTool::Notifications,
+                BottomTool::Documentation,
             ] {
                 if ui.selectable_label(current == tool, tool.title()).clicked() {
                     self.bottom = Some(tool);
@@ -9499,6 +9419,16 @@ impl IdeApp {
                         TestPanelEvent::Status(m) => self.set_status(m),
                         TestPanelEvent::Debug(id) => self.debug_test_node(id),
                     }
+                }
+            }
+            BottomTool::Documentation => {
+                self.documentation.docked = true;
+                self.refresh_documentation_tool();
+                self.documentation_tool_ui(ui);
+                self.quick_doc = None;
+                if !self.documentation.docked {
+                    self.bottom = None;
+                    self.reopen_documentation_popup();
                 }
             }
             BottomTool::Find => self.find_tool_view(ui),
@@ -12632,6 +12562,7 @@ impl eframe::App for IdeApp {
                     Some(BottomTool::Git)
                 }
                 t if t.starts_with("pyconsole:") => Some(BottomTool::PythonConsole),
+                "documentation" => Some(BottomTool::Documentation),
                 "todo" => Some(BottomTool::Todo),
                 "console" => Some(BottomTool::PythonConsole),
                 "notifications" => Some(BottomTool::Notifications),
@@ -13024,59 +12955,6 @@ fn completion_badge(kind: CompletionKind) -> (&'static str, Color32) {
         CompletionKind::Attribute => ("a", Color32::from_rgb(0x6E, 0x9E, 0xD8)),
         CompletionKind::Property => ("P", Color32::from_rgb(0xB0, 0x8A, 0x2E)),
         CompletionKind::Constant => ("c", Color32::from_rgb(0xB0, 0x8A, 0x2E)),
-    }
-}
-
-/// Renders hover / quick documentation content.
-fn doc_ui(ui: &mut egui::Ui, info: &HoverInfo, theme: &UiTheme) {
-    ui.label(
-        egui::RichText::new(&info.signature)
-            .monospace()
-            .color(theme.text),
-    );
-    if let Some(origin) = &info.origin {
-        ui.label(egui::RichText::new(origin).small().color(theme.text_dim));
-    }
-    if let Some(doc) = &info.docstring {
-        ui.separator();
-        let text = textwrap_docstring(doc);
-        let md = rustpy_semantic::docstrings::render_markdown(
-            &text,
-            rustpy_semantic::docstrings::DocstringFormat::Plain,
-        );
-        crate::markdown_view::render_markdown(ui, theme, &md, 13.0);
-    }
-}
-
-/// Dedents a docstring and trims blank edges for display.
-fn textwrap_docstring(doc: &str) -> String {
-    let lines: Vec<&str> = doc.lines().collect();
-    let indent = lines
-        .iter()
-        .skip(1)
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| l.len() - l.trim_start().len())
-        .min()
-        .unwrap_or(0);
-    let mut out: Vec<String> = Vec::new();
-    for (i, l) in lines.iter().enumerate() {
-        if i == 0 {
-            out.push(l.trim().to_string());
-        } else {
-            out.push(
-                l.get(indent.min(l.len())..)
-                    .unwrap_or("")
-                    .trim_end()
-                    .to_string(),
-            );
-        }
-    }
-    let joined = out.join("\n");
-    let trimmed = joined.trim();
-    if trimmed.len() > 2000 {
-        format!("{}…", &trimmed[..2000])
-    } else {
-        trimmed.to_string()
     }
 }
 

@@ -1973,6 +1973,13 @@ impl IdeApp {
         );
         ui.checkbox(&mut e.show_sticky_lines, "Show sticky lines");
         ui.checkbox(&mut e.render_doc_comments, "Render documentation comments").on_hover_text("Show docstrings as formatted text. Toggle one with the gutter icon or Toggle Rendered View (Ctrl+Alt+Q); a caret in a docstring shows its source.");
+        ui.heading("Documentation");
+        quick_documentation_ui::documentation_options(
+            ui,
+            &mut e.documentation_on_hover,
+            &mut e.documentation_delay_ms,
+        );
+        ui.separator();
         ui.heading("Smart Keys");
         ui.checkbox(&mut e.auto_indent, "Auto-indent on Enter");
         ui.checkbox(&mut e.auto_close_brackets, "Insert pair bracket");
@@ -3175,6 +3182,66 @@ mod tests {
             assert!(!page_modified(SettingsPage::EditorGeneral, &old, &new));
             assert!(!page_modified(SettingsPage::EditorFont, &old, &new));
         }
+    }
+
+    #[test]
+    fn actual_general_documentation_checkbox_changes_only_general_owned_setting() {
+        let mut app = IdeApp::new_welcome(Settings::default());
+        let old = app.settings.clone();
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut frame = |events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::Vec2::new(1000.0, 4000.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.page_editor_general(ui),
+            )
+        };
+        let painted = frame(vec![]);
+        let point = painted
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(text)
+                    if text.galley.job.text == "Show documentation on mouse move" =>
+                {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()).center())
+                }
+                _ => None,
+            })
+            .expect("General must mount the actual Documentation checkbox");
+        painted.drop_without_applying_deltas();
+        frame(vec![
+            egui::Event::PointerMoved(point),
+            egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ])
+        .drop_without_applying_deltas();
+        frame(vec![egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }])
+        .drop_without_applying_deltas();
+        assert!(!app.settings.editor.documentation_on_hover);
+        assert_eq!(app.settings.editor.documentation_delay_ms, 600);
+        assert!(page_modified(
+            SettingsPage::EditorGeneral,
+            &old,
+            &app.settings
+        ));
+        assert!(!page_modified(SettingsPage::Todo, &old, &app.settings));
     }
 
     #[test]

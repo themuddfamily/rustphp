@@ -11,6 +11,8 @@ struct Entry {
     path: PathBuf,
     offset: TextSize,
     context: PathBuf,
+    context_text: Arc<str>,
+    problems: Vec<String>,
     peps: Vec<u16>,
 }
 #[derive(Clone, PartialEq, Eq)]
@@ -187,6 +189,11 @@ impl IdeApp {
             path,
             offset,
             context: file.path.clone(),
+            context_text: file.text.clone(),
+            problems: crate::editor::diag_style::messages_at(
+                &self.tabs[i].state.diagnostics(),
+                offset,
+            ),
             peps,
         })
     }
@@ -318,6 +325,16 @@ impl IdeApp {
         let Some(file) = analysis.file_for_path(&entry.context) else {
             return;
         };
+        // A pinned/history entry cannot resolve an old offset in a changed scope.
+        // Check open buffers too: analysis synchronization may follow the edit.
+        let changed_buffer = self.tabs.iter().any(|tab| {
+            tab.state.path.as_deref() == Some(entry.context.as_path())
+                && tab.state.doc.text().as_str() != entry.context_text.as_ref()
+        });
+        if file.text != entry.context_text || changed_buffer {
+            self.set_status("Documentation link unavailable: source context changed");
+            return;
+        }
         let scope = file.scopes.scope_at(entry.offset);
         let Some(definition) = Inferer::new(&analysis).resolve_name(&file, scope, name) else {
             self.set_status(format!("No documentation for {name}"));
@@ -335,6 +352,8 @@ impl IdeApp {
             path: definition.file.path.clone(),
             offset: definition.range().start(),
             context: definition.file.path.clone(),
+            context_text: definition.file.text.clone(),
+            problems: vec![],
             peps: vec![],
         };
         self.quick_doc = Some(entry.info.clone());
@@ -372,6 +391,12 @@ impl IdeApp {
             ui.label("No documentation selected");
             return;
         };
+        for problem in &entry.problems {
+            ui.label(egui::RichText::new(problem).color(self.theme.text));
+        }
+        if !entry.problems.is_empty() {
+            ui.separator();
+        }
         let font = self.documentation.font_size.clamp(10.0, 24.0);
         ui.label(
             egui::RichText::new(&entry.info.signature)
@@ -451,9 +476,13 @@ impl IdeApp {
             self.quick_doc = None;
         }
     }
+    pub(super) fn reopen_documentation_popup(&mut self) {
+        self.quick_doc = self.documentation.current().map(|entry| entry.info.clone());
+    }
     pub(super) fn reset_documentation(&mut self) {
         self.quick_doc = None;
         self.quick_doc_at = None;
+        self.docs.quick_doc_url = None;
         self.documentation = Default::default();
     }
     /// Actual bottom-dock content; Root registers Documentation tool routing.
@@ -463,10 +492,10 @@ impl IdeApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::editor::Caret;
-    fn fixture() -> (tempfile::TempDir, IdeApp, String) {
+    pub(super) fn fixture() -> (tempfile::TempDir, IdeApp, String) {
         let dir = tempfile::tempdir().unwrap();
         let source = "def first(π: str) -> str:\n    \"\"\"Go [Related second](python:second).\n\n    Args:\n        π (str): Unicode argument.\n    Returns:\n        str: Result.\n    \"\"\"\n    return π\ndef second():\n    \"\"\"Second documentation.\"\"\"\n    return 2\nfirst('a')\nlen([])\nasync def task():\n    await task()\n".to_owned();
         let path = dir.path().join("main.py");
@@ -761,6 +790,8 @@ mod tests {
             path: PathBuf::from("/library/shared.py"),
             offset: TextSize::new(10),
             context: PathBuf::from("/project/first.py"),
+            context_text: Arc::from("shared()"),
+            problems: vec![],
             peps: vec![],
         };
         state.push(first.clone());
@@ -784,6 +815,27 @@ mod tests {
             Some("https://second.example/docs")
         );
         assert_eq!(state.current().unwrap().peps, vec![634]);
+    }
+    #[test]
+    fn pinned_link_refuses_changed_caller_scope_before_analysis_sync_and_after_sync() {
+        let (_root, mut app, source) = fixture();
+        app.show_quick_documentation();
+        app.documentation.pinned = true;
+        let original = app.documentation.current().unwrap().clone();
+        let i = app.active.unwrap();
+        let changed = format!("def wrapper():\n    second = 1\n{}", source);
+        app.tabs[i].state.doc.reset(&changed);
+        app.follow_documentation_link("python:second");
+        assert!(app.documentation.current().unwrap() == &original);
+        assert_eq!(app.documentation.history.len(), 1);
+        let project = app.project.as_ref().unwrap();
+        project
+            .analysis
+            .set_file_text(app.tabs[i].state.path.as_ref().unwrap(), &changed);
+        app.follow_documentation_link("python:second");
+        assert!(app.documentation.current().unwrap() == &original);
+        assert_eq!(app.documentation.history.len(), 1);
+        assert_eq!(app.tabs[i].state.doc.text(), changed);
     }
     #[test]
     fn markdown_formats_unicode_and_link_schemes_are_bounded_and_preserved() {
