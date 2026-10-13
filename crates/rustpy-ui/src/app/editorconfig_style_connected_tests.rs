@@ -248,3 +248,73 @@ fn actual_paste_and_save_import_continuation_formatting_in_one_undo_transaction(
     frame(&mut app, &ctx, 0.2, vec![egui::Event::Paste("BAD".into())]);
     assert_eq!(app.tabs[0].state.doc.text(), expected);
 }
+
+#[test]
+fn actual_enter_and_tab_keep_smart_alignment_spaces_and_one_undo_per_command() {
+    let source = "def f():\n\treturn λ(";
+    for smart in [false, true] {
+        let config=format!("root=true\n[*]\nindent_style=tab\nindent_size=4\ntab_width=4\nij_smart_tabs={smart}\nij_continuation_indent_size=4\nij_python_use_continuation_indent_for_arguments=true\n");
+        let (_root, mut app, path) = fixture(source, &config);
+        app.tabs[0].state.move_doc_end(false);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        frame(&mut app, &ctx, 0.0, vec![]);
+        let key = |key| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        frame(&mut app, &ctx, 0.1, key(egui::Key::Enter));
+        let prefix = if smart { "\t    " } else { "\t\t" };
+        let after_enter = format!("{source}\n{prefix}");
+        assert_eq!(app.tabs[0].state.doc.text(), after_enter);
+        frame(&mut app, &ctx, 0.2, key(egui::Key::Tab));
+        let after_tab = format!("{after_enter}{}", if smart { "    " } else { "\t" });
+        assert_eq!(app.tabs[0].state.doc.text(), after_tab);
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), after_enter);
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert!(app.tabs[0].state.redo());
+        assert_eq!(app.tabs[0].state.doc.text(), after_enter);
+        assert!(app.tabs[0].state.redo());
+        assert_eq!(app.tabs[0].state.doc.text(), after_tab);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    }
+}
+#[test]
+fn actual_paste_and_save_use_tabbed_builtin_formatting_with_smart_alignment() {
+    let source = "pass\n";
+    let (_root,mut app,path)=fixture(source,"root=true\n[*]\nindent_style=tab\nindent_size=4\ntab_width=4\nij_smart_tabs=true\nij_continuation_indent_size=4\nij_python_use_continuation_indent_for_arguments=true\n");
+    app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
+        TextSize::new(0),
+        TextSize::new(4),
+    )]);
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    frame(&mut app, &ctx, 0.0, vec![]);
+    frame(
+        &mut app,
+        &ctx,
+        0.1,
+        vec![egui::Event::Paste(
+            "def f():\n    return call(alpha,beta,)".into(),
+        )],
+    );
+    let expected = "def f():\n\treturn call(\n\t    alpha,\n\t    beta,\n\t)\n";
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+    assert!(app.tabs[0].state.undo());
+    assert_eq!(app.tabs[0].state.doc.text(), source);
+    assert!(app.tabs[0].state.redo());
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+    app.settings.code_style.format_on_save = true;
+    assert!(app.save_tab(0));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+    app.tabs[0].state.doc.set_read_only(true);
+    frame(&mut app, &ctx, 0.2, vec![egui::Event::Paste("BAD".into())]);
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+}

@@ -17,6 +17,11 @@ impl IdeApp {
                 let style = &self.settings.code_style;
                 opts.paste_format_options.indent = opts.indent_size.max(1);
                 opts.paste_format_options.continuation_indent = opts.continuation_indent;
+                opts.paste_format_options.tabs =
+                    opts.use_tabs.then_some(rustpy_format::TabIndent {
+                        width: opts.tab_size,
+                        smart: opts.smart_tabs.unwrap_or(false),
+                    });
                 opts.paste_format_options.max_line_length = formatter_margin(opts.right_margin);
                 opts.paste_format_options.quote = match style.quote_style.as_str() {
                     "double" => rustpy_format::QuoteStyle::Double,

@@ -77,6 +77,10 @@ impl IdeApp {
                 super::indent_status::formatter_margin(file_options.right_margin);
             options.indent = file_options.indent_size.max(1);
             options.continuation_indent = file_options.continuation_indent;
+            options.tabs = file_options.use_tabs.then_some(rustpy_format::TabIndent {
+                width: file_options.tab_size,
+                smart: file_options.smart_tabs.unwrap_or(false),
+            });
             options.quote = match style.quote_style.as_str() {
                 "double" => rustpy_format::QuoteStyle::Double,
                 "single" => rustpy_format::QuoteStyle::Single,
