@@ -413,7 +413,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.text(), "value = 'π🙂'\n");
     }
     fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
-        ctx.run_ui(
+        let _ = ctx.run_ui(
             egui::RawInput {
                 time: Some(time),
                 screen_rect: Some(egui::Rect::from_min_size(

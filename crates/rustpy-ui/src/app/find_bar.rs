@@ -848,8 +848,8 @@ fn moved_ranges(
             .map(|r| {
                 changes.iter().fold(*r, |r, edits| {
                     TextRange::new(
-                        map_offset(&edits, r.start(), true),
-                        map_offset(&edits, r.end(), false),
+                        map_offset(edits, r.start(), true),
+                        map_offset(edits, r.end(), false),
                     )
                 })
             })
