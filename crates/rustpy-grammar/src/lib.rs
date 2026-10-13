@@ -9,6 +9,8 @@
 //! * `sentence-start` — a sentence after ". " starting in lowercase
 //! * `space-before-punct` — "word ," → "word,"
 
+pub mod policy;
+
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
