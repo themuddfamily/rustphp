@@ -100,6 +100,7 @@ const KNOWN_INSPECTIONS: &[&str] = &[
     "PyFunctionInCondition",
     "PyGlobalAtModuleLevel",
     "PyGlobalUndefined",
+    "PyIncorrectDocstring",
     "PyIsLiteral",
     "PyLenZeroCheck",
     "PyLoopControlOutsideLoop",
@@ -604,5 +605,30 @@ mod selected_inspection_tests {
         assert_eq!(app.tabs[0].state.doc.text(), text);
         assert!(!app.tabs[0].state.doc.can_undo());
         assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+    }
+    #[test]
+    fn actual_emitted_incorrect_docstring_code_runs_instead_of_unknown_refusal() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("doc.py");
+        let source = "def f(x):\n    \"\"\":param ghost: value\"\"\"\n    return x\n";
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        app.open_file(&path);
+        app.run_selected_inspection("PyIncorrectDocstring".into(), false);
+        wait(&mut app);
+        assert_eq!(app.bg.problems.summary.unwrap().0, 1);
+        assert!(!app.bg.problems.results.is_empty());
+        assert!(app
+            .bg
+            .problems
+            .results
+            .iter()
+            .flat_map(|(_, items)| items)
+            .all(|(_, _, d)| d.code == "PyIncorrectDocstring"));
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert!(!app.tabs[0].state.doc.can_undo());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
 }
