@@ -154,6 +154,7 @@ mod virtual_insertions;
 #[cfg(test)]
 mod virtual_space_connected_tests;
 
+mod detached_tab_drag;
 #[cfg(test)]
 mod live_templates_connected_tests;
 #[cfg(test)]
@@ -611,6 +612,7 @@ pub struct IdeApp {
     tabs: Vec<Tab>,
     active: Option<usize>,
     closed_tabs: Vec<tab_strip::ClosedTab>,
+    detached_tab_drag: detached_tab_drag::DetachedTabDrag,
     tab_policy: tab_policy::TabPolicy,
     zoom: f32,
     find: FindBar,
@@ -861,6 +863,7 @@ impl IdeApp {
             tabs: Vec::new(),
             active: None,
             closed_tabs: Vec::new(),
+            detached_tab_drag: Default::default(),
             tab_policy: Default::default(),
             zoom: 0.0,
             find: FindBar::default(),
@@ -3538,6 +3541,7 @@ impl IdeApp {
         let run_lines = self.run_lines(i);
         let search_highlights = self.sticky_highlights_for(i);
         let mut reattach = false;
+        let mut return_drop = None;
         let vp_id = self.detached_viewport_id(i);
         let mut builder = egui::ViewportBuilder::default()
             .with_title(title)
@@ -3575,22 +3579,13 @@ impl IdeApp {
                 .frame(egui::Frame::new().fill(rgb(self.scheme.editor.background)))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(
-                                tab_path
-                                    .as_ref()
-                                    .map(|p| p.display().to_string())
-                                    .unwrap_or_default(),
-                            )
-                            .color(theme.text_dim)
-                            .small(),
-                        );
+                        return_drop = self.detached_drag_header(ui, i).1;
                         if ui.small_button("Reattach").clicked() {
                             reattach = true;
                         }
                     });
                     let (gutter_markers, gutter_quick_fixes) = self.gutter_view_inputs(i);
-                    let keyboard = self.editor_keyboard();
+                    let keyboard = self.editor_keyboard() && !self.detached_tab_drag.is_dragging();
                     let clipboard_events = {
                         let scheme = &self.scheme;
                         let settings = &self.settings.editor;
@@ -3628,7 +3623,9 @@ impl IdeApp {
                 });
         });
         self.reconcile_document_markers();
-        if reattach {
+        if let Some(drop) = return_drop {
+            self.apply_detached_return(drop, ctx);
+        } else if reattach {
             self.reattach_editor();
         }
     }
@@ -7657,6 +7654,7 @@ impl IdeApp {
     }
 
     fn editor_area(&mut self, ui: &mut egui::Ui) {
+        self.begin_detached_root_targets(ui.ctx());
         self.reconcile_document_markers();
         let theme = self.theme.clone();
         if self.project.is_none() && self.tabs.is_empty() {
@@ -11878,7 +11876,6 @@ impl eframe::App for IdeApp {
             self.handle_action(a, &ctx);
         }
         self.external_tools_tick(&ctx);
-        self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
         self.poll_plugin_jobs(&ctx);
         self.poll_git_console_jobs(&ctx);
@@ -12406,6 +12403,7 @@ impl eframe::App for IdeApp {
                     self.editor_area_for_view_mode(ui);
                 }
             });
+        self.detached_window(&ctx);
         self.editor_accessibility_ui(&ctx);
         self.emmet_preview_ui(&ctx);
         self.error_description_ui(&ctx);

@@ -408,7 +408,7 @@ impl IdeApp {
     }
 
     /// Moves the tab `id` next to tab `target` (or to the end of `group`).
-    fn move_tab(&mut self, id: egui::Id, target: Option<usize>, after: bool, group: u8) {
+    pub(super) fn move_tab(&mut self, id: egui::Id, target: Option<usize>, after: bool, group: u8) {
         let Some(from) = self.tabs.iter().position(|t| t.view.id == id) else {
             return;
         };
@@ -618,6 +618,15 @@ impl IdeApp {
                     rect,
                     ui.id().with(("tab", tab.view.id)),
                     Sense::click_and_drag(),
+                );
+                self.detached_tab_drag.register_root_rect(
+                    ui,
+                    rect,
+                    tab.view.id,
+                    group,
+                    side,
+                    self.detached
+                        .is_some_and(|index| self.tabs[index].view.id == tab.view.id),
                 );
                 rects.push((i, rect));
                 let active = group_active == Some(i);
