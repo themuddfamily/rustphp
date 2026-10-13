@@ -6243,5 +6243,3814 @@
         "type_ignores": []
       }
     }
+  },
+  {
+    "case": "joined-unicode",
+    "source": "result = f\"\u03c0\ud83d\ude42 {value} end\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\u03c0\ud83d\ude42 ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": " end",
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "three-conversions",
+    "source": "result = f\"{x!r} {y!s} {z!a}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": " ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "y",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": 115,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": " ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "z",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": 97,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "nested-format",
+    "source": "result = f\"{value:>{width}.{precision}f}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": {
+                          "node": "JoinedStr",
+                          "fields": {
+                            "values": [
+                              {
+                                "node": "Constant",
+                                "fields": {
+                                  "value": ">",
+                                  "kind": null
+                                }
+                              },
+                              {
+                                "node": "FormattedValue",
+                                "fields": {
+                                  "value": {
+                                    "node": "Name",
+                                    "fields": {
+                                      "id": "width",
+                                      "ctx": {
+                                        "node": "Load",
+                                        "fields": {}
+                                      }
+                                    }
+                                  },
+                                  "conversion": -1,
+                                  "format_spec": null
+                                }
+                              },
+                              {
+                                "node": "Constant",
+                                "fields": {
+                                  "value": ".",
+                                  "kind": null
+                                }
+                              },
+                              {
+                                "node": "FormattedValue",
+                                "fields": {
+                                  "value": {
+                                    "node": "Name",
+                                    "fields": {
+                                      "id": "precision",
+                                      "ctx": {
+                                        "node": "Load",
+                                        "fields": {}
+                                      }
+                                    }
+                                  },
+                                  "conversion": -1,
+                                  "format_spec": null
+                                }
+                              },
+                              {
+                                "node": "Constant",
+                                "fields": {
+                                  "value": "f",
+                                  "kind": null
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "trailing-empty-format",
+    "source": "result = f\"{value:{width}}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": {
+                          "node": "JoinedStr",
+                          "fields": {
+                            "values": [
+                              {
+                                "node": "FormattedValue",
+                                "fields": {
+                                  "value": {
+                                    "node": "Name",
+                                    "fields": {
+                                      "id": "width",
+                                      "ctx": {
+                                        "node": "Load",
+                                        "fields": {}
+                                      }
+                                    }
+                                  },
+                                  "conversion": -1,
+                                  "format_spec": null
+                                }
+                              },
+                              {
+                                "node": "Constant",
+                                "fields": {
+                                  "value": "",
+                                  "kind": null
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "empty-format",
+    "source": "result = f\"{value:}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": {
+                          "node": "JoinedStr",
+                          "fields": {
+                            "values": []
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-default",
+    "source": "result = f\"prefix { \u03c0 + value = } tail\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "prefix  \u03c0 + value = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "BinOp",
+                          "fields": {
+                            "left": {
+                              "node": "Name",
+                              "fields": {
+                                "id": "\u03c0",
+                                "ctx": {
+                                  "node": "Load",
+                                  "fields": {}
+                                }
+                              }
+                            },
+                            "op": {
+                              "node": "Add",
+                              "fields": {}
+                            },
+                            "right": {
+                              "node": "Name",
+                              "fields": {
+                                "id": "value",
+                                "ctx": {
+                                  "node": "Load",
+                                  "fields": {}
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": " tail",
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-explicit",
+    "source": "result = f\"{x = !s} {y=!a}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "x = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": 115,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": " y=",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "y",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": 97,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-format",
+    "source": "result = f\"{x = :>{width}}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "x = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": {
+                          "node": "JoinedStr",
+                          "fields": {
+                            "values": [
+                              {
+                                "node": "Constant",
+                                "fields": {
+                                  "value": ">",
+                                  "kind": null
+                                }
+                              },
+                              {
+                                "node": "FormattedValue",
+                                "fields": {
+                                  "value": {
+                                    "node": "Name",
+                                    "fields": {
+                                      "id": "width",
+                                      "ctx": {
+                                        "node": "Load",
+                                        "fields": {}
+                                      }
+                                    }
+                                  },
+                                  "conversion": -1,
+                                  "format_spec": null
+                                }
+                              },
+                              {
+                                "node": "Constant",
+                                "fields": {
+                                  "value": "",
+                                  "kind": null
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "escaped-braces",
+    "source": "result = f\"{{\u03c0}} {{{value}}} }}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "{\u03c0} {",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "} }",
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "raw-escaped-text",
+    "source": "result = rf\"\\n{{\u03c0}} {value}\\t\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\\n{\u03c0} ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\\t",
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "ordinary-escaped-text",
+    "source": "result = f\"\\n\\u03c0 {{x}} {value}\\t\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\n\u03c0 {x} ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\t",
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "adjacent-concatenation",
+    "source": "result = \"a\" f\"b{x}c\" \"d\" f\"e{y}f\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "ab",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "cde",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "y",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "f",
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "u-kind-concatenation",
+    "source": "result = u\"a\" f\"b{x}c\" u\"d\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "ab",
+                        "kind": "u"
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "cd",
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "empty-u-concatenation",
+    "source": "result = u\"\" f\"a\"\nother = \"\" u\"a\" f\"b\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "a",
+                        "kind": "u"
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          },
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "other",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "ab",
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "empty-fstrings",
+    "source": "result = f\"\" f\"\"\nother = f\"\" u\"a\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": []
+                }
+              },
+              "type_comment": null
+            }
+          },
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "other",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "a",
+                        "kind": "u"
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "nested-fstring-expression",
+    "source": "result = f\"{f'inner {x!r}'}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "JoinedStr",
+                          "fields": {
+                            "values": [
+                              {
+                                "node": "Constant",
+                                "fields": {
+                                  "value": "inner ",
+                                  "kind": null
+                                }
+                              },
+                              {
+                                "node": "FormattedValue",
+                                "fields": {
+                                  "value": {
+                                    "node": "Name",
+                                    "fields": {
+                                      "id": "x",
+                                      "ctx": {
+                                        "node": "Load",
+                                        "fields": {}
+                                      }
+                                    }
+                                  },
+                                  "conversion": 114,
+                                  "format_spec": null
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "pep701-comment-expression",
+    "source": "result = f\"\"\"{x # comment\n + y}\"\"\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "BinOp",
+                          "fields": {
+                            "left": {
+                              "node": "Name",
+                              "fields": {
+                                "id": "x",
+                                "ctx": {
+                                  "node": "Load",
+                                  "fields": {}
+                                }
+                              }
+                            },
+                            "op": {
+                              "node": "Add",
+                              "fields": {}
+                            },
+                            "right": {
+                              "node": "Name",
+                              "fields": {
+                                "id": "y",
+                                "ctx": {
+                                  "node": "Load",
+                                  "fields": {}
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "format-dict-expression",
+    "source": "result = f\"{x:{{}}}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": {
+                          "node": "JoinedStr",
+                          "fields": {
+                            "values": [
+                              {
+                                "node": "Constant",
+                                "fields": {
+                                  "value": "",
+                                  "kind": null
+                                }
+                              },
+                              {
+                                "node": "FormattedValue",
+                                "fields": {
+                                  "value": {
+                                    "node": "Dict",
+                                    "fields": {
+                                      "keys": [],
+                                      "values": []
+                                    }
+                                  },
+                                  "conversion": -1,
+                                  "format_spec": null
+                                }
+                              },
+                              {
+                                "node": "Constant",
+                                "fields": {
+                                  "value": "",
+                                  "kind": null
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "format-adjacent-fields",
+    "source": "result = f\"{x:{width}{precision}}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": {
+                          "node": "JoinedStr",
+                          "fields": {
+                            "values": [
+                              {
+                                "node": "FormattedValue",
+                                "fields": {
+                                  "value": {
+                                    "node": "Name",
+                                    "fields": {
+                                      "id": "width",
+                                      "ctx": {
+                                        "node": "Load",
+                                        "fields": {}
+                                      }
+                                    }
+                                  },
+                                  "conversion": -1,
+                                  "format_spec": null
+                                }
+                              },
+                              {
+                                "node": "FormattedValue",
+                                "fields": {
+                                  "value": {
+                                    "node": "Name",
+                                    "fields": {
+                                      "id": "precision",
+                                      "ctx": {
+                                        "node": "Load",
+                                        "fields": {}
+                                      }
+                                    }
+                                  },
+                                  "conversion": -1,
+                                  "format_spec": null
+                                }
+                              },
+                              {
+                                "node": "Constant",
+                                "fields": {
+                                  "value": "",
+                                  "kind": null
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "physical-newlines",
+    "source": "result = f\"\"\"\u03c0\r\n{x}\rnext\"\"\"\r\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\u03c0\n",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\nnext",
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "format-escaped-empty",
+    "source": "result = f\"{x:\\\n}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": {
+                          "node": "JoinedStr",
+                          "fields": {
+                            "values": []
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-source-newlines",
+    "source": "result = f\"\"\"{ (x\n + y) = }\"\"\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": " (x\n + y) = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "BinOp",
+                          "fields": {
+                            "left": {
+                              "node": "Name",
+                              "fields": {
+                                "id": "x",
+                                "ctx": {
+                                  "node": "Load",
+                                  "fields": {}
+                                }
+                              }
+                            },
+                            "op": {
+                              "node": "Add",
+                              "fields": {}
+                            },
+                            "right": {
+                              "node": "Name",
+                              "fields": {
+                                "id": "y",
+                                "ctx": {
+                                  "node": "Load",
+                                  "fields": {}
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "original-plain-surrogate",
+    "source": "x = '\\ud800'\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "x",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "Constant",
+                "fields": {
+                  "value": {
+                    "literal_type": "str",
+                    "codepoints": [
+                      55296
+                    ]
+                  },
+                  "kind": null
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "original-named-literal",
+    "source": "x = '\\N{SNOWMAN}'\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "x",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "Constant",
+                "fields": {
+                  "value": "\u2603",
+                  "kind": null
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "original-surrogate-pattern",
+    "source": "match x:\n    case '\\ud800': pass\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Match",
+            "fields": {
+              "subject": {
+                "node": "Name",
+                "fields": {
+                  "id": "x",
+                  "ctx": {
+                    "node": "Load",
+                    "fields": {}
+                  }
+                }
+              },
+              "cases": [
+                {
+                  "node": "match_case",
+                  "fields": {
+                    "pattern": {
+                      "node": "MatchValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": {
+                              "literal_type": "str",
+                              "codepoints": [
+                                55296
+                              ]
+                            },
+                            "kind": null
+                          }
+                        }
+                      }
+                    },
+                    "guard": null,
+                    "body": [
+                      {
+                        "node": "Pass",
+                        "fields": {}
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "former-unsupported-named-fstring",
+    "source": "x = f'{value}\\N{SNOWMAN}'\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "x",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\u2603",
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "former-unsupported-surrogate-fstring",
+    "source": "x = f'{value}\\ud800'\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "x",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": {
+                          "literal_type": "str",
+                          "codepoints": [
+                            55296
+                          ]
+                        },
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "named-text",
+    "source": "result = f\"\\N{SNOWMAN} {value} \\N{LATIN SMALL LETTER E WITH ACUTE}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\u2603 ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": " \u00e9",
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "named-alias",
+    "source": "result = f\"\\N{LF}{value}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\n",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "individual-surrogates",
+    "source": "result = f\"\\ud800\u03c0{value}\\udfff\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": {
+                          "literal_type": "str",
+                          "codepoints": [
+                            55296,
+                            960
+                          ]
+                        },
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": {
+                          "literal_type": "str",
+                          "codepoints": [
+                            57343
+                          ]
+                        },
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "pair-not-collapsed",
+    "source": "result = f\"\\ud83d\\ude00{value}\\U0001F600\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": {
+                          "literal_type": "str",
+                          "codepoints": [
+                            55357,
+                            56832
+                          ]
+                        },
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\ud83d\ude00",
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "adjacent-kind-surrogate",
+    "source": "result = u\"\\ud800\" f\"\u03c0{value}\u00e9\" \"\\udfff\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": {
+                          "literal_type": "str",
+                          "codepoints": [
+                            55296,
+                            960
+                          ]
+                        },
+                        "kind": "u"
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": {
+                          "literal_type": "str",
+                          "codepoints": [
+                            233,
+                            57343
+                          ]
+                        },
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "format-surrogate-and-name",
+    "source": "result = f\"{value:\\ud800\\N{SNOWMAN}{width}\\udfff}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": {
+                          "node": "JoinedStr",
+                          "fields": {
+                            "values": [
+                              {
+                                "node": "Constant",
+                                "fields": {
+                                  "value": {
+                                    "literal_type": "str",
+                                    "codepoints": [
+                                      55296,
+                                      9731
+                                    ]
+                                  },
+                                  "kind": null
+                                }
+                              },
+                              {
+                                "node": "FormattedValue",
+                                "fields": {
+                                  "value": {
+                                    "node": "Name",
+                                    "fields": {
+                                      "id": "width",
+                                      "ctx": {
+                                        "node": "Load",
+                                        "fields": {}
+                                      }
+                                    }
+                                  },
+                                  "conversion": -1,
+                                  "format_spec": null
+                                }
+                              },
+                              {
+                                "node": "Constant",
+                                "fields": {
+                                  "value": {
+                                    "literal_type": "str",
+                                    "codepoints": [
+                                      57343
+                                    ]
+                                  },
+                                  "kind": null
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "raw-name-and-surrogate",
+    "source": "result = rf\"\\N{SNOWMAN}\\ud800 {value}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\\N",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "SNOWMAN",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\\ud800 ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": -1,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-surrogate-expression",
+    "source": "result = f\"{'\\ud800' = }\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": {
+                          "literal_type": "str",
+                          "codepoints": [
+                            39,
+                            55296,
+                            39,
+                            32,
+                            61,
+                            32
+                          ]
+                        },
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": {
+                              "literal_type": "str",
+                              "codepoints": [
+                                55296
+                              ]
+                            },
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-enclosing-raw-mode-0",
+    "source": "result = f\"{'\\ud800' = }\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": {
+                          "literal_type": "str",
+                          "codepoints": [
+                            39,
+                            55296,
+                            39,
+                            32,
+                            61,
+                            32
+                          ]
+                        },
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": {
+                              "literal_type": "str",
+                              "codepoints": [
+                                55296
+                              ]
+                            },
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-enclosing-raw-mode-1",
+    "source": "result = rf\"{'\\ud800' = }\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "'\\ud800' = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": {
+                              "literal_type": "str",
+                              "codepoints": [
+                                55296
+                              ]
+                            },
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-enclosing-raw-mode-2",
+    "source": "result = f\"{'\\n' = }\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "'\n' = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": "\n",
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-enclosing-raw-mode-3",
+    "source": "result = f\"{'\\\\n' = }\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "'\\n' = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": "\\n",
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-enclosing-raw-mode-4",
+    "source": "result = f\"{r'\\n' = }\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "r'\n' = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": "\\n",
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-enclosing-raw-mode-5",
+    "source": "result = f\"{'\\N{SNOWMAN}' = }\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "'\u2603' = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": "\u2603",
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-enclosing-raw-mode-6",
+    "source": "result = rf\"{'\\N{SNOWMAN}' = }\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "'\\N{SNOWMAN}' = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": "\u2603",
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-enclosing-raw-mode-7",
+    "source": "result = f\"{'\\x41' = }\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "'A' = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": "A",
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "debug-enclosing-raw-mode-8",
+    "source": "result = f\"{value = }\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "value = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "value",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "cpython-312-debug-hash-0",
+    "source": "result = f\"\"\"{1+2 = # my comment\n  }\"\"\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "1+2 = \n  ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "BinOp",
+                          "fields": {
+                            "left": {
+                              "node": "Constant",
+                              "fields": {
+                                "value": 1,
+                                "kind": null
+                              }
+                            },
+                            "op": {
+                              "node": "Add",
+                              "fields": {}
+                            },
+                            "right": {
+                              "node": "Constant",
+                              "fields": {
+                                "value": 2,
+                                "kind": null
+                              }
+                            }
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "cpython-312-debug-hash-1",
+    "source": "result = f\"\"\"{1 # before\n +2 = }\"\"\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "1 \n +2 = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "BinOp",
+                          "fields": {
+                            "left": {
+                              "node": "Constant",
+                              "fields": {
+                                "value": 1,
+                                "kind": null
+                              }
+                            },
+                            "op": {
+                              "node": "Add",
+                              "fields": {}
+                            },
+                            "right": {
+                              "node": "Constant",
+                              "fields": {
+                                "value": 2,
+                                "kind": null
+                              }
+                            }
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "cpython-312-debug-hash-2",
+    "source": "result = f\"\"\"{1 # before=\n = # after\n !r}\"\"\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "1 \n = \n ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": 1,
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "cpython-312-debug-hash-3",
+    "source": "result = f\"{'a#b'=}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "'a",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": "a#b",
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "cpython-312-debug-hash-4",
+    "source": "result = rf\"{'a#b'=}\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "'a",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": "a#b",
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "cpython-312-debug-hash-5",
+    "source": "result = f\"\"\"{'a#b' #comment\n =}\"\"\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "'a\n =",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": "a#b",
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "cpython-312-debug-hash-6",
+    "source": "result = f\"\"\"{'a#b'= #comment\n}\"\"\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "'a\n",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": "a#b",
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "cpython-312-debug-hash-7",
+    "source": "result = f\"\"\"{1+2 = # my comment\r\n  }\"\"\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "1+2 = \n  ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "BinOp",
+                          "fields": {
+                            "left": {
+                              "node": "Constant",
+                              "fields": {
+                                "value": 1,
+                                "kind": null
+                              }
+                            },
+                            "op": {
+                              "node": "Add",
+                              "fields": {}
+                            },
+                            "right": {
+                              "node": "Constant",
+                              "fields": {
+                                "value": 2,
+                                "kind": null
+                              }
+                            }
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "cpython-312-debug-hash-8",
+    "source": "result = f\"{'\\x23 tail' = }\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "'# tail' = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": "# tail",
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "case": "cpython-312-debug-hash-9",
+    "source": "result = rf\"{'\\x23 tail' = }\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "JoinedStr",
+                "fields": {
+                  "values": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "'\\x23 tail' = ",
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "FormattedValue",
+                      "fields": {
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": "# tail",
+                            "kind": null
+                          }
+                        },
+                        "conversion": 114,
+                        "format_spec": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
   }
 ]

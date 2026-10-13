@@ -1,6 +1,10 @@
 //! Independent CST mapping. Unsupported is a hard exporter error, never a null AST.
+#[path = "unicode_names.rs"]
+mod unicode_names;
 use rustpy_syntax::{ast::*, parse, SyntaxKind, SyntaxNode};
 use serde_json::{json, Value};
+#[path = "fstrings.rs"]
+mod fstrings;
 #[path = "literals.rs"]
 mod literals;
 #[path = "unicode15_ident.rs"]
@@ -654,6 +658,26 @@ fn subscript_index(index: SyntaxNode) -> Result<Value> {
     }
 }
 
+fn formatted_string(value: Expr) -> Result<Value> {
+    fstrings::expression(
+        value,
+        &mut |value| expression(value, "Load"),
+        &mut |payload, raw| literals::decode_text_value(payload, raw),
+        &mut |value| match value {
+            Expr::String(s) => match literals::string(&s.raw_text())? {
+                literals::Decoded::Text(text, kind) => Ok((Value::String(text), kind)),
+                literals::Decoded::SurrogateText(points, kind) => {
+                    Ok((json!({"literal_type":"str","codepoints":points}), kind))
+                }
+                literals::Decoded::Bytes(_) => {
+                    Err(Unsupported("Bytes mixed with formatted text".into()))
+                }
+            },
+            _ => Err(Unsupported("Non-literal adjacent formatted part".into())),
+        },
+    )
+}
+
 fn expression(expr: Expr, ctx: &str) -> Result<Value> {
     let expr = expr.unparen();
     if ctx != "Load"
@@ -709,6 +733,10 @@ fn expression(expr: Expr, ctx: &str) -> Result<Value> {
             "Constant",
             literals::constant(literals::string(&e.raw_text())?),
         ),
+        Expr::FString(e) => formatted_string(Expr::FString(e))?,
+        Expr::ConcatString(e) if e.parts().any(|p| matches!(p, Expr::FString(_))) => {
+            formatted_string(Expr::ConcatString(e))?
+        }
         Expr::ConcatString(e) => node("Constant", literals::constant(concat_strings(e)?)),
         Expr::BoolOp(e) => {
             // Parser conjunction/disjunction already collect one flat syntactic chain.
@@ -902,14 +930,7 @@ mod tests {
     }
     #[test]
     fn unsupported_semantics_are_errors_not_fabricated_null_fields() {
-        for source in [
-            "match x:\n    case '\\ud800': pass",
-            "x = '\\ud800'",
-            "x = '\\U00110000'",
-            "x = '\\N{SNOWMAN}'",
-            "x = f'{value!r}'",
-            "x = f'{value}'",
-        ] {
+        for source in ["x = '\\U00110000'"] {
             assert!(export(source).is_err(), "{source}");
         }
         assert!(export("x = (").unwrap().is_none());

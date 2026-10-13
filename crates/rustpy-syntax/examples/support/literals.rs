@@ -151,6 +151,7 @@ pub(super) fn float(text: &str, imaginary: bool) -> Result<Value> {
 pub(super) enum Decoded {
     Text(String, Option<String>),
     Bytes(Vec<u8>),
+    SurrogateText(Vec<u32>, Option<String>),
 }
 fn scalar(value: u32) -> Result<char> {
     char::from_u32(value).ok_or_else(|| {
@@ -175,20 +176,53 @@ pub(super) fn string(raw: &str) -> Result<Decoded> {
     if body.len() < 2 * q {
         return Err(Unsupported("Unterminated string token".into()));
     }
-    let inner = body[q..body.len() - q]
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    let bytes = lower.contains('b');
-    let raw_mode = lower.contains('r');
+    let decoded = decode_inner(
+        &body[q..body.len() - q],
+        lower.contains('b'),
+        lower.contains('r'),
+    )?;
+    Ok(match decoded {
+        Decoded::Text(text, _) => Decoded::Text(
+            text,
+            if prefix == "u" {
+                Some("u".into())
+            } else {
+                None
+            },
+        ),
+        Decoded::SurrogateText(points, _) => Decoded::SurrogateText(
+            points,
+            if prefix == "u" {
+                Some("u".into())
+            } else {
+                None
+            },
+        ),
+        bytes => bytes,
+    })
+}
+#[cfg(test)]
+pub(super) fn decode_text(text: &str, raw_mode: bool) -> Result<String> {
+    match decode_inner(text, false, raw_mode)? {
+        Decoded::Text(text, _) => Ok(text),
+        Decoded::Bytes(_) => Err(Unsupported("Text decoder returned bytes".into())),
+        Decoded::SurrogateText(_, _) => Err(Unsupported(
+            "Surrogate text requires lossless value callback".into(),
+        )),
+    }
+}
+fn decode_inner(text: &str, bytes: bool, raw_mode: bool) -> Result<Decoded> {
+    let inner = text.replace("\r\n", "\n").replace('\r', "\n");
     if bytes && !inner.is_ascii() {
         return Err(Unsupported("Non-ASCII source in bytes literal".into()));
     }
-    let mut out = String::new();
+    let mut out: Vec<u32> = Vec::new();
     let mut byte_out = Vec::new();
     let mut chars = inner.chars().peekable();
     while let Some(c) = chars.next() {
         let mut pieces = String::new();
         let mut byte = None;
+        let mut point = None;
         if c != '\\' || raw_mode {
             pieces.push(c);
         } else {
@@ -237,11 +271,32 @@ pub(super) fn string(raw: &str) -> Result<Decoded> {
                     if bytes {
                         byte = Some(n as u8);
                     } else {
-                        pieces.push(scalar(n)?);
+                        if n > 0x10ffff {
+                            return Err(Unsupported("Out-of-range Unicode escape".into()));
+                        }
+                        point = Some(n);
                     }
                 }
                 'N' if !bytes => {
-                    return Err(Unsupported("Named Unicode escape lookup not mapped".into()))
+                    if chars.next() != Some('{') {
+                        return Err(Unsupported("Malformed named Unicode escape".into()));
+                    }
+                    let mut name = String::new();
+                    let mut closed = false;
+                    for c in chars.by_ref() {
+                        if c == '}' {
+                            closed = true;
+                            break;
+                        }
+                        if name.len() >= 256 {
+                            return Err(Unsupported("Unicode name budget exceeded".into()));
+                        }
+                        name.push(c);
+                    }
+                    if !closed {
+                        return Err(Unsupported("Unclosed named Unicode escape".into()));
+                    }
+                    point = Some(super::unicode_names::lookup(&name)?);
                 }
                 _ => {
                     pieces.push('\\');
@@ -256,20 +311,25 @@ pub(super) fn string(raw: &str) -> Result<Decoded> {
                 byte_out.extend(pieces.bytes());
             }
         } else {
-            out.push_str(&pieces);
+            out.extend(pieces.chars().map(u32::from));
+            if let Some(point) = point {
+                out.push(point);
+            }
         }
     }
     Ok(if bytes {
         Decoded::Bytes(byte_out)
     } else {
-        Decoded::Text(
-            out,
-            if prefix == "u" {
-                Some("u".into())
-            } else {
-                None
-            },
-        )
+        if out.iter().any(|n| (0xd800..=0xdfff).contains(n)) {
+            Decoded::SurrogateText(out, None)
+        } else {
+            Decoded::Text(
+                out.into_iter()
+                    .map(|n| char::from_u32(n).expect("validated scalar"))
+                    .collect(),
+                None,
+            )
+        }
     })
 }
 pub(super) fn append(left: Decoded, right: Decoded) -> Result<Decoded> {
@@ -282,12 +342,28 @@ pub(super) fn append(left: Decoded, right: Decoded) -> Result<Decoded> {
             a.extend(b);
             Decoded::Bytes(a)
         }
+        (Decoded::SurrogateText(mut a, kind), Decoded::SurrogateText(b, _)) => {
+            a.extend(b);
+            Decoded::SurrogateText(a, kind)
+        }
+        (Decoded::SurrogateText(mut a, kind), Decoded::Text(b, _)) => {
+            a.extend(b.chars().map(u32::from));
+            Decoded::SurrogateText(a, kind)
+        }
+        (Decoded::Text(a, kind), Decoded::SurrogateText(b, _)) => {
+            let mut points: Vec<u32> = a.chars().map(u32::from).collect();
+            points.extend(b);
+            Decoded::SurrogateText(points, kind)
+        }
         _ => return Err(Unsupported("Mixed bytes and text concatenation".into())),
     })
 }
 pub(super) fn constant(value: Decoded) -> Value {
     match value {
         Decoded::Text(value, kind) => json!({"value":value,"kind":kind}),
+        Decoded::SurrogateText(points, kind) => {
+            json!({"value":{"literal_type":"str","codepoints":points},"kind":kind})
+        }
         Decoded::Bytes(bytes) => {
             let quote = if bytes.contains(&b'\'') && !bytes.contains(&b'"') {
                 b'"'
@@ -312,5 +388,55 @@ pub(super) fn constant(value: Decoded) -> Value {
             repr.push(char::from(quote));
             json!({"value":{"literal_type":"bytes","repr":repr},"kind":null})
         }
+    }
+}
+
+/// Lossless text payload for future JoinedStr callback integration.
+pub(super) fn decode_text_value(text: &str, raw_mode: bool) -> Result<Value> {
+    match decode_inner(text, false, raw_mode)? {
+        Decoded::Text(text, _) => Ok(Value::String(text)),
+        Decoded::SurrogateText(points, _) => Ok(json!({"literal_type":"str","codepoints":points})),
+        Decoded::Bytes(_) => Err(Unsupported("Text decoder returned bytes".into())),
+    }
+}
+
+#[cfg(test)]
+mod remaining_tests {
+    use super::*;
+    #[test]
+    fn primary_named_and_surrogate_constants() {
+        let data: Value = serde_json::from_str(include_str!("literal-goldens.json")).unwrap();
+        for fixture in data["fixtures"].as_array().unwrap() {
+            let token = fixture["token"].as_str().unwrap();
+            assert_eq!(
+                constant(string(token).unwrap()),
+                fixture["constant_fields"],
+                "{token}"
+            );
+        }
+        for fixture in data["concat"].as_array().unwrap() {
+            let left = fixture["left"].as_str().unwrap();
+            let right = fixture["right"].as_str().unwrap();
+            assert_eq!(
+                constant(append(string(left).unwrap(), string(right).unwrap()).unwrap()),
+                fixture["constant_fields"],
+                "{left} {right}"
+            );
+        }
+        for fixture in data["rejected"].as_array().unwrap() {
+            assert!(string(fixture["token"].as_str().unwrap()).is_err());
+        }
+    }
+    #[test]
+    fn lossless_payload_callback_retains_surrogate_pair() {
+        assert_eq!(
+            decode_text_value("\\ud83d\\ude00", false).unwrap(),
+            json!({"literal_type":"str","codepoints":[55357,56832]})
+        );
+        assert_eq!(
+            decode_text_value("\\ud800", true).unwrap(),
+            Value::String("\\ud800".into())
+        );
+        assert!(decode_text("\\ud800", false).is_err());
     }
 }
