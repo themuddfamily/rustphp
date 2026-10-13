@@ -16,7 +16,7 @@ use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
 use rustpy_semantic::db::{Analysis, FileInfo};
 use rustpy_semantic::edit_helpers::{
-    after_last_line, ancestor_at, deletion_range, element_with_comma, enclosing_func, indent_at,
+    after_last_line, ancestor_at, element_with_comma, enclosing_func, indent_at,
     is_assignment_target, is_identifier, line_start, node_with_range, normalize, reindent, rng,
     slice, statement_removals, stmt_lines, stmt_of, substitution_text, to_snake, token_at, ts,
 };
