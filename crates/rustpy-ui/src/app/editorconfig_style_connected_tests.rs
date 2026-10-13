@@ -318,3 +318,109 @@ fn actual_paste_and_save_use_tabbed_builtin_formatting_with_smart_alignment() {
     frame(&mut app, &ctx, 0.2, vec![egui::Event::Paste("BAD".into())]);
     assert_eq!(app.tabs[0].state.doc.text(), expected);
 }
+
+#[test]
+fn actual_reformat_and_save_honor_imported_comment_tags_and_one_undo() {
+    let source = "before=1\n# KEEP π\nuntidy = [ 1,2 ]\n# RESUME π\nafter=2\n";
+    for enabled in [false, true] {
+        let config=format!("root=true\n[*]\nij_formatter_tags_enabled={enabled}\nij_formatter_off_tag=KEEP π\nij_formatter_on_tag=RESUME π\n");
+        let (_root, mut app, path) = fixture(source, &config);
+        app.settings.editor.strip_trailing_spaces_on_save = rustpy_settings::StripTrailing::None;
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        app.tabs[0].state.move_doc_end(false);
+        frame(&mut app, &ctx, 0.0, vec![]);
+        frame(
+            &mut app,
+            &ctx,
+            0.1,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers {
+                    ctrl: true,
+                    alt: true,
+                    ..Default::default()
+                }),
+                egui::Event::Key {
+                    key: egui::Key::L,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        ctrl: true,
+                        alt: true,
+                        ..Default::default()
+                    },
+                },
+            ],
+        );
+        let protected = if enabled {
+            "untidy = [ 1,2 ]"
+        } else {
+            "untidy = [1, 2]"
+        };
+        let expected = format!("before = 1\n# KEEP π\n{protected}\n# RESUME π\nafter = 2\n");
+        assert_eq!(app.tabs[0].state.doc.text(), expected);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert!(app.tabs[0].state.redo());
+        assert_eq!(app.tabs[0].state.doc.text(), expected);
+        app.settings.code_style.format_on_save = true;
+        assert!(app.save_tab(0));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+    }
+}
+#[test]
+fn actual_paste_keeps_configured_protected_fragment_and_refuses_readonly() {
+    let source = "pass\n";
+    let (_root,mut app,path)=fixture(source,"root=true\n[*]\nij_formatter_tags_enabled=true\nij_formatter_off_tag=KEEP\nij_formatter_on_tag=RESUME\n");
+    app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
+        TextSize::new(0),
+        TextSize::new(4),
+    )]);
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    frame(&mut app, &ctx, 0.0, vec![]);
+    frame(
+        &mut app,
+        &ctx,
+        0.1,
+        vec![egui::Event::Paste(
+            "before=1\n# KEEP\nuntidy = [ 1,2 ]\n# RESUME\nafter=2".into(),
+        )],
+    );
+    let expected = "before = 1\n# KEEP\nuntidy = [ 1,2 ]\n# RESUME\nafter = 2\n";
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+    assert!(app.tabs[0].state.undo());
+    assert_eq!(app.tabs[0].state.doc.text(), source);
+    assert!(app.tabs[0].state.redo());
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    app.tabs[0].state.doc.set_read_only(true);
+    frame(&mut app, &ctx, 0.2, vec![egui::Event::Paste("BAD".into())]);
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+}
+#[test]
+fn external_formatter_refuses_configured_regions_before_spawn_and_preserves_dirty_source() {
+    let source = "# KEEP\nvalue= 1\n# RESUME\n";
+    let (_root,mut app,path)=fixture(source,"root=true\n[*]\nij_formatter_tags_enabled=true\nij_formatter_off_tag=KEEP\nij_formatter_on_tag=RESUME\n");
+    app.settings.code_style.formatter = "black".into();
+    app.settings.code_style.format_on_save = true;
+    let opts = app.edit_options_for(0);
+    app.tabs[0].state.insert_text("# dirty\n", &opts);
+    let before = app.tabs[0].state.doc.text();
+    let version = app.tabs[0].state.doc.version();
+    let carets = app.tabs[0].state.carets.clone();
+    let error = app
+        .prepare_format_edits(0, &app.tabs[0].state.doc, &carets)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("require the builtin formatter"),
+        "{error}"
+    );
+    assert!(!app.save_tab(0));
+    assert_eq!(app.tabs[0].state.doc.text(), before);
+    assert_eq!(app.tabs[0].state.doc.version(), version);
+    assert_eq!(app.tabs[0].state.carets, carets);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+}

@@ -159,10 +159,28 @@ pub(super) fn apply_ide_format_options(
     ec: &rustpy_settings::editorconfig::EditorConfigProps,
     options: &mut rustpy_format::FormatOptions,
 ) {
+    options.formatter_tags = imported_formatter_tags(ec);
     if let Some(n) = ec.ide.blank_lines_top_level {
         options.blank_lines_top_level = n;
     }
     if let Some(n) = ec.ide.blank_lines_in_class {
         options.blank_lines_in_class = n;
     }
+}
+
+pub(super) fn imported_formatter_tags(
+    ec: &rustpy_settings::editorconfig::EditorConfigProps,
+) -> Option<rustpy_format::FormatterTags> {
+    (ec.ide.formatter_tags_enabled == Some(true)).then(|| rustpy_format::FormatterTags {
+        off: ec
+            .ide
+            .formatter_off_tag
+            .clone()
+            .unwrap_or_else(|| "@formatter:off".into()),
+        on: ec
+            .ide
+            .formatter_on_tag
+            .clone()
+            .unwrap_or_else(|| "@formatter:on".into()),
+    })
 }

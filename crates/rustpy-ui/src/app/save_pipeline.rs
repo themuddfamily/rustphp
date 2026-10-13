@@ -105,6 +105,11 @@ impl IdeApp {
                 &token,
             )?
         } else {
+            if super::indent_status::imported_formatter_tags(&ec)
+                .is_some_and(|tags| tags.has_start(&text))
+            {
+                anyhow::bail!("Configured formatter control tags require the builtin formatter; protected source was left unchanged");
+            }
             if self.safe_mode {
                 anyhow::bail!("trust the project before running an external formatter");
             }
