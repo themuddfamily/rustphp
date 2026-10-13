@@ -162,7 +162,7 @@ fn stmt_defines(s: &ast::Stmt, name: &str) -> bool {
     }
 }
 
-fn defined_names(class: &ast::ClassDef) -> HashSet<String> {
+pub(crate) fn defined_names(class: &ast::ClassDef) -> HashSet<String> {
     let mut out = HashSet::new();
     for s in body_statements(class) {
         match &s {
@@ -214,7 +214,7 @@ fn class_indent(text: &str, class: &ast::ClassDef) -> String {
     indent_at(text, class.syntax().text_range().start().into())
 }
 
-fn class_body_indent(text: &str, class: &ast::ClassDef) -> String {
+pub(crate) fn class_body_indent(text: &str, class: &ast::ClassDef) -> String {
     match body_statements(class).first() {
         Some(s) => indent_at(text, s.syntax().text_range().start().into()),
         None => format!("{}    ", class_indent(text, class)),
@@ -235,7 +235,11 @@ fn is_def(stmt: &ast::Stmt) -> bool {
 /// Edits inserting `members` (already at the class' body indentation) into
 /// `class`: attributes before the first method, definitions at the end
 /// (a `pass`-only body is replaced).
-fn insert_members(text: &str, class: &ast::ClassDef, members: &[(bool, String)]) -> Vec<Edit> {
+pub(crate) fn insert_members(
+    text: &str,
+    class: &ast::ClassDef,
+    members: &[(bool, String)],
+) -> Vec<Edit> {
     let mut edits = Vec::new();
     if members.is_empty() {
         return edits;
