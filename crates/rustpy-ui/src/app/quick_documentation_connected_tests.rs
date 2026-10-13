@@ -152,3 +152,43 @@ fn documentation_layout_and_general_settings_roundtrip_with_legacy_defaults() {
     assert!(!decoded.editor.documentation_on_hover);
     assert_eq!(decoded.editor.documentation_delay_ms, 900);
 }
+
+#[test]
+fn pinned_ctrl_q_does_not_consume_search_everywhere_escape_or_lose_documentation() {
+    let (root, mut app, ctx, source) = fixture();
+    app.handle_action(Action::QuickDocumentation, &ctx);
+    app.documentation.pinned = true;
+    let signature = app.quick_doc.as_ref().unwrap().signature.clone();
+    app.handle_action(Action::SearchEverywhere, &ctx);
+    assert!(app.everywhere.visible);
+    ctx.run_ui(
+        egui::RawInput {
+            time: Some(0.1),
+            focused: true,
+            events: key(egui::Key::Escape, egui::Modifiers::NONE),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 650.0))),
+            ..Default::default()
+        },
+        |ui| {
+            app.global_shortcuts(ui);
+            assert!(
+                ui.input(|input| input.key_pressed(egui::Key::Escape)),
+                "documentation must leave Escape for the actual owner"
+            );
+            let events = app
+                .everywhere
+                .ui(ui.ctx(), &app.theme, root.path(), &app.keymap);
+            for event in events {
+                app.handle_nav_event(event, ui.ctx());
+            }
+        },
+    )
+    .drop_without_applying_deltas();
+    assert!(
+        !app.everywhere.visible,
+        "actual Search Everywhere must receive and close on Escape"
+    );
+    assert_eq!(app.quick_doc.as_ref().unwrap().signature, signature);
+    assert!(app.documentation.pinned);
+    assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), source);
+}

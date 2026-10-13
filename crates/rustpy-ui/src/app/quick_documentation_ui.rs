@@ -448,8 +448,25 @@ impl IdeApp {
             self.follow_documentation_link(&url);
         }
     }
+    /// Documentation is subordinate to competing keyboard/pointer owners.
+    /// Pin preserves content, not permission to steal another popup's Escape.
+    pub(super) fn documentation_popup_owned(&self, ui: &egui::Ui) -> bool {
+        self.editor_keyboard()
+            && !self.find_in_files.visible
+            && !self.nav.popup_visible()
+            && self.intentions.is_none()
+            && self.inplace_rename.is_none()
+            && !self.completion.visible
+            && self.import_completion.is_none()
+            && !self.run_panel.launcher.is_open()
+            && !self.coordinated_quit_active()
+            && !egui::Popup::is_any_open(ui.ctx())
+    }
     pub(super) fn draw_quick_documentation(&mut self, ui: &mut egui::Ui, caret: Rect) {
-        if self.documentation.docked || self.quick_doc.is_none() {
+        if self.documentation.docked
+            || self.quick_doc.is_none()
+            || !self.documentation_popup_owned(ui)
+        {
             return;
         }
         let mut close = false;

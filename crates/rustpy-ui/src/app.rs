@@ -6912,6 +6912,7 @@ impl IdeApp {
             self.set_status("Import search cancelled");
         }
         if self.quick_doc.is_some()
+            && self.documentation_popup_owned(ui)
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.quick_doc = None;
