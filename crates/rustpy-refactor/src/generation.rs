@@ -1062,6 +1062,40 @@ mod tests {
         assert!(text.ends_with("    main()\n"));
     }
     #[test]
+    fn dataclass_alias_and_constructor_post_init_keep_initvar_contract() {
+        use std::path::Path;
+        let source="from dataclasses import dataclass as dc, InitVar\n@dc\nclass Record:\n    seed: InitVar[str]\n    value: int\n    pass\n";
+        let db = Analysis::for_project(Path::new("/proj"));
+        let id = db.set_file_text(Path::new("/proj/record.py"), source);
+        let file = db.file(id).unwrap();
+        let mut target = target_capture(source);
+        resolve_class_facts(&db, &file, &mut target);
+        assert!(target.dataclass);
+        let text = output(
+            &target,
+            Request {
+                fields: vec!["seed".into(), "value".into()],
+                constructor: true,
+                post_init: true,
+                ..Default::default()
+            },
+        );
+        assert!(text.contains("self.__post_init__(seed)"));
+        assert!(text.contains("def __post_init__(self, seed: str)"));
+        assert!(!text.contains("self.seed = seed"));
+        assert!(generate(
+            &target,
+            &Request {
+                fields: vec!["value".into()],
+                constructor: true,
+                post_init: true,
+                ..Default::default()
+            }
+        )
+        .unwrap_err()
+        .contains("Select all InitVar"));
+    }
+    #[test]
     fn dataclass_factory_and_init_false_are_not_field_objects_or_shared_defaults() {
         let target=target("from dataclasses import dataclass, field\n@dataclass\nclass Record:\n    values: list = field(default_factory=list)\n    cache: dict = field(default_factory=dict, init=False)\n    pass\n");
         let text = output(
