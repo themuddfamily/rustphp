@@ -220,6 +220,8 @@ pub struct EditorSettings {
     pub tab_limit: usize,
     pub mark_modified_tabs_with_asterisk: bool,
     pub open_in_preview_tab: bool,
+    pub autoscroll_from_source: bool,
+    pub autoscroll_to_source: bool,
     /// Appearance › Render documentation comments: docstrings show as formatted text.
     pub render_doc_comments: bool,
     /// Editor › Reader Mode.
@@ -349,6 +351,8 @@ impl Default for EditorSettings {
             tab_limit: 10,
             mark_modified_tabs_with_asterisk: true,
             open_in_preview_tab: false,
+            autoscroll_from_source: false,
+            autoscroll_to_source: false,
             render_doc_comments: false,
             reader_mode: ReaderModeSettings::default(),
         }
