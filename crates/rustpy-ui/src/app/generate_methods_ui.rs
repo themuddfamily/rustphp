@@ -606,7 +606,7 @@ mod tests {
         assert!(!app.tabs[0].state.doc.can_undo());
         owned_frame(&mut app, &ctx, 0.6, vec![egui::Event::Paste("X".into())]);
         let mut expected = source.to_string();
-        expected.insert_str(usize::from(offset), "X");
+        expected.insert(usize::from(offset), 'X');
         assert_eq!(app.tabs[0].state.doc.text(), expected);
         assert!(app.tabs[0].state.undo());
         assert_eq!(app.tabs[0].state.doc.text(), source);
