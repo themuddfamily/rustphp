@@ -711,6 +711,17 @@ pub fn resolve_class_facts(db: &Analysis, file: &Arc<FileInfo>, target: &mut Cla
     if let Some(info) = Inferer::new(db).class_info(&class) {
         target.dataclass = info.is_dataclass;
     }
+    target.dataclass |= target.class.decorators().any(|decorator| {
+        let Some(expression) = decorator.expr() else {
+            return false;
+        };
+        let callee = match expression {
+            ast::Expr::Call(call) => call.callee(),
+            expression => Some(expression),
+        };
+        callee
+            .is_some_and(|expression| symbol_is(db, file, &expression, "dataclasses", "dataclass"))
+    });
     for stmt in target
         .class
         .body()
