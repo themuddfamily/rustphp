@@ -462,7 +462,13 @@ mod tests {
             ))]);
         (app, dir, path)
     }
-    fn owned_frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+    fn owned_frame(
+        app: &mut IdeApp,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::LayerId {
+        let mut editor_layer = None;
         ctx.run_ui(
             egui::RawInput {
                 time: Some(time),
@@ -475,12 +481,14 @@ mod tests {
             },
             |ui| {
                 app.global_shortcuts(ui);
-                egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
+                let editor = egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
+                editor_layer = Some(editor.response.layer_id);
                 app.draw_choice_popup(ui.ctx());
                 app.generate_methods_popup(ui.ctx());
             },
         )
         .drop_without_applying_deltas();
+        editor_layer.unwrap()
     }
     fn owned_key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
         vec![
@@ -508,8 +516,13 @@ mod tests {
         let (mut app, _dir, path) = fixture(source);
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
-        owned_frame(&mut app, &ctx, 0.0, vec![]);
+        let editor_layer = owned_frame(&mut app, &ctx, 0.0, vec![]);
         assert!(app.tabs[0].view.focused);
+        let editor_caret = app.tabs[0]
+            .view
+            .caret_screen_rect
+            .expect("real editor caret geometry")
+            .center();
         let selections = app.tabs[0].state.selections();
         let offset = app.tabs[0].state.primary().head();
         owned_frame(
@@ -544,7 +557,30 @@ mod tests {
         );
         assert!(app.generate_methods.active());
         assert!(app.choice.is_none());
-        assert!(!app.editor_keyboard());
+        // Reacquire the actual host editor through a physical click while
+        // Generate is open. This catches a raw-input leak even though the
+        // preceding chooser had surrendered keyboard focus.
+        assert_eq!(
+            ctx.layer_id_at(editor_caret),
+            Some(editor_layer),
+            "the real caret point must be outside the Generate window"
+        );
+        for (time, pressed) in [(0.31, true), (0.32, false)] {
+            owned_frame(
+                &mut app,
+                &ctx,
+                time,
+                vec![
+                    egui::Event::PointerMoved(editor_caret),
+                    egui::Event::PointerButton {
+                        pos: editor_caret,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
         owned_frame(
             &mut app,
             &ctx,
@@ -555,6 +591,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.text(), source);
         assert_eq!(app.tabs[0].state.selections(), selections);
         assert!(!app.tabs[0].state.doc.can_undo());
+        assert!(!app.editor_keyboard());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
         owned_frame(
             &mut app,
