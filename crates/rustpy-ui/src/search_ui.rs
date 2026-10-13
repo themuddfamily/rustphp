@@ -2510,8 +2510,10 @@ mod tests {
         let second = root.path().join("β space.py");
         std::fs::write(&first, "x = 1\n").unwrap();
         std::fs::write(&second, "y = 2\n").unwrap();
-        let mut popup = SearchEverywhere::default();
-        popup.recent_files = vec![first.clone(), second.clone()];
+        let mut popup = SearchEverywhere {
+            recent_files: vec![first.clone(), second.clone()],
+            ..Default::default()
+        };
         popup.open(EverywhereTab::Files);
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
