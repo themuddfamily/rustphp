@@ -73,11 +73,11 @@ fn line(app: &IdeApp) -> usize {
     state.doc.line_of(state.primary().head())
 }
 #[test]
-fn actual_ctrl_zero_one_nine_distinguish_line_zero_line_one_and_file_same_path() {
+fn actual_ctrl_zero_one_nine_distinguish_first_second_line_and_file_same_path() {
     let (_root, mut app, ctx, path) = fixture();
     app.bookmarks = vec![
         bookmark(&path, 0, '0', BookmarkKind::Line),
-        bookmark(&path, 1, '1', BookmarkKind::Line),
+        bookmark(&path, 2, '1', BookmarkKind::Line),
         bookmark(&path, 0, '9', BookmarkKind::File),
     ];
     let i = app.active.unwrap();
@@ -93,11 +93,11 @@ fn actual_ctrl_zero_one_nine_distinguish_line_zero_line_one_and_file_same_path()
     frame(&mut app, &ctx, 0.06, digit(egui::Key::Num1));
     assert_eq!(line(&app), 1);
     app.tabs[i].state.go_to_line(3, Some(2));
-    let caret = *app.tabs[i].state.primary();
+    let caret = app.tabs[i].state.primary();
     frame(&mut app, &ctx, 0.08, digit(egui::Key::Num9));
     assert_eq!(
         app.tabs[i].state.primary(),
-        &caret,
+        caret,
         "file bookmark has no invented line-zero target"
     );
     assert_eq!(app.tabs[i].state.doc.text(), original);
@@ -110,19 +110,19 @@ fn actual_absent_digit_reports_without_movement_and_readonly_bookmark_still_navi
     let (_root, mut app, ctx, path) = fixture();
     let i = app.active.unwrap();
     app.tabs[i].state.go_to_line(3, Some(1));
-    let caret = *app.tabs[i].state.primary();
+    let caret = app.tabs[i].state.primary();
     frame(&mut app, &ctx, 0.04, digit(egui::Key::Num9));
-    assert_eq!(app.tabs[i].state.primary(), &caret);
+    assert_eq!(app.tabs[i].state.primary(), caret);
     assert!(app.status.as_ref().is_some_and(
         |(message, _)| message.contains('9') && message.to_lowercase().contains("bookmark")
     ));
     app.bookmarks
-        .push(bookmark(&path, 1, '1', BookmarkKind::Line));
-    app.tabs[i].state.read_only = true;
+        .push(bookmark(&path, 2, '1', BookmarkKind::Line));
+    app.tabs[i].state.doc.set_read_only(true);
     let source = app.tabs[i].state.doc.text();
     frame(&mut app, &ctx, 0.06, digit(egui::Key::Num1));
     assert_eq!(line(&app), 1);
-    assert!(app.tabs[i].state.read_only);
+    assert!(app.tabs[i].state.doc.is_read_only());
     assert!(!app.tabs[i].state.take_read_only_refusal());
     assert_eq!(app.tabs[i].state.doc.text(), source);
     assert!(!app.tabs[i].state.doc.can_undo());
@@ -135,7 +135,7 @@ fn actual_numbered_keys_do_not_steal_modal_find_tree_or_global_popup_ownership()
             .push(bookmark(&path, 0, '0', BookmarkKind::Line));
         let i = app.active.unwrap();
         app.tabs[i].state.go_to_line(3, Some(2));
-        let caret = *app.tabs[i].state.primary();
+        let caret = app.tabs[i].state.primary();
         match owner {
             "modal" => app.dialog = Dialog::GoToLine(String::new()),
             "find" => app.handle_action(Action::Find, &ctx),
@@ -148,7 +148,7 @@ fn actual_numbered_keys_do_not_steal_modal_find_tree_or_global_popup_ownership()
         }
         frame(&mut app, &ctx, 0.04, vec![]);
         frame(&mut app, &ctx, 0.06, digit(egui::Key::Num0));
-        assert_eq!(app.tabs[i].state.primary(), &caret, "{owner} owns Ctrl0");
+        assert_eq!(app.tabs[i].state.primary(), caret, "{owner} owns Ctrl0");
         assert!(!app.tabs[i].state.doc.can_undo());
     }
 }
