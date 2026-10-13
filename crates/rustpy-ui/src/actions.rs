@@ -425,6 +425,24 @@ actions! {
     KeymapReference => ("Help.KeymapReference", "Keyboard Shortcuts PDF", []),
 }
 
+impl Action {
+    pub fn bookmark_digit(self) -> Option<char> {
+        match self {
+            Self::GoToBookmark0 => Some('0'),
+            Self::GoToBookmark1 => Some('1'),
+            Self::GoToBookmark2 => Some('2'),
+            Self::GoToBookmark3 => Some('3'),
+            Self::GoToBookmark4 => Some('4'),
+            Self::GoToBookmark5 => Some('5'),
+            Self::GoToBookmark6 => Some('6'),
+            Self::GoToBookmark7 => Some('7'),
+            Self::GoToBookmark8 => Some('8'),
+            Self::GoToBookmark9 => Some('9'),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.text())

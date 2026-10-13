@@ -20,6 +20,9 @@ impl BookmarkListsUi {
         self.selected = DEFAULT_LIST.into();
         self.preview = None;
     }
+    pub(super) fn selected_name(&self) -> String {
+        if self.selected.is_empty() { DEFAULT_LIST.into() } else { self.selected.clone() }
+    }
     pub(super) fn persisted_names(&self) -> Vec<String> {
         self.names.clone()
     }
@@ -36,7 +39,7 @@ impl BookmarkListsUi {
         true
     }
 }
-fn list_name(bookmark: &Bookmark) -> &str {
+pub(super) fn list_name(bookmark: &Bookmark) -> &str {
     if bookmark.list.is_empty() {
         DEFAULT_LIST
     } else {
@@ -44,6 +47,15 @@ fn list_name(bookmark: &Bookmark) -> &str {
     }
 }
 impl IdeApp {
+    fn go_to_numbered_bookmark(&mut self, digit: char) {
+        self.reconcile_document_markers();
+        let target = self.bookmarks.iter().find(|bookmark| bookmark.mnemonic == Some(digit)).cloned();
+        if let Some(target) = target {
+            self.open_bookmark_target(&target);
+        } else {
+            self.set_status(format!("No bookmark with mnemonic {digit}"));
+        }
+    }
     pub(super) fn restore_bookmark_lists(&mut self, names: Vec<String>) {
         self.bookmark_lists.restore(names);
         for bookmark in &self.bookmarks {
