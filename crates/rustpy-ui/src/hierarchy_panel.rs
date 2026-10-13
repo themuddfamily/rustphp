@@ -281,9 +281,12 @@ impl HierarchyPanel {
         // child links (which are populated independently during tree building).
         let collapsed = self.collapsed.contains(&key);
         let expanded = !collapsed && !(lazy && node.children.is_empty());
+        // AccessKit's builder holds the Context write lock. Read focus first;
+        // Response::has_focus accesses that same Context and cannot run inside.
+        let focused = resp.has_focus();
         ui.ctx().accesskit_node_builder(id, |accessible_node| {
             accessible_node.set_role(egui::accesskit::Role::TreeItem);
-            accessible_node.set_selected(resp.has_focus());
+            accessible_node.set_selected(focused);
             if can_expand {
                 accessible_node.set_expanded(expanded);
             }

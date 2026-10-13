@@ -809,9 +809,12 @@ impl TestPanel {
             status_name
         );
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, available, &label));
+        // The node builder owns the Context write lock: snapshot focus before
+        // entering it rather than re-entering Context through the Response.
+        let focused = resp.has_focus();
         ui.ctx().accesskit_node_builder(id, |item| {
             item.set_role(egui::accesskit::Role::TreeItem);
-            item.set_selected(resp.has_focus());
+            item.set_selected(focused);
             if !node.children.is_empty() {
                 item.set_expanded(!collapsed);
             }
