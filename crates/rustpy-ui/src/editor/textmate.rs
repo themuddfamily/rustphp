@@ -409,7 +409,9 @@ impl TextMateHighlight {
             return;
         }
         let damage = match self.version {
-            Some(old) if old < version => doc.changes_since(old).map(|steps| damaged_range(&steps)),
+            Some(old) if old < version => doc
+                .changes_since(old)
+                .map(|steps| damaged_range(&steps.iter().map(Vec::as_slice).collect::<Vec<_>>())),
             _ => None,
         };
         let kept = match damage {

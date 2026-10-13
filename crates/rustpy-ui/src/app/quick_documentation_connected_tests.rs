@@ -87,7 +87,7 @@ fn actual_ctrl_q_escape_pin_and_dock_action_preserve_document_and_keyboard_owner
     .drop_without_applying_deltas();
     assert_eq!(app.tabs[i].state.doc.text(), source);
     assert_eq!(app.tabs[i].state.doc.version(), version);
-    assert_eq!(app.tabs[i].state.doc.undo_label(), None);
+    assert_eq!(app.tabs[i].state.doc.undo_label().as_deref(), None);
 }
 #[test]
 fn actual_view_pointer_hover_obeys_delay_disabled_and_modal_owner() {
@@ -218,5 +218,5 @@ fn pinned_ctrl_q_leaves_escape_for_actual_find_bar_and_preserves_content() {
     assert!(app.documentation.pinned);
     assert_eq!(app.tabs[i].state.doc.text(), source);
     assert_eq!(app.tabs[i].state.doc.version(), version);
-    assert_eq!(app.tabs[i].state.doc.undo_label(), None);
+    assert_eq!(app.tabs[i].state.doc.undo_label().as_deref(), None);
 }

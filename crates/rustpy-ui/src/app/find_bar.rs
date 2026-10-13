@@ -346,8 +346,8 @@ impl IdeApp {
             Some(changes) => {
                 for edits in changes {
                     range = TextRange::new(
-                        crate::editor::state::map_offset(edits, range.start(), false),
-                        crate::editor::state::map_offset(edits, range.end(), true),
+                        crate::editor::state::map_offset(&edits, range.start(), false),
+                        crate::editor::state::map_offset(&edits, range.end(), true),
                     );
                 }
                 self.find.scope = Some(FindScope {
@@ -848,8 +848,8 @@ fn moved_ranges(
             .map(|r| {
                 changes.iter().fold(*r, |r, edits| {
                     TextRange::new(
-                        map_offset(edits, r.start(), true),
-                        map_offset(edits, r.end(), false),
+                        map_offset(&edits, r.start(), true),
+                        map_offset(&edits, r.end(), false),
                     )
                 })
             })

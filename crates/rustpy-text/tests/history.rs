@@ -72,7 +72,7 @@ fn saved_and_navigated_typing_groups_are_immutable() {
     doc.undo();
     doc.undo();
     assert_eq!(doc.text(), "");
-    assert_eq!(doc.redo_label(), Some("Typing"));
+    assert_eq!(doc.redo_label().as_deref(), Some("Typing"));
 }
 
 #[test]
@@ -97,7 +97,7 @@ fn nested_commit_is_one_unit_with_outer_caret_restore() {
     assert!(!doc.can_undo());
     assert_eq!(doc.undo(), None);
     doc.commit_transaction(outer, &after).unwrap();
-    assert_eq!(doc.undo_label(), Some("Refactor"));
+    assert_eq!(doc.undo_label().as_deref(), Some("Refactor"));
     assert_eq!(doc.undo(), Some(before));
     assert_eq!(doc.text(), "α");
     assert_eq!(doc.redo(), Some(after));

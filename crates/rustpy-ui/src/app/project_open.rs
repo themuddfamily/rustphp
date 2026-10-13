@@ -259,9 +259,9 @@ mod tests {
         let doc_version = app.tabs[0].state.doc.version();
         let history = app.tabs[0].state.doc.current_history();
         let nb = app.tabs[0].notebook.as_mut().unwrap();
-        nb.nb.cells[0].source = "print('pending unsynced cell')".into();
-        nb.dirty = true;
-        let synced = nb.synced_version;
+        nb.set_cell_source(0, "print('pending unsynced cell')".into());
+        nb.set_dirty(true);
+        let synced = nb.synced_version();
         assert!(!app.tabs[0].state.doc.is_modified());
         let external = rustpy_notebook::new_notebook().to_string() + "\n";
         std::fs::write(&path, &external).unwrap();
@@ -278,9 +278,9 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.version(), doc_version);
         assert_eq!(app.tabs[0].state.doc.current_history(), history);
         let nb = app.tabs[0].notebook.as_ref().unwrap();
-        assert!(nb.dirty);
-        assert_eq!(nb.synced_version, synced);
-        assert_eq!(nb.nb.cells[0].source, "print('pending unsynced cell')");
+        assert!(nb.is_dirty());
+        assert_eq!(nb.synced_version(), synced);
+        assert_eq!(nb.model().cells[0].source, "print('pending unsynced cell')");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
         assert_eq!(app.project.as_ref().unwrap().root, current);
     }

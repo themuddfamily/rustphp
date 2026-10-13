@@ -101,7 +101,7 @@ impl InplaceRename {
         for edits in changes {
             for r in &mut self.segments {
                 // Typing at either end of an occurrence extends it.
-                match remap_range(*r, edits, true) {
+                match remap_range(*r, &edits, true) {
                     Some(n) => *r = n,
                     None => return false,
                 }

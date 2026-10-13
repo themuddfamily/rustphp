@@ -104,17 +104,7 @@ impl IdeApp {
 
     pub(super) fn current_context(&self) -> EditorContext {
         EditorContext {
-            open_files: self
-                .tabs
-                .iter()
-                .filter_map(|t| {
-                    t.state.path.clone().map(|path| {
-                        t.view
-                            .session_position(&t.state)
-                            .into_open_file_state(path, t.pinned)
-                    })
-                })
-                .collect(),
+            open_files: self.editor_session_files(),
             active_file: self
                 .active
                 .and_then(|i| self.tabs.get(i))

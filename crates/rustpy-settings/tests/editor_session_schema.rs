@@ -27,6 +27,9 @@ fn session(root: &Path, split: EditorSplit) -> WorkspaceSession {
         open_files: vec![open(a.clone()), open(b.clone())],
         active_file: Some(b.clone()),
         editor_layout: Some(EditorLayout {
+            instances: Vec::new(),
+            active_group: 0,
+            detached_group: 0,
             groups: vec![
                 EditorGroupMember {
                     path: a.clone(),
@@ -371,4 +374,42 @@ fn manual_nonfinite_geometry_normalizes_before_serialization_and_clear_removes_l
     let raw: serde_json::Value =
         serde_json::from_slice(&std::fs::read(Workspace::path_for(dir.path())).unwrap()).unwrap();
     assert!(raw.get("editor_layout").is_none());
+}
+
+#[test]
+fn same_file_instances_retain_split_positions_and_accept_legacy_layout() {
+    let path = std::path::PathBuf::from("/owned/shared.py");
+    let mut first = open(path.clone());
+    first.caret_line = 1;
+    let mut second = first.clone();
+    second.caret_line = 12;
+    second.scroll_line = 9;
+    let mut layout = EditorLayout {
+        instances: vec![
+            rustpy_settings::EditorInstanceState {
+                file: first.clone(),
+                group: 0,
+            },
+            rustpy_settings::EditorInstanceState {
+                file: second,
+                group: 1,
+            },
+        ],
+        active_group: 1,
+        split: Some(EditorSplit::SideBySide),
+        group_active: [Some(path.clone()), Some(path)],
+        ..Default::default()
+    };
+    layout.normalize(&[first], None);
+    assert_eq!(layout.instances.len(), 2);
+    assert_eq!(layout.instances[1].file.caret_line, 12);
+    assert_eq!(layout.instances[1].file.scroll_line, 9);
+    assert_eq!(layout.split, Some(EditorSplit::SideBySide));
+    assert_eq!(layout.active_group, 1);
+    let encoded = serde_json::to_vec(&layout).unwrap();
+    let restored: EditorLayout = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(restored, layout);
+    let legacy: EditorLayout = serde_json::from_str(r#"{"groups":[],"split":null}"#).unwrap();
+    assert!(legacy.instances.is_empty());
+    assert_eq!(legacy.active_group, 0);
 }

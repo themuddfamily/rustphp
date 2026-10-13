@@ -320,6 +320,7 @@ pub enum LastOp {
 #[derive(Debug)]
 pub struct EditorState {
     pub doc: Document,
+    pub(super) shared_anchors: Option<super::shared_views::Anchors>,
     pub path: Option<PathBuf>,
     pub language: Language,
     pub carets: Vec<Caret>,
@@ -407,6 +408,7 @@ impl EditorState {
         let fold_document = doc.identity();
         let mut s = Self {
             doc,
+            shared_anchors: None,
             path,
             language,
             carets: vec![Caret::at(TextSize::new(0))],

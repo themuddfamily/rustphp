@@ -36,7 +36,7 @@ fn ordered_stages_and_full_format_are_one_reversible_unit() {
     let before = [Selection::caret(at(3))];
     let after = [Selection::caret(at(7))];
     doc.commit_prepared_save(plan, &before, &after).unwrap();
-    assert_eq!(doc.undo_label(), Some("Save Actions"));
+    assert_eq!(doc.undo_label().as_deref(), Some("Save Actions"));
     assert_eq!(
         doc.marker(marker).unwrap(),
         Some(MarkerPosition::Point(at(7)))

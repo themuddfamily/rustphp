@@ -550,6 +550,7 @@ impl IdeApp {
     pub(super) fn markdown_preview(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
         let theme = self.theme.clone();
         let mode = self.markdown_mode;
+        let view_id = self.tabs[i].view.id;
         if mode == MarkdownMode::EditorOnly {
             return false;
         }
@@ -573,7 +574,7 @@ impl IdeApp {
             });
             ui.separator();
             egui::ScrollArea::vertical()
-                .id_salt("md_preview_scroll")
+                .id_salt(("md_preview_scroll", view_id))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -583,7 +584,7 @@ impl IdeApp {
         match mode {
             MarkdownMode::Split => {
                 let w = ui.available_width() / 2.0;
-                egui::Panel::right("md_preview")
+                egui::Panel::right(egui::Id::new(("md_preview", view_id)))
                     .resizable(true)
                     .default_size(w)
                     .min_size(160.0)

@@ -70,7 +70,7 @@ fn proof(app: &IdeApp, path: &Path) -> EditorProof {
         notebook: app.tabs[0]
             .notebook
             .as_ref()
-            .map(|nb| (nb.nb.to_string(), nb.dirty, nb.synced_version)),
+            .map(|nb| (nb.text(), nb.is_dirty(), nb.synced_version())),
         bookmarks: app
             .bookmarks
             .iter()
@@ -291,8 +291,8 @@ fn dirty_notebook_conflict_preserves_model_document_and_sync_state() {
     let notebook = rustpy_notebook::new_notebook();
     let (_directory, mut app, path) = fixture("m.ipynb", notebook.to_string().as_bytes(), "");
     let nb = app.tabs[0].notebook.as_mut().unwrap();
-    nb.nb.cells[0].source = "print('pending cell')".into();
-    nb.dirty = true;
+    nb.set_cell_source(0, "print('pending cell')".into());
+    nb.set_dirty(true);
     let before = proof(&app, &path);
     std::fs::write(&path, b"external conflict").unwrap();
     assert!(!app.save_tab(0));
@@ -305,8 +305,8 @@ fn dirty_notebook_save_publishes_json_only_after_success_and_save_all_sees_it() 
     let (_directory, mut app, path) = fixture("m.ipynb", notebook.to_string().as_bytes(), "");
     let source = "print('pending cell')  \n# literal trailing spaces   \n\n";
     let nb = app.tabs[0].notebook.as_mut().unwrap();
-    nb.nb.cells[0].source = source.into();
-    nb.dirty = true;
+    nb.set_cell_source(0, source.into());
+    nb.set_dirty(true);
     app.settings.editor.strip_trailing_spaces_on_save = rustpy_settings::StripTrailing::All;
     app.settings.editor.keep_trailing_spaces_on_caret_line = false;
     app.settings.editor.ensure_newline_at_eof = true;
@@ -318,8 +318,8 @@ fn dirty_notebook_save_publishes_json_only_after_success_and_save_all_sees_it() 
         .unwrap();
     assert_eq!(saved.cells[0].source, source);
     let nb = app.tabs[0].notebook.as_ref().unwrap();
-    assert!(!nb.dirty);
-    assert_eq!(nb.synced_version, Some(app.tabs[0].state.doc.version()));
+    assert!(!nb.is_dirty());
+    assert_eq!(nb.synced_version(), Some(app.tabs[0].state.doc.version()));
     assert!(!app.tabs[0].state.doc.is_modified());
     assert!(app.tabs[0].state.undo());
     assert_eq!(app.tabs[0].state.doc.text(), notebook.to_string());
@@ -512,8 +512,8 @@ fn dirty_notebook_encoding_refusal_preserves_pending_model_without_sync() {
         "root=true\n[*]\ncharset=latin1\n",
     );
     let nb = app.tabs[0].notebook.as_mut().unwrap();
-    nb.nb.cells[0].source = "print('😀 pending')".into();
-    nb.dirty = true;
+    nb.set_cell_source(0, "print('😀 pending')".into());
+    nb.set_dirty(true);
     let before = proof(&app, &path);
     let bytes = std::fs::read(&path).unwrap();
     assert!(!app.save_tab(0));

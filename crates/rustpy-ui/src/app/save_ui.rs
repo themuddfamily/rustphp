@@ -296,7 +296,10 @@ mod tests {
         assert!(app.save_tab(0));
         assert_eq!(app.tabs[0].state.doc.undo_history(), history);
         assert_eq!(app.tabs[0].state.doc.version(), version);
-        assert_eq!(app.tabs[0].state.doc.undo_label(), Some("Save Actions"));
+        assert_eq!(
+            app.tabs[0].state.doc.undo_label().as_deref(),
+            Some("Save Actions")
+        );
         assert!(app.tabs[0].state.doc.undo().is_some());
         assert_eq!(app.tabs[0].state.doc.text(), original);
         assert!(
@@ -349,7 +352,10 @@ mod tests {
             .doc
             .commit_transaction(outer, &after)
             .unwrap();
-        assert_eq!(app.tabs[0].state.doc.undo_label(), Some("Outer command"));
+        assert_eq!(
+            app.tabs[0].state.doc.undo_label().as_deref(),
+            Some("Outer command")
+        );
         app.tabs[0].state.doc.undo().unwrap();
         assert_eq!(app.tabs[0].state.doc.text(), "a=1  \nb=2  ");
         assert!(!app.tabs[0].state.doc.can_undo());

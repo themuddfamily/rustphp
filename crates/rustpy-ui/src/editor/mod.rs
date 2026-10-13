@@ -25,6 +25,7 @@ pub mod python_indent;
 pub mod rich_copy;
 pub mod save_actions;
 pub mod session;
+mod shared_views;
 pub mod smart_end;
 pub mod smart_keys;
 pub mod soft_wrap;

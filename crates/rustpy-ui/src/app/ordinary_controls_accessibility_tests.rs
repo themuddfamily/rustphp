@@ -93,18 +93,22 @@ fn actual_rendered_markdown_tab_enter_edits_and_foreign_owner_cannot_reenter() {
     tab_to(&mut f, true, "Markdown cell 1. Enter edits.");
     frame(&mut f, key(egui::Key::Enter), true);
     frame(&mut f, vec![], true);
-    let input = egui::Id::new(("nb_cell", f.root.path().join("π.ipynb"), 0_usize));
+    let input = f.app.tabs[index]
+        .notebook
+        .as_ref()
+        .unwrap()
+        .cell_editor_id(&f.root.path().join("π.ipynb"), 0);
     assert!(
         f.ctx.memory(|memory| memory.has_focus(input)),
         "Enter transfers to the actual cell TextEdit"
     );
     assert_eq!(
-        f.app.tabs[index].notebook.as_ref().unwrap().nb.cells[0].source,
+        f.app.tabs[index].notebook.as_ref().unwrap().model().cells[0].source,
         "# π title\n"
     );
     frame(&mut f, vec![egui::Event::Text("😀".into())], true);
     assert!(
-        f.app.tabs[index].notebook.as_ref().unwrap().nb.cells[0]
+        f.app.tabs[index].notebook.as_ref().unwrap().model().cells[0]
             .source
             .contains('😀'),
         "real text reaches edit mode"
@@ -112,7 +116,7 @@ fn actual_rendered_markdown_tab_enter_edits_and_foreign_owner_cannot_reenter() {
     frame(&mut f, key(egui::Key::Escape), true);
     frame(&mut f, vec![], true);
     tab_to(&mut f, true, "Markdown cell 1. Enter edits.");
-    let before = f.app.tabs[index].notebook.as_ref().unwrap().nb.cells[0]
+    let before = f.app.tabs[index].notebook.as_ref().unwrap().model().cells[0]
         .source
         .clone();
     f.app.handle_action(Action::Settings, &f.ctx);
@@ -122,7 +126,7 @@ fn actual_rendered_markdown_tab_enter_edits_and_foreign_owner_cannot_reenter() {
         "Settings retains keyboard authority"
     );
     assert_eq!(
-        f.app.tabs[index].notebook.as_ref().unwrap().nb.cells[0].source,
+        f.app.tabs[index].notebook.as_ref().unwrap().model().cells[0].source,
         before
     );
     assert_eq!(
@@ -206,10 +210,14 @@ fn actual_editing_notebook_cell_rejects_text_and_paste_under_settings() {
     tab_to(&mut f, true, "Markdown cell 1. Enter edits.");
     frame(&mut f, key(egui::Key::Enter), true);
     frame(&mut f, vec![], true);
-    let input = egui::Id::new(("nb_cell", f.root.path().join("π.ipynb"), 0_usize));
+    let input = f.app.tabs[f.app.active.unwrap()]
+        .notebook
+        .as_ref()
+        .unwrap()
+        .cell_editor_id(&f.root.path().join("π.ipynb"), 0);
     assert!(f.ctx.memory(|memory| memory.has_focus(input)));
     let index = f.app.active.unwrap();
-    let before = f.app.tabs[index].notebook.as_ref().unwrap().nb.cells[0]
+    let before = f.app.tabs[index].notebook.as_ref().unwrap().model().cells[0]
         .source
         .clone();
     let version = f.app.tabs[index].state.doc.version();
@@ -224,7 +232,7 @@ fn actual_editing_notebook_cell_rejects_text_and_paste_under_settings() {
         true,
     );
     assert_eq!(
-        f.app.tabs[index].notebook.as_ref().unwrap().nb.cells[0].source,
+        f.app.tabs[index].notebook.as_ref().unwrap().model().cells[0].source,
         before
     );
     assert_eq!(f.app.tabs[index].state.doc.version(), version);

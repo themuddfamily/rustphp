@@ -602,7 +602,7 @@ mod tests {
         assert_eq!(target.doc.text(), "[second]");
         assert!(emacs.yank_pop(&mut target));
         assert_eq!(target.doc.text(), "[first]");
-        assert_eq!(target.doc.undo_label(), Some("Yank Pop"));
+        assert_eq!(target.doc.undo_label().as_deref(), Some("Yank Pop"));
         assert!(emacs.yank_pop(&mut target));
         assert_eq!(target.doc.text(), "[second]");
         assert!(target.undo());

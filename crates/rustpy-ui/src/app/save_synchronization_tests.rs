@@ -156,8 +156,8 @@ fn pending_notebook_model_is_saved_and_active_transactions_defer_publication() {
     fixture.app.settings.save_synchronization.idle_seconds = 1;
     fixture.frame(0., true, vec![]);
     let nb = fixture.app.tabs[0].notebook.as_mut().unwrap();
-    nb.nb.cells[0].source = "print('π😀')".into();
-    nb.dirty = true;
+    nb.set_cell_source(0, "print('π😀')".into());
+    nb.set_dirty(true);
     assert!(!fixture.app.tabs[0].state.doc.is_modified());
     fixture.frame(0.1, true, vec![]);
     fixture.frame(1.1, true, vec![]);
@@ -166,7 +166,7 @@ fn pending_notebook_model_is_saved_and_active_transactions_defer_publication() {
         .parse()
         .unwrap();
     assert_eq!(saved.cells[0].source, "print('π😀')");
-    assert!(!fixture.app.tabs[0].notebook.as_ref().unwrap().dirty);
+    assert!(!fixture.app.tabs[0].notebook.as_ref().unwrap().is_dirty());
     let mut plain = Fixture::new("scope.txt", b"original");
     plain.app.settings.save_synchronization.save_when_idle = true;
     plain.app.settings.save_synchronization.idle_seconds = 1;

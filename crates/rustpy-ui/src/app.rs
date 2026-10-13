@@ -39,6 +39,7 @@ mod diagnostics;
 mod document_markers;
 mod editor_accessibility_ui;
 mod editor_actions;
+mod editor_splits;
 mod editor_title;
 mod editor_title_ui;
 #[cfg(test)]
@@ -227,10 +228,11 @@ impl Tab {
             || self
                 .notebook
                 .as_ref()
-                .is_some_and(|notebook| notebook.dirty)
+                .is_some_and(|notebook| notebook.is_dirty())
     }
 }
 
+#[derive(Clone)]
 pub struct ImageTab {
     pub rgba: Vec<u8>,
     pub size: [usize; 2],
@@ -1212,10 +1214,21 @@ impl IdeApp {
         };
         let path = normalized.as_path();
         self.record_recent(path);
+        let preferred_group = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .map(|tab| tab.group);
         if let Some(i) = self
             .tabs
             .iter()
-            .position(|t| t.state.path.as_deref() == Some(path))
+            .position(|tab| {
+                tab.state.path.as_deref() == Some(path) && Some(tab.group) == preferred_group
+            })
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .position(|tab| tab.state.path.as_deref() == Some(path))
+            })
         {
             self.active = Some(i);
             self.focus_editor = true;
@@ -3999,7 +4012,7 @@ impl IdeApp {
             let active_var = sess.idx;
             for (vi, (_, ranges)) in sess.vars.iter_mut().enumerate() {
                 for (ri, r) in ranges.iter_mut().enumerate() {
-                    match remap_range(*r, edits, vi == active_var && ri == 0) {
+                    match remap_range(*r, &edits, vi == active_var && ri == 0) {
                         Some(n) => *r = n,
                         None => ok = false,
                     }
@@ -5120,11 +5133,11 @@ impl IdeApp {
         let Some(nb) = tab.notebook.as_mut() else {
             return;
         };
-        if !nb.dirty {
+        if !nb.is_dirty() {
             return;
         }
-        nb.dirty = false;
-        let text = nb.nb.to_string();
+        nb.set_dirty(false);
+        let text = nb.text();
         if text != tab.state.doc.text() {
             let full = TextRange::new(TextSize::new(0), tab.state.doc.len());
             tab.state
@@ -5132,7 +5145,7 @@ impl IdeApp {
         }
         let version = tab.state.doc.version();
         if let Some(nb) = tab.notebook.as_mut() {
-            nb.synced_version = Some(version);
+            nb.set_synced_version(Some(version));
         }
     }
 
@@ -5152,13 +5165,15 @@ impl IdeApp {
         let cwd = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let keys_enabled = self.editor_keyboard()
             && self.component_menu_owner_available(false)
-            && !egui::Popup::is_any_open(ui.ctx());
+            && !egui::Popup::is_any_open(ui.ctx())
+            && self.active == Some(i)
+            && !self.tabs[i].state.doc.is_read_only();
         // Undo/redo (or a reload) changed the notebook's document: show it.
         let version = self.tabs[i].state.doc.version();
         let stale = self.tabs[i]
             .notebook
             .as_ref()
-            .is_some_and(|nb| !nb.dirty && nb.synced_version.is_some_and(|v| v != version));
+            .is_some_and(|nb| !nb.is_dirty() && nb.synced_version().is_some_and(|v| v != version));
         if stale {
             match self.tabs[i]
                 .state
@@ -5175,7 +5190,7 @@ impl IdeApp {
             }
         }
         if let Some(nb) = self.tabs[i].notebook.as_mut() {
-            nb.synced_version = Some(version);
+            nb.set_synced_version(Some(version));
         }
         let events = match self.tabs[i].notebook.as_mut() {
             Some(nb) => {
@@ -5198,7 +5213,7 @@ impl IdeApp {
             }
         }
         let now = ui.input(|inp| inp.time);
-        if self.tabs[i].notebook.as_ref().is_some_and(|n| n.dirty)
+        if self.tabs[i].notebook.as_ref().is_some_and(|n| n.is_dirty())
             && now - self.notebook_synced > 0.5
         {
             self.notebook_synced = now;
@@ -5239,7 +5254,11 @@ impl IdeApp {
     fn save_all(&mut self) -> bool {
         let mut success = true;
         let mut failure_status = None;
+        let mut attempted = std::collections::HashSet::new();
         for i in 0..self.tabs.len() {
+            if !attempted.insert(self.tabs[i].state.doc.identity()) {
+                continue;
+            }
             if (self.tabs[i].has_unsaved_changes()
                 || self.tabs[i]
                     .state
@@ -5265,7 +5284,7 @@ impl IdeApp {
         if i >= self.tabs.len() {
             return;
         }
-        if self.tabs[i].has_unsaved_changes() {
+        if self.tabs[i].has_unsaved_changes() && !self.has_other_document_view(i) {
             self.dialog = Dialog::ConfirmClose {
                 tab: i,
                 then_exit: false,
@@ -5335,17 +5354,7 @@ impl IdeApp {
             .map(|(path, encoding)| (path.clone(), encoding.clone()))
             .collect();
         let mut ws = Workspace {
-            open_files: self
-                .tabs
-                .iter()
-                .filter_map(|t| {
-                    t.state.path.clone().map(|path| {
-                        t.view
-                            .session_position(&t.state)
-                            .into_open_file_state(path, t.pinned)
-                    })
-                })
-                .collect(),
+            open_files: self.editor_session_files(),
             active_file: self
                 .active
                 .and_then(|i| self.tabs.get(i))
@@ -5433,6 +5442,7 @@ impl IdeApp {
         if action != Action::FocusToolWindowControls {
             self.cancel_pending_tool_focus();
         }
+        self.sync_shared_editors();
         if !Self::is_emacs_action(action) {
             self.emacs_editing.interrupt();
         }
@@ -5648,14 +5658,12 @@ impl IdeApp {
                 }
             }
             ToggleFindView => self.toggle_bottom(BottomTool::Find),
-            SplitVertically => self.split_editor(SplitDir::Horizontal),
-            SplitHorizontally => self.split_editor(SplitDir::Vertical),
-            Unsplit | UnsplitAll => {
-                self.split = None;
-                for t in &mut self.tabs {
-                    t.group = 0;
-                }
-            }
+            SplitVertically => self.split_shared_editor(SplitDir::Horizontal),
+            SplitAndMoveRight => self.split_and_move_editor(SplitDir::Horizontal),
+            SplitAndMoveDown => self.split_and_move_editor(SplitDir::Vertical),
+            OpenInOppositeGroup => self.open_in_opposite_group(),
+            SplitHorizontally => self.split_shared_editor(SplitDir::Vertical),
+            Unsplit | UnsplitAll => self.unsplit_editors(),
             ChangeSplitOrientation => {
                 if let Some(d) = self.split {
                     self.split = Some(if d == SplitDir::Horizontal {
@@ -5665,16 +5673,7 @@ impl IdeApp {
                     });
                 }
             }
-            MoveTabToOppositeGroup => {
-                if let Some(i) = self.active {
-                    if self.split.is_none() {
-                        self.split_editor(SplitDir::Horizontal);
-                    } else {
-                        self.tabs[i].group ^= 1;
-                        self.focus_editor = true;
-                    }
-                }
-            }
+            MoveTabToOppositeGroup => self.move_to_opposite_group(),
             NextSplitter | PrevSplitter => {
                 if let Some(i) = self.active {
                     let other = self.tabs[i].group ^ 1;
@@ -6740,6 +6739,7 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        self.sync_shared_editors();
         if self.generate_methods_keys(ui.ctx()) {
             return;
         }
@@ -7339,7 +7339,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Window", |ui| {
-                for a in [Action::NextTab, Action::PreviousTab, Action::PinActiveTab, Action::CloseAllButPinned, Action::CloseTabsToTheLeft, Action::CloseTabsToTheRight, Action::SplitVertically, Action::SplitHorizontally, Action::ChangeSplitOrientation, Action::EnlargeFirstSplit, Action::ShrinkFirstSplit, Action::EqualizeSplits, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::FocusToolWindowControls, Action::IncreaseLeftToolWidth, Action::DecreaseLeftToolWidth, Action::IncreaseBottomToolHeight, Action::DecreaseBottomToolHeight, Action::ToggleToolWindowFloating, Action::ToggleToolWindowMaximized, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab, Action::ShowBackgroundTasks] {
+                for a in [Action::NextTab, Action::PreviousTab, Action::PinActiveTab, Action::CloseAllButPinned, Action::CloseTabsToTheLeft, Action::CloseTabsToTheRight, Action::SplitVertically, Action::SplitHorizontally, Action::SplitAndMoveRight, Action::SplitAndMoveDown, Action::OpenInOppositeGroup, Action::ChangeSplitOrientation, Action::EnlargeFirstSplit, Action::ShrinkFirstSplit, Action::EqualizeSplits, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::FocusToolWindowControls, Action::IncreaseLeftToolWidth, Action::DecreaseLeftToolWidth, Action::IncreaseBottomToolHeight, Action::DecreaseBottomToolHeight, Action::ToggleToolWindowFloating, Action::ToggleToolWindowMaximized, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab, Action::ShowBackgroundTasks] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -7611,34 +7611,9 @@ impl IdeApp {
         self.tabs.iter().position(|t| t.group == group)
     }
 
-    /// Split Right / Split Down: moves the active tab into the other group.
-    fn split_editor(&mut self, dir: SplitDir) {
-        let Some(i) = self.active else { return };
-        let group = self.tabs[i].group;
-        let others_in_group = self
-            .tabs
-            .iter()
-            .enumerate()
-            .any(|(j, t)| j != i && t.group == group);
-        if self.split.is_none() {
-            if !others_in_group {
-                self.set_status("Open another file to split the editor (the only tab cannot be moved out of its group)");
-                return;
-            }
-            self.split = Some(dir);
-            self.tabs[i].group = group ^ 1;
-        } else {
-            self.split = Some(dir);
-            if others_in_group {
-                self.tabs[i].group = group ^ 1;
-            }
-        }
-        self.group_active[self.tabs[i].group as usize] = Some(self.tabs[i].view.id);
-        self.focus_editor = true;
-    }
-
     /// Keeps the split state consistent: remembers active tabs and removes empty groups.
     fn sync_groups(&mut self) {
+        self.sync_shared_editors();
         if let Some(i) = self.active {
             if let Some(t) = self.tabs.get(i) {
                 self.group_active[t.group as usize] = Some(t.view.id);
@@ -7774,6 +7749,42 @@ impl IdeApp {
             });
             return;
         }
+        // Non-text viewers are independently presented in both groups. Only the
+        // actual clicked group acquires keyboard ownership.
+        let auxiliary_view = self.tabs[i].image.is_some()
+            || self.tabs[i].notebook.is_some()
+            || self.is_large_file_placeholder(i)
+            || (matches!(
+                self.tabs[i].state.language,
+                Language::Markdown | Language::Rst
+            ) && self.markdown_mode != MarkdownMode::EditorOnly);
+        let rect = ui.available_rect_before_wrap();
+        if auxiliary_view
+            && self.editor_keyboard()
+            && ui.rect_contains_pointer(rect)
+            && ui.input(|input| input.pointer.primary_pressed())
+        {
+            self.active = Some(i);
+            self.group_active[group as usize] = Some(self.tabs[i].view.id);
+        }
+        if self.tabs[i].image.is_some() || self.tabs[i].notebook.is_some() {
+            if self.tabs[i].image.is_some() {
+                self.image_viewer(ui, i);
+            } else {
+                self.notebook_area(ui, i);
+            }
+            return;
+        }
+        if self.large_file_banner(ui, i) {
+            return;
+        }
+        if matches!(
+            self.tabs[i].state.language,
+            Language::Markdown | Language::Rst
+        ) && self.markdown_preview(ui, i)
+        {
+            return;
+        }
         if self.active != Some(i) {
             // Inactive group: draw its editor without keyboard focus; clicking it activates the group.
             let opts = self.edit_options_for(i);
@@ -7854,13 +7865,6 @@ impl IdeApp {
         }
         if self.tabs[i].notebook.is_some() {
             self.notebook_area(ui, i);
-            return;
-        }
-        if matches!(
-            self.tabs[i].state.language,
-            Language::Markdown | Language::Rst
-        ) && self.markdown_preview(ui, i)
-        {
             return;
         }
         if self.settings.editor.show_breadcrumbs {
@@ -12214,6 +12218,7 @@ impl eframe::App for IdeApp {
                             // A single click keeps the keyboard in the Project view.
                             self.focus_editor = false;
                         }
+                        Some(TreeAction::OpenInRightSplit(path)) => self.open_in_right_split(&path),
                         Some(TreeAction::FocusEditor) => self.focus_editor = true,
                         Some(TreeAction::OpenFileDoubleClick(path)) => {
                             self.open_file(&path);

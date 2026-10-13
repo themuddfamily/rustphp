@@ -324,7 +324,7 @@ mod cookie_position_tests {
         assert_eq!(app.tabs[i].state.doc.version(), version);
         assert_eq!(app.tabs[i].state.doc.encoding(), encoding);
         assert!(!app.tabs[i].state.doc.is_modified());
-        assert!(app.tabs[i].state.doc.undo_label().is_none());
+        assert!(app.tabs[i].state.doc.undo_label().as_deref().is_none());
         assert_eq!(std::fs::read_to_string(path).unwrap(), original);
     }
 }

@@ -1150,10 +1150,20 @@ pub struct DetachedEditorState {
     pub bounds: Option<LogicalScreenBounds>,
 }
 
+/// Independent position of one editor instance. Multiple groups may share one file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EditorInstanceState {
+    pub file: OpenFileState,
+    pub group: u8,
+}
+
 /// Optional session placement. Membership is reconciled in open-file order,
 /// and an unusable split becomes one group without dropping valid files.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EditorLayout {
+    pub instances: Vec<EditorInstanceState>,
+    pub active_group: u8,
+    pub detached_group: u8,
     pub groups: Vec<EditorGroupMember>,
     pub split: Option<EditorSplit>,
     pub split_fraction: f32,
@@ -1163,6 +1173,9 @@ pub struct EditorLayout {
 impl Default for EditorLayout {
     fn default() -> Self {
         Self {
+            instances: Vec::new(),
+            active_group: 0,
+            detached_group: 0,
             groups: Vec::new(),
             split: None,
             split_fraction: 0.5,
@@ -1178,6 +1191,17 @@ impl EditorLayout {
         if !self.split_fraction.is_finite() || !(0.1..=0.9).contains(&self.split_fraction) {
             self.split_fraction = 0.5;
         }
+        self.active_group = u8::from(self.active_group == 1);
+        self.detached_group = u8::from(self.detached_group == 1);
+        let mut seen = std::collections::HashSet::new();
+        self.instances.retain_mut(|instance| {
+            instance.group = u8::from(instance.group == 1);
+            let path = rustpy_core::vfs::normalize_path(&instance.file.path);
+            open_files
+                .iter()
+                .any(|file| rustpy_core::vfs::normalize_path(&file.path) == path)
+                && seen.insert((path, instance.group))
+        });
         let mut groups = Vec::new();
         for file in open_files {
             if groups.iter().any(|member: &EditorGroupMember| {
@@ -1201,24 +1225,45 @@ impl EditorLayout {
             });
         }
         if self.split.is_none()
-            || !groups.iter().any(|member| member.group == 0)
-            || !groups.iter().any(|member| member.group == 1)
+            || !(groups.iter().any(|member| member.group == 0)
+                || self.instances.iter().any(|instance| instance.group == 0))
+            || !(groups.iter().any(|member| member.group == 1)
+                || self.instances.iter().any(|instance| instance.group == 1))
         {
             self.split = None;
             for member in &mut groups {
                 member.group = 0;
             }
+            for instance in &mut self.instances {
+                instance.group = 0;
+            }
+            let mut paths = std::collections::HashSet::new();
+            self.instances.retain(|instance| {
+                paths.insert(rustpy_core::vfs::normalize_path(&instance.file.path))
+            });
+            self.active_group = 0;
+            self.detached_group = 0;
         }
         for group in 0..2 {
             let find = |path: &Path| {
-                groups
+                self.instances
                     .iter()
-                    .find(|member| {
-                        member.group as usize == group
-                            && rustpy_core::vfs::normalize_path(&member.path)
+                    .find(|instance| {
+                        instance.group as usize == group
+                            && rustpy_core::vfs::normalize_path(&instance.file.path)
                                 == rustpy_core::vfs::normalize_path(path)
                     })
-                    .map(|member| member.path.clone())
+                    .map(|instance| instance.file.path.clone())
+                    .or_else(|| {
+                        groups
+                            .iter()
+                            .find(|member| {
+                                member.group as usize == group
+                                    && rustpy_core::vfs::normalize_path(&member.path)
+                                        == rustpy_core::vfs::normalize_path(path)
+                            })
+                            .map(|member| member.path.clone())
+                    })
             };
             self.group_active[group] = self.group_active[group]
                 .as_deref()
@@ -1237,6 +1282,11 @@ impl EditorLayout {
                     == rustpy_core::vfs::normalize_path(&detached.path)
             }) {
                 detached.path = member.path.clone();
+                if !self.instances.iter().any(|instance| {
+                    instance.file.path == detached.path && instance.group == self.detached_group
+                }) {
+                    self.detached_group = member.group;
+                }
                 if detached.bounds.is_some_and(|bounds| !bounds.is_valid()) {
                     detached.bounds = None;
                 }
@@ -1251,6 +1301,22 @@ impl<'de> Deserialize<'de> for EditorLayout {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
         let mut layout = Self::default();
+        layout.instances = value
+            .get("instances")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        layout.active_group = u8::from(
+            value
+                .get("active_group")
+                .and_then(serde_json::Value::as_u64)
+                == Some(1),
+        );
+        layout.detached_group = u8::from(
+            value
+                .get("detached_group")
+                .and_then(serde_json::Value::as_u64)
+                == Some(1),
+        );
         let path =
             |value: &serde_json::Value| serde_json::from_value::<PathBuf>(value.clone()).ok();
         if let Some(groups) = value.get("groups").and_then(serde_json::Value::as_array) {

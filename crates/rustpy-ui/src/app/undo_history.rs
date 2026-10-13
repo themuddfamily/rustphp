@@ -165,7 +165,7 @@ mod tests {
         assert!(after.contains("value = 1"));
         assert_eq!(state.doc.transaction_depth(), 0);
         assert_eq!(state.doc.undo_history().len(), count + 1);
-        assert_eq!(state.doc.undo_label(), Some("Code Cleanup"));
+        assert_eq!(state.doc.undo_label().as_deref(), Some("Code Cleanup"));
         assert!(state.undo());
         assert_eq!(state.doc.text(), before);
         assert_eq!(state.selections(), selections);

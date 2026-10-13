@@ -134,7 +134,7 @@ mod tests {
         let source = "result = old  # π🙂\n";
         let mut doc = paste(source, vec![Edit::replace(range(9, 12), "1+2")]);
         assert_eq!(doc.text(), "result = 1 + 2  # π🙂\n");
-        assert_eq!(doc.undo_label(), Some("Paste"));
+        assert_eq!(doc.undo_label().as_deref(), Some("Paste"));
         doc.undo().unwrap();
         assert_eq!(doc.text(), source);
         doc.redo().unwrap();

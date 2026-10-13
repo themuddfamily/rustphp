@@ -987,7 +987,10 @@ impl IdeApp {
                 continue;
             };
             if session != self.file_session
-                || self.tabs[i].view.id != tab_id
+                || !self
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.view.id == tab_id || tab.state.doc.identity() == document)
                 || self.tabs[i].state.doc.version() != version
                 || self.tabs[i].state.doc.identity() != document
                 || self.encoding_generation != generation
@@ -1001,17 +1004,26 @@ impl IdeApp {
                         continue;
                     };
                     if session != self.file_session
-                        || self.tabs[i].view.id != tab_id
+                        || !self.tabs.iter().any(|tab| {
+                            tab.view.id == tab_id || tab.state.doc.identity() == document
+                        })
                         || self.tabs[i].state.doc.version() != version
                     {
                         continue;
                     }
-                    let mut state = EditorState::new(doc, Some(path.clone()));
                     let (size, read_only) = loaded_file_state(snapshot.bytes.len(), false);
-                    state.doc.set_read_only(read_only);
-                    let tab = &mut self.tabs[i];
-                    tab.state = state;
-                    tab.view.complete_session_load(&mut tab.state);
+                    // Complete the shared authority, not one replacement EditorState:
+                    // peer placeholders may already own this pending document.
+                    self.tabs[i].state.doc.reload_from(doc);
+                    // reload_from deliberately preserves the destination policy;
+                    // the temporary placeholder policy ends only after guarded load.
+                    self.tabs[i].state.doc.set_read_only(read_only);
+                    let authority = self.tabs[i].state.doc.share();
+                    for tab in &mut self.tabs {
+                        if tab.state.doc.shares_authority(&authority) {
+                            tab.view.complete_session_load(&mut tab.state);
+                        }
+                    }
                     // Later changes on disk are told apart from this version.
                     self.disk_revisions
                         .insert(path.clone(), Some(snapshot.revision));
@@ -1887,5 +1899,46 @@ mod tests {
         );
         progress.token().cancel();
         assert!(module_symbols(&db, &symbols, &progress).is_err());
+    }
+    #[test]
+    fn real_large_file_worker_completes_shared_placeholder_after_original_view_closes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("large.txt");
+        let mut bytes = "line = 'π🙂'\n".repeat((LARGE_FILE_GATE_BYTES as usize / 18) + 1);
+        while bytes.len() <= LARGE_FILE_GATE_BYTES as usize {
+            bytes.push_str("last\n");
+        }
+        std::fs::write(&path, bytes.as_bytes()).unwrap();
+        let mut app = IdeApp::new(rustpy_settings::Settings::default(), None);
+        assert!(app.open_large_file(&path));
+        app.split_shared_editor(super::super::SplitDir::Horizontal);
+        assert_eq!(app.tabs.len(), 2);
+        let original = app.tabs[0].state.doc.identity();
+        assert!(app.tabs[0]
+            .state
+            .doc
+            .shares_authority(&app.tabs[1].state.doc));
+        app.load_large_file(&path, bytes.len() as u64);
+        app.request_close_tab(0);
+        assert_eq!(app.tabs.len(), 1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while app.is_large_file_placeholder(0) && std::time::Instant::now() < deadline {
+            app.poll_large_files();
+            std::thread::yield_now();
+        }
+        assert!(
+            !app.is_large_file_placeholder(0),
+            "owned background load did not complete"
+        );
+        assert_ne!(app.tabs[0].state.doc.identity(), original);
+        assert_eq!(app.tabs[0].state.doc.text(), bytes);
+        assert!(!app.tabs[0].state.doc.is_modified());
+        assert!(!app.tabs[0].state.doc.is_read_only());
+        app.split_shared_editor(super::super::SplitDir::Horizontal);
+        assert!(app.tabs[0]
+            .state
+            .doc
+            .shares_authority(&app.tabs[1].state.doc));
+        assert_eq!(app.tabs[1].state.doc.len(), app.tabs[0].state.doc.len());
     }
 }

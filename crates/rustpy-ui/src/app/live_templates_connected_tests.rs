@@ -219,7 +219,10 @@ fn surround(source: &str, abbreviation: &str) -> IdeApp {
     assert_eq!(choice.items[choice.current().unwrap()].0, abbreviation);
     frame(&mut app, &ctx, 0.3, plain(egui::Key::Enter));
     assert!(app.choice.is_none());
-    assert_eq!(app.tabs[0].state.doc.undo_label(), Some("Live template"));
+    assert_eq!(
+        app.tabs[0].state.doc.undo_label().as_deref(),
+        Some("Live template")
+    );
     let expanded = app.tabs[0].state.doc.text();
     assert!(app.dispatch_editor_action(Action::Undo));
     assert_eq!(app.tabs[0].state.doc.text(), source);

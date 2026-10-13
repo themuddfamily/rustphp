@@ -232,8 +232,8 @@ fn actual_new_dialog_creates_typescript_notebook_and_http_with_matching_openers(
             let json: serde_json::Value = serde_json::from_str(expected).unwrap();
             assert_eq!(json["nbformat"], 4);
             let notebook = tab.notebook.as_ref().expect("actual notebook opener, not JSON fallback");
-            assert!(notebook.nb.cells.is_empty());
-            assert!(!notebook.dirty);
+            assert!(notebook.model().cells.is_empty());
+            assert!(!notebook.is_dirty());
         } else {
             assert!(tab.notebook.is_none());
         }

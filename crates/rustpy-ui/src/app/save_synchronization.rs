@@ -30,7 +30,7 @@ fn stamps(app: &IdeApp) -> Vec<Stamp> {
             encoding: tab.state.doc.encoding(),
             ending: tab.state.doc.line_ending(),
             scopes: tab.state.doc.transaction_depth(),
-            notebook_dirty: tab.notebook.as_ref().is_some_and(|nb| nb.dirty),
+            notebook_dirty: tab.notebook.as_ref().is_some_and(|nb| nb.is_dirty()),
             notebook_busy: tab.notebook.as_ref().is_some_and(|nb| nb.is_busy()),
             revision: tab
                 .state

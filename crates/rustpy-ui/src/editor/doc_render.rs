@@ -236,7 +236,7 @@ fn remap_anchors(state: &mut EditorState) {
                                 .iter()
                                 .any(|e| e.range.start() < a && a < e.range.end())
                         })
-                        .map(|a| map_offset(edits, a, true))
+                        .map(|a| map_offset(&edits, a, true))
                         .collect();
                 }
                 dr.flipped = anchors.into_iter().collect();

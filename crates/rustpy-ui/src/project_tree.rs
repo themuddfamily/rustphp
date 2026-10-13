@@ -30,6 +30,7 @@ pub enum TreeAction {
     OpenFile(PathBuf),
     /// Double-click or Enter: open as a regular (non-preview) tab and focus the editor.
     OpenFileDoubleClick(PathBuf),
+    OpenInRightSplit(PathBuf),
     SelectDir(PathBuf),
     /// New file in a directory with a template kind.
     NewFile(PathBuf, &'static str),
@@ -954,6 +955,10 @@ impl ProjectTree {
         )
         .show(|ui| {
             self.selected = Some(entry.path.clone());
+            if !entry.is_dir && ui.button("Open in Right Split").clicked() {
+                *action = Some(TreeAction::OpenInRightSplit(entry.path.clone()));
+                ui.close();
+            }
             if in_scratches {
                 Self::scratch_menu(&self.scratch_languages, ui, entry, is_root, action);
                 return;

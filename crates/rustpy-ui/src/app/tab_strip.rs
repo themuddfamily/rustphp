@@ -158,7 +158,12 @@ impl IdeApp {
         let index = groups[..i].iter().filter(|g| **g == group).count();
         let tab = self.tabs.remove(i);
         self.sync_external_file_watches();
-        if let Some(path) = tab.state.path {
+        if let Some(path) = tab.state.path.filter(|path| {
+            !self
+                .tabs
+                .iter()
+                .any(|other| other.state.path.as_deref() == Some(path.as_path()))
+        }) {
             self.disk_revisions.remove(&path);
             self.observed_revisions.remove(&path);
             if matches!(&self.dialog, Dialog::ExternalChange(p) if *p == path) {

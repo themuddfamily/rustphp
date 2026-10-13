@@ -13,8 +13,236 @@ use rustpy_notebook::{Cell, CellKind, CellRunner, CellStatus, KernelState, Noteb
 
 use crate::theme::{rgb, UiTheme};
 
+/// One notebook model/kernel authority, independently presented by split editors.
 pub struct NotebookTab {
+    data: std::sync::Arc<std::sync::Mutex<NotebookData>>,
+    presentation: NotebookPresentation,
+    view_id: egui::Id,
+    seen_revision: u64,
+    seen_output_revision: u64,
+    pub keys_enabled: bool,
+}
+#[derive(Default)]
+struct NotebookPresentation {
+    selected: usize,
+    editing: Option<usize>,
+    focus_cell: Option<usize>,
+    textures: HashMap<(String, usize), egui::TextureHandle>,
+    pending_d: bool,
+    scroll_to_selected: bool,
+}
+impl NotebookPresentation {
+    fn swap(&mut self, data: &mut NotebookData) {
+        std::mem::swap(&mut self.selected, &mut data.selected);
+        std::mem::swap(&mut self.editing, &mut data.editing);
+        std::mem::swap(&mut self.focus_cell, &mut data.focus_cell);
+        std::mem::swap(&mut self.textures, &mut data.textures);
+        std::mem::swap(&mut self.pending_d, &mut data.pending_d);
+        std::mem::swap(&mut self.scroll_to_selected, &mut data.scroll_to_selected);
+    }
+}
+fn notebook_view_id() -> egui::Id {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    egui::Id::new((
+        "notebook_instance",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    ))
+}
+impl NotebookTab {
+    pub fn from_notebook(nb: Notebook) -> Self {
+        Self {
+            data: std::sync::Arc::new(std::sync::Mutex::new(NotebookData::from_notebook(nb))),
+            presentation: NotebookPresentation::default(),
+            view_id: notebook_view_id(),
+            seen_revision: 0,
+            seen_output_revision: 0,
+            keys_enabled: true,
+        }
+    }
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        let data = NotebookData::open(path)?;
+        Ok(Self {
+            data: std::sync::Arc::new(std::sync::Mutex::new(data)),
+            presentation: NotebookPresentation::default(),
+            view_id: notebook_view_id(),
+            seen_revision: 0,
+            seen_output_revision: 0,
+            keys_enabled: true,
+        })
+    }
+    pub fn split_view(&self) -> Self {
+        Self {
+            data: std::sync::Arc::clone(&self.data),
+            presentation: NotebookPresentation {
+                selected: self.presentation.selected,
+                ..Default::default()
+            },
+            view_id: notebook_view_id(),
+            seen_revision: self.seen_revision,
+            seen_output_revision: self.seen_output_revision,
+            keys_enabled: self.keys_enabled,
+        }
+    }
+    /// Stable per-instance owner of a cell editor, independent of tab indices.
+    pub fn cell_editor_id(&self, path: &Path, index: usize) -> egui::Id {
+        egui::Id::new(("nb_cell", self.view_id, path, index))
+    }
+    pub fn shares_authority(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.data, &other.data)
+    }
+    pub fn authority_id(&self) -> usize {
+        std::sync::Arc::as_ptr(&self.data) as usize
+    }
+    pub fn model(&self) -> Notebook {
+        self.data
+            .lock()
+            .expect("notebook authority poisoned")
+            .nb
+            .clone()
+    }
+    pub fn text(&self) -> String {
+        self.data
+            .lock()
+            .expect("notebook authority poisoned")
+            .nb
+            .to_string()
+    }
+    pub fn to_json(&self) -> serde_json::Value {
+        self.data
+            .lock()
+            .expect("notebook authority poisoned")
+            .nb
+            .to_json()
+    }
+    pub fn is_dirty(&self) -> bool {
+        self.data.lock().expect("notebook authority poisoned").dirty
+    }
+    pub fn set_dirty(&mut self, dirty: bool) {
+        self.data.lock().expect("notebook authority poisoned").dirty = dirty;
+    }
+    pub fn synced_version(&self) -> Option<u64> {
+        self.data
+            .lock()
+            .expect("notebook authority poisoned")
+            .synced_version
+    }
+    pub fn set_synced_version(&mut self, version: Option<u64>) {
+        self.data
+            .lock()
+            .expect("notebook authority poisoned")
+            .synced_version = version;
+    }
+    pub fn set_cell_source(&mut self, index: usize, source: String) {
+        let mut data = self.data.lock().expect("notebook authority poisoned");
+        if let Some(cell) = data.nb.cells.get_mut(index) {
+            cell.source = source;
+            data.dirty = true;
+            data.revision = data.revision.wrapping_add(1);
+        }
+    }
+    pub fn selected(&self) -> usize {
+        self.presentation.selected
+    }
+    pub fn select(&mut self, index: usize) {
+        self.presentation.selected = index.min(
+            self.data
+                .lock()
+                .expect("notebook authority poisoned")
+                .nb
+                .cells
+                .len()
+                .saturating_sub(1),
+        );
+    }
+    pub fn replace_model(&mut self, nb: Notebook) {
+        self.data
+            .lock()
+            .expect("notebook authority poisoned")
+            .replace_model(nb);
+    }
+    pub fn is_busy(&self) -> bool {
+        self.data
+            .lock()
+            .expect("notebook authority poisoned")
+            .is_busy()
+    }
+    pub fn poll(&mut self) -> bool {
+        self.data
+            .lock()
+            .expect("notebook authority poisoned")
+            .poll()
+    }
+    pub(crate) fn quit_process_state(&self) -> String {
+        self.data
+            .lock()
+            .expect("notebook authority poisoned")
+            .quit_process_state()
+    }
+    pub(crate) fn stop_quit_process(&mut self) {
+        self.data
+            .lock()
+            .expect("notebook authority poisoned")
+            .stop_quit_process();
+    }
+    pub(crate) fn owns_quit_process(&self) -> bool {
+        self.data
+            .lock()
+            .expect("notebook authority poisoned")
+            .owns_quit_process()
+    }
+    pub fn shutdown(&mut self) {
+        self.data
+            .lock()
+            .expect("notebook authority poisoned")
+            .shutdown();
+    }
+    fn refresh_presentation(&mut self, data: &NotebookData) {
+        if self.seen_revision != data.revision {
+            self.presentation.editing = None;
+            self.presentation.focus_cell = None;
+        }
+        if self.seen_revision != data.revision || self.seen_output_revision != data.output_revision
+        {
+            self.presentation.textures.clear();
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        scheme: &ColorScheme,
+        mono: egui::FontId,
+        interpreter: Option<&Path>,
+        cwd: &Path,
+        path: &Path,
+    ) -> Vec<NotebookEvent> {
+        let authority = std::sync::Arc::clone(&self.data);
+        let mut data = authority.lock().expect("notebook authority poisoned");
+        self.refresh_presentation(&data);
+        self.presentation.swap(&mut data);
+        data.view_id = self.view_id;
+        data.keys_enabled = self.keys_enabled;
+        let events = ui
+            .push_id(self.view_id, |ui| {
+                ui.add_enabled_ui(self.keys_enabled, |ui| {
+                    data.ui(ui, theme, scheme, mono, interpreter, cwd, path)
+                })
+                .inner
+            })
+            .inner;
+        self.seen_revision = data.revision;
+        self.seen_output_revision = data.output_revision;
+        self.presentation.swap(&mut data);
+        events
+    }
+}
+
+struct NotebookData {
     pub nb: Notebook,
+    revision: u64,
+    output_revision: u64,
+    view_id: egui::Id,
     pub selected: usize,
     /// Cell whose editor has keyboard focus (edit mode); `None` = command mode.
     editing: Option<usize>,
@@ -128,7 +356,7 @@ fn highlight_job(
     job
 }
 
-impl NotebookTab {
+impl NotebookData {
     /// Observational identity of the retained process owner; does not poll it.
     pub(crate) fn quit_process_state(&self) -> String {
         format!(
@@ -146,7 +374,7 @@ impl NotebookTab {
         self.kernel.is_some()
     }
 
-    pub fn open(path: &Path) -> anyhow::Result<NotebookTab> {
+    pub fn open(path: &Path) -> anyhow::Result<NotebookData> {
         let mut nb = Notebook::load(path)?;
         if nb.cells.is_empty() {
             nb.insert_cell(0, Cell::code(""));
@@ -157,15 +385,19 @@ impl NotebookTab {
     /// Replaces the model after the document changed underneath (undo/redo).
     pub fn replace_model(&mut self, nb: Notebook) {
         self.nb = nb;
+        self.revision = self.revision.wrapping_add(1);
         self.selected = self.selected.min(self.nb.cells.len().saturating_sub(1));
         self.editing = None;
         self.focus_cell = None;
         self.textures.clear();
     }
 
-    pub fn from_notebook(nb: Notebook) -> NotebookTab {
-        NotebookTab {
+    pub fn from_notebook(nb: Notebook) -> NotebookData {
+        NotebookData {
             nb,
+            revision: 0,
+            output_revision: 0,
+            view_id: egui::Id::new("notebook_unmounted"),
             selected: 0,
             editing: None,
             focus_cell: None,
@@ -191,9 +423,14 @@ impl NotebookTab {
             return false;
         };
         let changed = k.poll(&mut self.nb);
+        self.note_output_changes(&changed)
+    }
+
+    fn note_output_changes(&mut self, changed: &[usize]) -> bool {
         if !changed.is_empty() {
             self.dirty = true;
-            for i in &changed {
+            self.output_revision = self.output_revision.wrapping_add(1);
+            for i in changed {
                 if let Some(c) = self.nb.cells.get(*i) {
                     let key = cell_key(c, *i);
                     self.textures.retain(|(k, _), _| k != &key);
@@ -229,6 +466,7 @@ impl NotebookTab {
         if let Some(k) = &mut self.kernel {
             k.run_cells(&mut self.nb, indices);
             self.dirty = true;
+            self.revision = self.revision.wrapping_add(1);
         }
     }
 
@@ -238,6 +476,7 @@ impl NotebookTab {
         self.selected = at;
         self.focus_cell = Some(at);
         self.dirty = true;
+        self.revision = self.revision.wrapping_add(1);
         self.scroll_to_selected = true;
     }
 
@@ -249,6 +488,7 @@ impl NotebookTab {
             self.selected = self.selected.min(self.nb.cells.len() - 1);
         }
         self.dirty = true;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     fn set_kind(&mut self, kind: CellKind) {
@@ -257,6 +497,7 @@ impl NotebookTab {
                 let source = std::mem::take(&mut c.source);
                 *c = Cell::new(kind, source);
                 self.dirty = true;
+                self.revision = self.revision.wrapping_add(1);
             }
         }
     }
@@ -309,9 +550,12 @@ impl NotebookTab {
         self.selected = self.selected.min(n.saturating_sub(1));
 
         // ---- keyboard ----------------------------------------------------------
-        let run_next = ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
-        let run_here = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-        let run_insert = ui.input_mut(|i| i.consume_key(Modifiers::ALT, Key::Enter));
+        let run_next =
+            self.keys_enabled && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
+        let run_here =
+            self.keys_enabled && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        let run_insert =
+            self.keys_enabled && ui.input_mut(|i| i.consume_key(Modifiers::ALT, Key::Enter));
         if run_next || run_here || run_insert {
             let i = self.selected;
             if self.nb.cells.get(i).is_some_and(|c| c.is_code()) {
@@ -422,6 +666,7 @@ impl NotebookTab {
                 self.nb.clear_outputs();
                 self.textures.clear();
                 self.dirty = true;
+                self.revision = self.revision.wrapping_add(1);
             }
             ui.separator();
             if ui.button("+ Code").clicked() {
@@ -437,11 +682,13 @@ impl NotebookTab {
                 self.nb.move_cell(self.selected, self.selected - 1);
                 self.selected -= 1;
                 self.dirty = true;
+                self.revision = self.revision.wrapping_add(1);
             }
             if ui.button("Down").clicked() && self.selected + 1 < self.nb.cells.len() {
                 self.nb.move_cell(self.selected, self.selected + 1);
                 self.selected += 1;
                 self.dirty = true;
+                self.revision = self.revision.wrapping_add(1);
             }
             let cur = self
                 .nb
@@ -556,7 +803,7 @@ impl NotebookTab {
                                     };
                                     ui.fonts_mut(|f| f.layout_job(job))
                                 };
-                                let te = egui::TextEdit::multiline(&mut self.nb.cells[i].source).id(egui::Id::new(("nb_cell", path, i))).code_editor().interactive(self.keys_enabled).desired_width(wrap).desired_rows(1).lock_focus(true).layouter(&mut layouter);
+                                let te = egui::TextEdit::multiline(&mut self.nb.cells[i].source).id(egui::Id::new(("nb_cell", self.view_id, path, i))).code_editor().interactive(self.keys_enabled).desired_width(wrap).desired_rows(1).lock_focus(true).layouter(&mut layouter);
                                 let r = ui.add_enabled(self.keys_enabled, te);
                                 if self.keys_enabled && self.focus_cell == Some(i) {
                                     r.request_focus();
@@ -653,6 +900,7 @@ impl NotebookTab {
         }
         if edited {
             self.dirty = true;
+            self.revision = self.revision.wrapping_add(1);
         }
         events
     }
@@ -665,7 +913,7 @@ impl NotebookTab {
     }
 }
 
-impl Drop for NotebookTab {
+impl Drop for NotebookData {
     fn drop(&mut self) {
         self.shutdown();
     }
@@ -689,7 +937,7 @@ mod tests {
 
     #[test]
     fn cell_operations_mark_dirty() {
-        let mut t = NotebookTab::from_notebook(rustpy_notebook::new_notebook());
+        let mut t = NotebookData::from_notebook(rustpy_notebook::new_notebook());
         assert!(!t.dirty);
         t.insert(1, CellKind::Markdown);
         assert_eq!(t.nb.cells.len(), 2);
@@ -701,5 +949,52 @@ mod tests {
         assert_eq!(t.nb.cells.len(), 1);
         t.delete_selected();
         assert_eq!(t.nb.cells.len(), 1, "the last cell is cleared, not removed");
+    }
+    #[test]
+    fn split_notebooks_share_model_but_not_selection_or_view_identity() {
+        let mut first = NotebookTab::from_notebook(rustpy_notebook::new_notebook());
+        first.data.lock().unwrap().insert(1, CellKind::Markdown);
+        first.select(0);
+        let mut second = first.split_view();
+        second.select(1);
+        assert!(first.shares_authority(&second));
+        assert_eq!(first.authority_id(), second.authority_id());
+        assert_ne!(first.view_id, second.view_id);
+        assert_eq!(first.selected(), 0);
+        assert_eq!(second.selected(), 1);
+        second.set_cell_source(1, "π🙂".into());
+        assert_eq!(first.model().cells[1].source, "π🙂");
+        assert!(first.is_dirty());
+        first.set_synced_version(Some(7));
+        assert_eq!(second.synced_version(), Some(7));
+        drop(first);
+        assert_eq!(second.model().cells[1].source, "π🙂");
+    }
+    #[test]
+    fn shared_kernel_outputs_preserve_other_cell_edit_owner_but_model_replacement_retires_it() {
+        let mut first = NotebookTab::from_notebook(rustpy_notebook::new_notebook());
+        first.data.lock().unwrap().insert(1, CellKind::Markdown);
+        first.seen_revision = first.data.lock().unwrap().revision;
+        let mut second = first.split_view();
+        second.presentation.editing = Some(1);
+        second.presentation.focus_cell = Some(1);
+        let authority = std::sync::Arc::clone(&first.data);
+        {
+            let mut data = authority.lock().unwrap();
+            data.nb.cells[0].outputs.push(Output::Stream {
+                name: "stdout".into(),
+                text: "π🙂\n".into(),
+                extra: Default::default(),
+            });
+            assert!(data.note_output_changes(&[0]));
+            second.refresh_presentation(&data);
+            assert_eq!(second.presentation.editing, Some(1));
+            assert_eq!(second.presentation.focus_cell, Some(1));
+            assert_eq!(data.nb.cells[0].outputs.len(), 1);
+            data.replace_model(rustpy_notebook::new_notebook());
+            second.refresh_presentation(&data);
+        }
+        assert_eq!(second.presentation.editing, None);
+        assert_eq!(second.presentation.focus_cell, None);
     }
 }

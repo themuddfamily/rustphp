@@ -11,9 +11,9 @@ fn pending_notebook() -> (tempfile::TempDir, IdeApp, String) {
     assert!(app.tabs.is_empty());
     app.open_file(&path);
     let notebook = app.tabs[0].notebook.as_mut().unwrap();
-    notebook.nb.cells[0].source = "print('pending unsynced cell')".into();
-    notebook.dirty = true;
-    let model = notebook.nb.to_string();
+    notebook.set_cell_source(0, "print('pending unsynced cell')".into());
+    notebook.set_dirty(true);
+    let model = notebook.text();
     assert!(!app.tabs[0].state.doc.is_modified());
     assert!(app.tabs[0].has_unsaved_changes());
     (directory, app, model)
@@ -35,8 +35,8 @@ fn closing_unsynced_notebook_prompts_and_retains_pending_model() {
     assert_eq!(app.tabs.len(), 1);
     assert_eq!(app.tabs[0].state.doc.text(), text);
     assert_eq!(app.tabs[0].state.doc.version(), version);
-    assert_eq!(app.tabs[0].notebook.as_ref().unwrap().nb.to_string(), model);
-    assert!(app.tabs[0].notebook.as_ref().unwrap().dirty);
+    assert_eq!(app.tabs[0].notebook.as_ref().unwrap().text(), model);
+    assert!(app.tabs[0].notebook.as_ref().unwrap().is_dirty());
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn close_all_keeps_unsynced_notebook_model() {
     let (_directory, mut app, model) = pending_notebook();
     app.handle_action(Action::CloseAllEditors, &egui::Context::default());
     assert_eq!(app.tabs.len(), 1);
-    assert_eq!(app.tabs[0].notebook.as_ref().unwrap().nb.to_string(), model);
+    assert_eq!(app.tabs[0].notebook.as_ref().unwrap().text(), model);
     assert!(app.tabs[0].has_unsaved_changes());
     assert!(app.status.as_ref().unwrap().0.contains("unsaved changes"));
 }

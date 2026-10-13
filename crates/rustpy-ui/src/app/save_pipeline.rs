@@ -183,8 +183,8 @@ impl IdeApp {
         let notebook_text = tab
             .notebook
             .as_ref()
-            .filter(|notebook| notebook.dirty)
-            .map(|notebook| notebook.nb.to_string());
+            .filter(|notebook| notebook.is_dirty())
+            .map(|notebook| notebook.text());
         if let Some(text) = &notebook_text {
             let whole = TextRange::new(TextSize::new(0), candidate.len());
             let edits =
@@ -273,8 +273,8 @@ impl IdeApp {
                 && tab
                     .notebook
                     .as_ref()
-                    .filter(|notebook| notebook.dirty)
-                    .map(|notebook| notebook.nb.to_string())
+                    .filter(|notebook| notebook.is_dirty())
+                    .map(|notebook| notebook.text())
                     == prepared.notebook_text
         })
     }
@@ -290,7 +290,10 @@ impl IdeApp {
         };
         if tab.image.is_some() || tab.state.doc.is_read_only() {
             let modified = tab.state.doc.is_modified()
-                || tab.notebook.as_ref().is_some_and(|notebook| notebook.dirty);
+                || tab
+                    .notebook
+                    .as_ref()
+                    .is_some_and(|notebook| notebook.is_dirty());
             if modified && matches!(self.dialog, Dialog::None) {
                 self.request_make_writable(index);
             }
@@ -384,8 +387,8 @@ impl IdeApp {
         tab.state.doc.mark_saved();
         if prepared.notebook_text.is_some() {
             if let Some(notebook) = &mut tab.notebook {
-                notebook.dirty = false;
-                notebook.synced_version = Some(tab.state.doc.version());
+                notebook.set_dirty(false);
+                notebook.set_synced_version(Some(tab.state.doc.version()));
             }
         }
         if path.file_name().is_some_and(|name| name == ".editorconfig") {

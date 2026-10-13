@@ -270,12 +270,17 @@ impl IdeApp {
                     };
                 };
                 if answer == QuitAnswer::Discard {
-                    let stamp = Self::quit_tab_stamp(&self.tabs[index]);
+                    let stamps = self
+                        .tabs
+                        .iter()
+                        .filter(|tab| tab.state.doc.shares_authority(&self.tabs[index].state.doc))
+                        .map(|tab| (tab.view.id, Self::quit_tab_stamp(tab)))
+                        .collect::<Vec<_>>();
                     self.coordinated_quit
                         .as_mut()
                         .unwrap()
                         .discarded
-                        .insert(view_id, stamp);
+                        .extend(stamps);
                 } else if !self.save_tab(index) {
                     self.coordinated_quit.as_mut().unwrap().error = Some(
                         self.status
@@ -489,9 +494,9 @@ impl IdeApp {
                 &tab.state.carets,
                 tab.view.session_position(&tab.state),
                 tab.notebook.as_ref().map(|notebook| (
-                    notebook.nb.to_json(),
-                    notebook.dirty,
-                    notebook.synced_version
+                    notebook.to_json(),
+                    notebook.is_dirty(),
+                    notebook.synced_version()
                 ))
             )
         )
@@ -536,12 +541,11 @@ impl IdeApp {
         if self.packages_panel.is_running() {
             labels.push("Package operation".into());
         }
+        let mut notebook_owners = std::collections::HashSet::new();
         for tab in &self.tabs {
-            if tab
-                .notebook
-                .as_ref()
-                .is_some_and(|notebook| notebook.owns_quit_process())
-            {
+            if tab.notebook.as_ref().is_some_and(|notebook| {
+                notebook.owns_quit_process() && notebook_owners.insert(notebook.authority_id())
+            }) {
                 labels.push(format!("Notebook '{}'", tab.state.title()));
             }
         }
@@ -729,9 +733,9 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         app.open_file(&path);
         let notebook = app.tabs.last_mut().unwrap().notebook.as_mut().unwrap();
-        notebook.nb.cells[0].source = "retained intent\n".into();
-        notebook.dirty = true;
-        let model = notebook.nb.to_json();
+        notebook.set_cell_source(0, "retained intent\n".into());
+        notebook.set_dirty(true);
+        let model = notebook.to_json();
         assert!(matches!(
             app.prepare_managed_coordinated_quit("managed"),
             QuitProgress::PendingDocument { .. }
@@ -765,8 +769,8 @@ mod tests {
         assert!(app.tabs[0].state.doc.is_modified());
         assert!(app.tabs[1].state.doc.is_modified());
         let notebook = app.tabs[2].notebook.as_ref().unwrap();
-        assert!(notebook.dirty);
-        assert_eq!(notebook.nb.to_json(), model);
+        assert!(notebook.is_dirty());
+        assert_eq!(notebook.to_json(), model);
         assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
     #[test]
@@ -993,9 +997,9 @@ mod tests {
             .find(|tab| tab.state.path.as_ref() == Some(&path))
             .unwrap();
         let model = tab.notebook.as_mut().unwrap();
-        model.nb.cells[0].source = "unsaved = 7\n".into();
-        model.dirty = true;
-        let before = model.nb.to_json();
+        model.set_cell_source(0, "unsaved = 7\n".into());
+        model.set_dirty(true);
+        let before = model.to_json();
         let id = tab.view.id;
         assert!(
             matches!(app.prepare_coordinated_quit("notebook"), QuitProgress::PendingDocument { view_id, .. } if view_id == id)
@@ -1010,8 +1014,8 @@ mod tests {
         );
         let tab = app.tabs.iter().find(|tab| tab.view.id == id).unwrap();
         assert!(!tab.state.doc.is_modified());
-        assert!(tab.notebook.as_ref().unwrap().dirty);
-        assert_eq!(tab.notebook.as_ref().unwrap().nb.to_json(), before);
+        assert!(tab.notebook.as_ref().unwrap().is_dirty());
+        assert_eq!(tab.notebook.as_ref().unwrap().to_json(), before);
         assert_eq!(std::fs::read(path).unwrap(), original_bytes);
     }
     #[test]
@@ -1030,8 +1034,8 @@ mod tests {
         app.tabs.insert(0, tab);
         let id = app.tabs[0].view.id;
         let notebook = app.tabs[0].notebook.as_mut().unwrap();
-        notebook.nb.cells[0].source = "first intent\n".into();
-        notebook.dirty = true;
+        notebook.set_cell_source(0, "first intent\n".into());
+        notebook.set_dirty(true);
         assert!(
             matches!(app.prepare_coordinated_quit("staged"), QuitProgress::PendingDocument { view_id, .. } if view_id == id)
         );
@@ -1039,8 +1043,12 @@ mod tests {
             app.answer_coordinated_quit("staged", QuitAnswer::Discard),
             QuitProgress::PendingDocument { .. }
         ));
-        app.tabs[0].notebook.as_mut().unwrap().nb.cells[0].source = "changed intent\n".into();
-        let changed = app.tabs[0].notebook.as_ref().unwrap().nb.to_json();
+        app.tabs[0]
+            .notebook
+            .as_mut()
+            .unwrap()
+            .set_cell_source(0, "changed intent\n".into());
+        let changed = app.tabs[0].notebook.as_ref().unwrap().to_json();
         assert!(matches!(
             app.poll_coordinated_quit("staged"),
             QuitProgress::PendingDocument { .. }
@@ -1058,8 +1066,8 @@ mod tests {
         assert_eq!(std::fs::read(workspace_path).ok(), workspace_before);
         assert_eq!(app.abort_coordinated_quit("staged"), QuitProgress::Aborted);
         assert_eq!(app.tabs.len(), 3);
-        assert_eq!(app.tabs[0].notebook.as_ref().unwrap().nb.to_json(), changed);
-        assert!(app.tabs[0].notebook.as_ref().unwrap().dirty);
+        assert_eq!(app.tabs[0].notebook.as_ref().unwrap().to_json(), changed);
+        assert!(app.tabs[0].notebook.as_ref().unwrap().is_dirty());
         assert!(!app.tabs[0].state.doc.is_modified());
         assert_eq!(std::fs::read(path).unwrap(), bytes);
     }

@@ -214,9 +214,344 @@ pub enum PreparedSaveError {
     ReadOnly,
 }
 
-/// Rope-backed text document. Text is always LF-normalized UTF-8 internally.
+/// Shared document authority. Handles share text, history, markers, format and save identity.
+/// Read snapshots own their storage so no reference can outlive the authority lock.
 #[derive(Debug)]
 pub struct Document {
+    data: Arc<std::sync::RwLock<DocumentData>>,
+}
+impl Default for Document {
+    fn default() -> Self {
+        Self::new("")
+    }
+}
+impl Document {
+    fn from_data(data: DocumentData) -> Self {
+        Self {
+            data: Arc::new(std::sync::RwLock::new(data)),
+        }
+    }
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, DocumentData> {
+        self.data.read().expect("document authority poisoned")
+    }
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, DocumentData> {
+        self.data.write().expect("document authority poisoned")
+    }
+    /// An editor-instance handle, never a second independently editable document.
+    pub fn share(&self) -> Self {
+        Self {
+            data: Arc::clone(&self.data),
+        }
+    }
+    pub fn shares_authority(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.data, &other.data)
+    }
+    #[cfg(test)]
+    fn format(&self) -> (LineEnding, Encoding, bool) {
+        self.read().format()
+    }
+    pub fn new(text: &str) -> Self {
+        Self::from_data(DocumentData::new(text))
+    }
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, EncodingError> {
+        DocumentData::from_bytes(bytes).map(Self::from_data)
+    }
+    pub fn from_bytes_with_policy(
+        bytes: &[u8],
+        policy: SourcePolicy,
+        selected: Option<Encoding>,
+    ) -> Result<Self, EncodingError> {
+        DocumentData::from_bytes_with_policy(bytes, policy, selected).map(Self::from_data)
+    }
+    pub fn reload_from_bytes(&mut self, bytes: &[u8]) -> Result<(), EncodingError> {
+        self.write().reload_from_bytes(bytes)
+    }
+    pub fn reload_from(&mut self, loaded: Document) {
+        let snapshot = loaded.read().reload_snapshot();
+        self.write().reload_from(snapshot);
+    }
+    pub fn to_bytes(&self) -> Result<Vec<u8>, EncodingError> {
+        self.read().to_bytes()
+    }
+    pub fn to_bytes_with_policy(&self, policy: SourcePolicy) -> Result<Vec<u8>, EncodingError> {
+        self.read().to_bytes_with_policy(policy)
+    }
+    pub fn prepare_encoding_conversion(
+        &self,
+        destination: Encoding,
+        policy: SourcePolicy,
+    ) -> Result<EncodingConversionPlan, EncodingConversionError> {
+        self.read().prepare_encoding_conversion(destination, policy)
+    }
+    pub fn commit_encoding_conversion(
+        &mut self,
+        plan: EncodingConversionPlan,
+        before: &[Selection],
+        after: &[Selection],
+    ) -> Result<(), EncodingConversionError> {
+        self.write().commit_encoding_conversion(plan, before, after)
+    }
+    pub fn prepare_save(
+        &self,
+        stages: Vec<Vec<Edit>>,
+        encoding: Encoding,
+        line_ending: LineEnding,
+        policy: SourcePolicy,
+    ) -> Result<PreparedSavePlan, PreparedSaveError> {
+        self.read()
+            .prepare_save(stages, encoding, line_ending, policy)
+    }
+    pub fn check_prepared_save(&self, plan: &PreparedSavePlan) -> Result<(), PreparedSaveError> {
+        self.read().check_prepared_save(plan)
+    }
+    pub fn commit_prepared_save(
+        &mut self,
+        plan: PreparedSavePlan,
+        before: &[Selection],
+        after: &[Selection],
+    ) -> Result<(), PreparedSaveError> {
+        self.write().commit_prepared_save(plan, before, after)
+    }
+    pub fn quit_guard_state(&self) -> String {
+        self.read().quit_guard_state()
+    }
+    pub fn version(&self) -> u64 {
+        self.read().version()
+    }
+    pub fn is_modified(&self) -> bool {
+        self.read().is_modified()
+    }
+    pub fn content_checkpoint(&self) -> ContentCheckpoint {
+        self.read().content_checkpoint()
+    }
+    pub fn recognize_restored_content(&mut self, checkpoint: &ContentCheckpoint) -> bool {
+        self.write().recognize_restored_content(checkpoint)
+    }
+    pub fn mark_saved(&mut self) {
+        self.write().mark_saved()
+    }
+    pub fn line_ending(&self) -> LineEnding {
+        self.read().line_ending()
+    }
+    pub fn set_line_ending(&mut self, le: LineEnding) {
+        self.write().set_line_ending(le)
+    }
+    pub fn has_mixed_line_endings(&self) -> bool {
+        self.read().has_mixed_line_endings()
+    }
+    pub fn encoding(&self) -> Encoding {
+        self.read().encoding()
+    }
+    pub fn set_encoding(&mut self, enc: Encoding) {
+        self.write().set_encoding(enc)
+    }
+    pub fn is_read_only(&self) -> bool {
+        self.read().is_read_only()
+    }
+    pub fn set_read_only(&mut self, ro: bool) {
+        self.write().set_read_only(ro)
+    }
+    pub fn rope(&self) -> Rope {
+        self.read().rope().clone()
+    }
+    pub fn text(&self) -> String {
+        self.read().text()
+    }
+    pub fn len(&self) -> TextSize {
+        self.read().len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.read().is_empty()
+    }
+    pub fn len_chars(&self) -> usize {
+        self.read().len_chars()
+    }
+    pub fn line_count(&self) -> usize {
+        self.read().line_count()
+    }
+    pub fn slice(&self, range: TextRange) -> String {
+        self.read().slice(range)
+    }
+    pub fn line_text(&self, line: usize) -> String {
+        self.read().line_text(line)
+    }
+    pub fn line_slice(&self, line: usize) -> Rope {
+        self.read().line_slice(line).into()
+    }
+    pub fn line_range(&self, line: usize) -> TextRange {
+        self.read().line_range(line)
+    }
+    pub fn line_range_with_newline(&self, line: usize) -> TextRange {
+        self.read().line_range_with_newline(line)
+    }
+    pub fn line_of(&self, offset: TextSize) -> usize {
+        self.read().line_of(offset)
+    }
+    pub fn char_at(&self, offset: TextSize) -> Option<char> {
+        self.read().char_at(offset)
+    }
+    pub fn char_before(&self, offset: TextSize) -> Option<char> {
+        self.read().char_before(offset)
+    }
+    pub fn next_boundary(&self, offset: TextSize) -> TextSize {
+        self.read().next_boundary(offset)
+    }
+    pub fn prev_boundary(&self, offset: TextSize) -> TextSize {
+        self.read().prev_boundary(offset)
+    }
+    pub fn offset_to_position(&self, offset: TextSize) -> Position {
+        self.read().offset_to_position(offset)
+    }
+    pub fn position_to_offset(&self, pos: Position) -> TextSize {
+        self.read().position_to_offset(pos)
+    }
+    pub fn offset_to_encoded_position(
+        &self,
+        offset: TextSize,
+        units: crate::ColumnUnits,
+    ) -> crate::TextPosition {
+        self.read().offset_to_encoded_position(offset, units)
+    }
+    pub fn encoded_position_to_offset(
+        &self,
+        position: crate::TextPosition,
+        units: crate::ColumnUnits,
+    ) -> TextSize {
+        self.read().encoded_position_to_offset(position, units)
+    }
+    pub fn word_range_at(&self, offset: TextSize) -> Option<TextRange> {
+        self.read().word_range_at(offset)
+    }
+    pub fn clamp(&self, offset: TextSize) -> TextSize {
+        self.read().clamp(offset)
+    }
+    pub fn clamp_range(&self, range: TextRange) -> TextRange {
+        self.read().clamp_range(range)
+    }
+    pub fn edit(
+        &mut self,
+        edits: Vec<Edit>,
+        before: &[Selection],
+        after: &[Selection],
+        group: EditGroup,
+        label: Option<&str>,
+    ) -> Result<(), EditError> {
+        self.write().edit(edits, before, after, group, label)
+    }
+    pub fn reset(&mut self, text: &str) {
+        self.write().reset(text)
+    }
+    pub fn set_text(
+        &mut self,
+        text: &str,
+        before: &[Selection],
+        after: &[Selection],
+    ) -> Result<(), EditError> {
+        self.write().set_text(text, before, after)
+    }
+    pub fn can_undo(&self) -> bool {
+        self.read().can_undo()
+    }
+    pub fn can_redo(&self) -> bool {
+        self.read().can_redo()
+    }
+    pub fn undo_label(&self) -> Option<String> {
+        self.read().undo_label().map(str::to_owned)
+    }
+    pub fn redo_label(&self) -> Option<String> {
+        self.read().redo_label().map(str::to_owned)
+    }
+    pub fn break_undo_group(&mut self) {
+        self.write().break_undo_group()
+    }
+    pub fn undo(&mut self) -> Option<Vec<Selection>> {
+        self.write().undo()
+    }
+    pub fn redo(&mut self) -> Option<Vec<Selection>> {
+        self.write().redo()
+    }
+    pub fn undo_history(&self) -> Vec<HistoryEntry> {
+        self.read().undo_history()
+    }
+    pub fn current_history(&self) -> HistoryId {
+        self.read().current_history()
+    }
+    pub fn select_history(&mut self, target: HistoryId) -> Result<Vec<Selection>, HistoryError> {
+        self.write().select_history(target)
+    }
+    pub fn begin_transaction(
+        &mut self,
+        before: &[Selection],
+        label: Option<&str>,
+    ) -> Result<TransactionToken, HistoryError> {
+        self.write().begin_transaction(before, label)
+    }
+    pub fn commit_transaction(
+        &mut self,
+        token: TransactionToken,
+        after: &[Selection],
+    ) -> Result<(), HistoryError> {
+        self.write().commit_transaction(token, after)
+    }
+    pub fn rollback_transaction(
+        &mut self,
+        token: TransactionToken,
+    ) -> Result<Vec<Selection>, HistoryError> {
+        self.write().rollback_transaction(token)
+    }
+    pub fn transaction_depth(&self) -> usize {
+        self.read().transaction_depth()
+    }
+    pub fn set_undo_limit(&mut self, limit: usize) -> Result<(), HistoryError> {
+        self.write().set_undo_limit(limit)
+    }
+    pub fn identity(&self) -> DocumentId {
+        self.read().identity()
+    }
+    pub fn point_marker(
+        &mut self,
+        at: TextSize,
+        affinity: Affinity,
+        deletion: PointDeletion,
+    ) -> Result<MarkerId, MarkerError> {
+        self.write().point_marker(at, affinity, deletion)
+    }
+    pub fn line_marker(&mut self, line0: usize) -> Result<MarkerId, MarkerError> {
+        self.write().line_marker(line0)
+    }
+    pub fn range_marker(
+        &mut self,
+        range: TextRange,
+        start: Affinity,
+        end: Affinity,
+        deletion: RangeDeletion,
+    ) -> Result<MarkerId, MarkerError> {
+        self.write().range_marker(range, start, end, deletion)
+    }
+    pub fn marker(&self, id: MarkerId) -> Result<Option<MarkerPosition>, MarkerError> {
+        self.read().marker(id)
+    }
+    pub fn remove_marker(&mut self, id: MarkerId) -> Result<(), MarkerError> {
+        self.write().remove_marker(id)
+    }
+    pub fn journal_cursor(&self) -> JournalCursor {
+        self.read().journal_cursor()
+    }
+    pub fn edits_since(&self, cursor: JournalCursor) -> Result<Vec<Vec<Edit>>, MarkerError> {
+        self.read()
+            .edits_since(cursor)
+            .map(|batches| batches.into_iter().map(<[Edit]>::to_vec).collect())
+    }
+    pub fn changes_since(&self, version: u64) -> Option<Vec<Vec<Edit>>> {
+        self.read()
+            .changes_since(version)
+            .map(|batches| batches.into_iter().map(<[Edit]>::to_vec).collect())
+    }
+}
+
+/// Rope-backed text document. Text is always LF-normalized UTF-8 internally.
+#[derive(Debug)]
+pub(crate) struct DocumentData {
     rope: Rope,
     saved_rope: Rope,
     incarnation: Arc<()>,
@@ -241,13 +576,13 @@ pub struct Document {
     change_log: VecDeque<(u64, Vec<Edit>)>,
 }
 
-impl Default for Document {
+impl Default for DocumentData {
     fn default() -> Self {
         Self::new("")
     }
 }
 
-impl Document {
+impl DocumentData {
     /// Creates a document from text (line endings are normalized to LF).
     pub fn new(text: &str) -> Self {
         let (line_ending, mixed) = LineEnding::detect(text);
@@ -307,12 +642,12 @@ impl Document {
         Ok(())
     }
 
-    /// [`Document::reload_from_bytes`] with a document decoded elsewhere (a
+    /// [`DocumentData::reload_from_bytes`] with a document decoded elsewhere (a
     /// background task reloading a large file): `loaded` replaces the
     /// content, the version keeps increasing and read-only stays as it was.
     /// Source and destination history, transactions, markers and cursors expire.
     /// The loaded content, format and saved/dirty identities are preserved.
-    pub fn reload_from(&mut self, loaded: Document) {
+    pub fn reload_from(&mut self, loaded: DocumentData) {
         let (version, read_only) = (self.version, self.read_only);
         *self = loaded;
         self.version = version + 1;
@@ -325,6 +660,22 @@ impl Document {
         self.undo = UndoHistory::new(UNDO_LIMIT);
         self.undo.restore_content_identity(0, self.content_id);
         self.change_log.clear();
+    }
+
+    fn reload_snapshot(&self) -> Self {
+        let mut snapshot = Self::new("");
+        snapshot.rope = self.rope.clone();
+        snapshot.saved_rope = self.saved_rope.clone();
+        snapshot.content_id = self.content_id;
+        snapshot.next_content_id = self.next_content_id;
+        snapshot.saved_content_id = self.saved_content_id;
+        snapshot.save_generation = self.save_generation;
+        snapshot.line_ending = self.line_ending;
+        snapshot.mixed_line_endings = self.mixed_line_endings;
+        snapshot.encoding = self.encoding;
+        snapshot.saved_format = self.saved_format;
+        snapshot.read_only = self.read_only;
+        snapshot
     }
 
     /// Serializes the document using its encoding and line-ending convention.
@@ -614,7 +965,7 @@ impl Document {
         true
     }
 
-    /// Marks the current content as persisted. [`Document::to_bytes`] writes one
+    /// Marks the current content as persisted. [`DocumentData::to_bytes`] writes one
     /// line separator throughout, so a file with mixed separators is no longer
     /// mixed once saved.
     pub fn mark_saved(&mut self) {
@@ -877,7 +1228,7 @@ impl Document {
     }
 
     /// Replaces the whole content without recording undo history (used for
-    /// reload; [`Document::reload_from_bytes`] also keeps the file's line
+    /// reload; [`DocumentData::reload_from_bytes`] also keeps the file's line
     /// separators and encoding). The version keeps increasing so caches keyed
     /// on it are refreshed.
     pub fn reset(&mut self, text: &str) {
@@ -1461,7 +1812,7 @@ mod tests {
         d.edit(edits, &[], &[], EditGroup::Separate, Some("Multi"))
             .unwrap();
         assert_eq!(d.text(), "034-567EIGHT9");
-        assert_eq!(d.undo_label(), Some("Multi"));
+        assert_eq!(d.undo_label().as_deref(), Some("Multi"));
         d.undo();
         assert_eq!(d.text(), "0123456789");
         assert!(!d.is_modified());
@@ -1613,7 +1964,7 @@ mod tests {
         assert!(d.reload_from_bytes(b"\xff\xfea").is_err());
         assert_eq!((d.text(), d.version(), d.format()), (text, version, format));
         assert!(d.is_read_only() && d.is_modified() && d.can_undo());
-        assert_eq!(d.undo_label(), Some("Local"));
+        assert_eq!(d.undo_label().as_deref(), Some("Local"));
         assert_eq!(d.undo(), Some(vec![Selection::caret(ts(0))]));
         assert!(!d.is_modified());
     }

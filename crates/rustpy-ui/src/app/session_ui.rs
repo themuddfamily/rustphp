@@ -32,6 +32,32 @@ impl IdeApp {
     }
     pub(super) fn capture_editor_layout(&self) -> rustpy_settings::EditorLayout {
         let mut layout = rustpy_settings::EditorLayout {
+            instances: self
+                .tabs
+                .iter()
+                .filter_map(|tab| {
+                    tab.state
+                        .path
+                        .clone()
+                        .map(|path| rustpy_settings::EditorInstanceState {
+                            file: tab
+                                .view
+                                .session_position(&tab.state)
+                                .into_open_file_state(path, tab.pinned),
+                            group: tab.group,
+                        })
+                })
+                .collect(),
+            active_group: self
+                .active
+                .and_then(|index| self.tabs.get(index))
+                .map(|tab| tab.group)
+                .unwrap_or(0),
+            detached_group: self
+                .detached
+                .and_then(|index| self.tabs.get(index))
+                .map(|tab| tab.group)
+                .unwrap_or(0),
             groups: self
                 .tabs
                 .iter()
@@ -97,7 +123,53 @@ impl IdeApp {
             })
             .collect::<Vec<_>>();
         layout.normalize(&files, None);
+        if !layout.instances.is_empty() {
+            // Files were loaded once by legacy restoration. Duplicate only their editor instances.
+            for instance in &layout.instances {
+                let Some(source) = self.tabs.iter().position(|tab| {
+                    tab.state.path.as_deref() == Some(instance.file.path.as_path())
+                }) else {
+                    continue;
+                };
+                // Assign the first existing instance to the first saved group before cloning peers.
+                let first = layout
+                    .instances
+                    .iter()
+                    .find(|entry| entry.file.path == instance.file.path)
+                    .unwrap();
+                if instance == first {
+                    self.tabs[source].group = instance.group;
+                }
+                if let Some(index) = self.open_document_in_group(source, instance.group) {
+                    let loaded = !self.is_large_file_placeholder(index);
+                    let tab = &mut self.tabs[index];
+                    tab.view.restore_session_position(
+                        &mut tab.state,
+                        SessionPosition::from(&instance.file),
+                        loaded,
+                    );
+                    tab.pinned = instance.file.pinned;
+                }
+            }
+            // The schema stores editor-instance order, not just legacy file order.
+            self.tabs.sort_by_key(|tab| {
+                layout
+                    .instances
+                    .iter()
+                    .position(|instance| {
+                        tab.state.path.as_deref() == Some(instance.file.path.as_path())
+                            && tab.group == instance.group
+                    })
+                    .unwrap_or(usize::MAX)
+            });
+        }
         for tab in &mut self.tabs {
+            if layout.instances.iter().any(|instance| {
+                instance.file.path.as_path() == tab.state.path.as_deref().unwrap_or(Path::new(""))
+                    && instance.group == tab.group
+            }) {
+                continue;
+            }
             tab.group = layout
                 .groups
                 .iter()
@@ -114,16 +186,26 @@ impl IdeApp {
             layout.group_active[group]
                 .as_deref()
                 .and_then(|path| {
-                    self.tabs
-                        .iter()
-                        .find(|tab| tab.state.path.as_deref() == Some(path))
+                    self.tabs.iter().find(|tab| {
+                        tab.group as usize == group && tab.state.path.as_deref() == Some(path)
+                    })
                 })
                 .map(|tab| tab.view.id)
         });
+        if let Some(path) = saved
+            .and_then(|layout| layout.group_active[layout.active_group.min(1) as usize].as_deref())
+        {
+            if let Some(index) = self.tabs.iter().position(|tab| {
+                tab.group == layout.active_group && tab.state.path.as_deref() == Some(path)
+            }) {
+                self.active = Some(index);
+            }
+        }
         self.detached = layout.detached.as_ref().and_then(|detached| {
-            self.tabs
-                .iter()
-                .position(|tab| tab.state.path.as_deref() == Some(detached.path.as_path()))
+            self.tabs.iter().position(|tab| {
+                tab.group == layout.detached_group
+                    && tab.state.path.as_deref() == Some(detached.path.as_path())
+            })
         });
         self.detached_bounds = layout.detached.and_then(|detached| detached.bounds);
         self.detached_bounds_pending = self.detached.is_some();
@@ -748,8 +830,8 @@ mod notebook_workspace_exit_tests {
         let version = app.tabs[0].state.doc.version();
         let text = app.tabs[0].state.doc.text();
         let notebook = app.tabs[0].notebook.as_mut().unwrap();
-        notebook.nb.cells[0].source = "print('owned pending model')  \n".into();
-        notebook.dirty = true;
+        notebook.set_cell_source(0, "print('owned pending model')  \n".into());
+        notebook.set_dirty(true);
         assert!(!app.tabs[0].state.doc.is_modified());
         assert!(
             app.intercept_close(&egui::Context::default()),
@@ -766,9 +848,9 @@ mod notebook_workspace_exit_tests {
         assert!(!app.exit_requested);
         assert_eq!(app.tabs[0].state.doc.version(), version);
         assert_eq!(app.tabs[0].state.doc.text(), text);
-        assert!(app.tabs[0].notebook.as_ref().unwrap().dirty);
+        assert!(app.tabs[0].notebook.as_ref().unwrap().is_dirty());
         assert_eq!(
-            app.tabs[0].notebook.as_ref().unwrap().nb.cells[0].source,
+            app.tabs[0].notebook.as_ref().unwrap().model().cells[0].source,
             "print('owned pending model')  \n"
         );
         assert_eq!(std::fs::read(path).unwrap(), bytes);
