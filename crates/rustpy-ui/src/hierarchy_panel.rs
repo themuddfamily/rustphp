@@ -142,7 +142,6 @@ impl HierarchyPanel {
         let key = (node.path.clone(), node.range);
         let lazy = matches!(kind, HierarchyKind::Callers | HierarchyKind::Callees);
         let can_expand = !node.children.is_empty() || (lazy && !self.expanded_calls.contains(&key));
-        let collapsed = self.collapsed.contains(&key);
         let (rect, _) = ui.allocate_exact_size(
             Vec2::new(ui.available_width().max(300.0), 22.0),
             Sense::hover(),
@@ -159,13 +158,6 @@ impl HierarchyPanel {
             node.path.display()
         );
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, available, &label));
-        ui.ctx().accesskit_node_builder(id, |node| {
-            node.set_role(egui::accesskit::Role::TreeItem);
-            node.set_selected(resp.has_focus());
-            if can_expand {
-                node.set_expanded(!collapsed && !(lazy && node.children().is_empty()));
-            }
-        });
         let (left, right) = if available && resp.has_focus() && !egui::Popup::is_any_open(ui.ctx())
         {
             crate::a11y::announce(
@@ -193,6 +185,7 @@ impl HierarchyPanel {
             }
         }
 
+        let collapsed = self.collapsed.contains(&key);
         if resp.hovered() {
             ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
         }
@@ -284,6 +277,17 @@ impl HierarchyPanel {
         {
             events.push(HierarchyEvent::Expand(node.path.clone(), node.range, kind));
         }
+        // Capture model state after this frame's activation, not AccessKit's
+        // child links (which are populated independently during tree building).
+        let collapsed = self.collapsed.contains(&key);
+        let expanded = !collapsed && !(lazy && node.children.is_empty());
+        ui.ctx().accesskit_node_builder(id, |accessible_node| {
+            accessible_node.set_role(egui::accesskit::Role::TreeItem);
+            accessible_node.set_selected(resp.has_focus());
+            if can_expand {
+                accessible_node.set_expanded(expanded);
+            }
+        });
         if !collapsed {
             for (index, c) in node.children.iter().enumerate() {
                 ui.push_id((id, index), |ui| {
@@ -291,5 +295,125 @@ impl HierarchyPanel {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod accessibility_tests {
+    use super::*;
+    use rustpy_core::TextSize;
+
+    #[test]
+    fn populated_lazy_model_announces_current_expansion_after_each_key() {
+        let range = TextRange::new(TextSize::new(0), TextSize::new(2));
+        let child = HierarchyNode {
+            name: "childπ".into(),
+            path: PathBuf::from("π.py"),
+            range,
+            detail: String::new(),
+            children: vec![],
+        };
+        let root = HierarchyNode {
+            name: "rootπ".into(),
+            path: PathBuf::from("π.py"),
+            range,
+            detail: String::new(),
+            children: vec![child],
+        };
+        let mut panel = HierarchyPanel::default();
+        panel.set(HierarchyKind::Callers, "Callers".into(), vec![root]);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let theme = UiTheme::high_contrast();
+        let mut paint = |events| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(600.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        panel.ui(ui, &theme);
+                    });
+                },
+            );
+            let update = output.platform_output.accesskit_update.clone().unwrap();
+            output.drop_without_applying_deltas();
+            update
+        };
+        let first = paint(vec![]);
+        let (id, node) = first
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.label()
+                    .is_some_and(|label| label.starts_with("rootπ."))
+            })
+            .unwrap();
+        assert_eq!(
+            node.is_expanded(),
+            Some(true),
+            "populated lazy model is expanded before AccessKit child links exist"
+        );
+        let id = *id;
+        // Find the actual registered response through its node ID on real Tab.
+        let mut reached = false;
+        for _ in 0..12 {
+            paint(key(egui::Key::Tab));
+            if ctx
+                .memory(|memory| memory.focused())
+                .is_some_and(|focus| focus.accesskit_id() == id)
+            {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached);
+        let collapsed = paint(key(egui::Key::ArrowLeft));
+        assert_eq!(
+            collapsed
+                .nodes
+                .iter()
+                .find(|(node_id, _)| *node_id == id)
+                .unwrap()
+                .1
+                .is_expanded(),
+            Some(false)
+        );
+        let expanded = paint(key(egui::Key::ArrowRight));
+        assert_eq!(
+            expanded
+                .nodes
+                .iter()
+                .find(|(node_id, _)| *node_id == id)
+                .unwrap()
+                .1
+                .is_expanded(),
+            Some(true)
+        );
+    }
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
     }
 }
