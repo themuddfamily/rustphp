@@ -101,6 +101,17 @@ pub fn analyze_python(
     analyze_with_checkpoint(analysis, file, options, cancel, |_| {})
 }
 
+/// Applies an explicit validated grammar policy without changing legacy callers.
+pub fn analyze_python_with_grammar_policy(
+    analysis: &Analysis,
+    file: &Arc<FileInfo>,
+    options: &FileAnalysisOptions<'_>,
+    cancel: &CancellationToken,
+    policy: rustpy_grammar::policy::Policy,
+) -> Result<Vec<Problem>, Cancelled> {
+    analyze_with_policy_checkpoint(analysis, file, options, cancel, Some(policy), |_| {})
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     Inspections,
@@ -116,6 +127,17 @@ fn analyze_with_checkpoint(
     file: &Arc<FileInfo>,
     options: &FileAnalysisOptions<'_>,
     cancel: &CancellationToken,
+    checkpoint: impl FnMut(Stage),
+) -> Result<Vec<Problem>, Cancelled> {
+    analyze_with_policy_checkpoint(analysis, file, options, cancel, None, checkpoint)
+}
+
+fn analyze_with_policy_checkpoint(
+    analysis: &Analysis,
+    file: &Arc<FileInfo>,
+    options: &FileAnalysisOptions<'_>,
+    cancel: &CancellationToken,
+    grammar_policy: Option<rustpy_grammar::policy::Policy>,
     mut checkpoint: impl FnMut(Stage),
 ) -> Result<Vec<Problem>, Cancelled> {
     let mut check = |stage| {
@@ -132,7 +154,13 @@ fn analyze_with_checkpoint(
     let text = file.text.as_ref();
     check(Stage::Grammar)?;
     if options.grammar {
-        problems.extend(grammar_problems(&rustpy_grammar::check_python(text)));
+        let issues = match grammar_policy {
+            Some(policy) => {
+                rustpy_grammar::policy::check(text, rustpy_grammar::policy::Context::Python, policy)
+            }
+            None => rustpy_grammar::check_python(text),
+        };
+        problems.extend(grammar_problems(&issues));
     }
     check(Stage::Spelling)?;
     if let Some(dictionary) = options.dictionary {

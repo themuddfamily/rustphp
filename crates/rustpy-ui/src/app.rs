@@ -52,6 +52,7 @@ mod find_bar;
 mod font_ui;
 mod git_ops;
 mod git_workflows;
+mod grammar_policy;
 mod gutter_actions;
 mod gutter_actions_ui;
 mod indent_status;
@@ -1723,7 +1724,12 @@ impl IdeApp {
             return;
         }
         let Some(i) = self.active else { return };
-        let grammar_on = self.settings.inspections.grammar;
+        let grammar_settings = self.settings.inspections.clone();
+        if grammar_settings.grammar {
+            if let Err(error) = grammar_policy::configured(&grammar_settings) {
+                self.status = error.to_string();
+            }
+        }
         let spelling_on = self.settings.inspections.spelling;
         if self.tabs[i].state.language == Language::Gherkin {
             let v = self.tabs[i].state.doc.version();
@@ -1743,13 +1749,13 @@ impl IdeApp {
             let v = tab.state.doc.version();
             if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
                 let text = tab.state.doc.text();
-                let issues = if !grammar_on {
-                    Vec::new()
-                } else if tab.state.language == Language::Markdown {
-                    rustpy_grammar::check_markdown(&text)
+                let context = if tab.state.language == Language::Markdown {
+                    rustpy_grammar::policy::Context::Markdown
                 } else {
-                    rustpy_grammar::check_prose(&text)
+                    rustpy_grammar::policy::Context::Prose
                 };
+                let issues =
+                    grammar_policy::check(&grammar_settings, &text, context).unwrap_or_default(); // Invalid preferences are explicitly reported above.
                 let (mut diags, mut fixes) = grammar_diagnostics(&issues);
                 if spelling_on {
                     let typos = rustpy_spell::check_plain_text(&text, &spell_dictionary());
@@ -8870,8 +8876,8 @@ impl IdeApp {
                     .map(|p| p.root.clone())
                     .unwrap_or_default();
                 let events = {
+                    self.configure_git_grammar();
                     let git = self.project.as_ref().and_then(|p| p.git.as_ref());
-                    self.git_panel.check_grammar = self.settings.inspections.grammar;
                     self.git_panel.ui(ui, &theme, git, &root, now)
                 };
                 let mut refresh = false;

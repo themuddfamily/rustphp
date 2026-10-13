@@ -197,6 +197,7 @@ struct PendingTag {
 pub struct GitPanel {
     /// Grammar hints under the commit message (Settings › Inspections › Grammar).
     pub check_grammar: bool,
+    pub grammar_policy: Result<rustpy_grammar::policy::Policy, rustpy_grammar::policy::PolicyError>,
     pub tab: GitTab,
     /// Lane layout for the log (`log` is built from the same rows).
     pub graph: Vec<rustpy_vcs::GraphCommit>,
@@ -288,6 +289,7 @@ impl Default for GitPanel {
             new_branch_name: String::new(),
             branch_popup: false,
             check_grammar: true,
+            grammar_policy: Ok(Default::default()),
             jobs: Vec::new(),
             confirm: None,
             confirm_note: None,
@@ -398,6 +400,24 @@ pub fn status_color(status: FileStatus, theme: &UiTheme) -> Option<Color32> {
 }
 
 impl GitPanel {
+    pub(crate) fn grammar_issues(
+        &self,
+    ) -> Result<Vec<rustpy_grammar::Issue>, rustpy_grammar::policy::PolicyError> {
+        if !self.check_grammar {
+            return Ok(Vec::new());
+        }
+        self.grammar_policy
+            .as_ref()
+            .map(|policy| {
+                rustpy_grammar::policy::check(
+                    &self.message,
+                    rustpy_grammar::policy::Context::CommitMessage,
+                    *policy,
+                )
+            })
+            .map_err(Clone::clone)
+    }
+
     /// Reloads status and log from the repository.
     pub fn refresh(&mut self, repo: &GitRepo, now: f64) {
         self.entries = repo.status().unwrap_or_default();
@@ -848,7 +868,13 @@ impl GitPanel {
                 }
                 // Grammar hints for the commit message, each with a one-click fix.
                 if self.check_grammar && !self.message.trim().is_empty() {
-                    let issues = rustpy_grammar::check_prose(&self.message);
+                    let issues = match self.grammar_issues() {
+                        Ok(issues) => issues,
+                        Err(error) => {
+                            ui.colored_label(theme.warning, error.to_string());
+                            Vec::new()
+                        }
+                    };
                     let mut apply: Option<rustpy_grammar::Issue> = None;
                     for issue in issues.iter().take(5) {
                         ui.horizontal(|ui| {

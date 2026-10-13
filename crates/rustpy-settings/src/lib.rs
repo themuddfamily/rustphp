@@ -372,6 +372,10 @@ pub struct InspectionSettings {
     pub probable_bugs: bool,
     /// Grammar checks in comments, docstrings, Markdown and commit messages.
     pub grammar: bool,
+    /// Supported grammar locale key; unknown values are retained and reported.
+    pub grammar_language: String,
+    /// Disabled built-in grammar category keys.
+    pub grammar_disabled_categories: Vec<String>,
     /// Spelling (typos in identifiers, comments, strings, Markdown, plain text).
     pub spelling: bool,
 }
@@ -391,6 +395,8 @@ impl Default for InspectionSettings {
             missing_docstrings: false,
             probable_bugs: true,
             grammar: true,
+            grammar_language: "en-US".into(),
+            grammar_disabled_categories: Vec::new(),
             spelling: true,
         }
     }

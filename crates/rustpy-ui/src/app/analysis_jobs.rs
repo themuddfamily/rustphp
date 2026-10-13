@@ -45,6 +45,7 @@ pub(super) struct FileAnalysis {
 pub(super) struct AnalysisInputs {
     pub inspections: InspectionOptions,
     pub grammar: bool,
+    pub grammar_policy: Option<rustpy_grammar::policy::Policy>,
     /// The spelling dictionary, when spell checking is on.
     pub dictionary: Option<Arc<rustpy_spell::Dictionary>>,
     pub parameter_hints: bool,
@@ -104,6 +105,13 @@ impl AnalysisInputs {
             self.type_hints,
         )
             .hash(&mut h);
+        if let Some(policy) = self.grammar_policy {
+            policy.language.key().hash(&mut h);
+            for category in rustpy_grammar::policy::Category::ALL {
+                policy.enabled(category).hash(&mut h);
+            }
+        }
+        self.grammar_policy.is_some().hash(&mut h);
         h.finish()
     }
 }
@@ -146,18 +154,19 @@ pub(super) fn analyze_file(
     use rustpy_analysis::file_analysis::{
         self, DictionaryActionPolicy, FileAnalysisOptions, StubSupplementPolicy,
     };
-    let mut problems = file_analysis::analyze_python(
-        analysis,
-        file,
-        &FileAnalysisOptions {
-            inspections: &inputs.inspections,
-            grammar: inputs.grammar,
-            dictionary: inputs.dictionary.as_deref(),
-            stub_supplements: StubSupplementPolicy::Include,
-            dictionary_actions: DictionaryActionPolicy::IncludeSaveWord,
-        },
-        token,
-    )?;
+    let options = FileAnalysisOptions {
+        inspections: &inputs.inspections,
+        grammar: inputs.grammar,
+        dictionary: inputs.dictionary.as_deref(),
+        stub_supplements: StubSupplementPolicy::Include,
+        dictionary_actions: DictionaryActionPolicy::IncludeSaveWord,
+    };
+    let mut problems = match inputs.grammar_policy {
+        Some(policy) => file_analysis::analyze_python_with_grammar_policy(
+            analysis, file, &options, token, policy,
+        ),
+        None => file_analysis::analyze_python(analysis, file, &options, token),
+    }?;
     super::index_ui::add_library_import_fixes(&mut problems, file, &inputs.index);
     let quick_fixes: QuickFixes = problems
         .iter()
@@ -462,7 +471,9 @@ impl IdeApp {
         };
         AnalysisInputs {
             inspections,
-            grammar: s.inspections.grammar,
+            grammar: s.inspections.grammar
+                && super::grammar_policy::configured(&s.inspections).is_ok(),
+            grammar_policy: super::grammar_policy::configured(&s.inspections).ok(),
             dictionary: s.inspections.spelling.then(spell_dictionary),
             parameter_hints: s.editor.inlay_parameter_hints,
             type_hints: s.editor.inlay_type_hints,
@@ -622,6 +633,7 @@ mod tests {
         AnalysisInputs {
             inspections: InspectionOptions::default(),
             grammar: false,
+            grammar_policy: None,
             dictionary: None,
             parameter_hints: true,
             type_hints: true,

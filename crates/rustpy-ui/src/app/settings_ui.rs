@@ -2514,6 +2514,41 @@ impl IdeApp {
             &mut i.grammar,
             "Grammar (comments, docstrings, Markdown, commit messages)",
         );
+        ui.add_enabled_ui(i.grammar, |ui| {
+            use rustpy_grammar::policy::{Category, Language};
+            ui.label("Grammar language");
+            egui::ComboBox::from_id_salt("grammar-language")
+                .selected_text(Language::from_key(&i.grammar_language).map_or_else(
+                    |_| i.grammar_language.clone(),
+                    |language| language.label().into(),
+                ))
+                .show_ui(ui, |ui| {
+                    for language in Language::ALL {
+                        ui.selectable_value(
+                            &mut i.grammar_language,
+                            language.key().into(),
+                            language.label(),
+                        );
+                    }
+                });
+            ui.small("Built-in English rules are shared by both locales.");
+            for category in Category::ALL {
+                let mut enabled = !i
+                    .grammar_disabled_categories
+                    .iter()
+                    .any(|key| key == category.key());
+                if ui.checkbox(&mut enabled, category.label()).changed() {
+                    i.grammar_disabled_categories
+                        .retain(|key| key != category.key());
+                    if !enabled {
+                        i.grammar_disabled_categories.push(category.key().into());
+                    }
+                }
+            }
+            if let Err(error) = super::grammar_policy::configured(i) {
+                ui.colored_label(egui::Color32::RED, error.to_string());
+            }
+        });
         ui.checkbox(
             &mut i.spelling,
             "Spelling (typos in identifiers, comments, strings and text files)",
