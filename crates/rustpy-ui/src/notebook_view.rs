@@ -557,6 +557,7 @@ impl NotebookTab {
                                 let r = ui.add_enabled(self.keys_enabled, te);
                                 if self.keys_enabled && self.focus_cell == Some(i) {
                                     r.request_focus();
+                                    edit_started = Some(i);
                                     self.focus_cell = None;
                                 }
                                 if r.gained_focus() || r.has_focus() {
