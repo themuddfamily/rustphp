@@ -311,6 +311,28 @@ fn real_project_settings_checkbox_and_save_publish_live_flag_with_description() 
     assert_eq!(loaded.templates[0].description, "Unicode описание");
 }
 
+// Native transport frames retain the complete InputPlayer input, including
+// focused/modifiers/time. Existing event-only fixtures keep their old helper.
+fn transport_frame(app: &mut IdeApp, ctx: &egui::Context, raw: egui::RawInput) {
+    ctx.run_ui(raw, |ui| {
+        app.global_shortcuts(ui);
+        egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
+        app.dialogs(ui.ctx());
+    })
+    .drop_without_applying_deltas();
+}
+
+fn transport_input(time: f64) -> egui::RawInput {
+    egui::RawInput {
+        time: Some(time),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1000., 720.),
+        )),
+        ..Default::default()
+    }
+}
+
 #[test]
 fn native_transport_live_end_after_expression_uses_nested_style_and_separate_final_edit() {
     let mut template = FileTemplate::new(
@@ -341,9 +363,9 @@ fn native_transport_live_end_after_expression_uses_nested_style_and_separate_fin
     frame(&mut app, &ctx, 0.0, vec![]);
     let mut time = 0.1;
     while transport.is_active() {
-        let mut raw = egui::RawInput::default();
+        let mut raw = transport_input(time);
         transport.feed(&mut raw);
-        frame(&mut app, &ctx, time, raw.events);
+        transport_frame(&mut app, &ctx, raw);
         time += 0.1;
     }
     let index = app.active.unwrap();
@@ -359,9 +381,9 @@ fn native_transport_live_end_after_expression_uses_nested_style_and_separate_fin
     );
     while transport.is_active() {
         time += 0.1;
-        let mut raw = egui::RawInput::default();
+        let mut raw = transport_input(time);
         transport.feed(&mut raw);
-        frame(&mut app, &ctx, time, raw.events);
+        transport_frame(&mut app, &ctx, raw);
     }
     let linked = "def created():\n   value = \"π\"\n   return \"π\"\n";
     let final_text = "def created():\n   value = \"π\"\n   return \"π\"+ 1\n";
@@ -373,9 +395,9 @@ fn native_transport_live_end_after_expression_uses_nested_style_and_separate_fin
         crate::input_script::InputPlayer::new(crate::input_script::parse("key Z ctrl\n").unwrap());
     while transport.is_active() {
         time += 0.1;
-        let mut raw = egui::RawInput::default();
+        let mut raw = transport_input(time);
         transport.feed(&mut raw);
-        frame(&mut app, &ctx, time, raw.events);
+        transport_frame(&mut app, &ctx, raw);
     }
     assert_eq!(app.tabs[index].state.doc.text(), linked);
     let mut transport = crate::input_script::InputPlayer::new(
@@ -383,9 +405,9 @@ fn native_transport_live_end_after_expression_uses_nested_style_and_separate_fin
     );
     while transport.is_active() {
         time += 0.1;
-        let mut raw = egui::RawInput::default();
+        let mut raw = transport_input(time);
         transport.feed(&mut raw);
-        frame(&mut app, &ctx, time, raw.events);
+        transport_frame(&mut app, &ctx, raw);
     }
     assert_eq!(app.tabs[index].state.doc.text(), final_text);
     assert_eq!(
