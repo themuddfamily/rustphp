@@ -165,6 +165,7 @@ use rustpy_debug::DebugSession;
 use rustpy_highlight::ColorScheme;
 use rustpy_semantic::hierarchy;
 use rustpy_settings::{Settings, Workspace};
+mod live_template_management;
 use rustpy_templates::{self as templates, ExpandContext, LiveTemplate, TemplateContext};
 use rustpy_text::Document;
 use rustpy_vcs::GitRepo;
@@ -640,6 +641,7 @@ pub struct IdeApp {
     exec_point_column: Option<usize>,
     debug_was_stopped: bool,
     templates: Vec<LiveTemplate>,
+    live_template_management: live_template_management::LiveTemplateManagement,
     template_session: Option<TemplateSession>,
     choice: Option<ChoicePopup>,
     clipboard_history: Vec<String>,
@@ -873,6 +875,7 @@ impl IdeApp {
             exec_point_column: None,
             debug_was_stopped: false,
             templates: load_templates(),
+            live_template_management: live_template_management::LiveTemplateManagement::load(),
             template_session: None,
             choice: None,
             clipboard_history: Vec::new(),
@@ -2837,19 +2840,19 @@ impl IdeApp {
     /// Statement context when only whitespace precedes the word at the caret on its line.
     fn template_context(&self, i: usize) -> TemplateContext {
         let tab = &self.tabs[i];
-        let caret = tab.state.primary().head();
-        let line = tab.state.doc.line_of(caret);
-        let lr = tab.state.doc.line_range(line);
-        let before = tab
-            .state
-            .doc
-            .slice(TextRange::new(lr.start(), caret.max(lr.start())));
-        let head = before.trim_end_matches(|c: char| rustpy_core::is_ident_continue(c));
-        if head.trim().is_empty() {
-            TemplateContext::Statement
-        } else {
-            TemplateContext::Expression
-        }
+        let language = match tab.state.language {
+            Language::Python => "python",
+            Language::Cython => "cython",
+            Language::Html => "html",
+            Language::JavaScript => "javascript",
+            Language::Template => "django",
+            _ => "other",
+        };
+        templates::management::context_at(
+            language,
+            &tab.state.doc.text(),
+            usize::from(tab.state.primary().head()),
+        )
     }
 
     fn expand_context(
@@ -2858,6 +2861,7 @@ impl IdeApp {
         at: TextSize,
         selection: Option<String>,
     ) -> ExpandContext {
+        let clipboard = self.clipboard_text();
         let tab = &mut self.tabs[i];
         let line = tab.state.doc.line_of(at);
         let text = tab.state.doc.line_text(line);
@@ -2893,7 +2897,7 @@ impl IdeApp {
             class_name,
             function_name,
             user: std::env::var("USER").unwrap_or_else(|_| "user".into()),
-            clipboard: None,
+            clipboard,
             line_number: line + 1,
         }
     }
@@ -2902,6 +2906,9 @@ impl IdeApp {
     fn expand_template(&mut self, t: &LiveTemplate, replace: TextRange, selection: Option<String>) {
         let Some(i) = self.active else { return };
         let ctx = self.expand_context(i, replace.start(), selection);
+        let inputs = self.live_template_inputs(i, replace.start());
+        let choices = templates::management::expand_with_inputs(t, &ctx, &inputs).choices;
+        self.live_template_management.choices.clear();
         let tab = &mut self.tabs[i];
         let placement = if tab.state.has_virtual_padding() {
             let mut placement = None;
@@ -2916,7 +2923,7 @@ impl IdeApp {
                         .chars()
                         .take_while(|c| *c == ' ' || *c == '\t')
                         .collect();
-                    let exp = templates::expand(t, &ctx);
+                    let exp = templates::management::expand_with_inputs(t, &ctx, &inputs).expansion;
                     placement = virtual_insertions::apply_expansion(state, &exp, replace);
                     placement.is_some()
                 });
@@ -2927,7 +2934,7 @@ impl IdeApp {
         } else {
             virtual_insertions::apply_expansion(
                 &mut tab.state,
-                &templates::expand(t, &ctx),
+                &templates::management::expand_with_inputs(t, &ctx, &inputs).expansion,
                 replace,
             )
         };
@@ -2935,6 +2942,8 @@ impl IdeApp {
             return;
         };
         tab.state.last_op = crate::editor::state::LastOp::Other;
+        self.live_template_management.choice_tab = Some(tab.view.id);
+        self.live_template_management.choices = choices;
         self.template_session = if vars.is_empty() {
             None
         } else {
@@ -3930,8 +3939,9 @@ impl IdeApp {
             return false;
         };
         let range = TextRange::new(lr.start() + TextSize::new(word_start as u32), caret);
+        let before = self.tabs[i].state.doc.version();
         self.expand_template(&t, range, None);
-        true
+        self.tabs[i].state.doc.version() != before
     }
 
     /// Re-syncs the session's ranges with document edits; drops the session when a stop was destroyed.
@@ -4054,7 +4064,8 @@ impl IdeApp {
                 lr.end(),
             )]);
         }
-        let items = templates::surround_templates()
+        let items = self
+            .available_surround_templates()
             .iter()
             .map(|t| (t.abbreviation.clone(), t.description.clone()))
             .collect();
@@ -4134,7 +4145,8 @@ impl IdeApp {
                         .collect::<Vec<_>>()
                         .join("\n");
                 }
-                if let Some(t) = templates::surround_templates()
+                if let Some(t) = self
+                    .available_surround_templates()
                     .into_iter()
                     .find(|t| &t.abbreviation == key)
                 {
@@ -6505,6 +6517,7 @@ impl IdeApp {
             EmmetPreview => self.open_emmet_preview(false),
             SurroundWithEmmet => self.open_emmet_preview(true),
             InsertLiveTemplate => self.open_insert_live_template(),
+            SaveSelectionAsLiveTemplate => self.save_selection_as_live_template(),
             PasteFromHistory => {
                 if self.clipboard_history.is_empty() {
                     self.set_status("Clipboard history is empty");
@@ -6845,6 +6858,9 @@ impl IdeApp {
         if self.template_session.is_some() {
             self.sync_template_session();
         }
+        if self.live_template_choice_keys(ui) || self.live_template_trigger(ui, editor_focused) {
+            return;
+        }
         // Double Ctrl → Run Anything; launcher popups own the keyboard while open.
         if self.launcher_shortcuts(ui) {
             self.search_everywhere_gesture.reset();
@@ -6940,7 +6956,10 @@ impl IdeApp {
                 self.next_template_stop();
                 self.template_session.is_some() || true
             } else {
-                self.try_expand_emmet() || self.try_expand_abbreviation()
+                self.try_expand_emmet()
+                    || (self.live_template_management.expand_key
+                        == templates::management::ExpandKey::Tab
+                        && self.try_expand_abbreviation())
             };
             if handled {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
@@ -7273,7 +7292,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Code", |ui| {
-                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::EmmetPreview, Action::SurroundWithEmmet, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::EmmetPreview, Action::SurroundWithEmmet, Action::InsertLiveTemplate, Action::SaveSelectionAsLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("AI Actions", |ui| {
@@ -12342,6 +12361,7 @@ impl eframe::App for IdeApp {
         self.emmet_preview_ui(&ctx);
         self.error_description_ui(&ctx);
         self.draw_choice_popup(&ctx);
+        self.live_template_choices_ui(&ctx);
         self.dialogs(&ctx);
         self.draw_exit_prompt(&ctx);
         self.background_ui(&ctx);

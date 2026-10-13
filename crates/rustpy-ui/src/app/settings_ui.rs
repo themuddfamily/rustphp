@@ -9,7 +9,6 @@ use super::*;
 use crate::i18n::tr_static;
 use egui::FontId;
 use rustpy_highlight::{highlight_python, HighlightTag, TextStyle};
-use rustpy_templates::{LiveTemplate, TemplateContext};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum SettingsPage {
@@ -223,8 +222,6 @@ pub(super) struct SettingsUi {
     pub scheme_save_name: String,
     pub ui_theme_file: String,
     pub ui_theme_entries: Option<Vec<(String, Result<rustpy_settings::ui_themes::Theme, String>)>>,
-    pub template_selected: Option<String>,
-    pub template_draft: Option<LiveTemplate>,
     pub interpreter_input: String,
     pub venv_status: Option<String>,
     /// Project-owned environment creation: target, progression and active command.
@@ -2588,145 +2585,7 @@ impl IdeApp {
     }
 
     fn page_live_templates(&mut self, ui: &mut egui::Ui) {
-        let theme = self.theme.clone();
-        let path = Settings::config_dir().join("live_templates.json");
-        ui.horizontal(|ui| {
-            if ui.button("+ Add").clicked() {
-                self.settings_ui.template_draft = Some(LiveTemplate {
-                    abbreviation: "abbr".into(),
-                    description: "New template".into(),
-                    template: "$END$".into(),
-                    contexts: vec![TemplateContext::Any],
-                    group: "user".into(),
-                    ..Default::default()
-                });
-                self.settings_ui.template_selected = None;
-            }
-            if let Some(sel) = self.settings_ui.template_selected.clone() {
-                if ui.button("Edit").clicked() {
-                    self.settings_ui.template_draft = self
-                        .templates
-                        .iter()
-                        .find(|t| t.abbreviation == sel)
-                        .cloned();
-                }
-                if ui.button("Remove / Restore builtin").clicked() {
-                    let mut user = rustpy_templates::load_user_templates(&path);
-                    user.retain(|t| t.abbreviation != sel);
-                    let _ = rustpy_templates::save_user_templates(&path, &user);
-                    self.templates = super::load_templates();
-                    self.settings_ui.template_selected = None;
-                }
-            }
-            ui.label(
-                egui::RichText::new(path.display().to_string())
-                    .color(theme.text_dim)
-                    .small(),
-            );
-        });
-        ui.separator();
-        if let Some(mut draft) = self.settings_ui.template_draft.take() {
-            egui::Grid::new("tpl_edit")
-                .num_columns(2)
-                .spacing([12.0, 6.0])
-                .show(ui, |ui| {
-                    ui.label("Abbreviation");
-                    ui.text_edit_singleline(&mut draft.abbreviation);
-                    ui.end_row();
-                    ui.label("Description");
-                    ui.text_edit_singleline(&mut draft.description);
-                    ui.end_row();
-                    ui.label("Template text");
-                    ui.add(
-                        egui::TextEdit::multiline(&mut draft.template)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_rows(6)
-                            .desired_width(420.0),
-                    );
-                    ui.end_row();
-                    ui.label("Applicable in");
-                    ui.horizontal(|ui| {
-                        for (label, c) in [
-                            ("Any", TemplateContext::Any),
-                            ("Statement", TemplateContext::Statement),
-                            ("Expression", TemplateContext::Expression),
-                            ("Class body", TemplateContext::ClassBody),
-                        ] {
-                            let mut on = draft.contexts.contains(&c);
-                            if ui.checkbox(&mut on, label).changed() {
-                                if on {
-                                    draft.contexts.push(c);
-                                } else {
-                                    draft.contexts.retain(|x| *x != c);
-                                }
-                            }
-                        }
-                    });
-                    ui.end_row();
-                });
-            ui.label(egui::RichText::new("Variables: $NAME$, $END$ (caret), $SELECTION$ (surround). Functions: date(), time(), user(), fileName(), className(), functionName(), clipboard().").color(theme.text_dim).small());
-            let mut keep = true;
-            ui.horizontal(|ui| {
-                if ui.button("Save").clicked() && !draft.abbreviation.trim().is_empty() {
-                    let mut user = rustpy_templates::load_user_templates(&path);
-                    user.retain(|t| t.abbreviation != draft.abbreviation);
-                    draft.group = "user".into();
-                    user.push(draft.clone());
-                    match rustpy_templates::save_user_templates(&path, &user) {
-                        Ok(()) => {
-                            self.templates = super::load_templates();
-                            self.settings_ui.template_selected = Some(draft.abbreviation.clone());
-                            keep = false;
-                        }
-                        Err(e) => {
-                            self.settings_ui.message = Some(format!("Cannot save templates: {e}"))
-                        }
-                    }
-                }
-                if ui.button("Cancel").clicked() {
-                    keep = false;
-                }
-            });
-            if keep {
-                self.settings_ui.template_draft = Some(draft);
-            }
-            ui.separator();
-        }
-        egui::Grid::new("tpl_grid")
-            .num_columns(3)
-            .striped(true)
-            .spacing([12.0, 3.0])
-            .show(ui, |ui| {
-                ui.label(egui::RichText::new("Abbreviation").strong());
-                ui.label(egui::RichText::new("Description").strong());
-                ui.label(egui::RichText::new("Group").strong());
-                ui.end_row();
-                let mut list: Vec<(String, String, String)> = self
-                    .templates
-                    .iter()
-                    .map(|t| {
-                        (
-                            t.abbreviation.clone(),
-                            t.description.clone(),
-                            crate::plugin_host::template_group_label(t),
-                        )
-                    })
-                    .collect();
-                list.sort();
-                for (abbr, desc, group) in list {
-                    let selected =
-                        self.settings_ui.template_selected.as_deref() == Some(abbr.as_str());
-                    if ui
-                        .selectable_label(selected, egui::RichText::new(&abbr).monospace())
-                        .clicked()
-                    {
-                        self.settings_ui.template_selected = Some(abbr.clone());
-                    }
-                    ui.label(desc);
-                    ui.label(egui::RichText::new(group).color(theme.text_dim));
-                    ui.end_row();
-                }
-            });
+        self.live_template_management_page(ui);
     }
 
     fn page_interpreter(&mut self, ui: &mut egui::Ui) {

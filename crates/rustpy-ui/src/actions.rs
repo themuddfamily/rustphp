@@ -206,6 +206,7 @@ actions! {
     RunTestsInFile => ("RunTestsInFile", "Run Tests in Current File", []),
     RerunFailedTests => ("RerunFailedTests", "Rerun Failed Tests", []),
     ToggleTestsView => ("ActivateTestsToolWindow", "Tests", []),
+    SaveSelectionAsLiveTemplate => ("SaveSelectionAsLiveTemplate", "Save Selection as Live Template…", []),
     InsertLiveTemplate => ("InsertLiveTemplate", "Insert Live Template…", ["Ctrl+J"]),
     Generate => ("Generate", "Generate…", ["Alt+Insert"]),
     Rename => ("RenameElement", "Rename…", ["Shift+F6"]),
