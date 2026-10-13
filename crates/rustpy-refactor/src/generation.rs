@@ -173,7 +173,7 @@ impl ClassTarget {
                 continue;
             }
             let targets: Vec<_> = if let Some(assign) = ast::AssignStmt::cast(node.clone()) {
-                assign.targets().collect()
+                assign.targets()
             } else if let Some(assign) = ast::AnnAssignStmt::cast(node) {
                 assign.target().into_iter().collect()
             } else {
@@ -437,7 +437,7 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
                     }
                     let targets: Vec<_> = if let Some(assign) = ast::AssignStmt::cast(node.clone())
                     {
-                        assign.targets().collect()
+                        assign.targets()
                     } else if let Some(assign) = ast::AnnAssignStmt::cast(node) {
                         assign.target().into_iter().collect()
                     } else {
@@ -463,7 +463,7 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
                                         .take_while(|node| node != target.class.syntax())
                                         .any(|node| node.kind() == SyntaxKind::FUNC_DEF) =>
                             {
-                                if let Some(token) = own.name() {
+                                if let Some(token) = own.name_token() {
                                     changes.push((token.text_range(), backing.clone()));
                                 }
                             }
@@ -516,7 +516,7 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
             .flat_map(|body| body.statements())
         {
             if let ast::Stmt::Assign(assign) = &stmt {
-                if assign.targets().any(|target|matches!(target,ast::Expr::Name(name)if ordinary.iter().any(|field|field.name==name.name_text()))){return Err("Move unannotated class defaults into the constructor before generating slots".into());}
+                if assign.targets().into_iter().any(|target|matches!(target,ast::Expr::Name(name)if ordinary.iter().any(|field|field.name==name.name_text()))){return Err("Move unannotated class defaults into the constructor before generating slots".into());}
             }
             let ast::Stmt::AnnAssign(assign) = stmt else {
                 continue;
