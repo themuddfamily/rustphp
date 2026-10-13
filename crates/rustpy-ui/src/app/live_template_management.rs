@@ -110,9 +110,10 @@ impl IdeApp {
                 )
                 .clicked()
             {
-                let mut user = templates::load_user_templates(&path);
-                user.retain(|t| Some(&t.abbreviation) != page.selected.as_ref());
-                match store(&path, &user) {
+                let result = update_store(&path, |user| {
+                    user.retain(|t| Some(&t.abbreviation) != page.selected.as_ref());
+                });
+                match result {
                     Ok(()) => {
                         self.templates = super::load_templates();
                         page.selected = None;
@@ -126,13 +127,9 @@ impl IdeApp {
             ui.text_edit_singleline(&mut page.transfer_path);
             if ui.button("Import").clicked() {
                 let result = read_import(Path::new(&page.transfer_path)).and_then(|imported| {
-                    store(
-                        &path,
-                        &management::merge_import(
-                            &templates::load_user_templates(&path),
-                            &imported,
-                        ),
-                    )
+                    update_store(&path, |user| {
+                        *user = management::merge_import(user, &imported);
+                    })
                 });
                 match result {
                     Ok(()) => {
@@ -143,7 +140,8 @@ impl IdeApp {
                 }
             }
             if ui.button("Export").clicked() {
-                let result = management::export_json(&templates::load_user_templates(&path))
+                let result = read_user(&path)
+                    .and_then(|user| management::export_json(&user))
                     .and_then(|text| {
                         publish(Path::new(&page.transfer_path), text.as_bytes())
                             .map_err(|e| e.to_string())
@@ -191,7 +189,6 @@ impl IdeApp {
                     }
                 }
             });
-            ui.checkbox(&mut draft.reformat, "Reformat according to style");
             ui.collapsing("Edit variables",|ui| {
                 let names=draft.variable_names();
                 draft.variables.retain(|v|names.contains(&v.name));
@@ -212,13 +209,14 @@ impl IdeApp {
                     .add_enabled(validation.is_ok(), egui::Button::new("Save template"))
                     .clicked()
                 {
-                    let mut user = templates::load_user_templates(&path);
-                    user.retain(|t| {
-                        Some(&t.abbreviation) != page.original.as_ref()
-                            && t.abbreviation != draft.abbreviation
+                    let result = update_store(&path, |user| {
+                        user.retain(|t| {
+                            Some(&t.abbreviation) != page.original.as_ref()
+                                && t.abbreviation != draft.abbreviation
+                        });
+                        user.push(draft.clone());
                     });
-                    user.push(draft.clone());
-                    match store(&path, &user) {
+                    match result {
                         Ok(()) => {
                             self.templates = super::load_templates();
                             page.selected = Some(draft.abbreviation.clone());
@@ -292,34 +290,14 @@ fn publish(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let mut file = None;
-    for n in 0..32 {
-        let temp = parent.join(format!(".live-templates-{}-{n}.tmp", std::process::id()));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-        {
-            Ok(f) => {
-                file = Some((temp, f));
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    if let Ok(metadata) = std::fs::metadata(path) {
+        temp.as_file().set_permissions(metadata.permissions())?;
     }
-    let (temp, mut file) =
-        file.ok_or_else(|| std::io::Error::other("Cannot allocate temporary file"))?;
-    let result = (|| {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -457,6 +435,12 @@ impl IdeApp {
             self.live_template_management.choices.clear();
             return false;
         }
+        let Some(i) = self.active else {
+            return false;
+        };
+        if !ui.memory(|memory| memory.has_focus(self.tabs[i].view.id)) {
+            return false;
+        }
         let Some(values) = self.current_live_template_values() else {
             return false;
         };
@@ -585,4 +569,270 @@ impl IdeApp {
             self.focus_editor = true;
         }
     }
+}
+
+impl IdeApp {
+    pub(super) fn available_surround_templates(&self) -> Vec<LiveTemplate> {
+        let mut templates = templates::surround_templates();
+        for custom in self.templates.iter().filter(|t| t.is_surround()) {
+            templates.retain(|old| old.abbreviation != custom.abbreviation);
+            templates.push(custom.clone());
+        }
+        if let Some(i) = self.active {
+            let context = self.template_context(i);
+            templates.retain(|t| t.applies_in(context));
+        }
+        templates
+    }
+    pub(super) fn live_template_trigger(
+        &mut self,
+        ui: &mut egui::Ui,
+        editor_focused: bool,
+    ) -> bool {
+        if !editor_focused
+            || !self.editor_keyboard()
+            || self.completion.visible
+            || self.template_session.is_some()
+            || self.choice.is_some()
+        {
+            return false;
+        }
+        if self.live_template_management.expand_key == ExpandKey::Tab {
+            return false;
+        }
+        let key = match self.live_template_management.expand_key {
+            ExpandKey::Tab => egui::Key::Tab,
+            ExpandKey::Enter => egui::Key::Enter,
+            ExpandKey::Space => egui::Key::Space,
+        };
+        if !ui.input(|i| i.key_pressed(key) && i.modifiers.is_none()) {
+            return false;
+        }
+        if !self.try_expand_abbreviation() {
+            return false;
+        }
+        ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, key);
+            if key == egui::Key::Space {
+                i.events
+                    .retain(|event| !matches!(event,egui::Event::Text(text)if text==" "));
+            }
+        });
+        true
+    }
+}
+
+#[cfg(test)]
+mod connected_tests {
+    use super::*;
+    fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+        ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                app.global_shortcuts(ui);
+                egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
+                app.draw_choice_popup(ui.ctx());
+                app.live_template_choices_ui(ui.ctx());
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        vec![
+            egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+    fn fixture(source: &str) -> (IdeApp, egui::Context) {
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.push_tab(EditorState::from_text(source, Language::Python));
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        frame(&mut app, &ctx, 0.0, vec![]);
+        let end = TextSize::of(source);
+        app.tabs[0]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(end)]);
+        (app, ctx)
+    }
+    #[test]
+    fn all_three_expansion_keys_route_through_global_shortcuts_and_real_editor_without_extra_space()
+    {
+        for (trigger, keycode) in [
+            (ExpandKey::Tab, egui::Key::Tab),
+            (ExpandKey::Enter, egui::Key::Enter),
+            (ExpandKey::Space, egui::Key::Space),
+        ] {
+            let (mut app, ctx) = fixture("greet");
+            app.live_template_management.expand_key = trigger;
+            app.templates = vec![LiveTemplate::new(
+                "greet",
+                "",
+                "π🙂$END$",
+                &[TemplateContext::Module],
+                "Team",
+            )];
+            let mut events = key(keycode);
+            if keycode == egui::Key::Space {
+                events.push(egui::Event::Text(" ".into()));
+            }
+            frame(&mut app, &ctx, 0.1, events);
+            assert_eq!(app.tabs[0].state.doc.text(), "π🙂", "{trigger:?}");
+            assert_eq!(app.tabs[0].state.primary().head(), TextSize::of("π🙂"));
+            assert!(app.tabs[0].state.undo());
+            assert_eq!(app.tabs[0].state.doc.text(), "greet");
+            assert!(app.tabs[0].state.redo());
+            assert_eq!(app.tabs[0].state.doc.text(), "π🙂");
+        }
+    }
+    #[test]
+    fn enum_choices_use_actual_arrow_enter_route_and_replace_all_linked_occurrences() {
+        let (mut app, ctx) = fixture("choose");
+        app.live_template_management.expand_key = ExpandKey::Tab;
+        app.templates = vec![LiveTemplate::new(
+            "choose",
+            "",
+            "$NAME$ = $NAME$$END$",
+            &[TemplateContext::Module],
+            "Team",
+        )
+        .with_variables(vec![TemplateVariable::new(
+            "NAME",
+            "enum(\"α\", \"β🙂\")",
+            "",
+        )])];
+        frame(&mut app, &ctx, 0.1, key(egui::Key::Tab));
+        assert_eq!(app.tabs[0].state.doc.text(), "α = α");
+        frame(&mut app, &ctx, 0.2, key(egui::Key::ArrowDown));
+        frame(&mut app, &ctx, 0.3, key(egui::Key::Enter));
+        assert_eq!(app.tabs[0].state.doc.text(), "β🙂 = β🙂");
+        assert!(app.template_session.is_some());
+        assert!(app.live_template_management.choices.is_empty());
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), "α = α");
+    }
+    #[test]
+    fn user_surround_definition_uses_existing_actual_choice_and_undo_pipeline() {
+        let (mut app, ctx) = fixture("π🙂");
+        app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
+            TextSize::new(0),
+            TextSize::of("π🙂"),
+        )]);
+        app.templates = vec![LiveTemplate::new(
+            "custom",
+            "Custom surround",
+            "wrap($SELECTION$)$END$",
+            &[TemplateContext::Any],
+            "Team",
+        )];
+        app.handle_action(Action::SurroundWith, &ctx);
+        let idx = app
+            .choice
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .position(|(key, _)| key == "custom")
+            .unwrap();
+        app.apply_choice(idx);
+        assert_eq!(app.tabs[0].state.doc.text(), "wrap(π🙂)");
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), "π🙂");
+    }
+    #[test]
+    fn save_selection_action_and_readonly_expansion_preserve_actual_document() {
+        let (mut app, ctx) = fixture("greet");
+        app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
+            TextSize::new(0),
+            TextSize::of("greet"),
+        )]);
+        app.handle_action(Action::SaveSelectionAsLiveTemplate, &ctx);
+        assert!(matches!(app.dialog, Dialog::Settings));
+        assert!(app.live_template_management.draft.is_some());
+        assert!(!app.tabs[0].state.doc.can_undo());
+        app.dialog = Dialog::None;
+        app.tabs[0]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::of("greet"))]);
+        app.tabs[0].state.doc.set_read_only(true);
+        app.templates = vec![LiveTemplate::new(
+            "greet",
+            "",
+            "replacement$END$",
+            &[TemplateContext::Module],
+            "Team",
+        )];
+        frame(&mut app, &ctx, 0.1, key(egui::Key::Tab));
+        assert_eq!(app.tabs[0].state.doc.text(), "greet");
+        assert!(app.template_session.is_none());
+        assert!(app.live_template_management.choices.is_empty());
+        assert!(!app.tabs[0].state.doc.can_undo());
+    }
+}
+
+fn read_user(path: &Path) -> Result<Vec<LiveTemplate>, String> {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+        Ok(_) => read_import(path),
+    }
+}
+/// Serialize read/modify/publish across GUI owners; failed acquisition never
+/// holds the main thread waiting for another window's settings transaction.
+fn update_store(path: &Path, update: impl FnOnce(&mut Vec<LiveTemplate>)) -> Result<(), String> {
+    use std::fs::OpenOptions;
+    let parent = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    let lock = options
+        .open(parent.join(".live_templates.lock"))
+        .map_err(|e| format!("Cannot lock template definitions: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(format!(
+                "Cannot lock template definitions: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    let result = (|| {
+        let mut user = read_user(path)?;
+        update(&mut user);
+        store(path, &user)
+    })();
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
+    }
+    drop(lock);
+    result
 }

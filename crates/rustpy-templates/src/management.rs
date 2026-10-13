@@ -149,6 +149,25 @@ pub fn import_json(text: &str) -> Result<Vec<LiveTemplate>, String> {
     Ok(templates)
 }
 pub fn export_json(templates: &[LiveTemplate]) -> Result<String, String> {
+    if templates.len() > MAX_TEMPLATES {
+        return Err("Too many templates.".into());
+    }
+    let mut total = 0usize;
+    for template in templates {
+        validate(template)?;
+        total = total
+            .saturating_add(template.template.len())
+            .saturating_add(template.description.len())
+            .saturating_add(template.group.len());
+        for variable in &template.variables {
+            total = total
+                .saturating_add(variable.expression.len())
+                .saturating_add(variable.default.len());
+        }
+        if total > 8 * MAX_TEMPLATE_BYTES {
+            return Err("Export exceeds 8 MiB.".into());
+        }
+    }
     let text = serde_json::to_string_pretty(templates).map_err(|e| e.to_string())?;
     import_json(&text)?;
     Ok(text)
