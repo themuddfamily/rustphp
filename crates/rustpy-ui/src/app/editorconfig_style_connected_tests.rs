@@ -120,3 +120,36 @@ fn actual_enter_imports_bom_root_tab_and_margin_off_without_overriding_file_choi
     assert_eq!(app.tabs[0].state.doc.text(), source);
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }
+
+#[test]
+fn actual_enter_tab_size_intent_without_config_tab_width_uses_editor_width() {
+    let source = "if True:";
+    let (_root, mut app, path) = fixture(
+        source,
+        "root=true\n[*]\nindent_style=space\nindent_size=TAB\n",
+    );
+    app.settings.editor.tab_size = 8;
+    app.settings.editor.indent_size = 4;
+    app.tabs[0].state.move_doc_end(false);
+    let opts = app.edit_options_for(0);
+    assert_eq!((opts.tab_size, opts.indent_size), (8, 8));
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    frame(&mut app, &ctx, 0.0, vec![]);
+    frame(
+        &mut app,
+        &ctx,
+        0.1,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(app.tabs[0].state.doc.text(), "if True:\n        ");
+    assert!(app.tabs[0].state.undo());
+    assert_eq!(app.tabs[0].state.doc.text(), source);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+}

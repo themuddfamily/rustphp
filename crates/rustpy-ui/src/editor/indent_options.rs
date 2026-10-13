@@ -69,7 +69,10 @@ pub fn apply_file_indent(
         opts.use_tabs = style.eq_ignore_ascii_case("tab");
         source = IndentSource::EditorConfig;
     }
-    match ec.indent_size {
+    match ec
+        .indent_size
+        .or_else(|| ec.indent_size_is_tab.then_some(opts.tab_size))
+    {
         Some(n) => {
             opts.indent_size = n.clamp(1, 16);
             source = IndentSource::EditorConfig;

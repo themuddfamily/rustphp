@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 pub struct EditorConfigProps {
     pub indent_style: Option<String>,
     pub indent_size: Option<usize>,
+    /// Use the effective editor tab width even when no tab_width is specified.
+    pub indent_size_is_tab: bool,
     pub tab_width: Option<usize>,
     pub max_line_length: Option<usize>,
     /// Explicit `off` disables wrapping instead of inheriting the IDE margin.
@@ -252,6 +254,9 @@ pub fn resolve(file: &Path) -> EditorConfigProps {
             .filter(|v| v.eq_ignore_ascii_case("tab") || v.eq_ignore_ascii_case("space"))
             .cloned(),
         indent_size: get_usize("indent_size"),
+        indent_size_is_tab: merged
+            .get("indent_size")
+            .is_some_and(|v| v.eq_ignore_ascii_case("tab")),
         tab_width: get_usize("tab_width"),
         max_line_length: get_usize("max_line_length"),
         max_line_length_off: merged
