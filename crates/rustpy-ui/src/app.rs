@@ -160,12 +160,12 @@ mod live_templates_connected_tests;
 mod source_inspection;
 mod startup_restore;
 mod structural_ui;
+mod tab_policy;
+mod tab_policy_settings;
+mod tab_presentation;
 #[cfg(test)]
 mod tab_state_tests;
 mod tab_strip;
-mod tab_policy;
-mod tab_presentation;
-mod tab_policy_settings;
 mod tasks_ui;
 mod textmate_bundles;
 mod tool_stripes;
@@ -5099,7 +5099,10 @@ impl IdeApp {
         self.emacs_editing.interrupt();
         self.apply_template_folders(&mut state);
         self.observe_tab_policy();
-        let previous_editor = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.view.id);
+        let previous_editor = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .map(|t| t.view.id);
         let id = egui::Id::new(("editor", self.next_tab_id));
         self.next_tab_id += 1;
         let limit = self.settings.editor.tab_limit.max(1);
@@ -5108,10 +5111,11 @@ impl IdeApp {
             .and_then(|i| self.tabs.get(i))
             .map(|t| t.group)
             .unwrap_or(0);
-        if let Some(reuse) = self.reusable_normal_tab() { self.close_tab(reuse); }
+        if let Some(reuse) = self.reusable_normal_tab() {
+            self.close_tab(reuse);
+        }
         while self.tabs.iter().filter(|t| !t.pinned).count() >= limit {
-            if let Some(i) = self.tab_lru_candidate()
-            {
+            if let Some(i) = self.tab_lru_candidate() {
                 // Closed like any other tab: Reopen Closed Tab brings it back.
                 self.close_tab(i);
             } else {

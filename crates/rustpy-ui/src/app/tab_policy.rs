@@ -288,16 +288,14 @@ mod tests {
         let third = root.path().join("third.py");
         std::fs::write(&third, "δ=3\n").unwrap();
         app.open_file(&third);
-        assert!(
-            app.tabs
-                .iter()
-                .any(|t| t.state.path.as_ref() == Some(&first))
-        );
-        assert!(
-            !app.tabs
-                .iter()
-                .any(|t| t.state.path.as_ref() == Some(&second))
-        );
+        assert!(app
+            .tabs
+            .iter()
+            .any(|t| t.state.path.as_ref() == Some(&first)));
+        assert!(!app
+            .tabs
+            .iter()
+            .any(|t| t.state.path.as_ref() == Some(&second)));
         assert_eq!(app.closed_tabs.last().unwrap().path, second);
         app.settings.editor.tabs.reuse_unmodified = true;
         let dirty = app.active.unwrap();
@@ -309,11 +307,10 @@ mod tests {
         let fourth = root.path().join("fourth.py");
         std::fs::write(&fourth, "ε=4\n").unwrap();
         app.open_file(&fourth);
-        assert!(
-            app.tabs
-                .iter()
-                .any(|t| t.view.id == dirty_id && t.has_unsaved_changes())
-        );
+        assert!(app
+            .tabs
+            .iter()
+            .any(|t| t.view.id == dirty_id && t.has_unsaved_changes()));
         assert_eq!(
             app.tabs[app.active.unwrap()].state.path.as_ref(),
             Some(&fourth)

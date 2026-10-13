@@ -471,12 +471,28 @@ impl IdeApp {
         let wrapped = self.settings.editor.tabs.multiple_rows && !side;
         let widths: Vec<_> = members.iter().map(|m| m.2).collect();
         let rows = tab_presentation::wrapped_rows(ui.available_width(), &widths);
-        let height = if side { ui.available_height() } else if wrapped {
-            (rows as f32 * bar_h).min(if self.settings.editor.tabs.placement == rustpy_settings::tab_policy::TabPlacement::Bottom { ui.available_height().max(bar_h) } else { (ui.available_height() - 80.0).max(bar_h) })
-        } else { bar_h };
-        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        let height = if side {
+            ui.available_height()
+        } else if wrapped {
+            (rows as f32 * bar_h).min(
+                if self.settings.editor.tabs.placement
+                    == rustpy_settings::tab_policy::TabPlacement::Bottom
+                {
+                    ui.available_height().max(bar_h)
+                } else {
+                    (ui.available_height() - 80.0).max(bar_h)
+                },
+            )
+        } else {
+            bar_h
+        };
+        let (bar_rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
         ui.painter().rect_filled(bar_rect, 0.0, theme.tab_bar_bg);
-        ui.painter().line_segment([bar_rect.left_bottom(), bar_rect.right_bottom()], Stroke::new(1.0, theme.border));
+        ui.painter().line_segment(
+            [bar_rect.left_bottom(), bar_rect.right_bottom()],
+            Stroke::new(1.0, theme.border),
+        );
         let total: f32 = members.iter().map(|m| m.2).sum();
         let overflow = !side && !wrapped && total > bar_rect.width();
         let list_w = if overflow { 30.0 } else { 0.0 };
@@ -496,202 +512,243 @@ impl IdeApp {
         let mut events: Vec<TabEvent> = Vec::new();
         let mut rects: Vec<(usize, Rect)> = Vec::new();
         let dragging = egui::DragAndDrop::has_payload_of_type::<TabDrag>(ui.ctx());
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(strip_rect)
-                .layout(if side { egui::Layout::top_down(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(wrapped) }),
-        );
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(strip_rect).layout(if side {
+            egui::Layout::top_down(egui::Align::Min)
+        } else {
+            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(wrapped)
+        }));
         child.style_mut().always_scroll_the_only_direction = true;
-        let scroll = (if side || wrapped { egui::ScrollArea::vertical() } else { egui::ScrollArea::horizontal() })
-            .id_salt(("tab_strip", group))
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .auto_shrink([false, false])
-            .show(&mut child, |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                for (i, label, w) in &members {
-                    let (i, w) = (*i, if side { strip_rect.width() } else if wrapped { w.min(strip_rect.width()) } else { *w });
-                    let tab = &self.tabs[i];
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, bar_h), Sense::hover());
-                    // Ids follow the editor (not the position) so a drag survives reordering.
-                    let resp = ui.interact(
-                        rect,
-                        ui.id().with(("tab", tab.view.id)),
-                        Sense::click_and_drag(),
-                    );
-                    rects.push((i, rect));
-                    let active = group_active == Some(i);
-                    if active && reveal_active {
-                        resp.scroll_to_me(None);
-                    }
-                    let modified = tab.state.doc.is_modified();
-                    let scope_bg = self.tab_scope_color(i);
-                    let bg = if active {
-                        theme.tab_active_bg
-                    } else if resp.hovered() {
-                        theme.tab_hover_bg
+        let scroll = (if side || wrapped {
+            egui::ScrollArea::vertical()
+        } else {
+            egui::ScrollArea::horizontal()
+        })
+        .id_salt(("tab_strip", group))
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .auto_shrink([false, false])
+        .show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (i, label, w) in &members {
+                let (i, w) = (
+                    *i,
+                    if side {
+                        strip_rect.width()
+                    } else if wrapped {
+                        w.min(strip_rect.width())
                     } else {
-                        theme.tab_bar_bg
-                    };
-                    let painter = ui.painter();
-                    painter.rect_filled(rect, 0.0, bg); if let Some(color) = scope_bg { painter.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.left() + 3.0, rect.bottom())), 0.0, color); }
-                    if active {
-                        painter.rect_filled(
-                            Rect::from_min_max(
-                                Pos2::new(rect.left(), rect.bottom() - 2.0),
-                                rect.right_bottom(),
-                            ),
-                            0.0,
-                            theme.tab_underline,
-                        );
-                    }
-                    let color = if modified { theme.modified } else { theme.text };
-                    let mut x = rect.left() + 10.0;
-                    if tab.pinned {
-                        // A small push-pin.
-                        let c = Pos2::new(x + 4.0, rect.center().y - 2.0);
-                        painter.circle_filled(c, 3.0, theme.text_dim);
-                        painter.line_segment(
-                            [c, Pos2::new(c.x, c.y + 7.0)],
-                            Stroke::new(1.5, theme.text_dim),
-                        );
-                        x += 14.0;
-                    }
-                    let mut job = egui::text::LayoutJob::default();
-                    job.append(
-                        label,
+                        *w
+                    },
+                );
+                let tab = &self.tabs[i];
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(w, bar_h), Sense::hover());
+                // Ids follow the editor (not the position) so a drag survives reordering.
+                let resp = ui.interact(
+                    rect,
+                    ui.id().with(("tab", tab.view.id)),
+                    Sense::click_and_drag(),
+                );
+                rects.push((i, rect));
+                let active = group_active == Some(i);
+                if active && reveal_active {
+                    resp.scroll_to_me(None);
+                }
+                let modified = tab.state.doc.is_modified();
+                let scope_bg = self.tab_scope_color(i);
+                let bg = if active {
+                    theme.tab_active_bg
+                } else if resp.hovered() {
+                    theme.tab_hover_bg
+                } else {
+                    theme.tab_bar_bg
+                };
+                let painter = ui.painter();
+                painter.rect_filled(rect, 0.0, bg);
+                if let Some(color) = scope_bg {
+                    painter.rect_filled(
+                        Rect::from_min_max(rect.min, Pos2::new(rect.left() + 3.0, rect.bottom())),
                         0.0,
-                        egui::text::TextFormat {
-                            font_id: font.clone(),
-                            color,
-                            italics: tab.preview && !modified,
-                            ..Default::default()
-                        },
-                    );
-                    let galley = ui.fonts_mut(|f| f.layout_job(job));
-                    painter.galley(
-                        Pos2::new(x, rect.center().y - galley.size().y / 2.0),
-                        galley,
                         color,
                     );
-                    // Close button.
-                    let close_rect = Rect::from_center_size(
-                        Pos2::new(rect.right() - 14.0, rect.center().y),
-                        Vec2::splat(14.0),
-                    );
-                    let close_resp = ui.interact(
-                        close_rect,
-                        ui.id().with(("tab_close", tab.view.id)),
-                        Sense::click(),
-                    );
-                    if close_resp.hovered() {
-                        ui.painter().rect_filled(close_rect, 3.0, theme.hover_bg);
-                    }
-                    if active || resp.hovered() || close_resp.hovered() {
-                        ui.painter().text(
-                            close_rect.center(),
-                            Align2::CENTER_CENTER,
-                            "×",
-                            egui::FontId::proportional(15.0),
-                            theme.text_dim,
-                        );
-                    }
-                    ui.painter().line_segment(
-                        [rect.right_top(), rect.right_bottom()],
-                        Stroke::new(1.0, theme.border),
-                    );
-                    // Drag to reorder: a marker shows where the tab would land.
-                    resp.dnd_set_drag_payload(TabDrag(tab.view.id));
-                    if let Some(drag) = resp.dnd_hover_payload::<TabDrag>() {
-                        if drag.0 != tab.view.id {
-                            let after = ui
-                                .input(|inp| inp.pointer.hover_pos())
-                                .is_some_and(|p| if side { p.y > rect.center().y } else { p.x > rect.center().x });
-                            let x = if after {
-                                rect.right() - 1.0
-                            } else {
-                                rect.left() + 1.0
-                            };
-                            let marker = if side {
-                                let y = if after { rect.bottom() - 1.0 } else { rect.top() + 1.0 };
-                                [Pos2::new(rect.left() + 3.0, y), Pos2::new(rect.right() - 3.0, y)]
-                            } else { [Pos2::new(x, rect.top() + 3.0), Pos2::new(x, rect.bottom() - 3.0)] };
-                            ui.painter().line_segment(marker, Stroke::new(2.0, theme.tab_underline));
-                        }
-                    }
-                    if let Some(drag) = resp.dnd_release_payload::<TabDrag>() {
-                        let after = ui
-                            .input(|inp| inp.pointer.interact_pos())
-                            .is_some_and(|p| if side { p.y > rect.center().y } else { p.x > rect.center().x });
-                        events.push(TabEvent::Move {
-                            id: drag.0,
-                            target: Some(i),
-                            after,
-                            group,
-                        });
-                    }
-                    // Screen readers: a tab (selected when active) and its close button.
-                    crate::a11y::tab(&resp, &titles[i], active, modified);
-                    crate::a11y::button(&close_resp, &format!("Close {}", titles[i]));
-                    if close_resp.clicked() || resp.middle_clicked() {
-                        events.push(TabEvent::Close(i));
-                    } else if resp.clicked() {
-                        events.push(TabEvent::Activate(i));
-                    }
-                    let pinned = tab.pinned;
-                    let has_path = tab.state.path.is_some();
-                    let resp = match &tab.state.path {
-                        Some(p) => resp.on_hover_text(p.display().to_string()),
-                        None => resp,
-                    };
-                    let menu_authority = egui::Id::new((
-                        tab.view.id,
-                        tab.state.doc.identity(),
-                        tab.state.doc.version(),
-                        &tab.state.path,
-                    ));
-                    crate::a11y::bound_keyboard_context_menu(&resp, menu_available, menu_authority)
-                        .show(|ui| {
-                            let mut item = |ui: &mut egui::Ui, text: &str, ev: TabEvent| {
-                                if ui.button(text).clicked() {
-                                    events.push(ev);
-                                    ui.close();
-                                }
-                            };
-                            item(ui, "Close", TabEvent::Close(i));
-                            item(ui, "Close Other Tabs", TabEvent::CloseOthers(i));
-                            item(ui, "Close All Tabs", TabEvent::CloseAll(group));
-                            item(
-                                ui,
-                                "Close All but Pinned",
-                                TabEvent::CloseAllButPinned(group),
-                            );
-                            item(ui, "Close Tabs to the Left", TabEvent::CloseLeft(i));
-                            item(ui, "Close Tabs to the Right", TabEvent::CloseRight(i));
-                            ui.separator();
-                            item(
-                                ui,
-                                if pinned { "Unpin Tab" } else { "Pin Tab" },
-                                TabEvent::TogglePin(i),
-                            );
-                            ui.separator();
-                            item(ui, "Split Right", TabEvent::SplitRight(i));
-                            item(ui, "Split Down", TabEvent::SplitDown(i));
-                            if split {
-                                item(
-                                    ui,
-                                    "Move to Opposite Group",
-                                    TabEvent::MoveToOppositeGroup(i),
-                                );
-                            }
-                            if has_path {
-                                ui.separator();
-                                item(ui, "Copy Path…", TabEvent::CopyPath(i));
-                                item(ui, "Copy Reference", TabEvent::CopyReference(i));
-                                item(ui, "Select in Project View", TabEvent::SelectInProject(i));
-                            }
-                        });
                 }
-            });
+                if active {
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(rect.left(), rect.bottom() - 2.0),
+                            rect.right_bottom(),
+                        ),
+                        0.0,
+                        theme.tab_underline,
+                    );
+                }
+                let color = if modified { theme.modified } else { theme.text };
+                let mut x = rect.left() + 10.0;
+                if tab.pinned {
+                    // A small push-pin.
+                    let c = Pos2::new(x + 4.0, rect.center().y - 2.0);
+                    painter.circle_filled(c, 3.0, theme.text_dim);
+                    painter.line_segment(
+                        [c, Pos2::new(c.x, c.y + 7.0)],
+                        Stroke::new(1.5, theme.text_dim),
+                    );
+                    x += 14.0;
+                }
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    label,
+                    0.0,
+                    egui::text::TextFormat {
+                        font_id: font.clone(),
+                        color,
+                        italics: tab.preview && !modified,
+                        ..Default::default()
+                    },
+                );
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                painter.galley(
+                    Pos2::new(x, rect.center().y - galley.size().y / 2.0),
+                    galley,
+                    color,
+                );
+                // Close button.
+                let close_rect = Rect::from_center_size(
+                    Pos2::new(rect.right() - 14.0, rect.center().y),
+                    Vec2::splat(14.0),
+                );
+                let close_resp = ui.interact(
+                    close_rect,
+                    ui.id().with(("tab_close", tab.view.id)),
+                    Sense::click(),
+                );
+                if close_resp.hovered() {
+                    ui.painter().rect_filled(close_rect, 3.0, theme.hover_bg);
+                }
+                if active || resp.hovered() || close_resp.hovered() {
+                    ui.painter().text(
+                        close_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "×",
+                        egui::FontId::proportional(15.0),
+                        theme.text_dim,
+                    );
+                }
+                ui.painter().line_segment(
+                    [rect.right_top(), rect.right_bottom()],
+                    Stroke::new(1.0, theme.border),
+                );
+                // Drag to reorder: a marker shows where the tab would land.
+                resp.dnd_set_drag_payload(TabDrag(tab.view.id));
+                if let Some(drag) = resp.dnd_hover_payload::<TabDrag>() {
+                    if drag.0 != tab.view.id {
+                        let after = ui.input(|inp| inp.pointer.hover_pos()).is_some_and(|p| {
+                            if side {
+                                p.y > rect.center().y
+                            } else {
+                                p.x > rect.center().x
+                            }
+                        });
+                        let x = if after {
+                            rect.right() - 1.0
+                        } else {
+                            rect.left() + 1.0
+                        };
+                        let marker = if side {
+                            let y = if after {
+                                rect.bottom() - 1.0
+                            } else {
+                                rect.top() + 1.0
+                            };
+                            [
+                                Pos2::new(rect.left() + 3.0, y),
+                                Pos2::new(rect.right() - 3.0, y),
+                            ]
+                        } else {
+                            [
+                                Pos2::new(x, rect.top() + 3.0),
+                                Pos2::new(x, rect.bottom() - 3.0),
+                            ]
+                        };
+                        ui.painter()
+                            .line_segment(marker, Stroke::new(2.0, theme.tab_underline));
+                    }
+                }
+                if let Some(drag) = resp.dnd_release_payload::<TabDrag>() {
+                    let after = ui.input(|inp| inp.pointer.interact_pos()).is_some_and(|p| {
+                        if side {
+                            p.y > rect.center().y
+                        } else {
+                            p.x > rect.center().x
+                        }
+                    });
+                    events.push(TabEvent::Move {
+                        id: drag.0,
+                        target: Some(i),
+                        after,
+                        group,
+                    });
+                }
+                // Screen readers: a tab (selected when active) and its close button.
+                crate::a11y::tab(&resp, &titles[i], active, modified);
+                crate::a11y::button(&close_resp, &format!("Close {}", titles[i]));
+                if close_resp.clicked() || resp.middle_clicked() {
+                    events.push(TabEvent::Close(i));
+                } else if resp.clicked() {
+                    events.push(TabEvent::Activate(i));
+                }
+                let pinned = tab.pinned;
+                let has_path = tab.state.path.is_some();
+                let resp = match &tab.state.path {
+                    Some(p) => resp.on_hover_text(p.display().to_string()),
+                    None => resp,
+                };
+                let menu_authority = egui::Id::new((
+                    tab.view.id,
+                    tab.state.doc.identity(),
+                    tab.state.doc.version(),
+                    &tab.state.path,
+                ));
+                crate::a11y::bound_keyboard_context_menu(&resp, menu_available, menu_authority)
+                    .show(|ui| {
+                        let mut item = |ui: &mut egui::Ui, text: &str, ev: TabEvent| {
+                            if ui.button(text).clicked() {
+                                events.push(ev);
+                                ui.close();
+                            }
+                        };
+                        item(ui, "Close", TabEvent::Close(i));
+                        item(ui, "Close Other Tabs", TabEvent::CloseOthers(i));
+                        item(ui, "Close All Tabs", TabEvent::CloseAll(group));
+                        item(
+                            ui,
+                            "Close All but Pinned",
+                            TabEvent::CloseAllButPinned(group),
+                        );
+                        item(ui, "Close Tabs to the Left", TabEvent::CloseLeft(i));
+                        item(ui, "Close Tabs to the Right", TabEvent::CloseRight(i));
+                        ui.separator();
+                        item(
+                            ui,
+                            if pinned { "Unpin Tab" } else { "Pin Tab" },
+                            TabEvent::TogglePin(i),
+                        );
+                        ui.separator();
+                        item(ui, "Split Right", TabEvent::SplitRight(i));
+                        item(ui, "Split Down", TabEvent::SplitDown(i));
+                        if split {
+                            item(
+                                ui,
+                                "Move to Opposite Group",
+                                TabEvent::MoveToOppositeGroup(i),
+                            );
+                        }
+                        if has_path {
+                            ui.separator();
+                            item(ui, "Copy Path…", TabEvent::CopyPath(i));
+                            item(ui, "Copy Reference", TabEvent::CopyReference(i));
+                            item(ui, "Select in Project View", TabEvent::SelectInProject(i));
+                        }
+                    });
+            }
+        });
         // Dropping past the last tab (or into an empty strip) appends the tab.
         let end_x = rects
             .iter()
@@ -713,7 +770,12 @@ impl IdeApp {
         let visible = scroll.inner_rect;
         let hidden: Vec<usize> = rects
             .iter()
-            .filter(|(_, r)| r.left() < visible.left() - 0.5 || r.right() > visible.right() + 0.5 || r.top() < visible.top() - 0.5 || r.bottom() > visible.bottom() + 0.5)
+            .filter(|(_, r)| {
+                r.left() < visible.left() - 0.5
+                    || r.right() > visible.right() + 0.5
+                    || r.top() < visible.top() - 0.5
+                    || r.bottom() > visible.bottom() + 0.5
+            })
             .map(|(i, _)| *i)
             .collect();
         if overflow {
@@ -745,7 +807,13 @@ impl IdeApp {
                 .icon_hint("Show hidden tabs");
         }
         let ctx = ui.ctx().clone();
-        if ctx.input(|input| input.pointer.any_released() && input.pointer.interact_pos().is_some_and(|position| !ctx.content_rect().contains(position))) {
+        if ctx.input(|input| {
+            input.pointer.any_released()
+                && input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|position| !ctx.content_rect().contains(position))
+        }) {
             if let Some(payload) = egui::DragAndDrop::take_payload::<TabDrag>(&ctx) {
                 self.detach_dragged_tab(payload.0, &ctx);
             }

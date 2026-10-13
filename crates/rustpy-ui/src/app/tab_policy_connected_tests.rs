@@ -147,11 +147,9 @@ fn actual_multirow_renderer_wraps_named_tabs_and_keeps_editor_rendering_owner() 
         .collect();
     assert!(ys.len() > 1, "actual painted tabs occupy multiple rows");
     assert_eq!(app.tabs[app.active.unwrap()].view.id, active);
-    assert!(
-        app.tabs[app.active.unwrap()]
-            .view
-            .caret_screen_rect
-            .is_some()
-    );
+    assert!(app.tabs[app.active.unwrap()]
+        .view
+        .caret_screen_rect
+        .is_some());
     assert!(!app.tabs.iter().any(|tab| tab.state.doc.can_undo()));
 }
