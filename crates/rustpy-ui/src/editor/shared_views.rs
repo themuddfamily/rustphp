@@ -168,11 +168,11 @@ impl EditorState {
         self.remember_shared_carets();
         let mut view = Self::new(self.doc.share(), self.path.clone());
         view.language = self.language;
-        if let Some(textmate) = &self.textmate {
-            view.language = textmate.base_language();
+        if let Some(grammar) = self.textmate_grammar() {
+            view.language = self.base_language();
             view.set_textmate_grammar(Some((
-                std::sync::Arc::clone(textmate.grammar()),
-                textmate.name().to_owned(),
+                std::sync::Arc::clone(grammar),
+                self.language_label(),
             )));
         }
         view.carets = self.carets.clone();
