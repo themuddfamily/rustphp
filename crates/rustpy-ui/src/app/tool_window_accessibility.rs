@@ -11,7 +11,9 @@ impl IdeApp {
     /// Annotate egui's real panel handles, preserving their pointer interaction
     /// and Tab order while giving their focused keyboard owner resize commands.
     pub(super) fn tool_panel_resize_accessibility(&mut self, ctx: &egui::Context) {
-        let keyboard = self.editor_keyboard() && !egui::Popup::is_any_open(ctx);
+        let keyboard = self.editor_keyboard()
+            && self.component_menu_owner_available(false)
+            && !egui::Popup::is_any_open(ctx);
         for (panel, dimension, visible, label, orientation, increase, decrease) in [
             (
                 "project_panel",
