@@ -523,7 +523,7 @@ impl IdeApp {
         let Some(values) = self.current_live_template_values() else {
             return false;
         };
-        if values.len() < 2 {
+        if values.is_empty() {
             return false;
         }
         let mut handled = false;
@@ -594,7 +594,7 @@ impl IdeApp {
         let Some(values) = self.current_live_template_values() else {
             return;
         };
-        if values.len() < 2 {
+        if values.is_empty() {
             return;
         }
         let mut selected = None;
