@@ -142,14 +142,14 @@ fn actual_coverage_import_and_cancel_are_reachable_without_starting_provider() {
     assert!(update
         .nodes
         .iter()
-        .any(|(_, node)| node.label() == Some("Import coverage from:")));
+        .any(|(_, node)| node.value() == Some("Import coverage from:")));
     tab_to(&mut f, false, "Cancel");
     frame(&mut f, key(egui::Key::Enter), false);
     let update = frame(&mut f, vec![], false);
     assert!(!update
         .nodes
         .iter()
-        .any(|(_, node)| node.label() == Some("Import coverage from:")));
+        .any(|(_, node)| node.value() == Some("Import coverage from:")));
     assert_eq!(
         std::fs::read_to_string(f.root.path().join("π.py")).unwrap(),
         "π = 1\n"

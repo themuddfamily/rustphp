@@ -63,7 +63,7 @@ fn tab_to(f: &mut Fixture, prefix: &str) {
     for _ in 0..80 {
         let update = frame(f, key(egui::Key::Tab, egui::Modifiers::NONE));
         if update.nodes.iter().any(|(id, node)| {
-            node.label().is_some_and(|text| text.starts_with(prefix))
+            node.label().or_else(|| node.value()).is_some_and(|text| text.starts_with(prefix))
                 && f.ctx
                     .memory(|memory| memory.focused())
                     .is_some_and(|focus| focus.accesskit_id() == *id)

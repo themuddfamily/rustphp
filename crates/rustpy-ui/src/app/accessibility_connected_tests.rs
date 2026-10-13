@@ -146,7 +146,7 @@ fn painter_completion_rows_expose_selected_name_and_detail() {
     assert!(update
         .nodes
         .iter()
-        .any(|(_, n)| n.label() == Some("π_value, int") && n.is_selected() == Some(true)));
+        .any(|(_, n)| n.label() == Some("π_value, int") && n.toggled() == Some(egui::accesskit::Toggled::True)));
     assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), before);
 }
 
@@ -194,7 +194,7 @@ fn actual_choice_keys_announce_filtered_selection_and_stop_after_escape() {
     assert!(update
         .nodes
         .iter()
-        .any(|(_, n)| n.label() == Some("while, Loop 😀") && n.is_selected() == Some(true)));
+        .any(|(_, n)| n.label() == Some("while, Loop 😀") && n.toggled() == Some(egui::accesskit::Toggled::True)));
     let update = paint(&mut app, 0.4, vec![egui::Event::Text("if".into())]);
     assert!(announcement(&update, "Surround With.").contains("Choice 1 of 1: if, Conditional π"));
     let update = paint(&mut app, 0.5, key(egui::Key::Escape, egui::Modifiers::NONE));
