@@ -99,6 +99,7 @@ mod tests {
         std::fs::write(&path, "π = 1\n").unwrap();
         let mut settings = Settings::default();
         settings.completion.show_as_you_type = false;
+        settings.trust_project(root.path());
         let mut app = IdeApp::new(settings, Some(root.path().into()));
         app.open_file(&path);
         app.bottom = Some(BottomTool::Problems);
@@ -129,6 +130,7 @@ mod tests {
             |ui| {
                 app.layout_frame_start(ui.ctx());
                 app.global_shortcuts(ui);
+                let keyboard = app.editor_keyboard();
                 if app.layout.left_visible {
                     egui::Panel::left("project_panel")
                         .resizable(true)
@@ -136,7 +138,7 @@ mod tests {
                         .min_size(140.0)
                         .show(ui, |ui| {
                             if let Some(project) = &mut app.project {
-                                project.tree.ui(ui, &app.theme, &app.keymap, false);
+                                project.tree.ui(ui, &app.theme, &app.keymap, keyboard);
                             }
                         });
                 }
