@@ -347,7 +347,14 @@ impl IdeApp {
                     let opts=crate::editor::EditOptions::default();let cfg=crate::editor::view::ViewConfig {scheme:&self.scheme,theme:&self.theme,settings:&self.settings.editor,opts:&opts,keymap:&self.keymap,font_size:self.settings.editor.font_size,search_highlights:&[],request_focus:!view.focused,run_lines:&[],line_changes:&[],breakpoints:&[],exec_line:None,inline_values:&[],bookmarks:&[],gutter_markers:&[],gutter_quick_fixes:&[],code_vision:None,annotations:None,coverage:&[],keyboard:true};
                     let events = ui.allocate_ui(Vec2::new(ui.available_width(),320.0),|ui|crate::editor::view::show(ui,&mut editor,&mut view,&cfg)).inner;
                     self.injected_fragment_events(ctx, &mut editor, &events);
-                    ui.horizontal(|ui|{if ui.add_enabled(!editor.doc.is_read_only(),egui::Button::new("Apply")).clicked(){apply=Some(editor.doc.text());}if ui.button("Cancel").clicked(){cancelled=true;}});
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!editor.doc.is_read_only(), egui::Button::new("Apply")).clicked() {
+                            apply = Some(editor.doc.text());
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancelled = true;
+                        }
+                    });
                 });
                 if let Some(text) = apply {
                     if !self.refresh_file_permissions(i) {

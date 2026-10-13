@@ -116,7 +116,7 @@ fn actual_picker_action_changes_source_highlight_without_document_or_history_edi
     let rgb = app.scheme.style(HighlightTag::Keyword).fg.unwrap();
     let color = Color32::from_rgb(rgb.0, rgb.1, rgb.2);
     let output = frame(&mut app, &ctx, 0.14, vec![]);
-    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.sections.iter().any(|section| section.format.color == color && text.galley.job.text[section.byte_range.clone()].contains("SELECT")))), "actual View must paint injected SQL keyword style");
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.sections.iter().any(|section| section.format.color == color && text.galley.job.text[section.byte_range.start.0..section.byte_range.end.0].contains("SELECT")))), "actual View must paint injected SQL keyword style");
     output.drop_without_applying_deltas();
     assert_eq!(app.tabs[i].state.doc.version(), version);
     assert_eq!(app.tabs[i].state.doc.text(), source);
