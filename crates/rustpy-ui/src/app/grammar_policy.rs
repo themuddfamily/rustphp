@@ -133,7 +133,11 @@ mod tests {
             app.settings.inspections.grammar_language = "unsupported".into();
             app.tabs[index].state.semantic_version = None;
             app.sync_analysis(3.0);
-            assert!(app.status.contains("does not support language"));
+            assert!(
+                app.status
+                    .as_ref()
+                    .is_some_and(|(message, _)| message.contains("does not support language"))
+            );
             assert!(app.tabs[index].state.extra_diagnostics.is_empty());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
         }

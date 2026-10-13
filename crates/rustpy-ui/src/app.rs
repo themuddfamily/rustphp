@@ -1727,7 +1727,7 @@ impl IdeApp {
         let grammar_settings = self.settings.inspections.clone();
         if grammar_settings.grammar {
             if let Err(error) = grammar_policy::configured(&grammar_settings) {
-                self.status = error.to_string();
+                self.set_status(error.to_string());
             }
         }
         let spelling_on = self.settings.inspections.spelling;
