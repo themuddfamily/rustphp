@@ -7,6 +7,7 @@
 pub mod bundle;
 pub mod copyright;
 pub mod editorconfig;
+pub mod macro_shortcuts;
 pub mod network;
 pub mod persist;
 pub mod tasks;
@@ -654,6 +655,8 @@ pub struct Settings {
     pub updates: UpdateSettings,
     /// Recorded editor macros: `(name, steps)` where a step is `action:<id>` or `text:<text>`.
     pub macros: Vec<(String, Vec<String>)>,
+    /// Named macro shortcuts, edited alongside the macro rather than the last-recorded action.
+    pub macro_shortcuts: Vec<macro_shortcuts::MacroShortcut>,
     pub code_style: CodeStyleSettings,
     pub copyright: CopyrightSettings,
     pub copyright_profiles: copyright::CopyrightProfilesSettings,

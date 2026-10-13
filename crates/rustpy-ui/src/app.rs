@@ -66,6 +66,7 @@ mod language_injections_connected_tests;
 mod language_injections_ui;
 mod layout;
 mod local_history;
+mod macro_ui;
 #[cfg(test)]
 mod menu_tests;
 mod navigation;
@@ -1835,6 +1836,10 @@ impl IdeApp {
     }
 
     fn play_macro(&mut self, steps: Vec<String>, ctx: &egui::Context) {
+        if let Err(error) = macro_ui::validate_steps(&steps) {
+            self.set_status(error);
+            return;
+        }
         self.macro_playing = true;
         let opts = self.edit_options();
         for step in steps {
@@ -5830,12 +5835,7 @@ impl IdeApp {
                     if steps.is_empty() {
                         self.set_status("Macro recording stopped (nothing recorded)");
                     } else {
-                        let name = format!("Macro {}", self.settings.macros.len() + 1);
-                        self.settings.macros.push((name.clone(), steps));
-                        let _ = self.settings.save();
-                        self.set_status(format!(
-                            "Recorded {name} — Edit → Macros → Play Back Last Macro"
-                        ));
+                        self.finish_macro_recording(steps);
                     }
                 } else {
                     self.macro_recording = Some(Vec::new());
@@ -5850,6 +5850,7 @@ impl IdeApp {
                 }
             }
             EditMacros => {
+                self.begin_macro_editor(ctx);
                 self.dialog = Dialog::Macros {
                     selected: 0,
                     new_name: String::new(),
@@ -7034,6 +7035,9 @@ impl IdeApp {
             if pressed_esc {
                 self.focus_editor = true;
             }
+            return;
+        }
+        if editor_focused && self.macro_shortcut(ui) {
             return;
         }
         let pressed: Vec<(egui::Key, Option<egui::Key>, egui::Modifiers)> = ui.input(|i| {
@@ -10383,68 +10387,8 @@ impl IdeApp {
                     self.reconcile_external_changes();
                 }
             }
-            Dialog::Macros {
-                mut selected,
-                mut new_name,
-            } => {
-                let mut open = true;
-                let theme = self.theme.clone();
-                let mut play: Option<Vec<String>> = None;
-                let mut delete: Option<usize> = None;
-                let mut rename = false;
-                egui::Window::new("Edit Macros").collapsible(false).resizable(true).default_size([560.0, 400.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    if self.settings.macros.is_empty() {
-                        ui.label(egui::RichText::new("No macros recorded. Use Edit → Macros → Start/Stop Macro Recording.").color(theme.text_dim));
-                    }
-                    egui::Panel::left("macros_list").resizable(true).default_size(200.0).show(ui, |ui| {
-                        for (i, (name, _)) in self.settings.macros.iter().enumerate() {
-                            if ui.selectable_label(selected == i, name).clicked() {
-                                selected = i;
-                            }
-                        }
-                    });
-                    if let Some((name, steps)) = self.settings.macros.get(selected).cloned() {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(&name).strong());
-                            if ui.button("Play").clicked() {
-                                play = Some(steps.clone());
-                            }
-                            if ui.button("Delete").clicked() {
-                                delete = Some(selected);
-                            }
-                            ui.add(egui::TextEdit::singleline(&mut new_name).hint_text("New name").desired_width(140.0));
-                            if ui.button("Rename").clicked() && !new_name.trim().is_empty() {
-                                rename = true;
-                            }
-                        });
-                        ui.separator();
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            for s in &steps {
-                                ui.label(egui::RichText::new(s).monospace().color(theme.text));
-                            }
-                        });
-                    }
-                });
-                if rename {
-                    if let Some(m) = self.settings.macros.get_mut(selected) {
-                        m.0 = new_name.trim().to_string();
-                        new_name.clear();
-                        let _ = self.settings.save();
-                    }
-                }
-                if let Some(i) = delete {
-                    self.settings.macros.remove(i);
-                    let _ = self.settings.save();
-                    selected = 0;
-                }
-                if let Some(steps) = play {
-                    self.play_macro(steps, ctx);
-                    self.focus_editor = true;
-                } else if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    self.dialog = Dialog::Macros { selected, new_name };
-                } else {
-                    self.focus_editor = true;
-                }
+            Dialog::Macros { selected, new_name } => {
+                self.macro_editor(ctx, selected, new_name);
             }
             Dialog::CheckRegex {
                 mut pattern,
