@@ -16,6 +16,8 @@ pub struct Field {
     pub annotation: Option<String>,
     pub default: Option<String>,
     pub init_only: bool,
+    pub init: bool,
+    pub factory: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub struct ClassTarget {
@@ -124,13 +126,40 @@ impl ClassTarget {
                     } else {
                         annotation
                     };
+                    let mut default = assign
+                        .value()
+                        .map(|value| value.syntax().text().to_string());
+                    let mut factory = None;
+                    let mut init = true;
+                    if let Some(ast::Expr::Call(call)) = assign.value() {
+                        if call.callee().is_some_and(|callee| {
+                            matches!(
+                                callee.syntax().text().to_string().as_str(),
+                                "field" | "dataclasses.field"
+                            )
+                        }) {
+                            default = None;
+                            if let Some(args) = call.arg_list() {
+                                for arg in args.keywords() {
+                                    let value =
+                                        arg.value().map(|value| value.syntax().text().to_string());
+                                    match arg.name_text().as_str() {
+                                        "default" => default = value,
+                                        "default_factory" => factory = value,
+                                        "init" => init = value.as_deref() != Some("False"),
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
                     fields.push(Field {
                         name: name.name_text(),
                         annotation: Some(ty),
-                        default: assign
-                            .value()
-                            .map(|value| value.syntax().text().to_string()),
+                        default,
                         init_only,
+                        init,
+                        factory,
                     });
                 }
             }
@@ -168,6 +197,8 @@ impl ClassTarget {
                         annotation: None,
                         default: None,
                         init_only: false,
+                        init: true,
+                        factory: None,
                     });
                 }
             }
@@ -235,8 +266,23 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
         Ok(())
     };
     if request.constructor {
-        let mut params = fields.clone();
-        params.sort_by_key(|field| field.default.is_some());
+        let mut sentinels = std::collections::BTreeMap::new();
+        for field in &fields {
+            if field.factory.is_some() && field.init {
+                let mut name = format!("_generated_missing_{}", field.name);
+                while target.source.contains(&name) {
+                    name.push('_');
+                }
+                add(&name, format!("{ind}{name} = object()\n"), false)?;
+                sentinels.insert(field.name.clone(), name);
+            }
+        }
+        let mut params = fields
+            .iter()
+            .copied()
+            .filter(|field| field.init)
+            .collect::<Vec<_>>();
+        params.sort_by_key(|field| field.default.is_some() || field.factory.is_some());
         let params = params
             .iter()
             .map(|field| {
@@ -248,9 +294,9 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
                         .as_ref()
                         .map(|ty| format!(": {ty}"))
                         .unwrap_or_default(),
-                    field
-                        .default
-                        .as_ref()
+                    sentinels
+                        .get(&field.name)
+                        .or(field.default.as_ref())
                         .map(|default| format!(" = {default}"))
                         .unwrap_or_default()
                 )
@@ -258,12 +304,25 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
             .collect::<Vec<_>>();
         let body = ordinary
             .iter()
-            .map(|field| {
-                format!(
-                    "{ind}    self.{} = {}\n",
-                    storage_name(request, &field.name),
-                    field.name
-                )
+            .filter_map(|field| {
+                let value = if let Some(factory) = &field.factory {
+                    if let Some(sentinel) = sentinels.get(&field.name) {
+                        format!(
+                            "{factory}() if {} is self.{sentinel} else {}",
+                            field.name, field.name
+                        )
+                    } else {
+                        format!("{factory}()")
+                    }
+                } else if field.init {
+                    field.name.clone()
+                } else {
+                    field.default.clone()?
+                };
+                Some(format!(
+                    "{ind}    self.{} = {value}\n",
+                    storage_name(request, &field.name)
+                ))
             })
             .collect::<String>();
         let args = if params.is_empty() {
@@ -963,6 +1022,22 @@ mod tests {
         let text =
             rustpy_syntax::printer::apply_text_edits(source, &main_guard(source).unwrap()).unwrap();
         assert!(text.ends_with("    main()\n"));
+    }
+    #[test]
+    fn dataclass_factory_and_init_false_are_not_field_objects_or_shared_defaults() {
+        let target=target("from dataclasses import dataclass, field\n@dataclass\nclass Record:\n    values: list = field(default_factory=list)\n    cache: dict = field(default_factory=dict, init=False)\n    pass\n");
+        let text = output(
+            &target,
+            Request {
+                fields: vec!["values".into(), "cache".into()],
+                constructor: true,
+                ..Default::default()
+            },
+        );
+        assert!(text.contains("values: list = _generated_missing_values"));
+        assert!(!text.contains("def __init__(self, cache"));
+        assert!(text.contains("self.cache = dict()"));
+        assert!(text.contains("list() if values is self._generated_missing_values else values"));
     }
     #[test]
     fn constructor_orders_required_before_defaults_and_keeps_unicode_types() {
