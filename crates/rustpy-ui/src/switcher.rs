@@ -293,6 +293,11 @@ pub struct RecentFilesPopup {
     query: String,
     shown: Vec<usize>,
     selected: usize,
+    tool_selected: usize,
+    tools_active: bool,
+    reveal_selection: bool,
+    #[cfg(test)]
+    last_scroll: Option<(Rect, Vec2)>,
     filter_key: Option<(String, bool)>,
     focus: bool,
     fresh: bool,
@@ -307,6 +312,7 @@ impl RecentFilesPopup {
             tools,
             focus: true,
             fresh: true,
+            reveal_selection: true,
             ..Default::default()
         };
         self.refilter();
@@ -337,6 +343,7 @@ impl RecentFilesPopup {
 
     pub fn set_query(&mut self, q: &str) {
         self.query = q.to_string();
+        self.tools_active = false;
         self.refilter();
     }
 
@@ -356,16 +363,36 @@ impl RecentFilesPopup {
         } else {
             0
         };
+        self.reveal_selection = true;
         self.filter_key = Some(key);
     }
 
     /// Moves the selection by `delta` rows (clamped).
     pub fn move_selection(&mut self, delta: i32) {
-        if self.shown.is_empty() {
+        let len = if self.tools_active {
+            self.tools.len()
+        } else {
+            self.shown.len()
+        };
+        if len == 0 {
             return;
         }
-        self.selected =
-            (self.selected as i32 + delta).clamp(0, self.shown.len() as i32 - 1) as usize;
+        let selected = if self.tools_active {
+            &mut self.tool_selected
+        } else {
+            &mut self.selected
+        };
+        let next = (*selected as i32 + delta).clamp(0, len as i32 - 1) as usize;
+        self.reveal_selection |= next != *selected;
+        *selected = next;
+    }
+
+    fn select_tools(&mut self, active: bool) {
+        if active && self.tools.is_empty() {
+            return;
+        }
+        self.tools_active = active;
+        self.reveal_selection = true;
     }
 
     /// Draws the popup; `toggle` are the Recent Files shortcuts (pressing one
@@ -386,6 +413,12 @@ impl RecentFilesPopup {
         if take_key(ctx, Key::Escape).is_some() {
             outcome = Some(PopupOutcome::Cancel);
         }
+        if take_key(ctx, Key::ArrowLeft).is_some() {
+            self.select_tools(true);
+        }
+        if take_key(ctx, Key::ArrowRight).is_some() {
+            self.select_tools(false);
+        }
         if take_key(ctx, Key::ArrowDown).is_some() {
             self.move_selection(1);
         }
@@ -399,9 +432,13 @@ impl RecentFilesPopup {
             self.move_selection(-10);
         }
         if take_key(ctx, Key::Enter).is_some() {
-            outcome = Some(match self.selected_path() {
-                Some(p) => PopupOutcome::File(p),
-                None => PopupOutcome::Cancel,
+            outcome = Some(if self.tools_active {
+                PopupOutcome::Tool(self.tool_selected)
+            } else {
+                match self.selected_path() {
+                    Some(p) => PopupOutcome::File(p),
+                    None => PopupOutcome::Cancel,
+                }
             });
         }
         let area = egui::Area::new(egui::Id::new("recent_files_popup"))
@@ -442,13 +479,14 @@ impl RecentFilesPopup {
                             self.focus = false;
                         }
                         if resp.changed() {
+                            self.tools_active = false;
                             self.refilter();
                         }
                         if outcome.is_none() && resp.has_focus() {
-                            let selected = self.shown.get(self.selected).map(|&i| format!(
+                            let selected = if self.tools_active { self.tools.get(self.tool_selected).map(|t| format!("Tool {} of {}: {}", self.tool_selected + 1, self.tools.len(), tool_label(t))) } else { self.shown.get(self.selected).map(|&i| format!(
                                 "Result {} of {}: {}", self.selected + 1, self.shown.len(), file_label(&self.files[i])
-                            )).unwrap_or_else(|| "No matching files".into());
-                            crate::a11y::announce(ctx, resp.id, &format!("{}. {selected}. Up and Down to select; Enter to open; Escape to close", self.title()));
+                            )) }.unwrap_or_else(|| "No matching files".into());
+                            crate::a11y::announce(ctx, resp.id, &format!("{}. {selected}. Up and Down to select; Left and Right to change column; Enter to open; Escape to close", self.title()));
                         }
                         ui.separator();
                         ui.horizontal_top(|ui| {
@@ -460,14 +498,14 @@ impl RecentFilesPopup {
                                         .color(theme.text_dim),
                                 );
                                 for (i, t) in self.tools.iter().enumerate() {
-                                    if tool_row(ui, t, false, theme).clicked() {
+                                    if tool_row(ui, t, self.tools_active && self.tool_selected == i, theme).clicked() {
                                         outcome = Some(PopupOutcome::Tool(i));
                                     }
                                 }
                             });
                             ui.add_space(10.0);
                             ui.vertical(|ui| {
-                                egui::ScrollArea::vertical()
+                                let scroll_output = egui::ScrollArea::vertical()
                                     .id_salt("recent_files_rows")
                                     .max_height(380.0)
                                     .auto_shrink([false, true])
@@ -476,10 +514,10 @@ impl RecentFilesPopup {
                                             let resp = file_row(
                                                 ui,
                                                 &self.files[i],
-                                                row == self.selected,
+                                                !self.tools_active && row == self.selected,
                                                 theme,
                                             );
-                                            if row == self.selected && self.fresh {
+                                            if !self.tools_active && row == self.selected && self.reveal_selection {
                                                 resp.scroll_to_me(None);
                                             }
                                             if resp.clicked() {
@@ -499,6 +537,10 @@ impl RecentFilesPopup {
                                             );
                                         }
                                     });
+                                #[cfg(test)]
+                                { self.last_scroll = Some((scroll_output.inner_rect, scroll_output.state.offset)); }
+                                #[cfg(not(test))]
+                                let _ = scroll_output;
                             });
                         });
                         ui.label(
@@ -512,6 +554,7 @@ impl RecentFilesPopup {
             outcome = Some(PopupOutcome::Cancel);
         }
         self.fresh = false;
+        self.reveal_selection = false;
         if outcome.is_some() {
             self.visible = false;
         }
@@ -796,6 +839,9 @@ pub struct RecentLocationsPopup {
     filter_key: Option<(String, bool)>,
     focus: bool,
     fresh: bool,
+    reveal_selection: bool,
+    #[cfg(test)]
+    last_scroll: Option<(Rect, Vec2)>,
 }
 
 impl RecentLocationsPopup {
@@ -809,6 +855,7 @@ impl RecentLocationsPopup {
             changed,
             focus: true,
             fresh: true,
+            reveal_selection: true,
             ..Default::default()
         };
         self.refilter();
@@ -846,13 +893,16 @@ impl RecentLocationsPopup {
         }
         self.shown = filter_places(self.places(), &self.query);
         self.selected = 0;
+        self.reveal_selection = true;
         self.filter_key = Some(key);
     }
 
     fn move_selection(&mut self, delta: i32) {
         if !self.shown.is_empty() {
-            self.selected =
+            let next =
                 (self.selected as i32 + delta).clamp(0, self.shown.len() as i32 - 1) as usize;
+            self.reveal_selection |= next != self.selected;
+            self.selected = next;
         }
     }
 
@@ -878,6 +928,12 @@ impl RecentLocationsPopup {
         }
         if take_key(ctx, Key::ArrowUp).is_some() {
             self.move_selection(-1);
+        }
+        if take_key(ctx, Key::PageDown).is_some() {
+            self.move_selection(5);
+        }
+        if take_key(ctx, Key::PageUp).is_some() {
+            self.move_selection(-5);
         }
         if take_key(ctx, Key::Enter).is_some() {
             outcome = Some(match self.shown.get(self.selected) {
@@ -948,7 +1004,7 @@ impl RecentLocationsPopup {
                         } else {
                             &self.recent
                         };
-                        egui::ScrollArea::vertical()
+                        let scroll_output = egui::ScrollArea::vertical()
                             .id_salt("recent_locations_rows")
                             .max_height(460.0)
                             .auto_shrink([false, true])
@@ -963,7 +1019,7 @@ impl RecentLocationsPopup {
                                     let sel = row == self.selected;
                                     named_row(&resp, place_label(p), sel);
                                     row_bg(ui, rect, sel, resp.hovered(), theme);
-                                    if sel && self.fresh {
+                                    if sel && self.reveal_selection {
                                         resp.scroll_to_me(None);
                                     }
                                     let fg = if sel { Color32::WHITE } else { theme.text };
@@ -1021,12 +1077,17 @@ impl RecentLocationsPopup {
                                     );
                                 }
                             });
+                                #[cfg(test)]
+                                { self.last_scroll = Some((scroll_output.inner_rect, scroll_output.state.offset)); }
+                                #[cfg(not(test))]
+                                let _ = scroll_output;
                     });
             });
         if !self.fresh && outcome.is_none() && pressed_outside(ctx, area.response.rect) {
             outcome = Some(PopupOutcome::Cancel);
         }
         self.fresh = false;
+        self.reveal_selection = false;
         if outcome.is_some() {
             self.visible = false;
         }
@@ -1368,5 +1429,161 @@ mod tests {
         });
         assert_eq!(outcome, Some(PopupOutcome::Place(expected)));
         assert!(!popup.visible);
+    }
+}
+
+#[cfg(test)]
+mod recent_scroll_tests {
+    use super::*;
+    fn frame(
+        ctx: &egui::Context,
+        _theme: &UiTheme,
+        time: f64,
+        events: Vec<egui::Event>,
+        mut show: impl FnMut(),
+    ) {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+                ..Default::default()
+            },
+            |_| show(),
+        );
+        output.drop_without_applying_deltas();
+    }
+    fn key(key: Key) -> Vec<egui::Event> {
+        [true, false]
+            .into_iter()
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            })
+            .collect()
+    }
+    #[test]
+    fn actual_recent_files_keyboard_reveals_distant_row_and_idle_preserves_manual_wheel() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let theme = UiTheme::dark();
+        let mut popup = RecentFilesPopup::default();
+        popup.open(
+            (0..80)
+                .map(|i| FileEntry {
+                    path: PathBuf::from(format!("/p/δ_{i}.py")),
+                    name: format!("δ_{i}.py"),
+                    dir: "p".into(),
+                    current: i == 0,
+                    edited: false,
+                    modified: false,
+                })
+                .collect(),
+            vec![],
+            false,
+        );
+        for i in 0..3 {
+            frame(&ctx, &theme, i as f64 * 0.1, vec![], || {
+                popup.ui(&ctx, &theme, &[]);
+            });
+        }
+        for i in 0..4 {
+            frame(
+                &ctx,
+                &theme,
+                0.3 + i as f64 * 0.1,
+                key(Key::PageDown),
+                || {
+                    popup.ui(&ctx, &theme, &[]);
+                },
+            );
+        }
+        frame(&ctx, &theme, 2.0, vec![], || {
+            popup.ui(&ctx, &theme, &[]);
+        });
+        let (clip, selected) = popup.last_scroll.unwrap();
+        assert!(
+            selected.y > 300.0,
+            "keyboard target must be visible, not merely selected offscreen"
+        );
+        let events = vec![
+            egui::Event::PointerMoved(clip.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 300.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            },
+        ];
+        frame(&ctx, &theme, 2.1, events, || {
+            popup.ui(&ctx, &theme, &[]);
+        });
+        frame(&ctx, &theme, 3.0, vec![], || {
+            popup.ui(&ctx, &theme, &[]);
+        });
+        let moved = popup.last_scroll.unwrap().1;
+        frame(&ctx, &theme, 4.0, vec![], || {
+            popup.ui(&ctx, &theme, &[]);
+        });
+        let idle = popup.last_scroll.unwrap().1;
+        assert!(
+            moved.y < selected.y - 50.0,
+            "actual wheel moves viewport away from selection"
+        );
+        assert!(
+            (moved.y - idle.y).abs() < 1.0,
+            "idle must preserve manual browsing"
+        );
+        frame(&ctx, &theme, 4.1, key(Key::ArrowDown), || {
+            popup.ui(&ctx, &theme, &[]);
+        });
+        frame(&ctx, &theme, 5.0, vec![], || {
+            popup.ui(&ctx, &theme, &[]);
+        });
+        assert!(
+            popup.last_scroll.unwrap().1.y > moved.y + 50.0,
+            "next keyboard selection reveals again"
+        );
+    }
+    #[test]
+    fn actual_recent_locations_page_navigation_reveals_snippet_selection() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let theme = UiTheme::dark();
+        let mono = egui::FontId::monospace(12.0);
+        let entries = (0..35)
+            .map(|i| PlaceEntry {
+                point: NavPoint::new(PathBuf::from("/p/π.py"), i, 0),
+                title: format!("π.py:{}", i + 1),
+                dir: "p".into(),
+                lines: vec![(i, format!("π = {i}"))],
+            })
+            .collect();
+        let mut popup = RecentLocationsPopup::default();
+        popup.open(entries, vec![], false);
+        for i in 0..3 {
+            frame(&ctx, &theme, i as f64 * 0.1, vec![], || {
+                popup.ui(&ctx, &theme, &[], mono.clone());
+            });
+        }
+        for i in 0..4 {
+            frame(
+                &ctx,
+                &theme,
+                0.3 + i as f64 * 0.1,
+                key(Key::PageDown),
+                || {
+                    popup.ui(&ctx, &theme, &[], mono.clone());
+                },
+            );
+        }
+        frame(&ctx, &theme, 2.0, vec![], || {
+            popup.ui(&ctx, &theme, &[], mono.clone());
+        });
+        assert_eq!(popup.selected, 20);
+        assert!(popup.last_scroll.unwrap().1.y > 300.0);
     }
 }

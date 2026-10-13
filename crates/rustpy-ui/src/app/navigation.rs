@@ -1009,3 +1009,7 @@ impl IdeApp {
 #[cfg(test)]
 #[path = "switcher_connected_tests.rs"]
 mod switcher_connected_tests;
+
+#[cfg(test)]
+#[path = "recent_navigation_connected_tests.rs"]
+mod recent_navigation_connected_tests;
