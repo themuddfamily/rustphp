@@ -556,6 +556,28 @@ impl IdeApp {
         }
     }
 
+    /// Context actions belong to every actual source editor, including prose.
+    /// Python-only completion/parameter interactions must not gate this popup.
+    pub(super) fn draw_source_intentions(&mut self, ui: &mut egui::Ui, i: usize) {
+        if self.active != Some(i) {
+            return;
+        }
+        let tab = &self.tabs[i];
+        let here = Some((
+            tab.view.id,
+            tab.state.doc.version(),
+            tab.state.primary().head(),
+        ));
+        if self.intentions.is_some() && self.intentions_at != here {
+            self.intentions = None;
+        }
+        if let Some((fixes, selected)) = self.intentions.clone() {
+            if let Some(rect) = self.tabs[i].view.caret_screen_rect {
+                self.draw_intentions(ui, rect, &fixes, selected);
+            }
+        }
+    }
+
     /// Markdown preview panel for the active tab; returns true when the editor should be hidden.
     pub(super) fn markdown_preview(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
         let theme = self.theme.clone();
