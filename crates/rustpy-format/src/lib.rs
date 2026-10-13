@@ -232,10 +232,8 @@ pub fn format_range(
         // Whole-file formatting was checked by format_lf, but a subset of its
         // edits can change a list's contents or break a block's indentation.
         // Check the actual source the caller will obtain, after EOL mapping.
-        let mut applied = src.to_string();
-        for (range, text) in edits.iter().rev() {
-            applied.replace_range(usize::from(range.start())..usize::from(range.end()), text);
-        }
+        let applied = rustpy_syntax::printer::apply_text_edits(src, &edits)
+            .map_err(|error| FormatError::Unsafe(error.to_string()))?;
         let applied = normalize_newlines(&applied);
         let before =
             rustpy_syntax::parse(normalized.strip_prefix('\u{feff}').unwrap_or(&normalized));
@@ -1908,6 +1906,24 @@ mod tests;
 #[cfg(test)]
 mod range_tests {
     use super::*;
+
+    #[test]
+    fn selection_printer_keeps_unicode_comments_crlf_and_untouched_spacing() {
+        let source = "# header π🙂\r\nx=1  # untouched\r\ny=2 # selected λ\r\nz=3\r\n";
+        let start = source.find("y=2").unwrap() as u32;
+        let edits = format_range(
+            source,
+            TextRange::new(start.into(), (start + 3).into()),
+            &FormatOptions::pep8(),
+        )
+        .unwrap();
+        let output = rustpy_syntax::printer::apply_text_edits(source, &edits).unwrap();
+        assert_eq!(
+            output,
+            "# header π🙂\r\nx=1  # untouched\r\ny = 2  # selected λ\r\nz=3\r\n"
+        );
+        assert!(rustpy_syntax::parse(&output).ok());
+    }
 
     #[test]
     fn reformat_selection_changes_only_the_selected_lines() {

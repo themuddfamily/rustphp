@@ -2439,7 +2439,15 @@ pub fn move_to_top_level(file: &Arc<FileInfo>, offset: TextSize) -> Result<Refac
         .filter(|n| n.parent().is_some_and(|p| p.kind() == SyntaxKind::MODULE))
         .last()
         .ok_or("Cannot find the top-level statement")?;
-    let lines = stmt_lines(text, func.text_range());
+    use rustpy_syntax::printer::{attached_range, Rewrite, TriviaAttachment};
+    let root = func
+        .syntax()
+        .ancestors()
+        .last()
+        .ok_or("Cannot find the syntax root")?;
+    let mut printer = Rewrite::new(root).map_err(|error| error.to_string())?;
+    let lines = attached_range(text, func.syntax(), TriviaAttachment::LeadingComments)
+        .map_err(|error| error.to_string())?;
     let indent = indent_at(text, func.text_range().start().into());
     let moved = reindent(slice(text, lines), &indent, "");
     let mut ed = Edits::default();
@@ -2452,11 +2460,11 @@ pub fn move_to_top_level(file: &Arc<FileInfo>, offset: TextSize) -> Result<Refac
                 .count()
         })
         .unwrap_or(2);
-    if siblings <= 1 {
-        ed.add(lines, format!("{indent}pass\n"));
+    let placeholder = if siblings <= 1 {
+        format!("{indent}pass\n")
     } else {
-        ed.add(deletion_range(text, func.text_range()), "");
-    }
+        String::new()
+    };
     let at = after_last_line(text, top.text_range().end().into());
     let nl = if at == text.len() && !text.ends_with('\n') {
         "\n"
@@ -2464,11 +2472,27 @@ pub fn move_to_top_level(file: &Arc<FileInfo>, offset: TextSize) -> Result<Refac
         ""
     };
     let def_off = moved.find("def ").map(|i| i + 4).unwrap_or(0);
-    ed.add_marked(
-        rng(at, at),
-        format!("{nl}\n\n{moved}"),
-        vec![(nl.len() + 2 + def_off, name.len())],
-    );
+    let inserted = format!("{nl}\n\n{moved}");
+    printer
+        .relocate_statement(
+            func.syntax(),
+            ts(at),
+            TriviaAttachment::LeadingComments,
+            placeholder,
+            |_| inserted.clone(),
+        )
+        .map_err(|error| error.to_string())?;
+    for (range, replacement) in printer.edits() {
+        if range.is_empty() && range.start() == ts(at) {
+            ed.add_marked(
+                *range,
+                replacement.clone(),
+                vec![(nl.len() + 2 + def_off, name.len())],
+            );
+        } else {
+            ed.add(*range, replacement.clone());
+        }
+    }
     let (edits, rename_ranges) = ed.finish();
     Ok(Refactoring {
         title: format!("Move '{name}' to the top level"),

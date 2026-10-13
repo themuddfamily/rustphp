@@ -28,27 +28,7 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> String {
 /// another edit) instead of panicking or splicing garbage. Use it for text
 /// that may differ from the text the edits were computed on (files on disk).
 pub fn try_apply_edits(text: &str, edits: &[Edit]) -> Result<String, String> {
-    let mut sorted = edits.to_vec();
-    sorted.sort_by(|(a, ta), (b, tb)| {
-        (a.start(), a.end())
-            .cmp(&(b.start(), b.end()))
-            .then_with(|| ta.cmp(tb))
-    });
-    sorted.dedup();
-    let mut prev_end = 0usize;
-    for (r, _) in &sorted {
-        let (s, e) = (usize::from(r.start()), usize::from(r.end()));
-        if e > text.len() || !text.is_char_boundary(s) || !text.is_char_boundary(e) {
-            return Err(format!(
-                "the edit at {s}..{e} does not fit the current text"
-            ));
-        }
-        if s < prev_end {
-            return Err(format!("overlapping edits at offset {s}"));
-        }
-        prev_end = e;
-    }
-    Ok(apply_edits(text, &sorted))
+    rustpy_syntax::printer::apply_text_edits(text, edits).map_err(|error| error.to_string())
 }
 
 // ---------------------------------------------------------------------------
