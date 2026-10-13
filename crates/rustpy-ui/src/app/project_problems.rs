@@ -12,9 +12,6 @@ use super::*;
 /// A file's errors: `(0-based line, 0-based character column, diagnostic)`.
 pub(super) type FileErrors = (PathBuf, Vec<(usize, usize, Diagnostic)>);
 
-/// Background task key: a new run replaces the running one.
-const INSPECT_TASK: &str = "inspect-project";
-
 /// State of the Project Errors scope.
 #[derive(Default)]
 pub(super) struct ProjectProblems {
@@ -35,6 +32,7 @@ pub(super) struct ProjectProblems {
 }
 
 impl ProjectProblems {
+    /// Cancels only this App’s owned task; another window can inspect independently.
     pub fn cancel(&mut self) {
         if let Some(job) = self.job.take() {
             job.cancel();
@@ -222,7 +220,7 @@ impl IdeApp {
         self.bg.problems.summary = None;
         self.bg.problems.inspection = Some((code, file));
         self.bg.problems.show = true;
-        let handle = TaskManager::global().task(format!("Running {selected_code}")).exclusive(INSPECT_TASK).spawn(move |progress| {
+        let handle = TaskManager::global().task(format!("Running {selected_code}")).spawn(move |progress| {
             #[cfg(test)]
             pause_scan(scan_gate)?;
             let files = match selected_file {
@@ -267,7 +265,6 @@ impl IdeApp {
         self.bg.problems.cancel();
         let handle = TaskManager::global()
             .task("Inspecting project")
-            .exclusive(INSPECT_TASK)
             .spawn(move |progress| {
                 progress.set_text("Inspecting project files");
                 let files: Vec<PathBuf> =
