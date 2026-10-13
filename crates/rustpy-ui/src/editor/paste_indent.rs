@@ -67,9 +67,11 @@ pub fn shift_block(
         // Copied from the start of the code: infer it from the next statement
         // (one level less when the first statement opens a block).
         match statements.first() {
-            Some(&next) if first_statement_is_header(text) => {
-                Some(ind(next).saturating_sub(opts.indent_size))
-            }
+            Some(&next) if first_statement_is_header(text) => Some(
+                ind(next)
+                    .saturating_sub(opts.indent_size)
+                    .min(statements.iter().map(|&line| ind(line)).min().unwrap()),
+            ),
             Some(&next) => Some(ind(next)),
             None => None,
         }

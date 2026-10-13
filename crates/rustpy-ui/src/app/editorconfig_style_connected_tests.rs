@@ -82,6 +82,7 @@ fn imported_formatter_disable_keeps_paste_and_save_text_but_standard_save_still_
         vec![egui::Event::Paste("value=1+2  ".into())],
     );
     assert_eq!(app.tabs[0].state.doc.text(), "value=1+2  \n");
+    app.settings.editor.keep_trailing_spaces_on_caret_line = false;
     app.settings.code_style.format_on_save = true;
     assert!(app.save_tab(0));
     assert_eq!(std::fs::read(&path).unwrap(), b"value=1+2\r");
