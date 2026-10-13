@@ -626,9 +626,10 @@ mod tests {
             fields.remove("one");
         }
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             app.generate_methods_popup(ui.ctx())
-        });
+        })
+        .drop_without_applying_deltas();
         assert_eq!(app.tabs[0].state.doc.text(), source);
         assert!(app.apply_generate_selection());
         assert!(!app.generate_methods.active());
