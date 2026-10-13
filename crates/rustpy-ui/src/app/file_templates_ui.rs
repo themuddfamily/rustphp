@@ -311,6 +311,7 @@ fn create_file_checked(
     )
 }
 
+#[cfg(test)]
 fn create_file_checked_with_header(
     set: &TemplateSet,
     dir: &Path,
@@ -320,6 +321,23 @@ fn create_file_checked_with_header(
     header: impl Fn(&Path, &str) -> Result<String, String>,
     format: &rustpy_format::FormatOptions,
 ) -> Result<PathBuf, String> {
+    create_prepared_file(set, dir, template, typed, vars, header, |_| format.clone())
+        .map(|created| created.path)
+}
+
+struct CreatedFile {
+    path: PathBuf,
+    expansion: Option<rustpy_templates::Expansion>,
+}
+fn create_prepared_file(
+    set: &TemplateSet,
+    dir: &Path,
+    template: &str,
+    typed: &str,
+    vars: impl Fn(&Path) -> Result<BTreeMap<String, String>, String>,
+    header: impl Fn(&Path, &str) -> Result<String, String>,
+    format: impl Fn(&Path) -> rustpy_format::FormatOptions,
+) -> Result<CreatedFile, String> {
     let t = if template.is_empty() {
         None
     } else {
@@ -346,24 +364,55 @@ fn create_file_checked_with_header(
     if path.exists() {
         return Err(format!("{file_name} already exists"));
     }
-    let mut text = match &t {
-        Some(t) => set
-            .try_render(t, &vars(&path)?)
+    let variables = if t.is_some() {
+        vars(&path)?
+    } else {
+        BTreeMap::new()
+    };
+    let live = t
+        .as_ref()
+        .filter(|t| t.live_templates)
+        .map(|t| rustpy_templates::file_live::PreparedLive::render(set, t, &variables))
+        .transpose()
+        .map_err(|e| format!("Cannot prepare live fields: {e}"))?;
+    let mut text = match (&t, &live) {
+        (_, Some(live)) => live.text.clone(),
+        (Some(t), None) => set
+            .try_render(t, &variables)
             .map_err(|e| format!("Cannot use \"{}\": {e}", t.name))?,
-        None => String::new(),
+        _ => String::new(),
     };
     text = header(&path, &text)?;
     if t.as_ref().is_some_and(|t| t.reformat) && is_python(&file_name) {
-        if let Ok(formatted) = rustpy_format::format_source(&text, format) {
+        if let Ok(formatted) = rustpy_format::format_source(&text, &format(&path)) {
             text = formatted;
         }
+    }
+    let expansion = live
+        .map(|live| live.finish(&text.replace("\r\n", "\n").replace('\r', "\n")))
+        .transpose()?;
+    if let Some(expansion) = &expansion {
+        text = expansion.text.clone();
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
     }
-    std::fs::write(&path, text).map_err(|e| format!("Cannot create {}: {e}", path.display()))?;
-    Ok(path)
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| format!("Cannot create {}: {e}", path.display()))?;
+    if let Err(error) = file
+        .write_all(text.as_bytes())
+        .and_then(|_| file.sync_all())
+    {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("Cannot create {}: {error}", path.display()));
+    }
+    Ok(CreatedFile { path, expansion })
 }
 
 impl IdeApp {
@@ -505,16 +554,70 @@ impl IdeApp {
         dir: &Path,
         template: &str,
         typed: &str,
-    ) -> Result<PathBuf, String> {
-        create_file_checked_with_header(
+    ) -> Result<CreatedFile, String> {
+        create_prepared_file(
             &self.template_set(),
             dir,
             template,
             typed,
             |p| self.new_file_vars(p),
             |p, text| self.new_file_copyright(p, text),
-            &self.template_format_options(),
+            |path| {
+                let mut options = self.template_format_options();
+                let mut edits =
+                    crate::editor::state::EditOptions::from_settings(&self.settings.editor);
+                crate::editor::indent_options::apply_file_indent(
+                    &mut edits,
+                    false,
+                    None,
+                    &rustpy_settings::editorconfig::resolve(path),
+                    None,
+                );
+                options.indent = edits.indent_size.max(1);
+                options.max_line_length = edits.right_margin.max(40);
+                options
+            },
         )
+    }
+
+    fn start_file_template_fields(&mut self, created: &CreatedFile) {
+        let Some(expansion) = &created.expansion else {
+            return;
+        };
+        let Some(index) = self
+            .active
+            .filter(|&i| self.tabs[i].state.path.as_deref() == Some(created.path.as_path()))
+        else {
+            return;
+        };
+        let tab = &mut self.tabs[index];
+        if tab.state.doc.text() != expansion.text || tab.state.doc.is_read_only() {
+            return;
+        }
+        let mut vars: Vec<(String, Vec<TextRange>)> = Vec::new();
+        for (start, end, name) in &expansion.tab_stops {
+            let range = TextRange::new(TextSize::new(*start as u32), TextSize::new(*end as u32));
+            if let Some((_, ranges)) = vars.iter_mut().find(|(n, _)| n == name) {
+                ranges.push(range)
+            } else {
+                vars.push((name.clone(), vec![range]))
+            }
+        }
+        let end = TextSize::new(expansion.end_offset.unwrap_or(expansion.text.len()) as u32);
+        let caret = vars
+            .first()
+            .and_then(|(_, ranges)| ranges.first())
+            .map_or(crate::editor::Caret::at(end), |r| {
+                crate::editor::Caret::new(r.start(), r.end())
+            });
+        tab.state.set_carets(vec![caret]);
+        self.template_session = (!vars.is_empty()).then_some(TemplateSession {
+            tab_id: tab.view.id,
+            vars,
+            idx: 0,
+            end,
+            version: tab.state.doc.version(),
+        });
     }
 
     pub(super) fn new_from_template_dialog(
@@ -609,12 +712,14 @@ impl IdeApp {
         }
         if create {
             match self.create_from_template(&st.dir, &st.template, &st.name) {
-                Ok(path) => {
+                Ok(created) => {
+                    let path = &created.path;
                     if let Some(p) = &mut self.project {
                         p.tree.invalidate_all();
                         p.tree.expanded.insert(st.dir.clone());
                     }
-                    self.open_file(&path);
+                    self.open_file(path);
+                    self.start_file_template_fields(&created);
                     self.focus_editor = true;
                 }
                 Err(e) => {
@@ -845,6 +950,7 @@ impl IdeApp {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut draft.enabled, "Show in the New menu");
                         ui.checkbox(&mut draft.reformat, "Reformat according to style");
+                        ui.checkbox(&mut draft.live_templates, "Enable live templates").on_hover_text("$FIELD$ creates a linked editable field; $END$ marks the final caret. ${NAME} and other file variables still expand before creation.");
                     });
                 }
                 ui.add(egui::TextEdit::multiline(&mut draft.body).font(egui::TextStyle::Monospace).code_editor().desired_rows(14).desired_width(f32::INFINITY));
@@ -920,9 +1026,27 @@ impl IdeApp {
                         .small(),
                 );
                 match vars
-                    .and_then(|vars| with_draft.try_render(&t, &vars).map_err(|e| e.to_string()))
-                    .and_then(|text| self.new_file_copyright(&path, &text))
-                {
+                    .and_then(|vars| {
+                        if t.live_templates {
+                            let live = rustpy_templates::file_live::PreparedLive::render(
+                                &with_draft,
+                                &t,
+                                &vars,
+                            )
+                            .map_err(|e| e.to_string())?;
+                            let text = self.new_file_copyright(&path, &live.text)?;
+                            live.finish(&text).map(|e| e.text)
+                        } else {
+                            with_draft.try_render(&t, &vars).map_err(|e| e.to_string())
+                        }
+                    })
+                    .and_then(|text| {
+                        if t.live_templates {
+                            Ok(text)
+                        } else {
+                            self.new_file_copyright(&path, &text)
+                        }
+                    }) {
                     Ok(text) => {
                         let mut shown: String = text.chars().take(PREVIEW_CHARS).collect();
                         if shown.len() < text.len() {
@@ -1547,3 +1671,7 @@ mod copyright_post_render_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "file_templates_connected_tests.rs"]
+mod connected_tests;

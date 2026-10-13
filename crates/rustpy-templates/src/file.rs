@@ -47,6 +47,8 @@ pub struct FileTemplate {
     pub enabled: bool,
     /// Reformat the new file according to the code style (Python files).
     pub reformat: bool,
+    /// Activate linked `$VAR$` fields and `$END$` in the created editor.
+    pub live_templates: bool,
     pub description: String,
 }
 
@@ -59,6 +61,7 @@ impl Default for FileTemplate {
             body: String::new(),
             enabled: true,
             reformat: false,
+            live_templates: false,
             description: String::new(),
         }
     }
@@ -375,6 +378,9 @@ pub fn builtin_templates() -> Vec<FileTemplate> {
         FileTemplate::new("Markdown File", "md", "README", "# ${NAME}\n\n", "A Markdown document"),
         FileTemplate::new("JSON File", "json", "data", "{\n}\n", "A JSON document"),
         FileTemplate::new("YAML File", "yaml", "config", "#parse(\"File Header.py\")\n", "A YAML document"),
+        FileTemplate::new("JavaScript File", "js", "script", "// ${NAME}\n\n", "A JavaScript source file"),
+        FileTemplate::new("CSS File", "css", "style", "/* ${NAME} */\n\n", "A CSS stylesheet"),
+        FileTemplate::new("reStructuredText File", "rst", "README", "${NAME}\n====================\n\n", "A reStructuredText document"),
         FileTemplate::new("HTML File", "html", "index", "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\">\n    <title>${NAME}</title>\n</head>\n<body>\n\n</body>\n</html>\n", "An HTML5 page"),
         FileTemplate::new("Dockerfile", "", "Dockerfile", "#parse(\"File Header.py\")\nFROM python:3.12-slim\n\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY . .\n\nCMD [\"python\", \"main.py\"]\n", "A Docker image for the project"),
         FileTemplate::new(".gitignore", "", ".gitignore", &format!("__pycache__/\n*.py[cod]\n.venv/\nvenv/\n.env\nbuild/\ndist/\n*.egg-info/\n.pytest_cache/\n.mypy_cache/\n.coverage\nhtmlcov/\n.idea/\n{GITIGNORE_RUSTPY}"), "Files Git should not track"),

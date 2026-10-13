@@ -3,6 +3,7 @@
 //! dependencies.
 
 pub mod file;
+pub mod file_live;
 pub mod live;
 pub mod postfix;
 
