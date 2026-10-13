@@ -765,8 +765,17 @@ impl FindInFiles {
                                                             ))
                                                     });
                                                 let mut on = all_on;
-                                                let checkbox = ui.checkbox(&mut on, "").on_hover_text("Replace in this file");
-                                                checkbox.ctx.accesskit_node_builder(checkbox.id, |node| node.set_label(format!("Include replacements in {rel}")));
+                                                let checkbox = ui
+                                                    .checkbox(&mut on, "")
+                                                    .on_hover_text("Replace in this file");
+                                                checkbox.ctx.accesskit_node_builder(
+                                                    checkbox.id,
+                                                    |node| {
+                                                        node.set_label(format!(
+                                                            "Include replacements in {rel}"
+                                                        ))
+                                                    },
+                                                );
                                                 if checkbox.changed() {
                                                     for o in self
                                                         .results
@@ -794,9 +803,14 @@ impl FindInFiles {
                                         Vec2::new(ui.available_width(), 20.0),
                                         Sense::click(),
                                     );
-                                    resp.widget_info(|| egui::WidgetInfo::selected(
-                                        egui::WidgetType::SelectableLabel, true, selected, find_match_label(m, root),
-                                    ));
+                                    resp.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::WidgetType::SelectableLabel,
+                                            true,
+                                            selected,
+                                            find_match_label(m, root),
+                                        )
+                                    });
                                     resp.ctx.accesskit_node_builder(resp.id, |node| {
                                         node.clear_toggled();
                                         node.set_selected(selected);
@@ -829,7 +843,12 @@ impl FindInFiles {
                                             ),
                                             egui::Checkbox::without_text(&mut on),
                                         );
-                                        cb.ctx.accesskit_node_builder(cb.id, |node| node.set_label(format!("Include replacement at {}", find_match_label(m, root))));
+                                        cb.ctx.accesskit_node_builder(cb.id, |node| {
+                                            node.set_label(format!(
+                                                "Include replacement at {}",
+                                                find_match_label(m, root)
+                                            ))
+                                        });
                                         if cb.changed() {
                                             toggles.push((m.path.clone(), m.line, m.start, !on));
                                         }
@@ -1028,13 +1047,33 @@ impl FindInFiles {
                     format!("Search error: {error}")
                 } else if let Some(found) = self.results.matches.get(self.selected) {
                     let included = if self.replace_mode {
-                        if self.skipped.contains(&(found.path.clone(), found.line, found.start)) { "; excluded from replacement" } else { "; included in replacement" }
-                    } else { "" };
-                    format!("Result {} of {}: {}{included}", self.selected + 1, self.results.matches.len(), find_match_label(found, root))
+                        if self
+                            .skipped
+                            .contains(&(found.path.clone(), found.line, found.start))
+                        {
+                            "; excluded from replacement"
+                        } else {
+                            "; included in replacement"
+                        }
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "Result {} of {}: {}{included}",
+                        self.selected + 1,
+                        self.results.matches.len(),
+                        find_match_label(found, root)
+                    )
                 } else {
                     "No results".into()
                 };
-                crate::a11y::announce(ctx, owner, &format!("{title}. {status}. Up and Down to select; Enter to open; Escape to close"));
+                crate::a11y::announce(
+                    ctx,
+                    owner,
+                    &format!(
+                        "{title}. {status}. Up and Down to select; Enter to open; Escape to close"
+                    ),
+                );
             }
         }
         events
@@ -2676,8 +2715,18 @@ mod tests {
         paint(&mut popup, 0.8, None);
         let (update, _) = paint(&mut popup, 0.85, None);
         assert!(popup.pending_since.is_some());
-        assert!(popup.error.is_some(), "old error is retained until the debounce starts");
-        let status = update.nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::Status && n.label().is_some_and(|s| s.starts_with("Find in Files."))).expect("current pending query announcement");
+        assert!(
+            popup.error.is_some(),
+            "old error is retained until the debounce starts"
+        );
+        let status = update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == egui::accesskit::Role::Status
+                    && n.label().is_some_and(|s| s.starts_with("Find in Files."))
+            })
+            .expect("current pending query announcement");
         assert!(status.1.label().unwrap().contains("Searching;"));
         assert!(!status.1.label().unwrap().contains("Search error:"));
     }

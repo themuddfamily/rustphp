@@ -217,7 +217,10 @@ fn choice_does_not_announce_behind_settings() {
         vec![("if".into(), "Conditional".into())],
     ));
     app.handle_action(Action::Settings, &ctx);
-    assert!(app.choice.is_some(), "suppression is tested with the underlying chooser retained");
+    assert!(
+        app.choice.is_some(),
+        "suppression is tested with the underlying chooser retained"
+    );
     let output = ctx.run_ui(
         egui::RawInput {
             time: Some(0.2),
