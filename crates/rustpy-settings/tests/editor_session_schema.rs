@@ -29,7 +29,7 @@ fn session(root: &Path, split: EditorSplit) -> WorkspaceSession {
         editor_layout: Some(EditorLayout {
             instances: Vec::new(),
             active_group: 0,
-            detached_group: 0,
+            detached_group: 1,
             groups: vec![
                 EditorGroupMember {
                     path: a.clone(),
@@ -143,6 +143,9 @@ fn malformed_layout_fields_normalize_narrowly_without_losing_valid_files() {
         layout.group_active,
         [Some(dir.path().join("c.py")), Some(dir.path().join("b.py"))]
     );
+    // Legacy JSON omits instance fields; its detached file still belongs to group 1.
+    assert!(layout.instances.is_empty());
+    assert_eq!(layout.detached_group, 1);
     assert!(layout.detached.as_ref().unwrap().bounds.is_none());
 }
 #[test]
