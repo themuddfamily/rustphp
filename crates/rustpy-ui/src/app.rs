@@ -15,6 +15,8 @@ use rustpy_semantic::Analysis;
 use rustpy_syntax::ast::AstNode;
 
 mod a11y_ui;
+#[cfg(test)]
+mod accessibility_connected_tests;
 mod analysis_jobs;
 mod background;
 mod bookmark_lists_ui;
@@ -25,12 +27,17 @@ mod choice_popup;
 mod cli_requests;
 mod clipboard_shortcuts;
 mod code_insight;
+#[cfg(test)]
+mod console_accessibility_tests;
 mod console_exec;
 mod copy_reference_paths;
 mod copyright_ui;
+#[cfg(test)]
+mod debug_tree_accessibility_tests;
 mod debugger_ui;
 mod diagnostics;
 mod document_markers;
+mod editor_accessibility_ui;
 mod editor_actions;
 mod editor_title;
 mod editor_title_ui;
@@ -44,6 +51,8 @@ mod emacs_editing_tests;
 mod emmet_ui;
 mod encoding_ui;
 #[cfg(test)]
+mod endpoint_package_accessibility_tests;
+#[cfg(test)]
 mod error_description_connected_tests;
 mod error_description_ui;
 mod file_comparisons;
@@ -55,6 +64,8 @@ mod file_templates_ui;
 mod find_bar;
 mod font_ui;
 mod generate_methods_ui;
+#[cfg(test)]
+mod git_accessibility_tests;
 mod git_ops;
 mod git_workflows;
 mod grammar_policy;
@@ -67,6 +78,7 @@ mod inlay_code_vision_ui;
 mod inplace_rename;
 mod install_package;
 mod intention_actions;
+mod intentions_accessibility;
 #[cfg(test)]
 mod language_injections_connected_tests;
 mod language_injections_ui;
@@ -81,6 +93,8 @@ mod navigation_bar;
 mod navigation_scroll_tests;
 mod netsec_ui;
 mod notify_ui;
+#[cfg(test)]
+mod ordinary_controls_accessibility_tests;
 mod param_info;
 #[cfg(test)]
 mod parameter_info_connected_tests;
@@ -98,6 +112,8 @@ mod project_problems;
 mod project_setup;
 mod project_structure;
 mod push_dialog;
+#[cfg(test)]
+mod python_console_accessibility_tests;
 #[cfg(test)]
 mod quick_documentation_connected_tests;
 mod quick_documentation_ui;
@@ -118,6 +134,8 @@ mod search_everywhere_gesture;
 mod search_everywhere_gesture_ownership_tests;
 #[cfg(test)]
 mod search_everywhere_gesture_tests;
+#[cfg(test)]
+mod service_profile_accessibility_tests;
 mod session_ui;
 mod settings_ui;
 mod shell_lifecycle;
@@ -125,7 +143,12 @@ mod signature_ui;
 #[cfg(test)]
 mod smartkeys_tests;
 mod string_paste_prompt;
+#[cfg(test)]
+mod terminal_accessibility_tests;
 mod todo_settings_ui;
+#[cfg(test)]
+mod tool_tree_accessibility_tests;
+mod tool_window_accessibility;
 mod virtual_insertions;
 #[cfg(test)]
 mod virtual_space_connected_tests;
@@ -592,6 +615,8 @@ pub struct IdeApp {
     import_completion: Option<index_ui::ImportCompletionJob>,
     documentation: quick_documentation_ui::DocumentationUi,
     emmet_ui: emmet_ui::EmmetUi,
+    editor_accessibility: editor_accessibility_ui::EditorAccessibility,
+    intentions_accessibility: intentions_accessibility::IntentionsAccessibility,
     quick_doc: Option<HoverInfo>,
     run_panel: RunPanel,
     terminal_panel: TerminalPanel,
@@ -839,6 +864,8 @@ impl IdeApp {
             import_completion: None,
             documentation: Default::default(),
             emmet_ui: Default::default(),
+            editor_accessibility: Default::default(),
+            intentions_accessibility: Default::default(),
             quick_doc: None,
             run_panel: RunPanel::default(),
             terminal_panel: TerminalPanel::default(),
@@ -5123,9 +5150,9 @@ impl IdeApp {
             .map(|i| i.path.clone());
         let path = self.tabs[i].state.path.clone().unwrap_or_default();
         let cwd = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let keys_enabled = matches!(self.dialog, Dialog::None)
-            && self.choice.is_none()
-            && !self.everywhere.visible;
+        let keys_enabled = self.editor_keyboard()
+            && self.component_menu_owner_available(false)
+            && !egui::Popup::is_any_open(ui.ctx());
         // Undo/redo (or a reload) changed the notebook's document: show it.
         let version = self.tabs[i].state.doc.version();
         let stale = self.tabs[i]
@@ -5252,7 +5279,8 @@ impl IdeApp {
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
     fn editor_keyboard(&self) -> bool {
-        !self.intention_menu.dialog_active()
+        self.editor_accessibility.owner.is_none()
+            && !self.intention_menu.dialog_active()
             && !self.emmet_ui.active()
             && !self.injection_ui.active()
             && !self.generate_methods.active()
@@ -5400,6 +5428,11 @@ impl IdeApp {
     // ----- actions -----------------------------------------------------------
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
+        // A later explicit action supersedes an unpainted tool-focus request.
+        // In particular Hide All / Jump Last must not revive a hidden pane intent.
+        if action != Action::FocusToolWindowControls {
+            self.cancel_pending_tool_focus();
+        }
         if !Self::is_emacs_action(action) {
             self.emacs_editing.interrupt();
         }
@@ -5413,6 +5446,31 @@ impl IdeApp {
         }
         use Action::*;
         match action {
+            FocusToolWindowControls => self.request_tool_controls_focus(ctx),
+            IncreaseLeftToolWidth | DecreaseLeftToolWidth => self.resize_tool_window_keyboard(
+                tool_window_accessibility::ToolDimension::LeftWidth,
+                action == IncreaseLeftToolWidth,
+                ctx,
+            ),
+            IncreaseBottomToolHeight | DecreaseBottomToolHeight => self
+                .resize_tool_window_keyboard(
+                    tool_window_accessibility::ToolDimension::BottomHeight,
+                    action == IncreaseBottomToolHeight,
+                    ctx,
+                ),
+            ToggleToolWindowFloating => self.toggle_tool_window_floating_keyboard(ctx),
+            ToggleToolWindowMaximized => self.toggle_tool_window_maximized_keyboard(ctx),
+            EditorLineActions => self.open_editor_line_actions(ctx),
+            EnlargeFirstSplit | ShrinkFirstSplit | EqualizeSplits => {
+                if self.split.is_some() {
+                    self.split_fraction = match action {
+                        EnlargeFirstSplit => (self.split_fraction + 0.05).clamp(0.1, 0.9),
+                        ShrinkFirstSplit => (self.split_fraction - 0.05).clamp(0.1, 0.9),
+                        _ => 0.5,
+                    };
+                    ctx.request_repaint();
+                }
+            }
             EmacsKillLine
             | EmacsKillWordForward
             | EmacsKillWordBackward
@@ -6281,7 +6339,13 @@ impl IdeApp {
             ToggleCoverageView => self.toggle_bottom(BottomTool::Coverage),
             ToggleHttpClientView => self.toggle_bottom(BottomTool::HttpClient),
             ToggleDatabaseView => self.toggle_bottom(BottomTool::Database),
-            ToggleDiagramView => self.toggle_bottom(BottomTool::Diagram),
+            ToggleDiagramView => {
+                self.toggle_bottom(BottomTool::Diagram);
+                if self.bottom == Some(BottomTool::Diagram) {
+                    self.diagram_panel.request_focus();
+                    self.focus_editor = false;
+                }
+            }
             ToggleEndpointsView => self.toggle_bottom(BottomTool::Endpoints),
             ShowUmlDiagram => self.show_diagram(),
             UpdateCopyright => self.update_copyright(),
@@ -6636,6 +6700,7 @@ impl IdeApp {
     }
 
     fn toggle_bottom(&mut self, tool: BottomTool) {
+        self.cancel_pending_tool_focus();
         self.bottom = if self.bottom == Some(tool) {
             None
         } else {
@@ -6676,6 +6741,17 @@ impl IdeApp {
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
         if self.generate_methods_keys(ui.ctx()) {
+            return;
+        }
+        if self.intentions.is_some() && !self.intentions_accessibility_owner(ui.ctx()) {
+            self.intentions = None;
+        }
+        if self.intentions.is_none() {
+            self.intentions_accessibility.area = None;
+        }
+        if self.editor_accessibility_keyboard(ui) {
+            self.run_panel.launcher.reset_ctrl_gesture();
+            self.search_everywhere_gesture.reset();
             return;
         }
         if self.emmet_ui.active() {
@@ -6946,6 +7022,20 @@ impl IdeApp {
             if tree_focused && TreeKey::from_key(key, mods, Some(action)).is_some() {
                 continue; // the focused Project view handles it (Rename, Delete, arrows, Enter, …)
             }
+            if self.line_actions_owner_available(ui.ctx())
+                && ((self.bottom == Some(BottomTool::Run)
+                    && self.run_panel.claims_context_menu(ui.ctx(), key, mods))
+                    || (self.bottom == Some(BottomTool::Services)
+                        && self.services_panel.claims_context_menu(ui.ctx(), key, mods))
+                    || (self.bottom == Some(BottomTool::Tests)
+                        && self.test_panel.claims_tree_menu(ui.ctx(), key, mods))
+                    || (self.bottom == Some(BottomTool::PythonConsole)
+                        && self.py_console.claims_tree_menu(ui.ctx(), key, mods))
+                    || (self.bottom == Some(BottomTool::Terminal)
+                        && self.terminal_panel.claims_context_menu(ui.ctx(), key, mods)))
+            {
+                continue; // The exact focused output opens its own keyboard context menu.
+            }
             if self.bottom == Some(BottomTool::Run)
                 && self.run_panel.focused
                 && matches!(
@@ -6955,14 +7045,17 @@ impl IdeApp {
             {
                 continue; // the Run console has its own find bar
             }
-            if self.bottom == Some(BottomTool::Debug) && self.debug_panel.claims(action, key, mods)
+            if self.bottom == Some(BottomTool::Debug)
+                && (self.debug_panel.claims(action, key, mods)
+                    || self.debug_panel.claims_tree_menu(ui.ctx(), key, mods))
             {
-                continue; // F2 (Set Value) and Ctrl+Space (console completion) in the Debug window
+                continue; // The Debug window owns row edits/menus and console completion.
             }
             if terminal_focused
                 && !matches!(
                     action,
                     Action::ToggleTerminal
+                        | Action::FocusToolWindowControls
                         | Action::HideAllToolWindows
                         | Action::ToggleProjectView
                         | Action::Switcher
@@ -7245,7 +7338,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Window", |ui| {
-                for a in [Action::NextTab, Action::PreviousTab, Action::PinActiveTab, Action::CloseAllButPinned, Action::CloseTabsToTheLeft, Action::CloseTabsToTheRight, Action::SplitVertically, Action::SplitHorizontally, Action::ChangeSplitOrientation, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab, Action::ShowBackgroundTasks] {
+                for a in [Action::NextTab, Action::PreviousTab, Action::PinActiveTab, Action::CloseAllButPinned, Action::CloseTabsToTheLeft, Action::CloseTabsToTheRight, Action::SplitVertically, Action::SplitHorizontally, Action::ChangeSplitOrientation, Action::EnlargeFirstSplit, Action::ShrinkFirstSplit, Action::EqualizeSplits, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::FocusToolWindowControls, Action::IncreaseLeftToolWidth, Action::DecreaseLeftToolWidth, Action::IncreaseBottomToolHeight, Action::DecreaseBottomToolHeight, Action::ToggleToolWindowFloating, Action::ToggleToolWindowMaximized, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab, Action::ShowBackgroundTasks] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -8158,11 +8251,18 @@ impl IdeApp {
         fixes: &[QuickFix],
         selected: usize,
     ) {
+        let owner = ui.id().with("intentions");
+        self.intentions_accessibility.area = Some(owner);
+        if !self.intentions_accessibility_owner(ui.ctx()) {
+            self.intentions = None;
+            self.intentions_accessibility.area = None;
+            return;
+        }
         let theme = self.theme.clone();
         let pos = Pos2::new(caret.left(), caret.bottom() + 2.0);
         let mut clicked: Option<usize> = None;
         let mut close = false;
-        egui::Area::new(ui.id().with("intentions"))
+        let popup = egui::Area::new(owner)
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ui.ctx(), |ui| {
@@ -8194,6 +8294,7 @@ impl IdeApp {
                                         Vec2::new(ui.available_width().max(260.0), 22.0),
                                         Sense::click(),
                                     );
+                                    intentions_accessibility::row(&resp, &f.title, i == selected);
                                     if i == selected {
                                         ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
                                     } else if resp.hovered() {
@@ -8227,6 +8328,12 @@ impl IdeApp {
                             });
                     });
             });
+        popup.response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Context actions")
+        });
+        if clicked.is_none() {
+            intentions_accessibility::announce(ui.ctx(), popup.response.id, fixes, selected);
+        }
         let (up, down, enter, esc) = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::ArrowUp),
@@ -8297,6 +8404,14 @@ impl IdeApp {
                                         Vec2::new(ui.available_width(), row_h),
                                         Sense::click(),
                                     );
+                                    resp.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::WidgetType::SelectableLabel,
+                                            true,
+                                            idx == selected,
+                                            format!("{}, {}", item.label, item.detail),
+                                        )
+                                    });
                                     if idx == selected {
                                         ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
                                         resp.scroll_to_me(None);
@@ -8356,6 +8471,14 @@ impl IdeApp {
                             });
                     });
             });
+        area.response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Code completion")
+        });
+        if let Some(item) = items.get(selected) {
+            crate::a11y::announce(ui.ctx(), area.response.id, &format!(
+                "Completion {} of {}: {}, {}. Up and Down to select; Enter to insert; Escape to close",
+                selected + 1, items.len(), item.label, item.detail));
+        }
         self.completion.rect = Some(area.response.rect);
         if let Some(idx) = clicked {
             self.completion.selected = idx;
@@ -8670,7 +8793,28 @@ impl IdeApp {
     }
 
     fn bottom_panel(&mut self, ui: &mut egui::Ui) {
+        let terminal_announcement_owner = self.line_actions_owner_available(ui.ctx())
+            && self.editor_accessibility.owner.is_none();
+        self.terminal_panel
+            .set_announcement_owner(terminal_announcement_owner);
+        self.run_panel
+            .set_announcement_owner(terminal_announcement_owner);
+        self.py_console
+            .set_accessibility_owner(terminal_announcement_owner);
+        self.test_panel
+            .set_accessibility_owner(terminal_announcement_owner);
+        self.hierarchy_panel
+            .set_accessibility_owner(terminal_announcement_owner);
+        self.services_panel
+            .set_accessibility_owner(terminal_announcement_owner);
+        self.profiler_panel
+            .set_accessibility_owner(terminal_announcement_owner);
+        self.endpoints_panel
+            .set_accessibility_owner(terminal_announcement_owner);
+        self.packages_panel
+            .set_accessibility_owner(terminal_announcement_owner);
         let Some(current) = self.bottom else { return };
+        self.tool_controls_focus_entry(ui, current.title());
         // Fill the panel: egui shrinks a panel to short content (Git without a
         // repository), and that height would be saved with the project's layout.
         ui.set_min_height(ui.available_height());
@@ -8702,22 +8846,21 @@ impl IdeApp {
                 }
                 if ui
                     .selectable_label(self.floating_bottom, "⧉")
-                    .on_hover_text(if self.floating_bottom {
+                    .icon_hint(if self.floating_bottom {
                         "Dock the tool window"
                     } else {
                         "Float the tool window in its own window"
                     })
                     .clicked()
                 {
-                    self.floating_bottom = !self.floating_bottom;
-                    self.bottom_maximized = false;
+                    self.toggle_tool_window_floating_keyboard(ui.ctx());
                 }
                 if ui
                     .selectable_label(self.bottom_maximized, "▭")
-                    .on_hover_text("Maximize / restore the tool window")
+                    .icon_hint("Maximize / restore the tool window")
                     .clicked()
                 {
-                    self.bottom_maximized = !self.bottom_maximized;
+                    self.toggle_tool_window_maximized_keyboard(ui.ctx());
                 }
             });
         });
@@ -8777,6 +8920,8 @@ impl IdeApp {
                     .unwrap_or_default();
                 let events = {
                     self.configure_git_grammar();
+                    let menu_owner = self.component_menu_owner_available(false);
+                    self.git_panel.set_accessibility_owner(menu_owner);
                     let git = self.project.as_ref().and_then(|p| p.git.as_ref());
                     self.git_panel.ui(ui, &theme, git, &root, now)
                 };
@@ -12228,6 +12373,7 @@ impl eframe::App for IdeApp {
                     self.editor_area_for_view_mode(ui);
                 }
             });
+        self.editor_accessibility_ui(&ctx);
         self.emmet_preview_ui(&ctx);
         self.error_description_ui(&ctx);
         self.draw_choice_popup(&ctx);

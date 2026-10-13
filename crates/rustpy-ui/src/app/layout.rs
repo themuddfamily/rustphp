@@ -589,10 +589,9 @@ impl IdeApp {
         popups_closed && !terminal_focused && editor_plain && !text_field
     }
 
-    /// Start of a frame (before anything reads the keyboard): the exit question
-    /// takes its keys, Escape leaves a view mode, and restored panel sizes take effect.
-    pub(super) fn layout_frame_start(&mut self, ctx: &egui::Context) {
-        self.exit_prompt_keys(ctx);
+    /// Apply a pending layout restore before an explicit keyboard resize. Both
+    /// paths share the same one-shot invalidation of egui's remembered sizes.
+    pub(super) fn prepare_tool_panel_sizes(&mut self, ctx: &egui::Context) {
         if self.layout.resize_panels {
             self.layout.resize_panels = false;
             ctx.data_mut(|d| {
@@ -600,6 +599,13 @@ impl IdeApp {
                 d.remove::<egui::containers::panel::PanelState>(egui::Id::new("bottom_tools"));
             });
         }
+    }
+
+    /// Start of a frame (before anything reads the keyboard): the exit question
+    /// takes its keys, Escape leaves a view mode, and restored panel sizes take effect.
+    pub(super) fn layout_frame_start(&mut self, ctx: &egui::Context) {
+        self.exit_prompt_keys(ctx);
+        self.prepare_tool_panel_sizes(ctx);
         if self.layout.view_mode != ViewMode::Normal
             && ctx.input(|i| i.key_pressed(egui::Key::Escape) && i.modifiers.is_none())
             && self.escape_is_free(ctx)

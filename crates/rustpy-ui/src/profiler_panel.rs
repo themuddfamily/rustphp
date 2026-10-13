@@ -19,6 +19,7 @@ pub enum SortBy {
 }
 
 pub struct ProfilerPanel {
+    accessibility_blocked: bool,
     pub run: Option<ProfileRun>,
     pub report: Option<ProfileReport>,
     pub log: Vec<(String, bool)>,
@@ -32,6 +33,7 @@ pub struct ProfilerPanel {
 impl Default for ProfilerPanel {
     fn default() -> Self {
         Self {
+            accessibility_blocked: false,
             run: None,
             report: None,
             log: Vec::new(),
@@ -45,6 +47,10 @@ impl Default for ProfilerPanel {
 }
 
 impl ProfilerPanel {
+    pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
+        self.accessibility_blocked = !available;
+    }
+
     pub fn is_running(&self) -> bool {
         self.run.as_ref().is_some_and(|r| r.is_running())
     }
@@ -137,6 +143,23 @@ impl ProfilerPanel {
             );
             ui.toggle_value(&mut self.show_log, "Output");
         });
+        let source = self
+            .report
+            .as_ref()
+            .and_then(|report| self.selected.and_then(|index| report.functions.get(index)))
+            .filter(|function| !function.is_builtin())
+            .map(|function| (PathBuf::from(&function.file), function.line));
+        if ui
+            .add_enabled(
+                !self.accessibility_blocked && source.is_some(),
+                egui::Button::new("Open selected source"),
+            )
+            .clicked()
+        {
+            if let Some((path, line)) = source {
+                events.push(ProfilerEvent::Navigate(path, line));
+            }
+        }
         ui.separator();
         if self.show_log || self.report.is_none() {
             egui::ScrollArea::vertical()

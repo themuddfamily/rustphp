@@ -517,12 +517,28 @@ impl NotebookTab {
                             let kind = self.nb.cells[i].kind;
                             let editing_this = self.editing == Some(i) || self.focus_cell == Some(i);
                             if kind == CellKind::Markdown && !editing_this && !self.nb.cells[i].source.trim().is_empty() {
-                                let r = ui.scope(|ui| crate::markdown_view::render_markdown(ui, theme, &self.nb.cells[i].source, 13.0)).response.interact(egui::Sense::click());
-                                if r.clicked() {
+                                // A clickable response may consume Enter itself. Observe the
+                                // still-unclaimed key before registering this cell interaction.
+                                let edit_key = self.keys_enabled && ui.input(|input|
+                                    input.modifiers.is_none() && input.key_pressed(Key::Enter));
+                                let cell = &self.nb.cells[i];
+                                let r = ui.push_id(("notebook-markdown", path, cell_key(cell, i), &cell.source),
+                                    |ui| crate::markdown_view::render_markdown(ui, theme, &cell.source, 13.0))
+                                    .response.interact(egui::Sense::click());
+                                let label = format!("Markdown cell {}. Enter edits. {}", i + 1,
+                                    cell.source.chars().take(160).collect::<String>());
+                                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button,
+                                    self.keys_enabled, &label));
+                                let keyboard_edit = edit_key && r.has_focus();
+                                if self.keys_enabled && r.clicked() {
                                     select = Some(i);
                                 }
-                                if r.double_clicked() {
+                                if (self.keys_enabled && r.double_clicked()) || keyboard_edit {
+                                    select = Some(i);
                                     self.focus_cell = Some(i);
+                                }
+                                if keyboard_edit {
+                                    ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
                                 }
                             } else {
                                 let scheme_c = scheme.clone();
@@ -538,8 +554,8 @@ impl NotebookTab {
                                     ui.fonts_mut(|f| f.layout_job(job))
                                 };
                                 let te = egui::TextEdit::multiline(&mut self.nb.cells[i].source).id(egui::Id::new(("nb_cell", path, i))).code_editor().desired_width(wrap).desired_rows(1).lock_focus(true).layouter(&mut layouter);
-                                let r = ui.add(te);
-                                if self.focus_cell == Some(i) {
+                                let r = ui.add_enabled(self.keys_enabled, te);
+                                if self.keys_enabled && self.focus_cell == Some(i) {
                                     r.request_focus();
                                     self.focus_cell = None;
                                 }

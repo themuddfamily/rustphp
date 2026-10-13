@@ -56,6 +56,20 @@ pub(super) fn show_bottom_dock<R>(
         .show(ui, add_contents)
 }
 
+/// An explicit docked resize supersedes a pending maximize restoration. This
+/// changes the same PanelState used by pointer resizing and layout capture.
+pub(super) fn set_keyboard_height(ctx: &egui::Context, height: f32) {
+    let id = egui::Id::new(BOTTOM_PANEL);
+    let mut rect = egui::PanelState::load(ctx, id)
+        .map(|state| state.outer_rect)
+        .unwrap_or_else(|| ctx.content_rect());
+    rect.max.y = rect.min.y + height;
+    ctx.data_mut(|data| {
+        data.remove::<f32>(restore_height_id());
+        data.insert_persisted(id, egui::PanelState { outer_rect: rect });
+    });
+}
+
 impl IdeApp {
     /// Whether a maximized docked tool window covers the editor area.
     pub(super) fn editor_behind_tool_window(&self) -> bool {

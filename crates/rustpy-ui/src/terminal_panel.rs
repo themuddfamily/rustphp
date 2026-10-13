@@ -163,6 +163,8 @@ pub struct TerminalPanel {
     pub active: usize,
     next_id: u64,
     pub focused: bool,
+    announcement_owner: bool,
+    output_focus_id: Option<(egui::Id, u64)>,
     want_focus: bool,
     auto_shell: bool,
     /// Shown in the empty panel while `auto_shell` is off: why no shell was started.
@@ -185,6 +187,8 @@ impl Default for TerminalPanel {
             active: 0,
             next_id: 0,
             focused: false,
+            announcement_owner: true,
+            output_focus_id: None,
             want_focus: false,
             auto_shell: true,
             idle_note: None,
@@ -231,6 +235,27 @@ fn color(c: vt100::Color, default: Color32) -> Color32 {
 }
 
 impl TerminalPanel {
+    /// The App supplies the actual modal owner before painting this panel.
+    pub(crate) fn claims_context_menu(
+        &self,
+        ctx: &egui::Context,
+        key: egui::Key,
+        mods: egui::Modifiers,
+    ) -> bool {
+        key == egui::Key::F10
+            && mods == egui::Modifiers::SHIFT
+            && self.pending_paste.is_none()
+            && self.active < self.tabs.len()
+            && !egui::Popup::is_any_open(ctx)
+            && self.output_focus_id.is_some_and(|(id, tab)| {
+                self.tabs[self.active].id == tab && ctx.memory(|memory| memory.has_focus(id))
+            })
+    }
+
+    pub(crate) fn set_announcement_owner(&mut self, available: bool) {
+        self.announcement_owner = available;
+    }
+
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
     }
@@ -428,6 +453,7 @@ impl TerminalPanel {
             }
         }
         let id = ui.id().with(("terminal", self.tabs[idx].id));
+        self.output_focus_id = Some((id, self.tabs[idx].id));
         let avail = ui.available_rect_before_wrap();
         let (char_w, row_h) =
             ui.fonts_mut(|f| (f.glyph_width(&mono, 'M'), f.row_height(&mono) + 1.0));
@@ -439,11 +465,23 @@ impl TerminalPanel {
         // (focus on an id that no widget uses is dropped after one frame).
         ui.allocate_rect(avail, Sense::hover());
         let resp = ui.interact(avail, id, Sense::click_and_drag());
+        let accessible_title: String = tab.title.chars().take(160).collect();
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Other,
+                true,
+                format!("Terminal {accessible_title}"),
+            )
+        });
+        resp.ctx
+            .accesskit_node_builder(resp.id, |node| node.set_role(egui::accesskit::Role::Group));
         let painter = ui.painter().with_clip_rect(avail);
         painter.rect_filled(
             avail,
             0.0,
-            if theme.dark {
+            if theme.high_contrast {
+                theme.panel_bg
+            } else if theme.dark {
                 Color32::from_rgb(0x1E, 0x1F, 0x22)
             } else {
                 Color32::from_rgb(0xFF, 0xFF, 0xFF)
@@ -455,6 +493,35 @@ impl TerminalPanel {
         }
         let focused = ui.memory(|m| m.has_focus(id));
         self.focused = focused;
+        if focused
+            && self.announcement_owner
+            && self.pending_paste.is_none()
+            && !egui::Popup::is_any_open(ui.ctx())
+        {
+            let status = tab.terminal.with_screen(|screen| {
+                let (row, column) = screen.cursor_position();
+                let mut line = String::new();
+                let mut count = 0;
+                for col in 0..screen.size().1 {
+                    let Some(cell) = screen.cell(row, col) else { break };
+                    if cell.is_wide_continuation() { continue; }
+                    let contents = cell.contents();
+                    if contents.is_empty() {
+                        line.push(' ');
+                        count += 1;
+                    } else {
+                        for ch in contents.chars().take(160 - count) { line.push(ch); count += 1; }
+                    }
+                    if count >= 160 { break; }
+                }
+                format!("Terminal {}. Row {}, column {}. {}{}. Ctrl Alt F6 returns to tool controls. {}",
+                    tab.title, row + 1, column + 1,
+                    if tab.has_selection() { "Selection active. " } else { "" },
+                    if screen.scrollback() > 0 { "Viewing scrollback. " } else { "" },
+                    line.trim_end())
+            });
+            crate::a11y::announce(ui.ctx(), resp.id, &status);
+        }
         if focused {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -660,8 +727,19 @@ impl TerminalPanel {
                             default_fg,
                         );
                     }
+                    if theme.high_contrast {
+                        fgc = if inverse { theme.panel_bg } else { theme.text };
+                        bgc = if inverse {
+                            theme.text
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                    }
                     if in_selection {
                         bgc = selection_bg;
+                        if theme.high_contrast {
+                            fgc = theme.text;
+                        }
                     }
                     if bgc != Color32::TRANSPARENT {
                         painter.rect_filled(
@@ -732,7 +810,11 @@ impl TerminalPanel {
         }
         // Context menu.
         let mut pending_paste: Option<String> = None;
-        resp.context_menu(|ui| {
+        crate::a11y::keyboard_context_menu(
+            &resp,
+            self.announcement_owner && self.pending_paste.is_none(),
+        )
+        .show(|ui| {
             if ui
                 .add_enabled(
                     tab.has_selection(),
@@ -767,7 +849,7 @@ impl TerminalPanel {
             }
         });
         // Keyboard input.
-        if focused {
+        if focused && !egui::Popup::is_any_open(ui.ctx()) {
             let (events, frame_mods) = ui.input(|i| (i.events.clone(), i.modifiers));
             // Modifiers held at each event: replay this frame's changes from the
             // previous frame's state (egui keeps only the state after the frame).

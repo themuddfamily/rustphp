@@ -1,4 +1,4 @@
-//! Pointer-only gutter intentions; source authority and destinations belong to App.
+//! Named gutter intentions; source authority and destinations belong to App.
 use egui::{Color32, Id, Rect, Sense, Ui};
 use rustpy_core::TextSize;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +36,7 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, id: Id, intent: Intent, color: Color
         egui::FontId::proportional(13.0),
         color,
     );
+    crate::a11y::button(&response, label);
     response.clone().on_hover_text(label);
     Output {
         intent: response.clicked().then_some(intent),

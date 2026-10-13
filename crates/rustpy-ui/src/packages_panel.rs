@@ -22,6 +22,7 @@ type VulnResult = Result<Vec<(String, Vec<rustpy_packages::Vulnerability>)>, Str
 
 #[derive(Default)]
 pub struct PackagesPanel {
+    accessibility_blocked: bool,
     pub interpreter: Option<PathBuf>,
     installed: Vec<InstalledPackage>,
     installed_rx: Option<Receiver<Result<Vec<InstalledPackage>, String>>>,
@@ -59,6 +60,21 @@ pub struct PackagesPanel {
 }
 
 impl PackagesPanel {
+    pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
+        self.accessibility_blocked = !available;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn testing_installed_catalog(
+        &mut self,
+        interpreter: PathBuf,
+        items: Vec<InstalledPackage>,
+    ) {
+        self.interpreter = Some(interpreter.clone());
+        self.loaded_for = Some(interpreter);
+        self.installed = items;
+    }
+
     /// Observational identity of the retained process owner; does not poll it.
     pub(crate) fn quit_process_state(&self) -> String {
         format!(
@@ -459,10 +475,26 @@ impl PackagesPanel {
                                 .get(&rustpy_packages::normalize_name(&name))
                                 .cloned();
                             let selected = self.selected.as_deref() == Some(name.as_str());
-                            let (rect, resp) = ui.allocate_exact_size(
+                            let (rect, _) = ui.allocate_exact_size(
                                 Vec2::new(ui.available_width(), 22.0),
-                                Sense::click(),
+                                Sense::hover(),
                             );
+                            let id = ui.id().with((
+                                "installed-package",
+                                &self.loaded_for,
+                                &self.interpreter,
+                                rustpy_packages::normalize_name(&name),
+                                &version,
+                            ));
+                            let resp = ui.interact(rect, id, Sense::click());
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::SelectableLabel,
+                                    !self.accessibility_blocked,
+                                    selected,
+                                    format!("{name} {version}"),
+                                )
+                            });
                             if selected {
                                 ui.painter().rect_filled(rect, 2.0, theme.selection_bg);
                             } else if resp.hovered() {
@@ -473,7 +505,7 @@ impl PackagesPanel {
                                 egui::Align2::LEFT_CENTER,
                                 &name,
                                 egui::FontId::proportional(13.0),
-                                if selected {
+                                if selected && !theme.high_contrast {
                                     egui::Color32::WHITE
                                 } else {
                                     theme.text
@@ -520,10 +552,14 @@ impl PackagesPanel {
                                     upgrade = Some(name.clone());
                                 }
                             }
-                            if resp.clicked() {
+                            if !self.accessibility_blocked && resp.clicked() {
                                 select = Some(name.clone());
                             }
-                            resp.context_menu(|ui| {
+                            crate::a11y::keyboard_context_menu_fallback(
+                                &resp,
+                                !self.accessibility_blocked,
+                            )
+                            .show(|ui| {
                                 if ui.button("Upgrade").clicked() {
                                     upgrade = Some(name.clone());
                                     ui.close();

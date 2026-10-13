@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use egui::{Color32, Sense, Vec2};
 use rustpy_console::{Completion, ConsoleEvent, ConsoleSession, History, VarInfo};
 
+use crate::a11y::Accessible;
 use crate::theme::UiTheme;
 
 #[derive(Clone)]
@@ -21,6 +22,9 @@ enum Line {
 pub struct PythonConsole {
     session: Option<ConsoleSession>,
     process_epoch: u64,
+    variables_epoch: u64,
+    tree_focus: Option<(egui::Id, u64)>,
+    accessibility_owner: bool,
     lines: Vec<Line>,
     pub input: String,
     buffer: String,
@@ -59,6 +63,9 @@ impl Default for PythonConsole {
         Self {
             session: None,
             process_epoch: 0,
+            variables_epoch: 0,
+            tree_focus: None,
+            accessibility_owner: true,
             lines: Vec::new(),
             input: String::new(),
             buffer: String::new(),
@@ -87,6 +94,39 @@ impl Default for PythonConsole {
 }
 
 impl PythonConsole {
+    pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
+        self.accessibility_owner = available;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn testing_variable_state(&self, expr: &str) -> (bool, bool) {
+        (
+            self.expanded.contains(expr),
+            self.children.contains_key(expr),
+        )
+    }
+
+    pub(crate) fn claims_tree_menu(
+        &self,
+        ctx: &egui::Context,
+        key: egui::Key,
+        mods: egui::Modifiers,
+    ) -> bool {
+        key == egui::Key::F10
+            && mods == egui::Modifiers::SHIFT
+            && self.is_running()
+            && self.show_variables
+            && !egui::Popup::is_any_open(ctx)
+            && self.tree_focus.is_some_and(|(id, epoch)| {
+                epoch == self.variables_epoch && ctx.memory(|memory| memory.has_focus(id))
+            })
+    }
+
+    fn retire_variable_focus(&mut self) {
+        self.variables_epoch = crate::app::window_lifecycle::next_process_owner();
+        self.tree_focus = None;
+    }
+
     /// Observational identity of the retained process owner; does not poll it.
     pub(crate) fn quit_process_state(&self) -> String {
         format!(
@@ -119,6 +159,7 @@ impl PythonConsole {
 
     /// Rerun (⟳): restarts the session, or asks the app to start a new one.
     fn rerun(&mut self) {
+        self.retire_variable_focus();
         match &mut self.session {
             Some(s) => {
                 s.restart();
@@ -141,6 +182,7 @@ impl PythonConsole {
         env: &[(String, String)],
         project_root: &Path,
     ) {
+        self.retire_variable_focus();
         self.start_attempted = true;
         self.start_requested = false;
         if let Some(s) = &mut self.session {
@@ -176,6 +218,7 @@ impl PythonConsole {
     }
 
     pub fn stop(&mut self) {
+        self.retire_variable_focus();
         if let Some(s) = &mut self.session {
             s.stop();
         }
@@ -368,7 +411,11 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                     self.completion_selected = 0;
                     self.completion_visible = !self.completions.is_empty();
                 }
-                ConsoleEvent::Vars { items, .. } => self.vars = items,
+                ConsoleEvent::Vars { items, .. } => {
+                    self.variables_epoch = crate::app::window_lifecycle::next_process_owner();
+                    self.tree_focus = None;
+                    self.vars = items;
+                }
                 ConsoleEvent::Children { name, items, .. } => {
                     self.children.insert(name, items);
                 }
@@ -434,7 +481,7 @@ print("##rustpy-table##" + __rustpy_table({expr}))
         ui.horizontal(|ui| {
             if ui
                 .button("⟳")
-                .on_hover_text("Rerun console (restart the interpreter)")
+                .icon_hint("Rerun console (restart the interpreter)")
                 .clicked()
             {
                 self.rerun();
@@ -524,7 +571,15 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                         Line::Input(t) => (">>> ", t.as_str(), theme.accent),
                         Line::Stdout(t) => ("", t.as_str(), theme.text),
                         Line::Stderr(t) => ("", t.as_str(), theme.error),
-                        Line::Result(t) => ("", t.as_str(), Color32::from_rgb(0x6A, 0xB0, 0xDE)),
+                        Line::Result(t) => (
+                            "",
+                            t.as_str(),
+                            if theme.high_contrast {
+                                theme.text
+                            } else {
+                                Color32::from_rgb(0x6A, 0xB0, 0xDE)
+                            },
+                        ),
                         Line::System(t) => ("", t.as_str(), theme.text_dim),
                     };
                     for (i, l) in text.lines().enumerate() {
@@ -563,6 +618,7 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                 resp.request_focus();
                 self.want_focus = false;
             }
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, running, "Python console prompt"));
             self.focused = resp.has_focus();
             if popup {
                 if keys.down {
@@ -678,6 +734,31 @@ print("##rustpy-table##" + __rustpy_table({expr}))
             }
             self.want_focus = true;
         }
+        if self.accessibility_owner && self.focused && !egui::Popup::is_any_open(ui.ctx()) {
+            let status = if self.completion_visible && !self.completions.is_empty() {
+                let item =
+                    &self.completions[self.completion_selected.min(self.completions.len() - 1)];
+                format!("Python console completion {} of {}. {}. {}. Up Down select, Enter or Tab accepts, Escape closes.",
+                    self.completion_selected + 1, self.completions.len().min(MAX_COMPLETIONS_SHOWN),
+                    item.name.chars().take(160).collect::<String>(), item.kind.chars().take(80).collect::<String>())
+            } else {
+                let output = self
+                    .lines
+                    .last()
+                    .map(|line| match line {
+                        Line::Input(text)
+                        | Line::Stdout(text)
+                        | Line::Stderr(text)
+                        | Line::Result(text)
+                        | Line::System(text) => text,
+                    })
+                    .map(|text| text.chars().take(160).collect::<String>())
+                    .unwrap_or_default();
+                format!("Python console {}. {}. Enter runs, Shift Enter inserts a newline, Up Down history, Ctrl Space completes.",
+                    if self.pending_exec.is_some() { "running input" } else if self.continuation { "continuation prompt" } else { "prompt" }, output)
+            };
+            crate::a11y::announce(ui.ctx(), input_id, &status);
+        }
         if running || self.pending_exec.is_some() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(60));
@@ -698,8 +779,30 @@ print("##rustpy-table##" + __rustpy_table({expr}))
             v.expr.clone()
         };
         let expanded = self.expanded.contains(&key);
-        let (rect, resp) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
+        let id = ui.id().with((
+            "python-variable",
+            self.process_epoch,
+            self.variables_epoch,
+            &key,
+        ));
+        let resp = ui.interact(rect, id, Sense::click());
+        let focused = resp.has_focus();
+        if focused {
+            self.tree_focus = Some((id, self.variables_epoch));
+        }
+        let available = self.accessibility_owner && self.is_running();
+        let label = format!(
+            "{} = {}. Type {}",
+            v.name.chars().take(160).collect::<String>(),
+            v.value.chars().take(320).collect::<String>(),
+            v.type_name.chars().take(80).collect::<String>()
+        );
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, available, &label));
+        if available && focused && !egui::Popup::is_any_open(ui.ctx()) {
+            crate::a11y::announce(ui.ctx(), id, &format!("{label}. Left collapses, Right expands, Enter toggles, Shift F10 opens actions."));
+        }
         if resp.hovered() {
             ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
         }
@@ -714,7 +817,9 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                 theme.text_dim,
             );
         }
-        let name_color = if v.is_module {
+        let name_color = if theme.high_contrast {
+            theme.text
+        } else if v.is_module {
             theme.text_dim
         } else {
             Color32::from_rgb(0xC8, 0x8F, 0xD6)
@@ -748,7 +853,7 @@ print("##rustpy-table##" + __rustpy_table({expr}))
             egui::FontId::proportional(11.0),
             theme.text_dim,
         );
-        resp.context_menu(|ui| {
+        crate::a11y::keyboard_context_menu(&resp, available).show(|ui| {
             if ui.button("View as table (SciView)").clicked() {
                 to_inspect.push(format!("##table##{key}"));
                 ui.close();
@@ -758,7 +863,18 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                 ui.close();
             }
         });
-        if resp.clicked() && v.has_children {
+        let keys = if available && focused && !egui::Popup::is_any_open(ui.ctx()) {
+            ui.input_mut(|input| {
+                (
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+                )
+            })
+        } else {
+            (false, false)
+        };
+        let toggle = available && resp.clicked(); // Enter/Space share the same current owner gate as pointer activation.
+        if v.has_children && (toggle || keys.0 && expanded || keys.1 && !expanded) {
             if expanded {
                 self.expanded.remove(&key);
             } else {
@@ -768,6 +884,13 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                 }
             }
         }
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_role(egui::accesskit::Role::TreeItem);
+            node.set_selected(focused);
+            if v.has_children {
+                node.set_expanded(self.expanded.contains(&key));
+            }
+        });
         resp.on_hover_text(&v.value);
         if expanded {
             match self.children.get(&key).cloned() {

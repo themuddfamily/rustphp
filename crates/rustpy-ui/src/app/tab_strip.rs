@@ -429,6 +429,7 @@ impl IdeApp {
     /// too); the active tab is scrolled into view when it changes.
     pub(super) fn tab_bar(&mut self, ui: &mut egui::Ui, group: u8) {
         let group_active = self.group_active_tab(group);
+        let menu_available = self.line_actions_owner_available(ui.ctx());
         let theme = self.theme.clone();
         let bar_h = 30.0;
         let (bar_rect, _) =
@@ -634,46 +635,53 @@ impl IdeApp {
                         Some(p) => resp.on_hover_text(p.display().to_string()),
                         None => resp,
                     };
-                    resp.context_menu(|ui| {
-                        let mut item = |ui: &mut egui::Ui, text: &str, ev: TabEvent| {
-                            if ui.button(text).clicked() {
-                                events.push(ev);
-                                ui.close();
-                            }
-                        };
-                        item(ui, "Close", TabEvent::Close(i));
-                        item(ui, "Close Other Tabs", TabEvent::CloseOthers(i));
-                        item(ui, "Close All Tabs", TabEvent::CloseAll(group));
-                        item(
-                            ui,
-                            "Close All but Pinned",
-                            TabEvent::CloseAllButPinned(group),
-                        );
-                        item(ui, "Close Tabs to the Left", TabEvent::CloseLeft(i));
-                        item(ui, "Close Tabs to the Right", TabEvent::CloseRight(i));
-                        ui.separator();
-                        item(
-                            ui,
-                            if pinned { "Unpin Tab" } else { "Pin Tab" },
-                            TabEvent::TogglePin(i),
-                        );
-                        ui.separator();
-                        item(ui, "Split Right", TabEvent::SplitRight(i));
-                        item(ui, "Split Down", TabEvent::SplitDown(i));
-                        if split {
+                    let menu_authority = egui::Id::new((
+                        tab.view.id,
+                        tab.state.doc.identity(),
+                        tab.state.doc.version(),
+                        &tab.state.path,
+                    ));
+                    crate::a11y::bound_keyboard_context_menu(&resp, menu_available, menu_authority)
+                        .show(|ui| {
+                            let mut item = |ui: &mut egui::Ui, text: &str, ev: TabEvent| {
+                                if ui.button(text).clicked() {
+                                    events.push(ev);
+                                    ui.close();
+                                }
+                            };
+                            item(ui, "Close", TabEvent::Close(i));
+                            item(ui, "Close Other Tabs", TabEvent::CloseOthers(i));
+                            item(ui, "Close All Tabs", TabEvent::CloseAll(group));
                             item(
                                 ui,
-                                "Move to Opposite Group",
-                                TabEvent::MoveToOppositeGroup(i),
+                                "Close All but Pinned",
+                                TabEvent::CloseAllButPinned(group),
                             );
-                        }
-                        if has_path {
+                            item(ui, "Close Tabs to the Left", TabEvent::CloseLeft(i));
+                            item(ui, "Close Tabs to the Right", TabEvent::CloseRight(i));
                             ui.separator();
-                            item(ui, "Copy Path…", TabEvent::CopyPath(i));
-                            item(ui, "Copy Reference", TabEvent::CopyReference(i));
-                            item(ui, "Select in Project View", TabEvent::SelectInProject(i));
-                        }
-                    });
+                            item(
+                                ui,
+                                if pinned { "Unpin Tab" } else { "Pin Tab" },
+                                TabEvent::TogglePin(i),
+                            );
+                            ui.separator();
+                            item(ui, "Split Right", TabEvent::SplitRight(i));
+                            item(ui, "Split Down", TabEvent::SplitDown(i));
+                            if split {
+                                item(
+                                    ui,
+                                    "Move to Opposite Group",
+                                    TabEvent::MoveToOppositeGroup(i),
+                                );
+                            }
+                            if has_path {
+                                ui.separator();
+                                item(ui, "Copy Path…", TabEvent::CopyPath(i));
+                                item(ui, "Copy Reference", TabEvent::CopyReference(i));
+                                item(ui, "Select in Project View", TabEvent::SelectInProject(i));
+                            }
+                        });
                 }
             });
         // Dropping past the last tab (or into an empty strip) appends the tab.
@@ -752,6 +760,116 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_tab_menu_follows_editor_identity_through_reorder_and_retires_reset() {
+        fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+            vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                },
+            ]
+        }
+        fn frame(
+            app: &mut IdeApp,
+            ctx: &egui::Context,
+            events: Vec<egui::Event>,
+        ) -> egui::accesskit::TreeUpdate {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.tab_bar(ui, 0);
+                },
+            );
+            let update = output.platform_output.accesskit_update.clone().unwrap();
+            output.drop_without_applying_deltas();
+            update
+        }
+        let (directory, paths) = temp_files("keyboard-menu-π", &["first.py", "other.py"]);
+        let mut app = app_with(&paths);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![]);
+        let mut found = false;
+        for _ in 0..20 {
+            let update = frame(&mut app, &ctx, key(egui::Key::Tab, egui::Modifiers::NONE));
+            found = update.nodes.iter().any(|(id, node)| {
+                node.role() == egui::accesskit::Role::Tab
+                    && node.label().is_some_and(|label| label.contains("first.py"))
+                    && ctx
+                        .memory(|memory| memory.focused())
+                        .is_some_and(|focus| focus.accesskit_id() == *id)
+            });
+            if found {
+                break;
+            }
+        }
+        assert!(found, "real Tab reaches the named first tab");
+        let focused = ctx.memory(|memory| memory.focused()).unwrap();
+        let editor = app
+            .tabs
+            .iter()
+            .find(|tab| tab.state.path.as_ref() == Some(&paths[0]))
+            .unwrap()
+            .view
+            .id;
+        app.tabs.swap(0, 1);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(focused),
+            "focus follows editor, not ordinal"
+        );
+        frame(
+            &mut app,
+            &ctx,
+            key(egui::Key::F10, egui::Modifiers::CTRL | egui::Modifiers::ALT),
+        );
+        let update = frame(&mut app, &ctx, vec![]);
+        for label in ["Close Other Tabs", "Split Right", "Copy Path…"] {
+            assert!(
+                update
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(label)),
+                "existing menu exposes {label}"
+            );
+        }
+        assert!(egui::Popup::is_any_open(&ctx));
+        let index = app
+            .tabs
+            .iter()
+            .position(|tab| tab.view.id == editor)
+            .unwrap();
+        app.tabs[index].state.doc.reset("replacement = '😀'\n");
+        frame(&mut app, &ctx, vec![]);
+        assert!(
+            !egui::Popup::is_any_open(&ctx),
+            "same tab ID cannot preserve a stale document menu"
+        );
+        assert_eq!(app.tabs[index].state.doc.text(), "replacement = '😀'\n");
+        assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "# first.py\n");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn copy_menus_use_clicked_background_tab_without_activation() {

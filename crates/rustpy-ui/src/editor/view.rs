@@ -113,6 +113,54 @@ struct DocAnchor {
 }
 
 impl EditorView {
+    /// Keyboard equivalent of the painted color tooltip, using only the current
+    /// View cache. Eight colors per page keeps long declaration lines bounded.
+    pub(crate) fn cached_line_color_information(
+        &self,
+        state: &EditorState,
+        line: usize,
+        page: usize,
+    ) -> Option<(String, usize)> {
+        let (id, version, language, large, colors) = self.color_cache.as_ref()?;
+        if *id != state.doc.identity()
+            || *version != state.doc.version()
+            || *language != state.language
+            || *large != state.is_large_file()
+            || line >= state.doc.line_count()
+        {
+            return None;
+        }
+        let range = state.doc.line_range(line);
+        let start = colors.partition_point(|color| color.range.start() < range.start());
+        let end = colors.partition_point(|color| color.range.start() < range.end());
+        let count = end - start;
+        if count == 0 {
+            return Some(("No source color previews on this line.".into(), 1));
+        }
+        let pages = count.div_ceil(8);
+        let page = page.min(pages - 1);
+        let mut text = format!(
+            "Source colors: page {} of {pages}; {count} colors.\n",
+            page + 1
+        );
+        for color in colors[start..end].iter().skip(page * 8).take(8) {
+            let source: String = state
+                .doc
+                .rope()
+                .byte_slice(usize::from(color.range.start())..usize::from(color.range.end()))
+                .chars()
+                .take(160)
+                .collect();
+            text.push_str(&format!(
+                "{source}: RGBA({}, {}, {}, {})\n",
+                color.rgba[0], color.rgba[1], color.rgba[2], color.rgba[3]
+            ));
+        }
+        if pages > 1 {
+            text.push_str("Page Up and Page Down show previous and next source colors.");
+        }
+        Some((text, pages))
+    }
     pub fn new(id: egui::Id) -> Self {
         Self {
             id,
@@ -1568,6 +1616,7 @@ pub fn show(
                 paint_breakpoint(&painter, c, *glyph, rgb(cfg.scheme.editor.gutter_background));
                 // The glyph takes its own clicks: click removes, right-click edits.
                 let r = ui.interact(Rect::from_center_size(c, Vec2::new(16.0, line_h)), view.id.with(("bp", line)), Sense::click());
+                crate::a11y::button(&r, &format!("Remove breakpoint on line {}", line + 1));
                 if r.clicked() {
                     events.push(ViewEvent::GutterClick(line));
                 }
@@ -1605,6 +1654,7 @@ pub fn show(
                 let has_bp = cfg.breakpoints.iter().any(|(l, _)| *l == line);
                 let icon = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + color_preview_w + actions_w + if has_bp { 22.0 } else { 9.0 }, y), Vec2::splat(12.0));
                 let r = ui.interact(icon, view.id.with(("run", line)), Sense::click());
+                crate::a11y::button(&r, &format!("Run actions for line {}", line + 1));
                 let c = if r.hovered() { Color32::from_rgb(0x6C, 0xC6, 0x6C) } else { Color32::from_rgb(0x59, 0xA8, 0x69) };
                 let tri = [Pos2::new(icon.left() + 2.0, icon.top() + 1.0), Pos2::new(icon.right() - 1.0, icon.center().y), Pos2::new(icon.left() + 2.0, icon.bottom() - 1.0)];
                 painter.add(egui::Shape::convex_polygon(tri.to_vec(), c, Stroke::NONE));
@@ -1647,6 +1697,7 @@ pub fn show(
             if let Some((folded, _)) = fold_starts.get(&line).filter(|_| !rendered_doc) {
                 let marker = Rect::from_center_size(Pos2::new(gutter_rect.right() - 8.0, y), Vec2::splat(11.0));
                 let r = ui.interact(marker, view.id.with(("fold", line)), Sense::click());
+                crate::a11y::button(&r, &format!("{} region on line {}", if *folded { "Expand" } else { "Collapse" }, line + 1));
                 if *folded || gutter_hovered || r.hovered() {
                     let c = rgb(cfg.scheme.editor.line_number_current);
                     painter.rect_stroke(marker, 2.0, Stroke::new(1.0, c), egui::StrokeKind::Inside);
@@ -1997,7 +2048,14 @@ pub fn show(
             }
         }
         let is_python = state.language == super::Language::Python;
-        if !vision_pointer { resp.context_menu(|ui| {
+        if !vision_pointer {
+            let menu_carets: Vec<_> = (0..state.carets.len()).map(|index| {
+                let caret = state.virtual_caret(index);
+                (caret.anchor.line, caret.anchor.column, caret.head.line, caret.head.column)
+            }).collect();
+            let menu_authority = egui::Id::new((state.doc.identity(), state.doc.version(),
+                &state.path, state.language, state.column_mode, menu_carets));
+            crate::a11y::bound_keyboard_context_menu(&resp, cfg.keyboard, menu_authority).show(|ui| {
             let has_cells = is_python && state.doc.rope().lines().any(|l| l.chars().next() == Some('#') && super::console_code::is_cell_marker(&l.to_string()));
             // Translates the submenu titles (action texts translate themselves).
             let ui = &mut crate::i18n::LocalizedUi::new(ui);
@@ -2311,6 +2369,7 @@ pub fn show(
             }
             state.scroll_to_caret = false;
         }
+        super::accessibility::editor(&resp, state, focused);
     });
     // The line to keep in place next frame (unless this frame edited the text):
     // the caret's while it is on screen, else the first line shown.
@@ -3922,3 +3981,7 @@ mod gutter_actions_tests;
 #[cfg(test)]
 #[path = "view_todo_tests.rs"]
 mod todo_tests;
+
+#[cfg(test)]
+#[path = "view_accessibility_tests.rs"]
+mod accessibility_tests;

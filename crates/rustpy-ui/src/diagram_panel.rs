@@ -32,10 +32,14 @@ pub struct DiagramPanel {
     pub pan: Vec2,
     pub positions: HashMap<String, Pos2>,
     pub dragging: Option<String>,
+    selected: usize,
+    focus_requested: bool,
 }
 
 impl DiagramPanel {
     pub fn set(&mut self, title: String, classes: Vec<DiagramClass>) {
+        self.selected = 0;
+        self.focus_requested = true;
         self.title = title;
         self.classes = classes;
         self.positions.clear();
@@ -43,6 +47,11 @@ impl DiagramPanel {
         self.pan = Vec2::ZERO;
         self.show_members = true;
         self.layout();
+    }
+
+    /// Keyboard activation can enter the panel without a pointer click.
+    pub fn request_focus(&mut self) {
+        self.focus_requested = true;
     }
 
     /// Layered layout: depth = longest path to a root (class without known bases).
@@ -102,6 +111,8 @@ impl DiagramPanel {
             ui.label(egui::RichText::new("Diagram: open a Python file and use Navigate → Show Diagram (Ctrl+Alt+Shift+U).").color(theme.text_dim));
             return events;
         }
+        self.selected = self.selected.min(self.classes.len() - 1);
+        let mut keyboard_navigation = false;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(&self.title).strong());
             ui.checkbox(&mut self.show_members, "Members");
@@ -115,6 +126,57 @@ impl DiagramPanel {
                     .small(),
             );
         });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Previous class").clicked() {
+                self.selected = (self.selected + self.classes.len() - 1) % self.classes.len();
+            }
+            if ui.button("Next class").clicked() {
+                self.selected = (self.selected + 1) % self.classes.len();
+            }
+            ui.label(format!(
+                "Class {} of {}: {}",
+                self.selected + 1,
+                self.classes.len(),
+                self.classes[self.selected].name
+            ));
+            let open = ui.button("Open selected class");
+            if std::mem::take(&mut self.focus_requested) {
+                open.request_focus();
+            }
+            keyboard_navigation = open.clicked();
+            ui.add(egui::Slider::new(&mut self.zoom, 0.4..=2.5).text("Diagram zoom"));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Diagram pan");
+            ui.add(
+                egui::DragValue::new(&mut self.pan.x)
+                    .range(-100_000.0..=100_000.0)
+                    .prefix("Horizontal: "),
+            );
+            ui.add(
+                egui::DragValue::new(&mut self.pan.y)
+                    .range(-100_000.0..=100_000.0)
+                    .prefix("Vertical: "),
+            );
+            let name = &self.classes[self.selected].name;
+            if let Some(pos) = self.positions.get_mut(name) {
+                ui.label("Selected class position");
+                ui.add(
+                    egui::DragValue::new(&mut pos.x)
+                        .range(-100_000.0..=100_000.0)
+                        .prefix("X: "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut pos.y)
+                        .range(-100_000.0..=100_000.0)
+                        .prefix("Y: "),
+                );
+            }
+        });
+        if keyboard_navigation {
+            let class = &self.classes[self.selected];
+            events.push(DiagramEvent::Navigate(class.path.clone(), class.range));
+        }
         ui.separator();
         let avail = ui.available_rect_before_wrap();
         let (rect, resp) = ui.allocate_exact_size(avail.size(), Sense::click_and_drag());
@@ -173,6 +235,19 @@ impl DiagramPanel {
             let r = rects[&c.name];
             let id = ui.id().with(("uml", &c.name));
             let box_resp = ui.interact(r, id, Sense::click_and_drag());
+            box_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Other,
+                    true,
+                    format!(
+                        "Class {}. Bases: {}. Fields: {}. Methods: {}",
+                        c.name,
+                        c.bases.join(", "),
+                        c.fields.join(", "),
+                        c.methods.join(", ")
+                    ),
+                )
+            });
             if box_resp.drag_started() {
                 self.dragging = Some(c.name.clone());
             }
@@ -200,13 +275,25 @@ impl DiagramPanel {
                 egui::StrokeKind::Outside,
             );
             let header = Rect::from_min_size(r.min, Vec2::new(r.width(), row_h + 6.0 * zoom));
-            painter.rect_filled(header, 4.0, Color32::from_rgb(0x4A, 0x88, 0xC7));
+            painter.rect_filled(
+                header,
+                4.0,
+                if theme.high_contrast {
+                    theme.panel_bg
+                } else {
+                    Color32::from_rgb(0x4A, 0x88, 0xC7)
+                },
+            );
             painter.text(
                 header.center(),
                 egui::Align2::CENTER_CENTER,
                 &c.name,
                 egui::FontId::proportional(13.0 * zoom),
-                Color32::WHITE,
+                if theme.high_contrast {
+                    theme.text
+                } else {
+                    Color32::WHITE
+                },
             );
             if self.show_members {
                 let mut y = header.bottom() + 2.0 * zoom;
@@ -263,5 +350,74 @@ impl DiagramPanel {
             self.zoom = (self.zoom * if scroll > 0.0 { 1.1 } else { 0.9 }).clamp(0.4, 2.5);
         }
         events
+    }
+}
+
+#[cfg(test)]
+mod accessibility_tests {
+    use super::*;
+    #[test]
+    fn actual_keyboard_button_opens_unicode_class_and_painted_nodes_are_named() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        let range = TextRange::new(rustpy_core::TextSize::new(0), rustpy_core::TextSize::new(8));
+        let mut panel = DiagramPanel::default();
+        panel.set(
+            "Unicode diagram".into(),
+            vec![DiagramClass {
+                name: "πClass".into(),
+                path: PathBuf::from("π.py"),
+                range,
+                bases: vec!["Base".into()],
+                fields: vec!["value".into()],
+                methods: vec!["method".into()],
+            }],
+        );
+        let mut got = Vec::new();
+        let mut nodes = Vec::new();
+        for (time, key) in [(0.0, false), (0.1, false), (0.2, true)] {
+            let events = if key {
+                vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]
+            } else {
+                vec![]
+            };
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| got.extend(panel.ui(ui, &UiTheme::high_contrast())),
+            );
+            nodes.extend(
+                output
+                    .platform_output
+                    .accesskit_update
+                    .clone()
+                    .unwrap()
+                    .nodes,
+            );
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            matches!(&got[..], [DiagramEvent::Navigate(path, r)] if path == &PathBuf::from("π.py") && *r == range)
+        );
+        assert!(nodes
+            .iter()
+            .any(|(_, n)| n.label()
+                == Some("Class πClass. Bases: Base. Fields: value. Methods: method")));
+        assert!(nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Open selected class")));
+        assert_eq!(panel.classes[0].range, range);
+        assert_eq!(panel.zoom, 1.0);
     }
 }

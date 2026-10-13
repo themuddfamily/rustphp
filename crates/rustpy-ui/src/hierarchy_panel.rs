@@ -39,6 +39,8 @@ pub enum HierarchyEvent {
 
 #[derive(Default)]
 pub struct HierarchyPanel {
+    accessibility_blocked: bool,
+    tree_epoch: u64,
     pub kind: Option<HierarchyKind>,
     pub root_title: String,
     pub roots: Vec<HierarchyNode>,
@@ -48,7 +50,12 @@ pub struct HierarchyPanel {
 }
 
 impl HierarchyPanel {
+    pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
+        self.accessibility_blocked = !available;
+    }
+
     pub fn set(&mut self, kind: HierarchyKind, title: String, roots: Vec<HierarchyNode>) {
+        self.tree_epoch = crate::app::window_lifecycle::next_process_owner();
         self.kind = Some(kind);
         self.root_title = title;
         self.roots = roots;
@@ -116,8 +123,8 @@ impl HierarchyPanel {
                 if roots.is_empty() {
                     ui.label(egui::RichText::new("Nothing found").color(theme.text_dim));
                 }
-                for r in &roots {
-                    self.node_ui(ui, theme, r, 0, kind, &mut events);
+                for (index, r) in roots.iter().enumerate() {
+                    ui.push_id(index, |ui| self.node_ui(ui, theme, r, 0, kind, &mut events));
                 }
             });
         events
@@ -136,10 +143,56 @@ impl HierarchyPanel {
         let lazy = matches!(kind, HierarchyKind::Callers | HierarchyKind::Callees);
         let can_expand = !node.children.is_empty() || (lazy && !self.expanded_calls.contains(&key));
         let collapsed = self.collapsed.contains(&key);
-        let (rect, resp) = ui.allocate_exact_size(
+        let (rect, _) = ui.allocate_exact_size(
             Vec2::new(ui.available_width().max(300.0), 22.0),
-            Sense::click(),
+            Sense::hover(),
         );
+        let id = ui
+            .id()
+            .with(("hierarchy-node", self.tree_epoch, kind.title(), &key));
+        let resp = ui.interact(rect, id, Sense::click());
+        let available = !self.accessibility_blocked;
+        let label = format!(
+            "{}. {}. {}",
+            node.name.chars().take(160).collect::<String>(),
+            node.detail.chars().take(160).collect::<String>(),
+            node.path.display()
+        );
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, available, &label));
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_role(egui::accesskit::Role::TreeItem);
+            node.set_selected(resp.has_focus());
+            if can_expand {
+                node.set_expanded(!collapsed && !(lazy && node.children.is_empty()));
+            }
+        });
+        let (left, right) = if available && resp.has_focus() && !egui::Popup::is_any_open(ui.ctx())
+        {
+            crate::a11y::announce(
+                ui.ctx(),
+                id,
+                &format!("{label}. Enter opens source, Left collapses, Right expands."),
+            );
+            ui.input_mut(|input| {
+                (
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+                )
+            })
+        } else {
+            (false, false)
+        };
+        if can_expand && left {
+            self.collapsed.insert(key.clone());
+        }
+        if can_expand && right {
+            if lazy && node.children.is_empty() && !self.expanded_calls.contains(&key) {
+                events.push(HierarchyEvent::Expand(node.path.clone(), node.range, kind));
+            } else {
+                self.collapsed.remove(&key);
+            }
+        }
+
         if resp.hovered() {
             ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
         }
@@ -158,11 +211,15 @@ impl HierarchyPanel {
                 theme.text_dim,
             );
         }
-        let icon_color = match kind {
-            HierarchyKind::Supertypes | HierarchyKind::Subtypes => {
-                Color32::from_rgb(0x4A, 0x88, 0xC7)
+        let icon_color = if theme.high_contrast {
+            theme.text
+        } else {
+            match kind {
+                HierarchyKind::Supertypes | HierarchyKind::Subtypes => {
+                    Color32::from_rgb(0x4A, 0x88, 0xC7)
+                }
+                _ => Color32::from_rgb(0x59, 0xA8, 0x69),
             }
-            _ => Color32::from_rgb(0x59, 0xA8, 0x69),
         };
         let icon_rect =
             egui::Rect::from_center_size(egui::Pos2::new(x + 20.0, y), Vec2::splat(12.0));
@@ -177,7 +234,11 @@ impl HierarchyPanel {
                 "f"
             },
             egui::FontId::proportional(9.0),
-            Color32::WHITE,
+            if theme.high_contrast {
+                theme.panel_bg
+            } else {
+                Color32::WHITE
+            },
         );
         let name_galley = ui.fonts_mut(|f| {
             f.layout_no_wrap(
@@ -200,8 +261,9 @@ impl HierarchyPanel {
                 theme.text_dim,
             );
         }
-        if resp.clicked() {
-            let on_arrow = ui.input(|i| i.pointer.interact_pos().is_some_and(|p| p.x < x + 14.0));
+        if available && resp.clicked() {
+            let on_arrow = resp.clicked_by(egui::PointerButton::Primary)
+                && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| p.x < x + 14.0));
             if can_expand && on_arrow {
                 if lazy && node.children.is_empty() && !self.expanded_calls.contains(&key) {
                     events.push(HierarchyEvent::Expand(node.path.clone(), node.range, kind));
@@ -214,7 +276,8 @@ impl HierarchyPanel {
                 events.push(HierarchyEvent::Navigate(node.path.clone(), node.range));
             }
         }
-        if resp.double_clicked()
+        if available
+            && resp.double_clicked()
             && lazy
             && node.children.is_empty()
             && !self.expanded_calls.contains(&key)
@@ -222,8 +285,10 @@ impl HierarchyPanel {
             events.push(HierarchyEvent::Expand(node.path.clone(), node.range, kind));
         }
         if !collapsed {
-            for c in &node.children {
-                self.node_ui(ui, theme, c, depth + 1, kind, events);
+            for (index, c) in node.children.iter().enumerate() {
+                ui.push_id((id, index), |ui| {
+                    self.node_ui(ui, theme, c, depth + 1, kind, events)
+                });
             }
         }
     }

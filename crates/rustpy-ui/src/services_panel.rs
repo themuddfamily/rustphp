@@ -46,6 +46,8 @@ pub struct ServicesInput<'a> {
 
 #[derive(Default)]
 pub struct ServicesPanel {
+    accessibility_blocked: bool,
+    menu_owner: Option<(egui::Id, bool, String)>,
     pub selected_config: Option<String>,
     pub docker: DockerState,
 }
@@ -103,6 +105,39 @@ fn kind_group(kind: &RunConfigKind) -> &'static str {
 }
 
 impl ServicesPanel {
+    pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
+        self.accessibility_blocked = !available;
+        if !available {
+            self.menu_owner = None;
+        }
+    }
+    pub(crate) fn claims_context_menu(
+        &self,
+        ctx: &egui::Context,
+        key: egui::Key,
+        mods: egui::Modifiers,
+    ) -> bool {
+        if self.accessibility_blocked
+            || key != egui::Key::F10
+            || mods != egui::Modifiers::SHIFT
+            || egui::Popup::is_any_open(ctx)
+        {
+            return false;
+        }
+        let Some((focus, image, id)) = &self.menu_owner else {
+            return false;
+        };
+        let Some(Ok(snapshot)) = &self.docker.snapshot else {
+            return false;
+        };
+        ctx.memory(|memory| memory.has_focus(*focus))
+            && if *image {
+                snapshot.images.iter().any(|item| &item.id == id)
+            } else {
+                snapshot.containers.iter().any(|item| &item.id == id)
+            }
+    }
+
     fn docker_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, events: &mut Vec<ServicesEvent>) {
         use rustpy_docker::{compose_args, container_args, ContainerAction};
         let now = ui.input(|i| i.time);
@@ -138,54 +173,116 @@ impl ServicesPanel {
                         .default_open(true)
                         .show(ui, |ui| {
                             for c in &snap.containers {
-                                ui.horizontal(|ui| {
-                                    let color = if c.is_running() {
-                                        theme.success
-                                    } else {
-                                        theme.text_dim
-                                    };
-                                    ui.painter().circle_filled(
-                                        ui.cursor().left_top() + Vec2::new(4.0, 10.0),
-                                        4.0,
-                                        color,
-                                    );
-                                    ui.add_space(12.0);
-                                    let resp = ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&c.names).color(theme.text),
-                                        )
-                                        .sense(Sense::click()),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} · {}{}",
-                                            c.image,
-                                            c.status,
-                                            if c.ports.is_empty() {
-                                                String::new()
-                                            } else {
-                                                format!(" · {}", c.ports)
+                                ui.push_id(("docker-container", &c.id), |ui| {
+                                    ui.horizontal(|ui| {
+                                        let color = if c.is_running() {
+                                            theme.success
+                                        } else {
+                                            theme.text_dim
+                                        };
+                                        ui.painter().circle_filled(
+                                            ui.cursor().left_top() + Vec2::new(4.0, 10.0),
+                                            4.0,
+                                            color,
+                                        );
+                                        ui.add_space(12.0);
+                                        let resp = ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&c.names).color(theme.text),
+                                            )
+                                            .sense(Sense::click()),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{} · {}{}",
+                                                c.image,
+                                                c.status,
+                                                if c.ports.is_empty() {
+                                                    String::new()
+                                                } else {
+                                                    format!(" · {}", c.ports)
+                                                }
+                                            ))
+                                            .color(theme.text_dim)
+                                            .small(),
+                                        );
+                                        let id = c.id.chars().take(12).collect::<String>();
+                                        if c.is_running() {
+                                            if ui.small_button("Stop").clicked() {
+                                                events.push(ServicesEvent::Docker(container_args(
+                                                    ContainerAction::Stop,
+                                                    &id,
+                                                )));
                                             }
-                                        ))
-                                        .color(theme.text_dim)
-                                        .small(),
-                                    );
-                                    let id = c.id.chars().take(12).collect::<String>();
-                                    if c.is_running() {
-                                        if ui.small_button("Stop").clicked() {
+                                        } else if ui.small_button("Start").clicked() {
                                             events.push(ServicesEvent::Docker(container_args(
-                                                ContainerAction::Stop,
+                                                ContainerAction::Start,
                                                 &id,
                                             )));
                                         }
-                                    } else if ui.small_button("Start").clicked() {
-                                        events.push(ServicesEvent::Docker(container_args(
-                                            ContainerAction::Start,
-                                            &id,
-                                        )));
-                                    }
-                                    resp.context_menu(|ui| {
-                                        if ui.button("Show Log").clicked() {
+                                        if resp.has_focus() {
+                                            self.menu_owner = Some((resp.id, false, c.id.clone()));
+                                        }
+                                        crate::a11y::keyboard_context_menu(
+                                            &resp,
+                                            !self.accessibility_blocked,
+                                        )
+                                        .show(|ui| {
+                                            if ui.button("Show Log").clicked() {
+                                                events.push(ServicesEvent::DockerTerminal(
+                                                    format!("log: {}", c.names),
+                                                    vec![
+                                                        "logs".into(),
+                                                        "-f".into(),
+                                                        "--tail".into(),
+                                                        "500".into(),
+                                                        id.clone(),
+                                                    ],
+                                                ));
+                                                ui.close();
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    c.is_running(),
+                                                    egui::Button::new("Open Shell (exec sh)"),
+                                                )
+                                                .clicked()
+                                            {
+                                                events.push(ServicesEvent::DockerTerminal(
+                                                    format!("exec: {}", c.names),
+                                                    vec![
+                                                        "exec".into(),
+                                                        "-it".into(),
+                                                        id.clone(),
+                                                        "sh".into(),
+                                                    ],
+                                                ));
+                                                ui.close();
+                                            }
+                                            if ui.button("Restart").clicked() {
+                                                events.push(ServicesEvent::Docker(container_args(
+                                                    ContainerAction::Restart,
+                                                    &id,
+                                                )));
+                                                ui.close();
+                                            }
+                                            if ui.button("Inspect").clicked() {
+                                                events.push(ServicesEvent::DockerTerminal(
+                                                    format!("inspect: {}", c.names),
+                                                    vec!["inspect".into(), id.clone()],
+                                                ));
+                                                ui.close();
+                                            }
+                                            ui.separator();
+                                            if ui.button("Delete").clicked() {
+                                                events.push(ServicesEvent::Docker(container_args(
+                                                    ContainerAction::Remove,
+                                                    &id,
+                                                )));
+                                                ui.close();
+                                            }
+                                        });
+                                        if resp.double_clicked() {
                                             events.push(ServicesEvent::DockerTerminal(
                                                 format!("log: {}", c.names),
                                                 vec![
@@ -196,61 +293,8 @@ impl ServicesPanel {
                                                     id.clone(),
                                                 ],
                                             ));
-                                            ui.close();
                                         }
-                                        if ui
-                                            .add_enabled(
-                                                c.is_running(),
-                                                egui::Button::new("Open Shell (exec sh)"),
-                                            )
-                                            .clicked()
-                                        {
-                                            events.push(ServicesEvent::DockerTerminal(
-                                                format!("exec: {}", c.names),
-                                                vec![
-                                                    "exec".into(),
-                                                    "-it".into(),
-                                                    id.clone(),
-                                                    "sh".into(),
-                                                ],
-                                            ));
-                                            ui.close();
-                                        }
-                                        if ui.button("Restart").clicked() {
-                                            events.push(ServicesEvent::Docker(container_args(
-                                                ContainerAction::Restart,
-                                                &id,
-                                            )));
-                                            ui.close();
-                                        }
-                                        if ui.button("Inspect").clicked() {
-                                            events.push(ServicesEvent::DockerTerminal(
-                                                format!("inspect: {}", c.names),
-                                                vec!["inspect".into(), id.clone()],
-                                            ));
-                                            ui.close();
-                                        }
-                                        ui.separator();
-                                        if ui.button("Delete").clicked() {
-                                            events.push(ServicesEvent::Docker(container_args(
-                                                ContainerAction::Remove,
-                                                &id,
-                                            )));
-                                            ui.close();
-                                        }
-                                    });
-                                    if resp.double_clicked() {
-                                        events.push(ServicesEvent::DockerTerminal(
-                                            format!("log: {}", c.names),
-                                            vec![
-                                                "logs".into(),
-                                                "-f".into(),
-                                                "--tail".into(),
-                                                "500".into(),
-                                                id.clone(),
-                                            ],
-                                        ));
-                                    }
+                                    })
                                 });
                             }
                         });
@@ -258,48 +302,59 @@ impl ServicesPanel {
                         .id_salt("svc_docker_images")
                         .show(ui, |ui| {
                             for im in &snap.images {
-                                ui.horizontal(|ui| {
-                                    let r = im.reference();
-                                    let resp = ui.add(
-                                        egui::Label::new(egui::RichText::new(&r).color(theme.text))
+                                ui.push_id(("docker-image", &im.id), |ui| {
+                                    ui.horizontal(|ui| {
+                                        let r = im.reference();
+                                        let resp = ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&r).color(theme.text),
+                                            )
                                             .sense(Sense::click()),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} · {}",
-                                            im.size, im.created_since
-                                        ))
-                                        .color(theme.text_dim)
-                                        .small(),
-                                    );
-                                    resp.context_menu(|ui| {
-                                        if ui.button("Create and Run Container").clicked() {
-                                            events.push(ServicesEvent::DockerTerminal(
-                                                format!("run: {r}"),
-                                                vec![
-                                                    "run".into(),
-                                                    "--rm".into(),
-                                                    "-it".into(),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{} · {}",
+                                                im.size, im.created_since
+                                            ))
+                                            .color(theme.text_dim)
+                                            .small(),
+                                        );
+                                        if resp.has_focus() {
+                                            self.menu_owner = Some((resp.id, true, im.id.clone()));
+                                        }
+                                        crate::a11y::keyboard_context_menu(
+                                            &resp,
+                                            !self.accessibility_blocked,
+                                        )
+                                        .show(|ui| {
+                                            if ui.button("Create and Run Container").clicked() {
+                                                events.push(ServicesEvent::DockerTerminal(
+                                                    format!("run: {r}"),
+                                                    vec![
+                                                        "run".into(),
+                                                        "--rm".into(),
+                                                        "-it".into(),
+                                                        r.clone(),
+                                                    ],
+                                                ));
+                                                ui.close();
+                                            }
+                                            if ui.button("Pull").clicked() {
+                                                events.push(ServicesEvent::DockerTerminal(
+                                                    format!("pull: {r}"),
+                                                    vec!["pull".into(), r.clone()],
+                                                ));
+                                                ui.close();
+                                            }
+                                            if ui.button("Delete").clicked() {
+                                                events.push(ServicesEvent::Docker(vec![
+                                                    "rmi".into(),
                                                     r.clone(),
-                                                ],
-                                            ));
-                                            ui.close();
-                                        }
-                                        if ui.button("Pull").clicked() {
-                                            events.push(ServicesEvent::DockerTerminal(
-                                                format!("pull: {r}"),
-                                                vec!["pull".into(), r.clone()],
-                                            ));
-                                            ui.close();
-                                        }
-                                        if ui.button("Delete").clicked() {
-                                            events.push(ServicesEvent::Docker(vec![
-                                                "rmi".into(),
-                                                r.clone(),
-                                            ]));
-                                            ui.close();
-                                        }
-                                    });
+                                                ]));
+                                                ui.close();
+                                            }
+                                        });
+                                    })
                                 });
                             }
                         });

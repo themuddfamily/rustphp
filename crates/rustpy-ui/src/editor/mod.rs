@@ -1,6 +1,7 @@
 //! The code editor: state, commands (pure logic, headless-testable) and the
 //! egui view. Roadmap §1.
 
+mod accessibility;
 pub mod caret;
 pub mod code_vision_view;
 pub mod color_preview;

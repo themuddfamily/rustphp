@@ -559,6 +559,10 @@ impl IdeApp {
 
     /// The Git Branches popup.
     pub(super) fn branches_dialog(&mut self, ctx: &egui::Context) {
+        let menu_available = self.component_menu_owner_available(true);
+        if !menu_available {
+            return;
+        }
         let mut open = true;
         let theme = self.theme.clone();
         let mut op: Option<BranchOp> = None;
@@ -622,7 +626,7 @@ impl IdeApp {
                 for b in &local {
                     // "•" as in other current-item lists ("●" is missing from the UI font).
                     let text = if b.is_current { format!("• {}", b.name) } else { format!("   {}", b.name) };
-                    let resp = ui
+                    let resp = ui.push_id(("local-git-branch", git.root(), &b.name), |ui| ui
                         .horizontal(|ui| {
                             let r = ui.selectable_label(b.is_current, egui::RichText::new(text).color(theme.text));
                             if let Some(up) = &b.upstream {
@@ -630,11 +634,12 @@ impl IdeApp {
                             }
                             r
                         })
-                        .inner;
+                        .inner).inner;
                     if resp.clicked() && !b.is_current {
                         op = Some(BranchOp::Checkout(b.name.clone()));
                     }
-                    resp.context_menu(|ui| {
+                    let authority = egui::Id::new((git.root(), "local", &b.name, b.is_current, &b.upstream));
+                    crate::a11y::bound_keyboard_context_menu(&resp, menu_available, authority).show(|ui| {
                         if !b.is_current && ui.button("Checkout").clicked() {
                             op = Some(BranchOp::Checkout(b.name.clone()));
                             ui.close();
@@ -683,11 +688,12 @@ impl IdeApp {
                 if !remote.is_empty() {
                     ui.label(egui::RichText::new("Remote Branches").strong().color(theme.text_dim));
                     for b in &remote {
-                        let resp = ui.selectable_label(false, egui::RichText::new(format!("   {}", b.name)).color(theme.text_dim)).on_hover_text("Click to check out as a local branch tracking it");
+                        let resp = ui.push_id(("remote-git-branch", git.root(), &b.name), |ui| ui.selectable_label(false, egui::RichText::new(format!("   {}", b.name)).color(theme.text_dim))).inner.on_hover_text("Click to check out as a local branch tracking it");
                         if resp.clicked() {
                             op = Some(BranchOp::CheckoutRemote(b.name.clone()));
                         }
-                        resp.context_menu(|ui| {
+                        let authority = egui::Id::new((git.root(), "remote", &b.name, &b.upstream));
+                        crate::a11y::bound_keyboard_context_menu(&resp, menu_available, authority).show(|ui| {
                             if ui.button("Checkout").clicked() {
                                 op = Some(BranchOp::CheckoutRemote(b.name.clone()));
                                 ui.close();

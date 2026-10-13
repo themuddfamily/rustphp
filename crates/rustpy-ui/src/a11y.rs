@@ -112,9 +112,219 @@ pub fn announce(ctx: &egui::Context, owner: egui::Id, text: &str) {
     });
 }
 
+/// The same context menu for pointer users and the focused keyboard owner.
+/// Capture the response rectangle so moving focus into its controls does not
+/// move the keyboard-opened menu. Callers supply their current modal authority.
+pub(crate) fn keyboard_context_menu(response: &egui::Response, available: bool) -> egui::Popup<'_> {
+    context_menu_with_key(response, available, egui::Modifiers::SHIFT, "Shift+F10")
+}
+
+/// Focused component fallback: default keymaps leave Ctrl Alt F10 unbound,
+/// retaining the IDE Run meaning of Shift F10 outside reviewed tool owners.
+pub(crate) fn keyboard_context_menu_fallback(
+    response: &egui::Response,
+    available: bool,
+) -> egui::Popup<'_> {
+    context_menu_with_key(
+        response,
+        available,
+        egui::Modifiers::CTRL | egui::Modifiers::ALT,
+        "Ctrl+Alt+F10",
+    )
+}
+
+/// A menu for a retained response whose underlying document/item can change.
+/// Retire the previous popup before painting a different authority, even if
+/// the response keeps its focus ID. Pointer and keyboard share the same menu.
+pub(crate) fn bound_keyboard_context_menu<'a>(
+    response: &'a egui::Response,
+    available: bool,
+    authority: egui::Id,
+) -> egui::Popup<'a> {
+    bound_context_menu_for_owner(response, available, response.has_focus(), authority)
+}
+
+/// Trees retain focus on their parent rather than on individual painted rows.
+/// The caller must bind `keyboard_owner` to its actual focused, selected row.
+pub(crate) fn bound_context_menu_for_owner<'a>(
+    response: &'a egui::Response,
+    available: bool,
+    keyboard_owner: bool,
+    authority: egui::Id,
+) -> egui::Popup<'a> {
+    let base = egui::Popup::default_response_id(response);
+    let id = base.with(authority);
+    let retained = base.with("bound-authority");
+    if let Some(previous) = response
+        .ctx
+        .data(|data| data.get_temp::<egui::Id>(retained))
+    {
+        if previous != id {
+            egui::Popup::close_id(&response.ctx, previous);
+        }
+    }
+    response.ctx.data_mut(|data| data.insert_temp(retained, id));
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_keyboard_shortcut("Ctrl+Alt+F10");
+    });
+    let anchor_id = id.with("keyboard-anchor");
+    if !egui::Popup::is_id_open(&response.ctx, id) {
+        response
+            .ctx
+            .data_mut(|data| data.remove::<egui::Rect>(anchor_id));
+    }
+    if available
+        && keyboard_owner
+        && !egui::Popup::is_any_open(&response.ctx)
+        && response.ctx.input_mut(|input| {
+            input.consume_key(egui::Modifiers::CTRL | egui::Modifiers::ALT, egui::Key::F10)
+        })
+    {
+        response
+            .ctx
+            .data_mut(|data| data.insert_temp(anchor_id, response.rect));
+        egui::Popup::open_id(&response.ctx, id);
+    }
+    let popup = egui::Popup::context_menu(response).id(id);
+    match response
+        .ctx
+        .data(|data| data.get_temp::<egui::Rect>(anchor_id))
+    {
+        Some(anchor) => popup.anchor(anchor),
+        None => popup,
+    }
+}
+
+fn context_menu_with_key<'a>(
+    response: &'a egui::Response,
+    available: bool,
+    modifiers: egui::Modifiers,
+    shortcut: &str,
+) -> egui::Popup<'a> {
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |node| node.set_keyboard_shortcut(shortcut));
+    let id = egui::Popup::default_response_id(response);
+    let anchor_id = id.with("keyboard-anchor");
+    if !egui::Popup::is_id_open(&response.ctx, id) {
+        response
+            .ctx
+            .data_mut(|data| data.remove::<egui::Rect>(anchor_id));
+    }
+    let open = available
+        && response.has_focus()
+        && !egui::Popup::is_any_open(&response.ctx)
+        && response
+            .ctx
+            .input_mut(|input| input.consume_key(modifiers, egui::Key::F10));
+    let popup = egui::Popup::context_menu(response);
+    if open {
+        response
+            .ctx
+            .data_mut(|data| data.insert_temp(anchor_id, response.rect));
+        egui::Popup::open_id(&response.ctx, id);
+    }
+    match response
+        .ctx
+        .data(|data| data.get_temp::<egui::Rect>(anchor_id))
+    {
+        Some(anchor) => popup.anchor(anchor),
+        None => popup,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_fallback_is_unbound_while_run_chord_is_preserved() {
+        let keys = crate::actions::Keymap::default_keymap();
+        assert_eq!(
+            keys.lookup(crate::actions::KeyChord::parse("Ctrl+Alt+F10").unwrap()),
+            None
+        );
+        assert_eq!(
+            keys.lookup(crate::actions::KeyChord::parse("Shift+F10").unwrap()),
+            Some(crate::actions::Action::Run)
+        );
+    }
+
+    #[test]
+    fn bound_menu_retires_changed_target_and_preserves_foreign_owner_key() {
+        let ctx = egui::Context::default();
+        let response_id = egui::Id::new("retained-editor-response");
+        let first = egui::Id::new(("document", 1_u64, "π.py"));
+        let second = egui::Id::new(("document", 2_u64, "π.py"));
+        let modifiers = egui::Modifiers::CTRL | egui::Modifiers::ALT;
+        let key = || egui::Event::Key {
+            key: egui::Key::F10,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let frame = |authority, available, events: Vec<egui::Event>| {
+            let mut popup_id = None;
+            let mut remaining = false;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.interact(
+                        egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(200.0, 80.0)),
+                        response_id,
+                        egui::Sense::click(),
+                    );
+                    popup_id = Some(egui::Popup::default_response_id(&response).with(authority));
+                    bound_keyboard_context_menu(&response, available, authority).show(|ui| {
+                        let _ = ui.button("Copy captured source");
+                    });
+                    remaining = ui.input(|input| {
+                        input.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::F10,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                },
+            );
+            output.drop_without_applying_deltas();
+            (popup_id.unwrap(), remaining)
+        };
+        frame(first, true, vec![]);
+        ctx.memory_mut(|memory| memory.request_focus(response_id));
+        let (old_popup, remaining) = frame(
+            first,
+            true,
+            vec![egui::Event::ModifiersChanged(modifiers), key()],
+        );
+        assert!(
+            !remaining,
+            "the focused editor owns its explicit context chord"
+        );
+        assert!(egui::Popup::is_id_open(&ctx, old_popup));
+        let (new_popup, _) = frame(second, true, vec![]);
+        assert!(!egui::Popup::is_id_open(&ctx, old_popup));
+        assert!(
+            !egui::Popup::is_id_open(&ctx, new_popup),
+            "same response focus must not reopen a replaced document's menu"
+        );
+        ctx.memory_mut(|memory| memory.request_focus(response_id));
+        let (_, remaining) = frame(
+            second,
+            false,
+            vec![egui::Event::ModifiersChanged(modifiers), key()],
+        );
+        assert!(remaining, "a competing owner retains its input");
+        assert!(!egui::Popup::is_id_open(&ctx, new_popup));
+    }
 
     #[test]
     fn hints_split_into_name_and_shortcut() {

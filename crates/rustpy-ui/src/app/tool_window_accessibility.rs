@@ -1,0 +1,273 @@
+//! Keyboard equivalents of tool-panel resize, float/dock and maximize handles.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) enum ToolDimension {
+    LeftWidth,
+    BottomHeight,
+}
+
+impl IdeApp {
+    pub(super) fn resize_tool_window_keyboard(
+        &mut self,
+        dimension: ToolDimension,
+        increase: bool,
+        ctx: &egui::Context,
+    ) {
+        if self.layout.view_mode != layout::ViewMode::Normal {
+            self.set_status("Leave the view mode before resizing tool windows");
+            return;
+        }
+        let delta = if increase { 40.0 } else { -40.0 };
+        match dimension {
+            ToolDimension::LeftWidth => {
+                if !self.layout.left_visible || self.project.is_none() {
+                    self.set_status("Open a left tool window before resizing it");
+                    return;
+                }
+                self.prepare_tool_panel_sizes(ctx);
+                let max = (ctx.content_rect().width() - 140.0).clamp(140.0, 1200.0);
+                let width = (self.layout.left_width + delta).clamp(140.0, max);
+                let id = egui::Id::new("project_panel");
+                let mut rect = egui::PanelState::load(ctx, id)
+                    .map(|state| state.outer_rect)
+                    .unwrap_or_else(|| ctx.content_rect());
+                rect.max.x = rect.min.x + width;
+                ctx.data_mut(|data| {
+                    data.insert_persisted(id, egui::PanelState { outer_rect: rect })
+                });
+                self.layout.left_width = width;
+                self.set_status(format!("Left tool window width: {width:.0} pixels"));
+            }
+            ToolDimension::BottomHeight => {
+                if self.bottom.is_none() {
+                    self.set_status("Open a bottom tool window before resizing it");
+                    return;
+                }
+                if self.floating_bottom || self.bottom_maximized {
+                    self.set_status("Dock and restore the tool window before resizing it");
+                    return;
+                }
+                self.prepare_tool_panel_sizes(ctx);
+                let max = (ctx.content_rect().height() - 80.0).clamp(80.0, 1600.0);
+                let height = (self.layout.bottom_height + delta).clamp(80.0, max);
+                bottom_dock::set_keyboard_height(ctx, height);
+                self.layout.bottom_height = height;
+                self.set_status(format!("Bottom tool window height: {height:.0} pixels"));
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    pub(super) fn toggle_tool_window_floating_keyboard(&mut self, ctx: &egui::Context) {
+        if self.bottom.is_none() {
+            self.set_status("Open a bottom tool window before changing its mode");
+            return;
+        }
+        self.floating_bottom = !self.floating_bottom;
+        self.bottom_maximized = false;
+        self.set_status(if self.floating_bottom {
+            "Tool window floating"
+        } else {
+            "Tool window docked"
+        });
+        ctx.request_repaint();
+    }
+
+    pub(super) fn toggle_tool_window_maximized_keyboard(&mut self, ctx: &egui::Context) {
+        if self.bottom.is_none() {
+            self.set_status("Open a bottom tool window before changing its mode");
+            return;
+        }
+        self.bottom_maximized = !self.bottom_maximized;
+        self.set_status(if self.bottom_maximized {
+            "Tool window maximized"
+        } else {
+            "Tool window restored"
+        });
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (tempfile::TempDir, IdeApp, egui::Context) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("π.py");
+        std::fs::write(&path, "π = 1\n").unwrap();
+        let mut settings = Settings::default();
+        settings.completion.show_as_you_type = false;
+        let mut app = IdeApp::new(settings, Some(root.path().into()));
+        app.open_file(&path);
+        app.bottom = Some(BottomTool::Problems);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        frame(&mut app, &ctx, 0.0, vec![]);
+        frame(&mut app, &ctx, 0.1, vec![]);
+        (root, app, ctx)
+    }
+
+    // Real App controls, ProjectTree and bottom dock. Geometry comes from the
+    // same persisted PanelState captured by layout_frame_end, not a test model.
+    fn frame(
+        app: &mut IdeApp,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::accesskit::TreeUpdate {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                events,
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+                ..Default::default()
+            },
+            |ui| {
+                app.layout_frame_start(ui.ctx());
+                app.global_shortcuts(ui);
+                if app.layout.left_visible {
+                    egui::Panel::left("project_panel")
+                        .resizable(true)
+                        .default_size(app.layout.left_width)
+                        .min_size(140.0)
+                        .show(ui, |ui| {
+                            if let Some(project) = &mut app.project {
+                                project.tree.ui(ui, &app.theme, &app.keymap, false);
+                            }
+                        });
+                }
+                if app.bottom.is_some() && !app.floating_bottom {
+                    let maximized = app.bottom_maximized;
+                    bottom_dock::show_bottom_dock(ui, maximized, |ui| app.bottom_panel(ui));
+                }
+                if !app.editor_behind_tool_window() {
+                    egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
+                }
+                app.layout_frame_end(ui.ctx());
+            },
+        );
+        let update = output.platform_output.accesskit_update.clone().unwrap();
+        output.drop_without_applying_deltas();
+        update
+    }
+
+    #[test]
+    fn resize_changes_real_panel_geometry_and_saved_layout_without_editing() {
+        let (_root, mut app, ctx) = fixture();
+        let before = app.tabs[0].state.doc.text();
+        let left = app.layout.left_width;
+        let bottom = app.layout.bottom_height;
+        app.resize_tool_window_keyboard(ToolDimension::LeftWidth, true, &ctx);
+        app.resize_tool_window_keyboard(ToolDimension::BottomHeight, true, &ctx);
+        frame(&mut app, &ctx, 0.2, vec![]);
+        let left_rect = egui::PanelState::load(&ctx, egui::Id::new("project_panel"))
+            .unwrap()
+            .outer_rect;
+        let bottom_rect = egui::PanelState::load(&ctx, egui::Id::new("bottom_tools"))
+            .unwrap()
+            .outer_rect;
+        assert!((left_rect.width() - left - 40.0).abs() < 2.0);
+        assert!((bottom_rect.height() - bottom - 40.0).abs() < 2.0);
+        let saved = app.tool_window_layout();
+        assert_eq!(saved.project_width, app.layout.left_width);
+        assert_eq!(saved.bottom_height, app.layout.bottom_height);
+        for _ in 0..50 {
+            app.resize_tool_window_keyboard(ToolDimension::LeftWidth, true, &ctx);
+            app.resize_tool_window_keyboard(ToolDimension::BottomHeight, false, &ctx);
+        }
+        assert_eq!(app.layout.left_width, 860.0);
+        assert_eq!(app.layout.bottom_height, 80.0);
+        assert_eq!(app.tabs[0].state.doc.text(), before);
+        assert!(!app.tabs[0].state.doc.can_undo());
+    }
+
+    #[test]
+    fn explicit_resize_after_restore_supersedes_old_maximize_height() {
+        let (_root, mut app, ctx) = fixture();
+        let original = app.layout.bottom_height;
+        app.toggle_tool_window_maximized_keyboard(&ctx);
+        frame(&mut app, &ctx, 0.2, vec![]);
+        assert!(app.bottom_maximized);
+        app.resize_tool_window_keyboard(ToolDimension::BottomHeight, true, &ctx);
+        assert_eq!(
+            app.layout.bottom_height, original,
+            "maximized geometry is not a docked resize"
+        );
+        app.toggle_tool_window_maximized_keyboard(&ctx);
+        app.resize_tool_window_keyboard(ToolDimension::BottomHeight, true, &ctx);
+        frame(&mut app, &ctx, 0.3, vec![]);
+        let height = egui::PanelState::load(&ctx, egui::Id::new("bottom_tools"))
+            .unwrap()
+            .outer_rect
+            .height();
+        assert!((height - original - 40.0).abs() < 2.0, "{height}");
+        app.bottom = None;
+        app.resize_tool_window_keyboard(ToolDimension::BottomHeight, false, &ctx);
+        assert_eq!(app.layout.bottom_height, (original + 40.0).round());
+    }
+    fn command(key: egui::Key) -> Vec<egui::Event> {
+        let modifiers = egui::Modifiers::CTRL | egui::Modifiers::ALT;
+        vec![
+            egui::Event::ModifiersChanged(modifiers),
+            egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            },
+            egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: false,
+                repeat: false,
+                modifiers,
+            },
+        ]
+    }
+
+    #[test]
+    fn actual_bound_keyboard_commands_resize_dock_and_name_toolbar_controls() {
+        let (_root, mut app, ctx) = fixture();
+        let original = app.tabs[0].state.doc.text();
+        let width = app.layout.left_width;
+        let height = app.layout.bottom_height;
+        for (chord, action) in [
+            ("Ctrl+Alt+F7", Action::IncreaseLeftToolWidth),
+            ("Ctrl+Alt+F8", Action::IncreaseBottomToolHeight),
+            ("Ctrl+Alt+F9", Action::ToggleToolWindowFloating),
+            ("Ctrl+Alt+F10", Action::ToggleToolWindowMaximized),
+        ] {
+            app.keymap
+                .bind(crate::actions::KeyChord::parse(chord).unwrap(), action);
+        }
+        let mut nodes = frame(&mut app, &ctx, 0.2, command(egui::Key::F7)).nodes;
+        assert!((app.layout.left_width - width - 40.0).abs() < 2.0);
+        nodes.extend(frame(&mut app, &ctx, 0.3, command(egui::Key::F8)).nodes);
+        assert!((app.layout.bottom_height - height - 40.0).abs() < 2.0);
+        nodes.extend(frame(&mut app, &ctx, 0.4, command(egui::Key::F9)).nodes);
+        assert!(app.floating_bottom);
+        assert!(app.tool_window_layout().bottom_floating);
+        nodes.extend(frame(&mut app, &ctx, 0.5, command(egui::Key::F9)).nodes);
+        assert!(!app.floating_bottom);
+        nodes.extend(frame(&mut app, &ctx, 0.6, command(egui::Key::F10)).nodes);
+        assert!(app.bottom_maximized);
+        nodes.extend(frame(&mut app, &ctx, 0.7, command(egui::Key::F10)).nodes);
+        assert!(!app.bottom_maximized);
+        for time in [0.8, 0.9] {
+            nodes.extend(frame(&mut app, &ctx, time, vec![]).nodes);
+        }
+        assert!(nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Float the tool window in its own window")));
+        assert!(nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Maximize / restore the tool window")));
+        assert_eq!(app.tabs[0].state.doc.text(), original);
+        assert!(!app.tabs[0].state.doc.can_undo());
+    }
+}

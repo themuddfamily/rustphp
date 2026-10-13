@@ -13,6 +13,7 @@ use rustpy_run::console_buffer::{ConsoleBuffer, ConsoleLine};
 use rustpy_run::process::file_links;
 use rustpy_run::OutputKind;
 
+use crate::a11y::Accessible;
 use crate::text_selection::{unit_span, SelectUnit, TextPos, TextSelection};
 use crate::theme::UiTheme;
 
@@ -354,6 +355,7 @@ pub fn text_between(buf: &ConsoleBuffer, start: TextPos, end: TextPos) -> String
 pub struct RowStyle {
     pub font: FontId,
     pub dark: bool,
+    pub high_contrast: bool,
     pub text: Color32,
     pub stderr: Color32,
     pub system: Color32,
@@ -365,7 +367,9 @@ pub struct RowStyle {
 
 impl RowStyle {
     pub fn new(theme: &UiTheme, font: FontId) -> Self {
-        let (hit, current_hit, selection) = if theme.dark {
+        let (hit, current_hit, selection) = if theme.high_contrast {
+            (theme.selection_bg, theme.selection_bg, theme.selection_bg)
+        } else if theme.dark {
             (
                 Color32::from_rgb(0x3D, 0x5A, 0x3E),
                 Color32::from_rgb(0x8C, 0x6A, 0x14),
@@ -381,6 +385,7 @@ impl RowStyle {
         Self {
             font,
             dark: theme.dark,
+            high_contrast: theme.high_contrast,
             text: theme.text,
             stderr: theme.error,
             system: theme.text_dim,
@@ -437,9 +442,13 @@ pub fn row_job(
             OutputKind::Stderr => st.stderr,
             OutputKind::System => st.system,
         };
-        let mut color = style.fg.map_or(base, |c| {
-            ansi_color(if style.bold && c < 8 { c + 8 } else { c }, st.dark)
-        });
+        let mut color = if st.high_contrast {
+            base
+        } else {
+            style.fg.map_or(base, |c| {
+                ansi_color(if style.bold && c < 8 { c + 8 } else { c }, st.dark)
+            })
+        };
         let link = links.iter().any(|&r| inside(a, r));
         if link {
             color = st.link;
@@ -456,6 +465,8 @@ pub fn row_job(
             } else {
                 st.hit
             }
+        } else if st.high_contrast {
+            Color32::TRANSPARENT
         } else {
             style
                 .bg
@@ -556,9 +567,30 @@ pub struct ConsoleView {
     area_focused: bool,
     /// Whether the console area or its find field has keyboard focus.
     pub focused: bool,
+    announcement_blocked: bool,
 }
 
 impl ConsoleView {
+    pub(crate) fn claims_context_menu(
+        &self,
+        ctx: &egui::Context,
+        key: egui::Key,
+        mods: egui::Modifiers,
+        active: Option<u64>,
+    ) -> bool {
+        self.session == active
+            && key == egui::Key::F10
+            && mods == egui::Modifiers::SHIFT
+            && !egui::Popup::is_any_open(ctx)
+            && self.session.is_some_and(|session| {
+                ctx.memory(|memory| memory.has_focus(egui::Id::new(("run_console_area", session))))
+            })
+    }
+
+    pub(crate) fn set_announcement_owner(&mut self, available: bool) {
+        self.announcement_blocked = !available;
+    }
+
     /// Opens the find bar (Ctrl+F), seeded with a one-line selection.
     pub fn open_find(&mut self, buf: &ConsoleBuffer) {
         if let Some(s) = self.selection.filter(|s| !s.is_empty()) {
@@ -608,7 +640,9 @@ impl ConsoleView {
         let mut actions = Vec::new();
         if self.session != Some(session) {
             let find = std::mem::take(&mut self.find);
+            let announcement_blocked = self.announcement_blocked;
             *self = ConsoleView {
+                announcement_blocked,
                 session: Some(session),
                 find: FindState {
                     open: find.open,
@@ -698,14 +732,14 @@ impl ConsoleView {
                     .on_hover_text("Match case");
                 if ui
                     .button("⬆")
-                    .on_hover_text("Previous occurrence (Shift+Enter, Shift+F3)")
+                    .icon_hint("Previous occurrence (Shift+Enter, Shift+F3)")
                     .clicked()
                 {
                     step = Some(false);
                 }
                 if ui
                     .button("⬇")
-                    .on_hover_text("Next occurrence (Enter, F3)")
+                    .icon_hint("Next occurrence (Enter, F3)")
                     .clicked()
                 {
                     step = Some(true);
@@ -719,7 +753,11 @@ impl ConsoleView {
                     };
                     ui.label(egui::RichText::new(text).color(color));
                 }
-                if ui.button("×").on_hover_text("Close (Escape)").clicked() {
+                if ui
+                    .button("×")
+                    .icon_hint("Close console search (Escape)")
+                    .clicked()
+                {
                     self.find.open = false;
                 }
             });
@@ -937,7 +975,7 @@ impl ConsoleView {
             self.selection = None;
         }
         // Context menu.
-        resp.context_menu(|ui| {
+        crate::a11y::keyboard_context_menu(&resp, !self.announcement_blocked).show(|ui| {
             let has_selection = self.selection.is_some_and(|s| !s.is_empty());
             if ui
                 .add_enabled(
@@ -976,8 +1014,53 @@ impl ConsoleView {
                 ui.close();
             }
         });
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Run console output")
+        });
+        resp.ctx
+            .accesskit_node_builder(resp.id, |node| node.set_role(egui::accesskit::Role::Group));
         self.area_focused = ui.memory(|m| m.has_focus(area_id));
         self.focused = self.area_focused || query_focused;
+        if !self.announcement_blocked && !egui::Popup::is_any_open(ui.ctx()) {
+            if query_focused && self.find.open {
+                let detail = self
+                    .find
+                    .current()
+                    .and_then(|hit| {
+                        buf.line(hit.line).map(|line| {
+                            let source: String = line.text.chars().take(160).collect();
+                            format!(
+                                "Result {} of {}. Line {}, column {}. {source}",
+                                self.find.current_index().unwrap_or(0) + 1,
+                                self.find.count(),
+                                hit.line + 1,
+                                hit.start + 1
+                            )
+                        })
+                    })
+                    .unwrap_or_else(|| {
+                        if self.find.query.is_empty() {
+                            "Type to search retained console output".into()
+                        } else {
+                            "No results".into()
+                        }
+                    });
+                crate::a11y::announce(ui.ctx(), query_id, &format!("Console search. {detail}"));
+            } else if self.area_focused {
+                let line = shown
+                    .last()
+                    .and_then(|row| {
+                        buf.line(row.row.line).map(|line| {
+                            let text: String = line.text.chars().take(160).collect();
+                            format!("Visible line {}: {text}", row.row.line + 1)
+                        })
+                    })
+                    .unwrap_or_else(|| "No console output".into());
+                crate::a11y::announce(ui.ctx(), resp.id, &format!(
+                    "Console output. {} retained lines. {}{line}. Ctrl F searches; Ctrl A selects all; Ctrl C copies; Tab moves to controls",
+                    buf.len(), if self.selection.is_some_and(|selection| !selection.is_empty()) { "Selection active. " } else { "" }));
+            }
+        }
         actions
     }
 }

@@ -114,7 +114,7 @@ impl IdeApp {
             }
             + 12.0;
         let (pos, pivot) = placement(caret, height, screen);
-        egui::Area::new(ui.id().with("param_info"))
+        let area = egui::Area::new(ui.id().with("param_info"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .pivot(pivot)
@@ -143,6 +143,26 @@ impl IdeApp {
                         }
                     });
             });
+        area.response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Parameter information")
+        });
+        if let Some(sig) = h.signatures.get(h.active_signature) {
+            let parameter = sig
+                .active
+                .and_then(|n| sig.params.get(n))
+                .and_then(|&(start, end)| sig.label.get(start..end));
+            crate::a11y::announce(
+                ui.ctx(),
+                area.response.id,
+                &format!(
+                    "Signature {} of {}: {}. Current parameter: {}",
+                    h.active_signature + 1,
+                    h.signatures.len(),
+                    sig.label,
+                    parameter.unwrap_or("none")
+                ),
+            );
+        }
     }
 }
 

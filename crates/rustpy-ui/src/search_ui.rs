@@ -765,11 +765,9 @@ impl FindInFiles {
                                                             ))
                                                     });
                                                 let mut on = all_on;
-                                                if ui
-                                                    .checkbox(&mut on, "")
-                                                    .on_hover_text("Replace in this file")
-                                                    .changed()
-                                                {
+                                                let checkbox = ui.checkbox(&mut on, "").on_hover_text("Replace in this file");
+                                                checkbox.ctx.accesskit_node_builder(checkbox.id, |node| node.set_label(format!("Include replacements in {rel}")));
+                                                if checkbox.changed() {
                                                     for o in self
                                                         .results
                                                         .matches
@@ -796,6 +794,13 @@ impl FindInFiles {
                                         Vec2::new(ui.available_width(), 20.0),
                                         Sense::click(),
                                     );
+                                    resp.widget_info(|| egui::WidgetInfo::selected(
+                                        egui::WidgetType::SelectableLabel, true, selected, find_match_label(m, root),
+                                    ));
+                                    resp.ctx.accesskit_node_builder(resp.id, |node| {
+                                        node.clear_toggled();
+                                        node.set_selected(selected);
+                                    });
                                     if selected {
                                         ui.painter().rect_filled(
                                             rect,
@@ -824,12 +829,13 @@ impl FindInFiles {
                                             ),
                                             egui::Checkbox::without_text(&mut on),
                                         );
+                                        cb.ctx.accesskit_node_builder(cb.id, |node| node.set_label(format!("Include replacement at {}", find_match_label(m, root))));
                                         if cb.changed() {
                                             toggles.push((m.path.clone(), m.line, m.start, !on));
                                         }
                                         x += 20.0;
                                     }
-                                    let line_no = format!("{:>5}  ", m.line + 1);
+                                    let line_no = format!("{:>5}  ", m.line.saturating_add(1));
                                     let g = ui.fonts_mut(|f| {
                                         f.layout_no_wrap(
                                             line_no.clone(),
@@ -1014,10 +1020,52 @@ impl FindInFiles {
             self.cancel_job();
             self.pending_since = None;
         }
+        if self.visible && !menu_open {
+            if let Some(owner) = query_id.filter(|&id| ctx.memory(|m| m.focused()) == Some(id)) {
+                let status = if self.is_searching() {
+                    format!("Searching; {} results so far", self.results.matches.len())
+                } else if let Some(error) = &self.error {
+                    format!("Search error: {error}")
+                } else if let Some(found) = self.results.matches.get(self.selected) {
+                    let included = if self.replace_mode {
+                        if self.skipped.contains(&(found.path.clone(), found.line, found.start)) { "; excluded from replacement" } else { "; included in replacement" }
+                    } else { "" };
+                    format!("Result {} of {}: {}{included}", self.selected + 1, self.results.matches.len(), find_match_label(found, root))
+                } else {
+                    "No results".into()
+                };
+                crate::a11y::announce(ctx, owner, &format!("{title}. {status}. Up and Down to select; Enter to open; Escape to close"));
+            }
+        }
         events
     }
 }
 
+/// Display context is bounded; exact match authority remains in SearchMatch.
+fn find_match_label(found: &SearchMatch, root: &Path) -> String {
+    let column = found
+        .line_text
+        .get(..found.start)
+        .map(|s| s.chars().count().saturating_add(1));
+    let preview: String = found.line_text.chars().take(160).collect();
+    let tail = if preview.len() < found.line_text.len() {
+        "…"
+    } else {
+        ""
+    };
+    format!(
+        "{}: line {}, column {}: {preview}{tail}",
+        found
+            .path
+            .strip_prefix(root)
+            .unwrap_or(&found.path)
+            .display(),
+        found.line.saturating_add(1),
+        column
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "unknown".into())
+    )
+}
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum EverywhereTab {
     All,
@@ -1167,6 +1215,47 @@ pub struct SearchEverywhere {
     file_indexing: bool,
 }
 
+impl NavItem {
+    /// Full unelided authority used by the painted row and live selection.
+    fn accessible_label(&self, root: &Path, keymap: &Keymap) -> String {
+        match self {
+            Self::File { path, .. } => {
+                format!("File {}", path.strip_prefix(root).unwrap_or(path).display())
+            }
+            Self::Symbol {
+                name,
+                detail,
+                path,
+                line,
+                container,
+                location,
+                ..
+            } => {
+                let origin = if location.is_empty() {
+                    path.strip_prefix(root)
+                        .unwrap_or(path)
+                        .display()
+                        .to_string()
+                } else {
+                    location.clone()
+                };
+                format!(
+                    "Symbol {name}{detail}, in {container}, {origin}, line {}",
+                    line.saturating_add(1)
+                )
+            }
+            Self::Action { action, .. } => format!(
+                "Action {}, {}",
+                action.text(),
+                keymap.shortcut_text(*action)
+            ),
+            Self::Tool { tool, .. } => format!(
+                "External tool {}, {}, {}",
+                tool.name, tool.group, tool.shortcut
+            ),
+        }
+    }
+}
 impl Default for SearchEverywhere {
     fn default() -> Self {
         Self {
@@ -1525,6 +1614,12 @@ impl SearchEverywhere {
                 if self.include_non_project && self.index.library_pending && self.tab != EverywhereTab::Actions {
                     ui.label(egui::RichText::new("Indexing the interpreter's libraries… non-project results are incomplete").color(theme.text_dim).small());
                 }
+                if !close && resp.has_focus() {
+                    let selected = self.items.get(self.selected).map(|item| format!(
+                        "Result {} of {}: {}", self.selected + 1, self.items.len(), item.accessible_label(root, keymap)
+                    )).unwrap_or_else(|| if self.file_indexing { "Indexing project files".into() } else { "No results".into() });
+                    crate::a11y::announce(ctx, resp.id, &format!("Search Everywhere. {selected}. Up and Down to select; Enter to open; Tab to switch category; Escape to close"));
+                }
                 ui.separator();
                 let mut activate: Option<usize> = None;
                 if enter {
@@ -1536,7 +1631,13 @@ impl SearchEverywhere {
                 egui::ScrollArea::vertical().max_height(420.0).min_scrolled_height(rows_h).auto_shrink([false, true]).show(ui, |ui| {
                     for (idx, item) in self.items.iter().enumerate() {
                         let selected = idx == self.selected;
+                        let accessible_label = item.accessible_label(root, keymap);
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &accessible_label));
+                        resp.ctx.accesskit_node_builder(resp.id, |node| {
+                            node.clear_toggled();
+                            node.set_selected(selected);
+                        });
                         if selected {
                             ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
                             if up || down {
@@ -2362,5 +2463,222 @@ mod tests {
         // A plain Find in Files goes back to the current file's directory.
         f.open(false, None);
         assert_eq!(f.search_root(&root), root.join("src"));
+    }
+    #[test]
+    fn everywhere_actual_query_keys_publish_selection_tree_and_escape_removes_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("α.py");
+        let second = root.path().join("β space.py");
+        std::fs::write(&first, "x = 1\n").unwrap();
+        std::fs::write(&second, "y = 2\n").unwrap();
+        let mut popup = SearchEverywhere::default();
+        popup.recent_files = vec![first.clone(), second.clone()];
+        popup.open(EverywhereTab::Files);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        let theme = UiTheme::dark();
+        let keymap = Keymap::default_keymap();
+        let paint = |popup: &mut SearchEverywhere, time, key: Option<egui::Key>| {
+            let events = key
+                .map(|key| {
+                    vec![
+                        egui::Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed: false,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                })
+                .unwrap_or_default();
+            let mut events_out = Vec::new();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1000.0, 650.0),
+                    )),
+                    ..Default::default()
+                },
+                |_| events_out = popup.ui(&ctx, &theme, root.path(), &keymap),
+            );
+            let update = output.platform_output.accesskit_update.clone().unwrap();
+            output.drop_without_applying_deltas();
+            (update, events_out)
+        };
+        paint(&mut popup, 0.0, None);
+        paint(&mut popup, 0.1, None);
+        let (update, events) = paint(&mut popup, 0.2, Some(egui::Key::ArrowDown));
+        assert!(events.is_empty());
+        assert_eq!(popup.selected, 1);
+        let status = update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == egui::accesskit::Role::Status
+                    && n.label()
+                        .is_some_and(|s| s.starts_with("Search Everywhere."))
+            })
+            .expect("actual focused query announcement");
+        assert!(status
+            .1
+            .label()
+            .unwrap()
+            .contains("Result 2 of 2: File β space.py"));
+        assert!(update
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("File β space.py") && n.is_selected() == Some(true)));
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(_, n)| n.children().contains(&status.0)),
+            "status is linked to actual query owner"
+        );
+        let (_, events) = paint(&mut popup, 0.3, Some(egui::Key::Enter));
+        assert!(matches!(events.as_slice(), [NavEvent::OpenFile { path, .. }] if path == &second));
+        assert!(!popup.visible);
+        let (update, _) = paint(&mut popup, 0.4, None);
+        assert!(!update
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == egui::accesskit::Role::Status
+                && n.label()
+                    .is_some_and(|s| s.starts_with("Search Everywhere."))));
+        popup.open(EverywhereTab::Files);
+        paint(&mut popup, 0.5, None);
+        paint(&mut popup, 0.6, Some(egui::Key::Escape));
+        assert!(!popup.visible);
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "x = 1\n");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "y = 2\n");
+    }
+    #[test]
+    fn find_in_files_actual_keys_announce_unicode_match_and_preserve_field_ownership() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("α space.py");
+        let source = "π needle\n😀 needle\n";
+        std::fs::write(&path, source).unwrap();
+        let mut popup = FindInFiles::default();
+        popup.open(false, Some("needle".into()));
+        search(&mut popup, root.path(), &|_| None);
+        popup.last_query = popup.query.clone();
+        popup.last_options = popup.options.clone();
+        assert_eq!(popup.results.matches.len(), 2);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        let theme = UiTheme::dark();
+        let paint = |popup: &mut FindInFiles, time, key: Option<egui::Key>| {
+            let events = key
+                .map(|key| {
+                    vec![
+                        egui::Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed: false,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                })
+                .unwrap_or_default();
+            let mut events_out = Vec::new();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1100.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |_| events_out = popup.ui(&ctx, &theme, root.path(), &|_| None),
+            );
+            let update = output.platform_output.accesskit_update.clone().unwrap();
+            output.drop_without_applying_deltas();
+            (update, events_out)
+        };
+        paint(&mut popup, 0.0, None);
+        paint(&mut popup, 0.1, None);
+        let (update, _) = paint(&mut popup, 0.2, Some(egui::Key::ArrowDown));
+        assert_eq!(popup.selected, 1);
+        let status = update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == egui::accesskit::Role::Status
+                    && n.label().is_some_and(|s| s.starts_with("Find in Files."))
+            })
+            .expect("real query-owned current result");
+        assert!(status
+            .1
+            .label()
+            .unwrap()
+            .contains("Result 2 of 2: α space.py: line 2, column 3: 😀 needle"));
+        assert!(update
+            .nodes
+            .iter()
+            .any(|(_, n)| n.children().contains(&status.0)));
+        assert!(update.nodes.iter().any(|(_, n)| n
+            .label()
+            .is_some_and(|s| s.starts_with("α space.py: line 2, column 3"))
+            && n.is_selected() == Some(true)));
+        paint(&mut popup, 0.3, Some(egui::Key::Tab));
+        paint(&mut popup, 0.4, None);
+        let (update, events) = paint(&mut popup, 0.5, Some(egui::Key::ArrowUp));
+        assert!(events.is_empty());
+        assert_eq!(
+            popup.selected, 1,
+            "foreign toolbar focus retains its key ownership"
+        );
+        assert!(!update
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == egui::accesskit::Role::Status
+                && n.label().is_some_and(|s| s.starts_with("Find in Files."))));
+        popup.focus_query = true;
+        paint(&mut popup, 0.6, None);
+        let (_, events) = paint(&mut popup, 0.7, Some(egui::Key::Enter));
+        assert!(
+            matches!(events.as_slice(), [NavEvent::OpenFile { path: actual, line: Some(1), column: Some(5) }] if actual == &path)
+        );
+        assert!(!popup.visible);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+        popup.open(false, Some("[".into()));
+        popup.options.regex = true;
+        search(&mut popup, root.path(), &|_| None);
+        assert!(popup.error.is_some(), "real invalid regex diagnosis");
+        popup.last_query = popup.query.clone();
+        popup.last_options = popup.options.clone();
+        popup.query = "needle".into();
+        paint(&mut popup, 0.8, None);
+        let (update, _) = paint(&mut popup, 0.85, None);
+        assert!(popup.pending_since.is_some());
+        assert!(popup.error.is_some(), "old error is retained until the debounce starts");
+        let status = update.nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::Status && n.label().is_some_and(|s| s.starts_with("Find in Files."))).expect("current pending query announcement");
+        assert!(status.1.label().unwrap().contains("Searching;"));
+        assert!(!status.1.label().unwrap().contains("Search error:"));
     }
 }

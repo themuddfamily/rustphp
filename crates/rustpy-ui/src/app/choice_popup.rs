@@ -192,7 +192,7 @@ impl IdeApp {
         let shown = choice.shown();
         let numbered = choice.filter.is_empty();
         let mut clicked: Option<usize> = None;
-        area.show(ctx, |ui| {
+        let area_response = area.show(ctx, |ui| {
             egui::Frame::popup(ui.style())
                 .fill(theme.panel_bg)
                 .inner_margin(egui::Margin::same(4))
@@ -227,6 +227,18 @@ impl IdeApp {
                                     Sense::click(),
                                 );
                                 let selected = i == choice.selected;
+                                resp.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::WidgetType::SelectableLabel,
+                                        true,
+                                        selected,
+                                        format!("{key}, {desc}"),
+                                    )
+                                });
+                                resp.ctx.accesskit_node_builder(resp.id, |node| {
+                                    node.clear_toggled();
+                                    node.set_selected(selected);
+                                });
                                 if selected {
                                     ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
                                 } else if resp.hovered() {
@@ -276,6 +288,30 @@ impl IdeApp {
                         });
                 });
         });
+        if matches!(self.dialog, Dialog::None)
+            && !self.everywhere.visible
+            && self.layout.exit_prompt.is_none()
+            && !self.coordinated_quit_active()
+        {
+            let selected = shown
+                .iter()
+                .position(|&i| i == choice.selected)
+                .map(|row| {
+                    let (key, description) = &choice.items[choice.selected];
+                    format!(
+                        "Choice {} of {}: {key}, {description}",
+                        row + 1,
+                        shown.len()
+                    )
+                })
+                .unwrap_or_else(|| "No matching choices".into());
+            area_response.response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Other, true, &choice.title)
+            });
+            crate::a11y::announce(ctx, area_response.response.id, &format!(
+                "{}. {selected}. Up and Down to select; type to filter; Enter to apply; Escape to close", choice.title
+            ));
+        }
         if let Some(i) = clicked {
             self.apply_choice(i);
         }

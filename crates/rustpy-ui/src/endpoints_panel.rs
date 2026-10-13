@@ -9,6 +9,7 @@ use crate::theme::UiTheme;
 
 #[derive(Default)]
 pub struct EndpointsPanel {
+    accessibility_blocked: bool,
     pub endpoints: Vec<Endpoint>,
     pub scanned: bool,
     filter: String,
@@ -33,6 +34,9 @@ pub fn base_url(framework: &str) -> &'static str {
 }
 
 fn method_color(m: &str, theme: &UiTheme) -> Color32 {
+    if theme.high_contrast {
+        return theme.text;
+    }
     match m {
         "GET" => Color32::from_rgb(0x4C, 0xAF, 0x50),
         "POST" => Color32::from_rgb(0xE0, 0x9B, 0x3D),
@@ -43,6 +47,10 @@ fn method_color(m: &str, theme: &UiTheme) -> Color32 {
 }
 
 impl EndpointsPanel {
+    pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
+        self.accessibility_blocked = !available;
+    }
+
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -110,10 +118,25 @@ impl EndpointsPanel {
                                     );
                                 }
                             });
-                            let resp = ui.selectable_label(
-                                self.selected == Some(i),
-                                egui::RichText::new(&e.path).monospace(),
-                            );
+                            let resp = ui
+                                .push_id(
+                                    (
+                                        "endpoint",
+                                        &e.file,
+                                        e.line,
+                                        e.framework,
+                                        &e.handler,
+                                        &e.methods,
+                                        &e.path,
+                                    ),
+                                    |ui| {
+                                        ui.selectable_label(
+                                            self.selected == Some(i),
+                                            egui::RichText::new(&e.path).monospace(),
+                                        )
+                                    },
+                                )
+                                .inner;
                             ui.label(&e.handler);
                             ui.label(egui::RichText::new(e.framework).color(theme.text_dim));
                             let rel = e
@@ -127,13 +150,17 @@ impl EndpointsPanel {
                                     .color(theme.text_dim),
                             );
                             ui.end_row();
-                            if resp.clicked() {
+                            if !self.accessibility_blocked && resp.clicked() {
                                 self.selected = Some(i);
                             }
-                            if resp.double_clicked() {
+                            if !self.accessibility_blocked && resp.double_clicked() {
                                 events.push(EndpointsEvent::Navigate(e.file.clone(), e.line));
                             }
-                            resp.context_menu(|ui| {
+                            crate::a11y::keyboard_context_menu_fallback(
+                                &resp,
+                                !self.accessibility_blocked,
+                            )
+                            .show(|ui| {
                                 if ui.button("Jump to Source").clicked() {
                                     events.push(EndpointsEvent::Navigate(e.file.clone(), e.line));
                                     ui.close();

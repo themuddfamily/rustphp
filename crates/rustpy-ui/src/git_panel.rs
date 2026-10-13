@@ -195,6 +195,7 @@ struct PendingTag {
 }
 
 pub struct GitPanel {
+    accessibility_owner: bool,
     /// Grammar hints under the commit message (Settings › Inspections › Grammar).
     pub check_grammar: bool,
     pub grammar_policy: Result<rustpy_grammar::policy::Policy, rustpy_grammar::policy::PolicyError>,
@@ -257,6 +258,7 @@ pub struct GitPanel {
 impl Default for GitPanel {
     fn default() -> Self {
         Self {
+            accessibility_owner: true,
             tab: GitTab::LocalChanges,
             graph: Vec::new(),
             all_branches: false,
@@ -357,6 +359,9 @@ pub fn graph_row_segments(
 
 /// File status → text color (PyCharm "File Status Colors").
 pub fn status_color(status: FileStatus, theme: &UiTheme) -> Option<Color32> {
+    if theme.high_contrast {
+        return (status != FileStatus::Unmodified).then_some(theme.text);
+    }
     Some(match status {
         FileStatus::Unmodified => return None,
         FileStatus::Untracked => {
@@ -561,6 +566,11 @@ impl GitPanel {
         self.tab = GitTab::Log;
         self.selected_commit = None;
         self.reload_log(repo);
+    }
+
+    /// Supplied by the App before painting, independently of popup focus.
+    pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
+        self.accessibility_owner = available;
     }
 
     pub fn ui(
@@ -1136,7 +1146,7 @@ impl GitPanel {
                             .iter()
                             .all(|i| self.checked.contains(&self.entries[*i].path));
                         let mut v = all;
-                        if ui.checkbox(&mut v, "").changed() {
+                        if ui.checkbox(&mut v, "").changed() && self.accessibility_owner {
                             for i in &idxs {
                                 let p = self.entries[*i].path.clone();
                                 if v {
@@ -1152,48 +1162,63 @@ impl GitPanel {
                         let e = &self.entries[i];
                         let rel = change_label(e, &root);
                         let color = status_color(e.status, theme).unwrap_or(theme.text);
-                        ui.horizontal(|ui| {
-                            ui.add_space(16.0);
-                            let mut c = self.checked.contains(&e.path);
-                            if ui.checkbox(&mut c, "").changed() {
-                                toggle = Some(e.path.clone());
-                            }
-                            let label = ui.add(
-                                egui::Label::new(egui::RichText::new(&rel).color(color))
-                                    .sense(Sense::click()),
-                            );
-                            if label.clicked() {
-                                select = Some(e.path.clone());
-                            }
-                            if label.double_clicked() {
-                                open = Some(e.path.clone());
-                            }
-                            label.context_menu(|ui| {
-                                if ui.button("Show Diff").clicked() {
+                        ui.push_id(("git-change", &root, &e.path, e.staged), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_space(16.0);
+                                let mut c = self.checked.contains(&e.path);
+                                if ui.checkbox(&mut c, "").changed() && self.accessibility_owner {
+                                    toggle = Some(e.path.clone());
+                                }
+                                let label = ui.add(
+                                    egui::Label::new(egui::RichText::new(&rel).color(color))
+                                        .sense(Sense::click()),
+                                );
+                                if label.clicked() && self.accessibility_owner {
                                     select = Some(e.path.clone());
-                                    ui.close();
                                 }
-                                if ui.button("Open in Editor").clicked() {
+                                if label.double_clicked() && self.accessibility_owner {
                                     open = Some(e.path.clone());
-                                    ui.close();
                                 }
-                                if e.status == FileStatus::Untracked {
-                                    if ui.button("Delete…").clicked() {
-                                        delete = Some(e.path.clone());
+                                let authority = egui::Id::new((
+                                    &root,
+                                    &e.path,
+                                    e.staged,
+                                    &e.old_path,
+                                    e.status.label(),
+                                ));
+                                let available = self.accessibility_owner && self.confirm.is_none();
+                                crate::a11y::bound_keyboard_context_menu(
+                                    &label, available, authority,
+                                )
+                                .show(|ui| {
+                                    ui.set_enabled(available);
+                                    if ui.button("Show Diff").clicked() {
+                                        select = Some(e.path.clone());
                                         ui.close();
                                     }
-                                } else if ui.button("Rollback…").clicked() {
-                                    rollback = Some(e.path.clone());
-                                    ui.close();
-                                }
+                                    if ui.button("Open in Editor").clicked() {
+                                        open = Some(e.path.clone());
+                                        ui.close();
+                                    }
+                                    if e.status == FileStatus::Untracked {
+                                        if ui.button("Delete…").clicked() {
+                                            delete = Some(e.path.clone());
+                                            ui.close();
+                                        }
+                                    } else if ui.button("Rollback…").clicked() {
+                                        rollback = Some(e.path.clone());
+                                        ui.close();
+                                    }
+                                });
+                                // A rename nobody added yet is unversioned, which is why it starts unchecked.
+                                let what = if e.status == FileStatus::Renamed && e.is_unversioned()
+                                {
+                                    "Renamed, unversioned"
+                                } else {
+                                    e.status.label()
+                                };
+                                ui.label(egui::RichText::new(what).color(theme.text_dim).small());
                             });
-                            // A rename nobody added yet is unversioned, which is why it starts unchecked.
-                            let what = if e.status == FileStatus::Renamed && e.is_unversioned() {
-                                "Renamed, unversioned"
-                            } else {
-                                e.status.label()
-                            };
-                            ui.label(egui::RichText::new(what).color(theme.text_dim).small());
                         });
                     }
                 }
@@ -1456,8 +1481,35 @@ impl GitPanel {
                 {
                     shown += 1;
                     let selected = self.selected_commit.as_deref() == Some(c.id.as_str());
-                    let (rect, resp) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
+                    let (rect, _) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+                    let resp = ui.interact(
+                        rect,
+                        ui.id().with(("git-commit", &root, &c.id)),
+                        Sense::click(),
+                    );
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::SelectableLabel,
+                            true,
+                            selected,
+                            format!(
+                                "Revision {}. {}. {}",
+                                c.short_id,
+                                truncate(&c.summary, 160),
+                                truncate(&c.author, 80)
+                            ),
+                        )
+                    });
+                    resp.ctx.accesskit_node_builder(resp.id, |node| {
+                        node.set_label(format!(
+                            "Revision {}. {}. {}",
+                            c.short_id,
+                            truncate(&c.summary, 160),
+                            truncate(&c.author, 80)
+                        ));
+                        node.set_selected(selected);
+                    });
                     if selected {
                         ui.painter()
                             .rect_filled(rect, 2.0, theme.selection_inactive_bg);
@@ -1479,53 +1531,73 @@ impl GitPanel {
                         ) {
                             ui.painter().line_segment(
                                 segment,
-                                egui::Stroke::new(1.5, lane_colors[lane % lane_colors.len()]),
+                                egui::Stroke::new(
+                                    1.5,
+                                    if theme.high_contrast {
+                                        theme.text
+                                    } else {
+                                        lane_colors[lane % lane_colors.len()]
+                                    },
+                                ),
                             );
                         }
                         ui.painter().circle_filled(
                             egui::Pos2::new(lane_x(g.lane), y),
                             4.0,
-                            lane_colors[g.lane % lane_colors.len()],
+                            if theme.high_contrast {
+                                theme.text
+                            } else {
+                                lane_colors[g.lane % lane_colors.len()]
+                            },
                         );
                         x += graph_w;
                     }
                     above = graph_row.map(|g| g.lanes_in.as_slice());
-                    resp.context_menu(|ui| {
-                        if ui.button("Checkout Revision").clicked() {
-                            op = Some((c.id.clone(), LogOp::Checkout));
-                            ui.close();
-                        }
-                        if ui.button("Cherry-pick").clicked() {
-                            op = Some((c.id.clone(), LogOp::CherryPick));
-                            ui.close();
-                        }
-                        if ui.button("Revert Commit").clicked() {
-                            op = Some((c.id.clone(), LogOp::Revert));
-                            ui.close();
-                        }
-                        ui.menu_button("Reset Current Branch to Here", |ui| {
-                            for (label, mode) in [
-                                ("Soft (keep changes staged)", rustpy_vcs::ResetMode::Soft),
-                                ("Mixed (keep changes)", rustpy_vcs::ResetMode::Mixed),
-                                ("Hard (discard changes)…", rustpy_vcs::ResetMode::Hard),
-                            ] {
-                                if ui.button(label).clicked() {
-                                    op = Some((c.id.clone(), LogOp::Reset(mode)));
-                                    ui.close();
-                                }
+                    let available = self.accessibility_owner
+                        && self.confirm.is_none()
+                        && self.pending_tag.is_none();
+                    let authority = egui::Id::new((&root, &c.id));
+                    crate::a11y::bound_keyboard_context_menu(&resp, available, authority).show(
+                        |ui| {
+                            ui.set_enabled(available);
+                            if ui.button("Checkout Revision").clicked() {
+                                op = Some((c.id.clone(), LogOp::Checkout));
+                                ui.close();
                             }
-                        });
-                        if ui.button("Create Tag…").clicked() {
-                            op = Some((c.id.clone(), LogOp::Tag));
-                            ui.close();
-                        }
-                        if ui.button("Copy Revision Number").clicked() {
-                            ui.ctx().copy_text(c.id.clone());
-                            ui.close();
-                        }
-                    });
+                            if ui.button("Cherry-pick").clicked() {
+                                op = Some((c.id.clone(), LogOp::CherryPick));
+                                ui.close();
+                            }
+                            if ui.button("Revert Commit").clicked() {
+                                op = Some((c.id.clone(), LogOp::Revert));
+                                ui.close();
+                            }
+                            ui.menu_button("Reset Current Branch to Here", |ui| {
+                                for (label, mode) in [
+                                    ("Soft (keep changes staged)", rustpy_vcs::ResetMode::Soft),
+                                    ("Mixed (keep changes)", rustpy_vcs::ResetMode::Mixed),
+                                    ("Hard (discard changes)…", rustpy_vcs::ResetMode::Hard),
+                                ] {
+                                    if ui.button(label).clicked() {
+                                        op = Some((c.id.clone(), LogOp::Reset(mode)));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                            if ui.button("Create Tag…").clicked() {
+                                op = Some((c.id.clone(), LogOp::Tag));
+                                ui.close();
+                            }
+                            if ui.button("Copy Revision Number").clicked() {
+                                ui.ctx().copy_text(c.id.clone());
+                                ui.close();
+                            }
+                        },
+                    );
                     for r in &c.refs {
-                        let bg = if r.starts_with("origin/") || r.contains('/') {
+                        let bg = if theme.high_contrast {
+                            theme.panel_bg
+                        } else if r.starts_with("origin/") || r.contains('/') {
                             Color32::from_rgb(0x4A, 0x6F, 0x4A)
                         } else {
                             Color32::from_rgb(0x4A, 0x88, 0xC7)
@@ -1534,7 +1606,11 @@ impl GitPanel {
                             f.layout_no_wrap(
                                 r.clone(),
                                 egui::FontId::proportional(11.0),
-                                Color32::WHITE,
+                                if theme.high_contrast {
+                                    theme.text
+                                } else {
+                                    Color32::WHITE
+                                },
                             )
                         });
                         let w = galley.size().x + 8.0;
@@ -1549,7 +1625,11 @@ impl GitPanel {
                         ui.painter().galley(
                             egui::Pos2::new(x + 4.0, y - galley.size().y / 2.0),
                             galley,
-                            Color32::WHITE,
+                            if theme.high_contrast {
+                                theme.text
+                            } else {
+                                Color32::WHITE
+                            },
                         );
                         x += w + 4.0;
                     }
@@ -1591,7 +1671,7 @@ impl GitPanel {
                         egui::FontId::monospace(12.0),
                         theme.text_dim,
                     );
-                    if resp.clicked() {
+                    if resp.clicked() && self.accessibility_owner {
                         pick = Some(c.id.clone());
                     }
                 }
@@ -1951,6 +2031,171 @@ mod tests {
     impl Drop for TempRepo {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn real_git_change_and_log_rows_keep_keyboard_menu_identity_and_modal_authority() {
+        fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+            vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                },
+            ]
+        }
+        fn frame(
+            panel: &mut GitPanel,
+            repo: &GitRepo,
+            ctx: &egui::Context,
+            events: Vec<egui::Event>,
+        ) -> egui::accesskit::TreeUpdate {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1400.0, 850.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    panel.ui(ui, &UiTheme::high_contrast(), Some(repo), repo.root(), 0.1);
+                },
+            );
+            let update = output.platform_output.accesskit_update.clone().unwrap();
+            output.drop_without_applying_deltas();
+            update
+        }
+        fn tab_to(
+            panel: &mut GitPanel,
+            repo: &GitRepo,
+            ctx: &egui::Context,
+            target: &str,
+        ) -> egui::Id {
+            for _ in 0..100 {
+                let update = frame(panel, repo, ctx, key(egui::Key::Tab, egui::Modifiers::NONE));
+                let focused = ctx.memory(|memory| memory.focused());
+                if update.nodes.iter().any(|(id, node)| {
+                    node.label().is_some_and(|label| label.contains(target))
+                        && focused.is_some_and(|focused| focused.accesskit_id() == *id)
+                }) {
+                    return focused.unwrap();
+                }
+            }
+            panic!("real Tab reaches {target}");
+        }
+        let (temporary, repo) = TempRepo::new("keyboard-menu-π");
+        temporary.commit(&repo, "tracked.py", "π = 1\n", "Unicode π initial");
+        std::fs::write(temporary.0.join("π.py"), "π = '😀'\n").unwrap();
+        let mut panel = GitPanel::default();
+        panel.refresh(&repo, 0.0);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        frame(&mut panel, &repo, &ctx, vec![]);
+        frame(&mut panel, &repo, &ctx, vec![]);
+        tab_to(&mut panel, &repo, &ctx, "π.py");
+        frame(
+            &mut panel,
+            &repo,
+            &ctx,
+            key(egui::Key::F10, egui::Modifiers::CTRL | egui::Modifiers::ALT),
+        );
+        let update = frame(&mut panel, &repo, &ctx, vec![]);
+        for label in ["Show Diff", "Open in Editor", "Delete…"] {
+            assert!(
+                update
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(label)),
+                "existing change menu contains {label}"
+            );
+        }
+        frame(
+            &mut panel,
+            &repo,
+            &ctx,
+            key(egui::Key::Escape, egui::Modifiers::NONE),
+        );
+        tab_to(&mut panel, &repo, &ctx, "π.py");
+        // Replace the real untracked entry, then obtain a fresh provider snapshot.
+        std::fs::remove_file(temporary.0.join("π.py")).unwrap();
+        std::fs::write(temporary.0.join("replacement.py"), "other = 2\n").unwrap();
+        panel.refresh(&repo, 0.0);
+        let update = frame(&mut panel, &repo, &ctx, vec![]);
+        assert!(
+            !update.nodes.iter().any(|(id, node)| node
+                .label()
+                .is_some_and(|label| label.contains("replacement.py"))
+                && ctx
+                    .memory(|memory| memory.focused())
+                    .is_some_and(|focused| focused.accesskit_id() == *id)),
+            "a replacement change cannot inherit focused-row authority"
+        );
+        panel.tab = GitTab::Log;
+        frame(&mut panel, &repo, &ctx, vec![]);
+        tab_to(&mut panel, &repo, &ctx, "Revision");
+        frame(
+            &mut panel,
+            &repo,
+            &ctx,
+            key(egui::Key::F10, egui::Modifiers::CTRL | egui::Modifiers::ALT),
+        );
+        let update = frame(&mut panel, &repo, &ctx, vec![]);
+        for label in ["Checkout Revision", "Cherry-pick", "Copy Revision Number"] {
+            assert!(
+                update
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(label)),
+                "existing log menu contains {label}"
+            );
+        }
+        frame(
+            &mut panel,
+            &repo,
+            &ctx,
+            key(egui::Key::Escape, egui::Modifiers::NONE),
+        );
+        tab_to(&mut panel, &repo, &ctx, "Revision");
+        panel.set_accessibility_owner(false);
+        frame(
+            &mut panel,
+            &repo,
+            &ctx,
+            key(egui::Key::F10, egui::Modifiers::CTRL | egui::Modifiers::ALT),
+        );
+        assert!(
+            !egui::Popup::is_any_open(&ctx),
+            "foreign owner blocks the retained Git row"
+        );
+        assert_eq!(
+            std::fs::read_to_string(temporary.0.join("tracked.py")).unwrap(),
+            "π = 1\n"
+        );
+        for status in [
+            FileStatus::Added,
+            FileStatus::Modified,
+            FileStatus::Deleted,
+            FileStatus::Untracked,
+        ] {
+            assert_eq!(
+                status_color(status, &UiTheme::high_contrast()),
+                Some(UiTheme::high_contrast().text)
+            );
         }
     }
 

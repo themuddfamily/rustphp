@@ -59,6 +59,20 @@ impl Default for RunPanel {
 }
 
 impl RunPanel {
+    pub(crate) fn claims_context_menu(
+        &self,
+        ctx: &egui::Context,
+        key: egui::Key,
+        mods: egui::Modifiers,
+    ) -> bool {
+        self.console
+            .claims_context_menu(ctx, key, mods, self.active)
+    }
+
+    pub(crate) fn set_announcement_owner(&mut self, available: bool) {
+        self.console.set_announcement_owner(available);
+    }
+
     pub fn add_session(&mut self, s: RunSession) {
         // A failed spawn must preserve previous output, including finished sessions.
         if !matches!(s.status, SessionStatus::Failed(_)) {

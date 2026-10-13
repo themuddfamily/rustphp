@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use egui::{Color32, Pos2, Sense, Stroke, Vec2};
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use rustpy_debug::model::apply_completion;
 use rustpy_debug::{DebugSession, DebugState, ReplEntry, StepInTarget, Variable};
 use rustpy_run::OutputKind;
@@ -93,6 +93,7 @@ pub struct DebugPanel {
     pub show_library_frames: bool,
     pub frames_width: f32,
     selected: Option<Selected>,
+    tree_row_focus: Option<egui::Id>,
     editing: Option<ValueEdit>,
     /// F2 on this row: Set Value starts when the row is drawn next.
     edit_request: Option<String>,
@@ -133,6 +134,7 @@ impl Default for DebugPanel {
             show_library_frames: false,
             frames_width: 340.0,
             selected: None,
+            tree_row_focus: None,
             editing: None,
             edit_request: None,
             editing_watch: None,
@@ -154,6 +156,33 @@ impl Default for DebugPanel {
             edited_files: Default::default(),
             breakpoint_edits: Default::default(),
         }
+    }
+}
+
+/// Open the existing tree menu from its focused row without needing a pointer.
+/// Pointer menus retain their normal pointer anchor; keyboard menus remain at
+/// the captured row while focus moves through the menu's ordinary controls.
+fn tree_context_menu(response: &egui::Response) -> egui::Popup<'_> {
+    let id = egui::Popup::default_response_id(response);
+    let anchor_id = id.with("keyboard-anchor");
+    if !egui::Popup::is_id_open(&response.ctx, id) {
+        response.ctx.data_mut(|data| data.remove::<Rect>(anchor_id));
+    }
+    let open = response.has_focus()
+        && !egui::Popup::is_any_open(&response.ctx)
+        && response
+            .ctx
+            .input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    let popup = egui::Popup::context_menu(response);
+    if open {
+        response
+            .ctx
+            .data_mut(|data| data.insert_temp(anchor_id, response.rect));
+        egui::Popup::open_id(&response.ctx, id);
+    }
+    match response.ctx.data(|data| data.get_temp::<Rect>(anchor_id)) {
+        Some(anchor) => popup.anchor(anchor),
+        None => popup,
     }
 }
 
@@ -239,6 +268,24 @@ impl DebugPanel {
             || (self.console_focused
                 && (action == Action::CodeCompletion
                     || (key == egui::Key::Space && mods.command_only())))
+    }
+
+    /// Shift F10 retains the IDE Run binding everywhere except the actual
+    /// focused variable row, where it opens that row's context actions.
+    pub fn claims_tree_menu(
+        &self,
+        ctx: &egui::Context,
+        key: egui::Key,
+        mods: egui::Modifiers,
+    ) -> bool {
+        key == egui::Key::F10
+            && mods == egui::Modifiers::SHIFT
+            && self.editing.is_none()
+            && self.editing_watch.is_none()
+            && !egui::Popup::is_any_open(ctx)
+            && self
+                .tree_row_focus
+                .is_some_and(|row| ctx.memory(|memory| memory.has_focus(row)))
     }
 
     pub fn ui(
@@ -845,10 +892,13 @@ impl DebugPanel {
             let mut done: Option<bool> = None;
             ui.horizontal(|ui| {
                 ui.add_space(indent + 14.0);
-                ui.label(
-                    egui::RichText::new(format!("{} =", v.name))
-                        .color(Color32::from_rgb(0xC8, 0x8F, 0xD6)),
-                );
+                ui.label(egui::RichText::new(format!("{} =", v.name)).color(
+                    if theme.high_contrast {
+                        theme.text
+                    } else {
+                        Color32::from_rgb(0xC8, 0x8F, 0xD6)
+                    },
+                ));
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut edit.text)
                         .desired_width(ui.available_width() - 8.0)
@@ -881,9 +931,118 @@ impl DebugPanel {
             }
             return;
         }
-        let (rect, resp) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
+        // Stable only for the current session, suspension and selected frame.
+        let row_id = ui.id().with((
+            "debug_variable",
+            session.id,
+            session.stop_epoch,
+            session.selected_thread,
+            session.current_frame().map(|frame| frame.id),
+            key,
+        ));
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
+        let resp = ui.interact(rect, row_id, Sense::click());
+        if resp.has_focus() {
+            self.tree_row_focus = Some(resp.id);
+            self.focused = true;
+            self.selected = Some(Selected {
+                key: key.to_string(),
+                settable: container.is_some(),
+                watch: if let RowKind::Watch(i) = kind {
+                    Some(i)
+                } else {
+                    None
+                },
+            });
+        }
+        let keyboard =
+            resp.has_focus() && self.editing_watch.is_none() && !egui::Popup::is_any_open(ui.ctx());
+        let (expand_key, collapse_key, toggle_key, edit_key, delete_key) = if keyboard {
+            ui.input_mut(|input| {
+                (
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::F2),
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::Delete),
+                )
+            })
+        } else {
+            (false, false, false, false, false)
+        };
+        if edit_key {
+            match kind {
+                RowKind::Watch(i) => {
+                    self.editing_watch = session
+                        .watches
+                        .get(i)
+                        .map(|watch| (i, watch.expression.clone(), true));
+                }
+                RowKind::Variable if live && session.is_stopped() => {
+                    if let Some(container) = container {
+                        self.editing = Some(ValueEdit::new(key, container, v, session.stop_epoch));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if delete_key {
+            if let RowKind::Watch(i) = kind {
+                session.remove_watch(i);
+                self.selected = None;
+            }
+        }
         let is_selected = self.selected.as_ref().is_some_and(|s| s.key == key);
+        let label = format!(
+            "{}: {}{}{}{}",
+            truncate(&v.name, 160),
+            truncate(&v.value.replace('\n', "↩"), 320),
+            if v.type_name.is_empty() {
+                String::new()
+            } else {
+                format!("; type {}", truncate(&v.type_name, 80))
+            },
+            if changed { "; changed" } else { "" },
+            if live {
+                ""
+            } else {
+                "; not available in the current suspension"
+            },
+        );
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_selected, &label)
+        });
+        ui.ctx().accesskit_node_builder(resp.id, |node| {
+            node.clear_toggled();
+            node.set_selected(is_selected);
+            if expandable {
+                node.set_expanded(expanded);
+            }
+        });
+        if keyboard {
+            crate::a11y::announce(
+                ui.ctx(),
+                resp.id,
+                &format!(
+                    "{label}. {}. Tab to next value; Shift Tab to previous value; Shift F10 opens actions{}",
+                    if expandable {
+                        if expanded {
+                            "Expanded"
+                        } else {
+                            "Collapsed"
+                        }
+                    } else {
+                        "Leaf value"
+                    },
+                    if expandable {
+                        "; Right expands, Left collapses, Enter toggles"
+                    } else {
+                        ""
+                    },
+                ),
+            );
+        }
         if is_selected {
             ui.painter().rect_filled(rect, 2.0, theme.selection_bg);
         } else if resp.hovered() {
@@ -901,6 +1060,8 @@ impl DebugPanel {
         }
         let name_color = if v.name.starts_with("__") {
             theme.text_dim
+        } else if theme.high_contrast {
+            theme.text
         } else {
             Color32::from_rgb(0xC8, 0x8F, 0xD6)
         };
@@ -950,9 +1111,10 @@ impl DebugPanel {
                 },
             });
         }
-        let toggle = expandable && ((resp.clicked() && on_arrow) || resp.double_clicked());
-        if toggle {
-            if expanded {
+        let toggle =
+            expandable && ((resp.clicked() && on_arrow) || resp.double_clicked() || toggle_key);
+        if expandable && (toggle || expand_key || collapse_key) {
+            if collapse_key || (toggle && expanded) {
                 self.expanded.remove(key);
             } else {
                 self.expanded.insert(key.to_string());
@@ -1013,7 +1175,7 @@ impl DebugPanel {
         events: &mut Vec<DebugEvent>,
     ) {
         let expr = v.evaluate_name.clone().unwrap_or_else(|| v.name.clone());
-        resp.context_menu(|ui| {
+        tree_context_menu(resp).show(|ui| {
             if ui
                 .add_enabled(
                     container.is_some() && session.is_stopped(),
@@ -1069,7 +1231,7 @@ impl DebugPanel {
         events: &mut Vec<DebugEvent>,
     ) {
         let count = session.watches.len();
-        resp.context_menu(|ui| {
+        tree_context_menu(resp).show(|ui| {
             if ui
                 .add(egui::Button::new("Edit Watch").shortcut_text("F2"))
                 .clicked()

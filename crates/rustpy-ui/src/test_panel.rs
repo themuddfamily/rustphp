@@ -62,6 +62,8 @@ type DiffWindow = (String, String, String, SideBySide);
 pub struct TestPanel {
     run: Option<TestRun>,
     process_epoch: u64,
+    accessibility_blocked: bool,
+    tree_focus: Option<(egui::Id, u64)>,
     tree: Vec<Node>,
     results: HashMap<String, TestResult>,
     started: HashSet<String>,
@@ -102,6 +104,23 @@ fn without_selection_filters(args: &[String], framework: Framework) -> Vec<Strin
 }
 
 impl TestPanel {
+    pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
+        self.accessibility_blocked = !available;
+    }
+    pub(crate) fn claims_tree_menu(
+        &self,
+        ctx: &egui::Context,
+        key: egui::Key,
+        mods: egui::Modifiers,
+    ) -> bool {
+        key == egui::Key::F10
+            && mods == egui::Modifiers::SHIFT
+            && !egui::Popup::is_any_open(ctx)
+            && self.tree_focus.is_some_and(|(id, epoch)| {
+                epoch == self.next_id && ctx.memory(|memory| memory.has_focus(id))
+            })
+    }
+
     /// Observational identity of the retained process owner; does not poll it.
     pub(crate) fn quit_process_state(&self) -> String {
         format!(
@@ -768,8 +787,55 @@ impl TestPanel {
         }
         let (icon, color) = status.style(theme);
         let collapsed = self.collapsed.contains(&node.id);
-        let (rect, resp) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
+        let id = ui.id().with(("test-node", self.next_id, &node.id));
+        let resp = ui.interact(rect, id, Sense::click());
+        let available = !self.accessibility_blocked;
+        if resp.has_focus() {
+            self.tree_focus = Some((id, self.next_id));
+        }
+        let status_name = match status {
+            Status::NotRun => "Not run",
+            Status::Running => "Running",
+            Status::Passed => "Passed",
+            Status::Skipped => "Skipped",
+            Status::Failed => "Failed",
+            Status::Error => "Error",
+        };
+        let label = format!(
+            "{}. {}",
+            node.name.chars().take(160).collect::<String>(),
+            status_name
+        );
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, available, &label));
+        ui.ctx().accesskit_node_builder(id, |item| {
+            item.set_role(egui::accesskit::Role::TreeItem);
+            item.set_selected(resp.has_focus());
+            if !node.children.is_empty() {
+                item.set_expanded(!collapsed);
+            }
+        });
+        let (left, right) = if available && resp.has_focus() && !egui::Popup::is_any_open(ui.ctx())
+        {
+            crate::a11y::announce(ui.ctx(), id, &format!("{label}. Left collapses, Right expands, Shift F10 opens Run, Debug and source actions."));
+            ui.input_mut(|input| {
+                (
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+                )
+            })
+        } else {
+            (false, false)
+        };
+        if !node.children.is_empty() {
+            if left {
+                self.collapsed.insert(node.id.clone());
+            }
+            if right {
+                self.collapsed.remove(&node.id);
+            }
+        }
         let selected = self.selected.as_deref() == Some(node.id.as_str());
         if selected {
             ui.painter().rect_filled(rect, 2.0, theme.selection_bg);
@@ -833,8 +899,9 @@ impl TestPanel {
                 theme.text_dim,
             );
         }
-        if resp.clicked() {
+        if available && resp.clicked() {
             if !node.children.is_empty()
+                && resp.clicked_by(egui::PointerButton::Primary)
                 && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| p.x < x + 14.0))
             {
                 if collapsed {
@@ -860,13 +927,13 @@ impl TestPanel {
                 .and_then(|r| parse_failure_location(&r.traceback, &root))
         };
         let source = source();
-        if resp.double_clicked() {
+        if available && resp.double_clicked() {
             if let Some((p, l)) = source.clone() {
                 events.push(TestPanelEvent::Navigate(p, l));
             }
         }
         let mut run_node = false;
-        resp.context_menu(|ui| {
+        crate::a11y::keyboard_context_menu(&resp, available).show(|ui| {
             let has_run = self.last.is_some();
             let debuggable = self
                 .last

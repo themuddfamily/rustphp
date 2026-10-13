@@ -807,8 +807,13 @@ impl ProjectTree {
         let row_h = 22.0;
         let indent = 14.0 * depth as f32 + 6.0;
         // Rows are not focus targets themselves: the tree as a whole holds the keyboard.
-        let (rect, resp) = ui.allocate_exact_size(
+        let (rect, _) = ui.allocate_exact_size(
             Vec2::new(ui.available_width().max(100.0), row_h),
+            Sense::hover(),
+        );
+        let resp = ui.interact(
+            rect,
+            ui.id().with(("project-row", &entry.path)),
             Sense::CLICK,
         );
         let selected = self.selected.as_deref() == Some(entry.path.as_path());
@@ -869,22 +874,33 @@ impl ProjectTree {
             entry,
             is_root,
             theme,
-            kind.and_then(|k| root_kind_color(k, theme)),
+            kind.and_then(|k| {
+                if theme.high_contrast {
+                    Some(theme.text)
+                } else {
+                    root_kind_color(k, theme)
+                }
+            }),
         );
         x += 20.0;
-        let mut color = if selected && focused {
+        let mut color = if theme.high_contrast {
+            theme.text
+        } else if selected && focused {
             Color32::WHITE
         } else if selected && !theme.dark {
             Color32::BLACK
         } else {
             theme.text
         };
-        if let Some(c) = kind.map(|k| root_kind_color(k, theme).unwrap_or(theme.text_disabled)) {
-            color = c;
-        }
-        if let Some(st) = self.vcs_status.get(&entry.path) {
-            if let Some(c) = crate::git_panel::status_color(*st, theme) {
+        if !theme.high_contrast {
+            if let Some(c) = kind.map(|k| root_kind_color(k, theme).unwrap_or(theme.text_disabled))
+            {
                 color = c;
+            }
+            if let Some(st) = self.vcs_status.get(&entry.path) {
+                if let Some(c) = crate::git_panel::status_color(*st, theme) {
+                    color = c;
+                }
             }
         }
         ui.painter().text(
@@ -922,7 +938,19 @@ impl ProjectTree {
                 .unwrap_or_else(|| self.root.clone())
         };
         let in_scratches = self.in_scratches;
-        resp.context_menu(|ui| {
+        // Pointer selection precedes the authority stamp, so a freshly opened
+        // menu remains attached to that same selected path on later frames.
+        if resp.secondary_clicked() {
+            self.selected = Some(entry.path.clone());
+        }
+        let menu_authority = egui::Id::new((&self.root, &entry.path, &self.selected));
+        crate::a11y::bound_context_menu_for_owner(
+            &resp,
+            focused,
+            selected && focused,
+            menu_authority,
+        )
+        .show(|ui| {
             self.selected = Some(entry.path.clone());
             if in_scratches {
                 Self::scratch_menu(&self.scratch_languages, ui, entry, is_root, action);
@@ -1169,7 +1197,9 @@ fn paint_icon(
     tint: Option<Color32>,
 ) {
     if entry.is_dir {
-        let color = if let Some(c) = tint {
+        let color = if theme.high_contrast {
+            theme.text
+        } else if let Some(c) = tint {
             c
         } else if is_root {
             Color32::from_rgb(0x59, 0xA8, 0x69)
@@ -1215,6 +1245,7 @@ fn paint_icon(
             "",
         ),
     };
+    let bg = if theme.high_contrast { theme.text } else { bg };
     p.rect_filled(r, 2.0, bg);
     if !label.is_empty() {
         p.text(
@@ -1222,7 +1253,11 @@ fn paint_icon(
             egui::Align2::CENTER_CENTER,
             label,
             egui::FontId::proportional(8.0),
-            Color32::WHITE,
+            if theme.high_contrast {
+                theme.panel_bg
+            } else {
+                Color32::WHITE
+            },
         );
     }
 }
@@ -1328,6 +1363,87 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn parent_focused_tree_opens_only_selected_current_path_menu() {
+        let (root, mut tree) = project("keyboard-context-π");
+        let first = root.join("main.py");
+        let second = root.join("shapes.py");
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        let mods = Modifiers::CTRL | Modifiers::ALT;
+        let chord = || {
+            vec![
+                egui::Event::ModifiersChanged(mods),
+                egui::Event::Key {
+                    key: Key::F10,
+                    physical_key: Some(Key::F10),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: mods,
+                },
+                egui::Event::Key {
+                    key: Key::F10,
+                    physical_key: Some(Key::F10),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: mods,
+                },
+            ]
+        };
+        let frame = |tree: &mut ProjectTree, events, keyboard| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    tree.ui(
+                        ui,
+                        &UiTheme::high_contrast(),
+                        &Keymap::default_keymap(),
+                        keyboard,
+                    );
+                },
+            );
+            let update = output.platform_output.accesskit_update.clone().unwrap();
+            output.drop_without_applying_deltas();
+            update
+        };
+        tree.selected = Some(first.clone());
+        frame(&mut tree, vec![], true);
+        frame(&mut tree, vec![], true);
+        ctx.memory_mut(|memory| memory.request_focus(ProjectTree::focus_id()));
+        frame(&mut tree, chord(), true);
+        let update = frame(&mut tree, vec![], true);
+        assert!(egui::Popup::is_any_open(&ctx));
+        for label in ["Copy Path…", "Copy Reference", "Reveal in File Manager"] {
+            assert!(
+                update
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(label)),
+                "selected path offers {label}"
+            );
+        }
+        assert_eq!(tree.selected.as_ref(), Some(&first));
+        // A retained parent focus is not permission to use a retired selection.
+        tree.selected = Some(second.clone());
+        frame(&mut tree, vec![], true);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert_eq!(tree.selected.as_ref(), Some(&second));
+        ctx.memory_mut(|memory| memory.request_focus(ProjectTree::focus_id()));
+        frame(&mut tree, chord(), false);
+        assert!(
+            !egui::Popup::is_any_open(&ctx),
+            "foreign modal keyboard authority cannot open a tree menu"
+        );
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "x = 1\n");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
