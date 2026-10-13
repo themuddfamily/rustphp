@@ -1,5 +1,5 @@
 //! Actual source-editor AccessKit tree, using the real keyboard view route.
-use super::super::{Caret, Language};
+use super::super::Language;
 use super::*;
 fn context() -> egui::Context {
     let ctx = egui::Context::default();
@@ -100,7 +100,7 @@ fn focused_unicode_editor_announces_real_keyboard_selection_without_editing() {
     assert_eq!(editor.1.role(), egui::accesskit::Role::Group);
     assert!(editor.1.children().contains(&node.0));
     assert_eq!(node.1.role(), egui::accesskit::Role::Status);
-    assert_eq!(node.1.live(), egui::accesskit::Live::Polite);
+    assert_eq!(node.1.live(), Some(egui::accesskit::Live::Polite));
     assert!(node.1.label().unwrap().contains("Line 1, column 2"));
     assert!(node
         .1
