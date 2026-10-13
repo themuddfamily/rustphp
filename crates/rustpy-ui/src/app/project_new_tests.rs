@@ -204,3 +204,38 @@ fn actual_project_catalog_tracks_successful_save_and_queued_external_template_ev
     assert!(!names(&app).contains(&"External π".to_owned()));
     assert!(names(&app).contains(&"TypeScript File".to_owned()));
 }
+
+#[test]
+fn actual_new_dialog_creates_typescript_notebook_and_http_with_matching_openers() {
+    for (template, file, expected, language) in [
+        ("TypeScript File", "script.ts", "// script\n\n", Language::JavaScript),
+        ("Jupyter Notebook", "notebook.ipynb", "{\n \"cells\": [],\n \"metadata\": {},\n \"nbformat\": 4,\n \"nbformat_minor\": 5\n}\n", Language::Json),
+        ("HTTP Request", "requests.http", "### Request\nGET https://example.com/\n", Language::Http),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root.path().to_owned()));
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        app.project_new_template(root.path().to_owned(), template.to_owned());
+        let Dialog::NewFromTemplate(state) = &app.dialog else { panic!("template dialog not opened") };
+        assert_eq!(state.template, template);
+        frame(&mut app, &ctx, 0., false);
+        frame(&mut app, &ctx, 0.1, true);
+        let target = root.path().join(file);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), expected);
+        let tab = &app.tabs[app.active.unwrap()];
+        assert_eq!(tab.state.path.as_ref(), Some(&target));
+        assert_eq!(tab.state.doc.text(), expected);
+        assert_eq!(tab.state.language, language);
+        assert!(!tab.has_unsaved_changes());
+        if template == "Jupyter Notebook" {
+            let json: serde_json::Value = serde_json::from_str(expected).unwrap();
+            assert_eq!(json["nbformat"], 4);
+            let notebook = tab.notebook.as_ref().expect("actual notebook opener, not JSON fallback");
+            assert!(notebook.nb.cells.is_empty());
+            assert!(!notebook.dirty);
+        } else {
+            assert!(tab.notebook.is_none());
+        }
+    }
+}
