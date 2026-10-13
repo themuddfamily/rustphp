@@ -1177,10 +1177,20 @@ impl IdeApp {
         }
         self.restore_editor_layout(ws.editor_layout.as_ref());
         if let Some(active) = ws.active_file {
+            // The legacy active_file identifies a document, not one of its split instances.
+            // Keep the instance selected by the restored layout when it owns that document.
             if let Some(i) = self
-                .tabs
-                .iter()
-                .position(|t| t.state.path.as_deref() == Some(active.as_path()))
+                .active
+                .filter(|&i| {
+                    self.tabs
+                        .get(i)
+                        .is_some_and(|t| t.state.path.as_deref() == Some(active.as_path()))
+                })
+                .or_else(|| {
+                    self.tabs
+                        .iter()
+                        .position(|t| t.state.path.as_deref() == Some(active.as_path()))
+                })
             {
                 self.active = Some(i);
             }
