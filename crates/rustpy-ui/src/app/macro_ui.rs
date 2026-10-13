@@ -369,8 +369,8 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         app.focus_editor = true;
-        frame(&mut app, &ctx, 0.0, vec![], false);
-        frame(&mut app, &ctx, 0.02, vec![], false);
+        frame(&mut app, &ctx, 0.0, vec![], false).drop_without_applying_deltas();
+        frame(&mut app, &ctx, 0.02, vec![], false).drop_without_applying_deltas();
         (root, sink, app, ctx)
     }
     fn frame(
