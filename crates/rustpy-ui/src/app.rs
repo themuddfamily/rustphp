@@ -36,6 +36,8 @@ mod editor_title;
 mod editor_title_ui;
 #[cfg(test)]
 mod editor_transform_tests;
+#[cfg(test)]
+mod editorconfig_style_connected_tests;
 mod emacs_editing;
 #[cfg(test)]
 mod emacs_editing_tests;

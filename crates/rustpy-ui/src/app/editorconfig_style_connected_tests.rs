@@ -1,0 +1,122 @@
+//! Real editor events and checked Save consume imported per-file code style.
+use super::*;
+
+fn fixture(source: &str, config: &str) -> (tempfile::TempDir, IdeApp, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("fixture.py");
+    std::fs::write(&path, source).unwrap();
+    std::fs::write(root.path().join(".editorconfig"), config).unwrap();
+    let mut settings = Settings::default();
+    settings.trust_project(root.path());
+    settings.editor.detect_indents = false;
+    settings.editor.reformat_on_paste = rustpy_settings::ReformatOnPaste::Reformat;
+    let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+    app.open_file(&path);
+    (root, app, path)
+}
+fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+    ctx.run_ui(
+        egui::RawInput {
+            time: Some(time),
+            events,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+            ..Default::default()
+        },
+        |ui| {
+            app.global_shortcuts(ui);
+            egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
+        },
+    )
+    .drop_without_applying_deltas();
+}
+#[test]
+fn imported_style_real_paste_reformat_and_save_share_one_policy() {
+    let source = "pass\n";
+    let (_root, mut app, path) = fixture(source,
+        "root=true\n[*.py]\nindent_size=2\nmax_line_length=off\nij_python_blank_lines_around_top_level_classes_functions=1\nend_of_line=crlf\ninsert_final_newline=true\n");
+    app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
+        TextSize::new(0),
+        TextSize::new(4),
+    )]);
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    frame(&mut app, &ctx, 0.0, vec![]);
+    frame(
+        &mut app,
+        &ctx,
+        0.1,
+        vec![egui::Event::Paste(
+            "def a():\n    return 1\ndef b():\n    return 2".into(),
+        )],
+    );
+    let expected = "def a():\n  return 1\n\ndef b():\n  return 2\n";
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    assert!(app.tabs[0].state.undo());
+    assert_eq!(app.tabs[0].state.doc.text(), source);
+    assert!(app.tabs[0].state.redo());
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+    app.settings.code_style.format_on_save = true;
+    assert!(app.save_tab(0));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        expected.replace('\n', "\r\n").as_bytes()
+    );
+}
+#[test]
+fn imported_formatter_disable_keeps_paste_and_save_text_but_standard_save_still_applies() {
+    let source = "pass\n";
+    let (_root, mut app, path) = fixture(source,
+        "root=true\n[*]\nij_formatter_enabled=false\nindent_size=2\nend_of_line=cr\ntrim_trailing_whitespace=true\ninsert_final_newline=true\n");
+    app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
+        TextSize::new(0),
+        TextSize::new(4),
+    )]);
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    frame(&mut app, &ctx, 0.0, vec![]);
+    frame(
+        &mut app,
+        &ctx,
+        0.1,
+        vec![egui::Event::Paste("value=1+2  ".into())],
+    );
+    assert_eq!(app.tabs[0].state.doc.text(), "value=1+2  \n");
+    app.settings.code_style.format_on_save = true;
+    assert!(app.save_tab(0));
+    assert_eq!(std::fs::read(&path).unwrap(), b"value=1+2\r");
+    let text = app.tabs[0].state.doc.text();
+    app.tabs[0].state.doc.set_read_only(true);
+    frame(&mut app, &ctx, 0.2, vec![egui::Event::Paste("BAD".into())]);
+    assert_eq!(app.tabs[0].state.doc.text(), text);
+}
+#[test]
+fn actual_enter_imports_bom_root_tab_and_margin_off_without_overriding_file_choice() {
+    let source = "if True:";
+    let (_root, mut app, path) = fixture(source,
+        "\u{feff}root=true\n[*]\nindent_style=space\nindent_size=TAB\ntab_width=3\nmax_line_length=OFF\nij_wrap_on_typing=true\n");
+    app.tabs[0].state.move_doc_end(false);
+    let opts = app.edit_options_for(0);
+    assert_eq!(opts.indent_size, 3);
+    assert_eq!(opts.right_margin, 0);
+    assert!(!opts.wrap_on_typing);
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    frame(&mut app, &ctx, 0.0, vec![]);
+    frame(
+        &mut app,
+        &ctx,
+        0.1,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(app.tabs[0].state.doc.text(), "if True:\n   ");
+    assert!(app.tabs[0].state.undo());
+    assert_eq!(app.tabs[0].state.doc.text(), source);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+}

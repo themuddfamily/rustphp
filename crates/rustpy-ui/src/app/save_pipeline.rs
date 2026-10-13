@@ -58,6 +58,10 @@ impl IdeApp {
     ) -> anyhow::Result<Vec<Edit>> {
         let tab = &self.tabs[index];
         let path = tab.state.path.as_deref().unwrap_or_else(|| Path::new("."));
+        let ec = rustpy_settings::editorconfig::resolve_cached(path);
+        if ec.ide.formatter_enabled == Some(false) {
+            return Ok(Vec::new());
+        }
         let settings = self.settings.editor.clone();
         let style = self.settings.code_style.clone();
         use rustpy_format::candidate::{
@@ -69,7 +73,8 @@ impl IdeApp {
             let file_options =
                 crate::editor::indent_options::file_edit_options(&settings, &tab.state).0;
             let mut options = rustpy_format::FormatOptions::pep8();
-            options.max_line_length = file_options.right_margin.max(40);
+            options.max_line_length =
+                super::indent_status::formatter_margin(file_options.right_margin);
             options.indent = file_options.indent_size.max(1);
             options.quote = match style.quote_style.as_str() {
                 "double" => rustpy_format::QuoteStyle::Double,
@@ -79,6 +84,7 @@ impl IdeApp {
             options.magic_trailing_comma = style.magic_trailing_comma;
             options.blank_lines_top_level = style.blank_lines_top_level;
             options.blank_lines_in_class = style.blank_lines_in_class;
+            super::indent_status::apply_ide_format_options(&ec, &mut options);
             let primary = carets[0];
             let range = if primary.has_selection() {
                 primary.range()

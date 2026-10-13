@@ -16,7 +16,7 @@ impl IdeApp {
                 opts.page_lines = tab.view.page_lines;
                 let style = &self.settings.code_style;
                 opts.paste_format_options.indent = opts.indent_size.max(1);
-                opts.paste_format_options.max_line_length = opts.right_margin.max(40);
+                opts.paste_format_options.max_line_length = formatter_margin(opts.right_margin);
                 opts.paste_format_options.quote = match style.quote_style.as_str() {
                     "double" => rustpy_format::QuoteStyle::Double,
                     "single" => rustpy_format::QuoteStyle::Single,
@@ -25,6 +25,13 @@ impl IdeApp {
                 opts.paste_format_options.magic_trailing_comma = style.magic_trailing_comma;
                 opts.paste_format_options.blank_lines_top_level = style.blank_lines_top_level;
                 opts.paste_format_options.blank_lines_in_class = style.blank_lines_in_class;
+                if let Some(path) = &tab.state.path {
+                    let ec = rustpy_settings::editorconfig::resolve_cached(path);
+                    apply_ide_format_options(&ec, &mut opts.paste_format_options);
+                    if ec.ide.formatter_enabled == Some(false) {
+                        opts.paste_reformat = false;
+                    }
+                }
                 opts
             }
             None => self.base_edit_options(),
@@ -130,5 +137,26 @@ impl IdeApp {
             self.settings_ui.page = settings_ui::SettingsPage::CodeStyle;
             self.dialog = Dialog::Settings;
         }
+    }
+}
+
+/// Zero means no length-based wrapping, not the formatter's minimum width.
+pub(super) fn formatter_margin(margin: usize) -> usize {
+    if margin == 0 {
+        usize::MAX / 4
+    } else {
+        margin.max(40)
+    }
+}
+
+pub(super) fn apply_ide_format_options(
+    ec: &rustpy_settings::editorconfig::EditorConfigProps,
+    options: &mut rustpy_format::FormatOptions,
+) {
+    if let Some(n) = ec.ide.blank_lines_top_level {
+        options.blank_lines_top_level = n;
+    }
+    if let Some(n) = ec.ide.blank_lines_in_class {
+        options.blank_lines_in_class = n;
     }
 }
