@@ -13,7 +13,7 @@ pub(super) fn generation_defaults(mut set: TemplateSet) -> TemplateSet {
         FileTemplate::new("Python Stub", "pyi", "module", "# ${NAME}\n", "Python type stub"),
         FileTemplate::new("TypeScript File", "ts", "script", "// ${NAME}\n\n", "TypeScript source"),
         FileTemplate::new("Jupyter Notebook", "ipynb", "notebook", "{\n \"cells\": [],\n \"metadata\": {},\n \"nbformat\": 4,\n \"nbformat_minor\": 5\n}\n", "Empty Jupyter notebook"),
-        FileTemplate::new("HTTP Request", "http", "requests", "### Request\nGET https://example.com/\n", "HTTP request file"),
+        FileTemplate::new("HTTP Request", "http", "requests", &ft::escape_literal("### Request\nGET https://example.com/\n"), "HTTP request file"),
     ] {
         if !set.templates.iter().any(|(existing, _)| existing.name == template.name) {
             set.templates.push((template, Origin::Builtin));

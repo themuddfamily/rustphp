@@ -239,3 +239,19 @@ fn actual_new_dialog_creates_typescript_notebook_and_http_with_matching_openers(
         }
     }
 }
+
+#[test]
+fn default_http_section_header_is_literal_not_a_velocity_comment() {
+    let config = tempfile::tempdir().unwrap();
+    let set = generation_templates(config.path(), None);
+    let template = set
+        .templates
+        .iter()
+        .find(|(template, _)| template.name == "HTTP Request")
+        .unwrap();
+    assert_eq!(
+        set.try_render(&template.0, &std::collections::BTreeMap::new())
+            .unwrap(),
+        "### Request\nGET https://example.com/\n"
+    );
+}
