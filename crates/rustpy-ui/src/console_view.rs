@@ -691,7 +691,9 @@ impl ConsoleView {
                     ui.ctx().copy_text(text);
                 }
             }
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if !egui::Popup::is_any_open(ui.ctx())
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
                 self.selection = None;
                 self.find.open = false;
             }
