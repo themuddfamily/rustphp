@@ -1,4 +1,5 @@
 use super::*;
+use crate::editor::Caret;
 
 fn app(source: &str, extension: &str) -> (IdeApp, tempfile::TempDir, PathBuf) {
     let root = tempfile::tempdir().unwrap();
