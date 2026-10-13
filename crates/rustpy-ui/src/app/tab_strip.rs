@@ -1231,6 +1231,20 @@ mod tests {
             !ProjectTree::has_focus(&ctx),
             "ordinary Tab must leave the tree focus owner"
         );
+        eprintln!(
+            "PROJECT_TAB_DIAG focused={:?} tree_id={:?} update_focus={:?}",
+            ctx.memory(|memory| memory.focused()),
+            ProjectTree::focus_id(),
+            update.focus
+        );
+        for (id, node) in &update.nodes {
+            eprintln!(
+                "PROJECT_TAB_NODE id={id:?} role={:?} label={:?} value={:?}",
+                node.role(),
+                node.label(),
+                node.value()
+            );
+        }
         assert!(
             update
                 .nodes
