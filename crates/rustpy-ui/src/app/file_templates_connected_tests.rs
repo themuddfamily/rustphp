@@ -76,6 +76,8 @@ fn real_new_dialog_opens_saved_live_content_and_links_unicode_fields_until_end()
     );
     assert!(!app.tabs[index].state.doc.is_modified());
     assert!(app.template_session.is_some());
+    frame(&mut app, &ctx, 0.15, vec![]);
+    assert!(app.tabs[index].view.focused);
     let before = app.tabs[index].state.doc.version();
     frame(&mut app, &ctx, 0.2, vec![egui::Event::Text("π".into())]);
     frame(&mut app, &ctx, 0.3, vec![]);
