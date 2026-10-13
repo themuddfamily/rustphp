@@ -91,6 +91,8 @@ mod project_index;
 mod project_line_separators;
 mod project_new_ui;
 mod project_open;
+#[cfg(test)]
+mod project_preview_regression_tests;
 mod project_problems;
 mod project_setup;
 mod project_structure;
