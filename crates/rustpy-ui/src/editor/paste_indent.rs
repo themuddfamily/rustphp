@@ -7,7 +7,7 @@ use rustpy_core::{TextRange, TextSize};
 use rustpy_syntax::SyntaxKind;
 use rustpy_text::util::{char_width, indent_width, make_indent};
 
-use super::python_indent::{classify_lines, indent_after_enter, LineKind};
+use super::python_indent::{classify_lines, indent_after_enter_with_continuation, LineKind};
 use super::state::{EditOptions, EditorState, Language};
 
 /// Pastes larger than this are inserted unchanged (re-indenting needs a lexer pass).
@@ -161,9 +161,14 @@ impl EditorState {
                 TextSize::new(0),
                 self.doc.line_range(p).end(),
             ));
-            indent_after_enter(&before, opts.tab_size, opts.indent_size)
-                .map(|e| e.indent)
-                .unwrap_or_else(|| indent_width(&self.doc.line_text(p), opts.tab_size))
+            indent_after_enter_with_continuation(
+                &before,
+                opts.tab_size,
+                opts.indent_size,
+                opts.continuation_indent,
+            )
+            .map(|e| e.indent)
+            .unwrap_or_else(|| indent_width(&self.doc.line_text(p), opts.tab_size))
         });
         let next_indent = next.map(|n| indent_width(&self.doc.line_text(n), opts.tab_size));
         match (after_prev, next_indent) {

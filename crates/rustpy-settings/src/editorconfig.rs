@@ -29,6 +29,10 @@ pub struct IdeCodeStyle {
     pub wrap_on_typing: Option<bool>,
     /// None inherits the IDE guides; Some(empty) explicitly clears them.
     pub visual_guides: Option<Vec<usize>>,
+    pub continuation_indent_size: Option<usize>,
+    pub continuation_parameters: Option<bool>,
+    pub continuation_arguments: Option<bool>,
+    pub continuation_collections: Option<bool>,
     pub formatter_enabled: Option<bool>,
     pub blank_lines_top_level: Option<usize>,
     pub blank_lines_in_class: Option<usize>,
@@ -53,6 +57,25 @@ impl IdeCodeStyle {
                 .get("ij_visual_guides")
                 .and_then(|v| parse_visual_guides(v)),
             formatter_enabled: boolean("ij_formatter_enabled"),
+            continuation_indent_size: if python {
+                values
+                    .get("ij_continuation_indent_size")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|n| (1..=256).contains(n))
+            } else {
+                None
+            },
+            continuation_parameters: python
+                .then(|| boolean("ij_python_use_continuation_indent_for_parameters"))
+                .flatten(),
+            continuation_arguments: python
+                .then(|| boolean("ij_python_use_continuation_indent_for_arguments"))
+                .flatten(),
+            continuation_collections: python
+                .then(|| {
+                    boolean("ij_python_use_continuation_indent_for_collection_and_comprehensions")
+                })
+                .flatten(),
             blank_lines_top_level: python
                 .then(|| number("ij_python_blank_lines_around_top_level_classes_functions"))
                 .flatten(),
@@ -265,6 +288,10 @@ pub fn resolve(file: &Path) -> EditorConfigProps {
         .extension()
         .is_some_and(|e| matches!(e.to_str(), Some("py" | "pyi" | "pyx" | "pxd")));
     let known = [
+        "ij_continuation_indent_size",
+        "ij_python_use_continuation_indent_for_parameters",
+        "ij_python_use_continuation_indent_for_arguments",
+        "ij_python_use_continuation_indent_for_collection_and_comprehensions",
         "ij_visual_guides",
         "ij_wrap_on_typing",
         "ij_formatter_enabled",
@@ -495,5 +522,29 @@ mod visual_guides_tests {
         assert_eq!(empty.unsupported_ide["ij_unrecognized"], "keep");
         std::fs::write(dir.join(".editorconfig"), "[*]\nij_visual_guides=unset\n").unwrap();
         assert_eq!(resolve(&file).ide.visual_guides, None);
+    }
+}
+
+#[cfg(test)]
+mod continuation_tests {
+    use super::*;
+    #[test]
+    fn continuation_properties_are_typed_python_only_and_unset() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".editorconfig"), "root=true\n[*]\nij_continuation_indent_size=6\nij_python_use_continuation_indent_for_arguments=TRUE\nij_python_use_continuation_indent_for_parameters=false\nij_python_use_continuation_indent_for_collection_and_comprehensions=true\n[*.pyi]\nij_continuation_indent_size=unset\n").unwrap();
+        let py = resolve(&root.path().join("a.py"));
+        assert_eq!(py.ide.continuation_indent_size, Some(6));
+        assert_eq!(py.ide.continuation_parameters, Some(false));
+        assert_eq!(py.ide.continuation_arguments, Some(true));
+        assert_eq!(py.ide.continuation_collections, Some(true));
+        assert_eq!(
+            resolve(&root.path().join("a.pyi"))
+                .ide
+                .continuation_indent_size,
+            None
+        );
+        let txt = resolve(&root.path().join("a.txt"));
+        assert_eq!(txt.ide.continuation_indent_size, None);
+        assert_eq!(txt.ide.continuation_parameters, None);
     }
 }

@@ -282,10 +282,11 @@ impl EditorState {
                 // down unchanged and keeps its own indentation.
                 indent = indent_width(&line_text, opts.tab_size);
             } else if smart && usize::from(start) <= SMART_ENTER_MAX_PREFIX {
-                if let Some(e) = super::python_indent::indent_after_enter(
+                if let Some(e) = super::python_indent::indent_after_enter_with_continuation(
                     &full_text[..usize::from(start)],
                     opts.tab_size,
                     opts.indent_size,
+                    opts.continuation_indent,
                 ) {
                     indent = e.indent;
                     if let Some(c) = e.closer_indent {

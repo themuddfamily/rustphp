@@ -98,6 +98,15 @@ pub fn indent_after_enter(
     tab_size: usize,
     indent_size: usize,
 ) -> Option<EnterIndent> {
+    indent_after_enter_with_continuation(before, tab_size, indent_size, None)
+}
+
+pub fn indent_after_enter_with_continuation(
+    before: &str,
+    tab_size: usize,
+    indent_size: usize,
+    policy: Option<rustpy_format::ContinuationIndent>,
+) -> Option<EnterIndent> {
     let (tokens, _) = tokenize(before);
     // Open brackets: token index of each.
     let mut stack: Vec<usize> = Vec::new();
@@ -167,6 +176,26 @@ pub fn indent_after_enter(
     if let Some(&bi) = stack.last() {
         let open = &tokens[bi];
         let open_end = usize::from(open.range.end());
+        let parameters = open.kind == L_PAREN
+            && tokens
+                .iter()
+                .enumerate()
+                .find(|(_, t)| t.kind == L_PAREN && usize::from(t.range.start()) >= stmt_start)
+                .map(|(index, _)| index)
+                == Some(bi)
+            && tokens
+                .iter()
+                .filter(|t| usize::from(t.range.start()) >= stmt_start)
+                .take_while(|t| usize::from(t.range.start()) < open_end)
+                .any(|t| t.kind == DEF_KW)
+            && matches!(first_kind, Some(DEF_KW | ASYNC_KW));
+        let previous = tokens[..bi]
+            .iter()
+            .rev()
+            .find(|t| !t.kind.is_trivia() && !matches!(t.kind, NL | INDENT | DEDENT));
+        let arguments = open.kind == L_PAREN
+            && previous.is_some_and(|t| matches!(t.kind, NAME | R_PAREN | R_BRACK | R_BRACE));
+        let step = policy.map_or(indent_size, |p| p.step(parameters, arguments, indent_size));
         let next_on_line = tokens[bi + 1..]
             .iter()
             .take_while(|t| !matches!(t.kind, NL | NEWLINE))
@@ -184,7 +213,7 @@ pub fn indent_after_enter(
             None => {
                 let base = indent_of_line_at(open_end);
                 EnterIndent {
-                    indent: base + indent_size,
+                    indent: base + step,
                     closer_indent: Some(base),
                 }
             }
@@ -195,7 +224,7 @@ pub fn indent_after_enter(
     if before.trim_end_matches([' ', '\t']).ends_with('\\') {
         let on_first_line = line_start(before, stmt_start) == cur_start;
         let indent = if on_first_line {
-            stmt_indent + indent_size
+            stmt_indent + policy.map_or(indent_size, |p| p.width.clamp(1, 256))
         } else {
             indent_width(cur_line, tab_size)
         };
@@ -428,6 +457,57 @@ mod tests {
         assert_eq!(
             clause_indent("\t\telse:", "if a:\n\tif b:\n\t\tpass\n", 4, 4),
             Some(4)
+        );
+    }
+}
+
+#[cfg(test)]
+mod continuation_policy_tests {
+    use super::*;
+    #[test]
+    fn explicit_policy_distinguishes_parameters_calls_collections_and_alignment() {
+        let policy = rustpy_format::ContinuationIndent {
+            width: 6,
+            parameters: true,
+            arguments: false,
+            collections: false,
+        };
+        for (source, expected) in [
+            ("def f(", 6),
+            ("def earlier(x):\n  pass\ndef later(", 6),
+            ("async def f(", 6),
+            ("result = call(", 2),
+            ("result = [", 2),
+            ("if True:", 2),
+            ("call(one,", 5),
+            ("result = 1 + \\", 6),
+            ("def f(value=call(", 2),
+        ] {
+            assert_eq!(
+                indent_after_enter_with_continuation(source, 4, 2, Some(policy))
+                    .unwrap()
+                    .indent,
+                expected,
+                "{source}"
+            );
+        }
+        let all = rustpy_format::ContinuationIndent {
+            arguments: true,
+            collections: true,
+            ..policy
+        };
+        for source in ["result = call(", "result = [", "result = {", "result = ("] {
+            assert_eq!(
+                indent_after_enter_with_continuation(source, 4, 2, Some(all))
+                    .unwrap()
+                    .indent,
+                6,
+                "{source}"
+            );
+        }
+        assert_eq!(indent_after_enter("def f(", 4, 2).unwrap().indent, 2);
+        assert!(
+            indent_after_enter_with_continuation("text = \"unfinished", 4, 2, Some(all)).is_none()
         );
     }
 }

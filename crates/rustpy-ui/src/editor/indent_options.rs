@@ -96,6 +96,19 @@ pub fn apply_file_indent(
         set_style(opts, style);
         source = IndentSource::File;
     }
+    let ide = &ec.ide;
+    if ide.continuation_indent_size.is_some()
+        || ide.continuation_parameters.is_some()
+        || ide.continuation_arguments.is_some()
+        || ide.continuation_collections.is_some()
+    {
+        opts.continuation_indent = Some(rustpy_format::ContinuationIndent {
+            width: ide.continuation_indent_size.unwrap_or(opts.indent_size),
+            parameters: ide.continuation_parameters.unwrap_or(true),
+            arguments: ide.continuation_arguments.unwrap_or(false),
+            collections: ide.continuation_collections.unwrap_or(false),
+        });
+    }
     source
 }
 

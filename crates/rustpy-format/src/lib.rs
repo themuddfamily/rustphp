@@ -49,9 +49,35 @@ pub enum QuoteStyle {
     Preserve,
 }
 
+/// Explicit Python hanging-indent policy; absent keeps existing formatter style.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ContinuationIndent {
+    pub width: usize,
+    pub parameters: bool,
+    pub arguments: bool,
+    pub collections: bool,
+}
+impl ContinuationIndent {
+    pub fn step(self, parameters: bool, arguments: bool, normal: usize) -> usize {
+        let enabled = if parameters {
+            self.parameters
+        } else if arguments {
+            self.arguments
+        } else {
+            self.collections
+        };
+        if enabled {
+            self.width.clamp(1, 256)
+        } else {
+            normal
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormatOptions {
     pub indent: usize,
+    pub continuation_indent: Option<ContinuationIndent>,
     pub max_line_length: usize,
     pub quote: QuoteStyle,
     /// A trailing comma inside brackets forces one element per line.
@@ -65,6 +91,7 @@ impl FormatOptions {
     pub fn black() -> Self {
         Self {
             indent: 4,
+            continuation_indent: None,
             max_line_length: 88,
             quote: QuoteStyle::Double,
             magic_trailing_comma: true,
@@ -77,6 +104,7 @@ impl FormatOptions {
     pub fn pep8() -> Self {
         Self {
             indent: 4,
+            continuation_indent: None,
             max_line_length: 120,
             quote: QuoteStyle::Preserve,
             magic_trailing_comma: true,
@@ -449,7 +477,8 @@ pub fn semantic_fingerprint(src: &str) -> Option<Vec<String>> {
 }
 
 fn uses_black_engine(opts: &FormatOptions) -> bool {
-    opts.quote != QuoteStyle::Single
+    opts.continuation_indent.is_none()
+        && opts.quote != QuoteStyle::Single
         && opts.blank_lines_top_level == 2
         && opts.blank_lines_in_class == 1
 }
@@ -1617,17 +1646,17 @@ fn render_preserved(toks: &[Tok], level: usize, opts: &FormatOptions) -> Vec<Str
     let mut lines = Vec::new();
     let mut cur = " ".repeat(base);
     let mut cur_line = toks[0].src_line;
-    let mut depth = 0usize;
+    let mut steps = Vec::new();
     let mut first_in_line = true;
-    for t in toks {
+    for (index, t) in toks.iter().enumerate() {
         if t.src_line != cur_line {
             lines.push(cur.trim_end().to_string());
-            let d = if CLOSE.contains(&t.kind) {
-                depth.saturating_sub(1)
+            let count = if CLOSE.contains(&t.kind) {
+                steps.len().saturating_sub(1)
             } else {
-                depth
+                steps.len()
             };
-            cur = " ".repeat(base + d * opts.indent);
+            cur = " ".repeat(base + steps.iter().take(count).sum::<usize>());
             cur_line = t.src_line;
             first_in_line = true;
         }
@@ -1641,9 +1670,9 @@ fn render_preserved(toks: &[Tok], level: usize, opts: &FormatOptions) -> Vec<Str
         cur.push_str(&t.text);
         first_in_line = false;
         if OPEN.contains(&t.kind) {
-            depth += 1;
+            steps.push(continuation_step(toks, index, opts));
         } else if CLOSE.contains(&t.kind) {
-            depth = depth.saturating_sub(1);
+            steps.pop();
         }
     }
     lines.push(cur.trim_end().to_string());
@@ -1666,6 +1695,19 @@ fn top_level_pairs(toks: &[Tok]) -> Vec<(usize, usize)> {
         }
     }
     pairs
+}
+
+fn continuation_step(toks: &[Tok], open: usize, opts: &FormatOptions) -> usize {
+    let Some(policy) = opts.continuation_indent else {
+        return opts.indent;
+    };
+    let parameters = toks[open].kind == L_PAREN
+        && toks.iter().position(|t| t.kind == L_PAREN) == Some(open)
+        && toks.iter().take(2).any(|t| t.kind == DEF_KW);
+    let arguments = toks[open].kind == L_PAREN
+        && open > 0
+        && matches!(toks[open - 1].kind, NAME | R_PAREN | R_BRACK | R_BRACE);
+    policy.step(parameters, arguments, opts.indent)
 }
 
 /// Black-style split of an over-long (or magic-comma) line: content inside
@@ -1710,7 +1752,7 @@ fn split_line(toks: &[Tok], indent_cols: usize, opts: &FormatOptions, inside: bo
     let head = format!("{pad}{}", render(&toks[..=o]));
     let body = &toks[o + 1..c];
     let tail = &toks[c..];
-    let inner = indent_cols + opts.indent;
+    let inner = indent_cols + continuation_step(toks, o, opts);
     let mut lines = vec![head];
     let body_has_magic = body.iter().any(|t| t.magic && OPEN.contains(&t.kind));
     let body_toks = if toks[o].comma_ok && body.last().map(|t| t.kind == COMMA).unwrap_or(false) {
@@ -1954,5 +1996,53 @@ mod range_tests {
         )
         .unwrap();
         assert_eq!(all.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod continuation_policy_tests {
+    use super::*;
+    fn options(arguments: bool, collections: bool) -> FormatOptions {
+        FormatOptions {
+            indent: 2,
+            continuation_indent: Some(ContinuationIndent {
+                width: 6,
+                parameters: true,
+                arguments,
+                collections,
+            }),
+            ..FormatOptions::pep8()
+        }
+    }
+    #[test]
+    fn actual_formatter_parameter_policy_preserves_suite_indent_and_fingerprint() {
+        let source = "def f(alpha, beta,):\n    pass\n";
+        let formatted = format_source(source, &options(false, false)).unwrap();
+        assert_eq!(formatted, "def f(\n      alpha,\n      beta,\n):\n  pass\n");
+        assert_eq!(
+            semantic_fingerprint(source),
+            semantic_fingerprint(&formatted)
+        );
+        assert_eq!(
+            format_source(&formatted, &options(false, false)).unwrap(),
+            formatted
+        );
+    }
+    #[test]
+    fn actual_formatter_calls_collections_and_preserved_comments_use_correct_steps() {
+        for (source, fragment) in [
+            ("value = f(alpha, beta,)\n", "\n      alpha,"),
+            ("value = [alpha, beta,]\n", "\n      alpha,"),
+            (
+                "def f(\n    alpha,  # π🙂\n):\n    pass\n",
+                "\n      alpha,  # π🙂",
+            ),
+        ] {
+            let out = format_source(source, &options(true, true)).unwrap();
+            assert!(out.contains(fragment), "{out}");
+            assert_eq!(semantic_fingerprint(source), semantic_fingerprint(&out));
+        }
+        let out = format_source("value = f(alpha, beta,)\n", &options(false, false)).unwrap();
+        assert!(out.contains("\n  alpha,"), "{out}");
     }
 }

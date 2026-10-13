@@ -210,6 +210,7 @@ impl Caret {
 pub struct EditOptions {
     pub tab_size: usize,
     pub indent_size: usize,
+    pub continuation_indent: Option<rustpy_format::ContinuationIndent>,
     pub use_tabs: bool,
     pub auto_indent: bool,
     pub auto_close_brackets: bool,
@@ -245,6 +246,7 @@ impl Default for EditOptions {
         Self {
             tab_size: 4,
             indent_size: 4,
+            continuation_indent: None,
             use_tabs: false,
             auto_indent: true,
             auto_close_brackets: true,
@@ -276,6 +278,7 @@ impl EditOptions {
         Self {
             tab_size: e.tab_size,
             indent_size: e.indent_size,
+            continuation_indent: None,
             use_tabs: e.use_tab_character,
             auto_indent: e.auto_indent,
             auto_close_brackets: e.auto_close_brackets,
