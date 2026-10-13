@@ -569,6 +569,20 @@ mod tests {
         }
         frame(&mut app, &ctx, 0.3, repeated, false).drop_without_applying_deltas();
         assert_eq!(app.tabs[i].state.doc.text(), "παβ");
+        frame(
+            &mut app,
+            &ctx,
+            0.35,
+            vec![egui::Event::Key {
+                key: egui::Key::F12,
+                physical_key: Some(egui::Key::F12),
+                pressed: false,
+                repeat: false,
+                modifiers,
+            }],
+            false,
+        )
+        .drop_without_applying_deltas();
         let path = app.tabs[i].state.path.clone().unwrap();
         let permissions = std::fs::metadata(&path).unwrap().permissions();
         let mut read_only = permissions.clone();
@@ -580,6 +594,8 @@ mod tests {
         frame(&mut app, &ctx, 0.4, key(modifiers), false).drop_without_applying_deltas();
         std::fs::set_permissions(&path, permissions).unwrap();
         assert_eq!(app.tabs[i].state.doc.text(), "παβ");
+        assert!(app.tabs[i].state.doc.is_read_only());
+        assert!(matches!(app.dialog, Dialog::MakeWritable { .. }));
     }
     #[test]
     fn invalid_steps_collisions_and_failed_write_preserve_settings_and_draft() {
@@ -641,7 +657,10 @@ mod tests {
             app.macro_recording.as_ref().unwrap(),
             &vec!["text:π".to_owned()]
         );
-        assert!(app.status.contains("Cannot save macro"));
+        assert!(app
+            .status
+            .as_ref()
+            .is_some_and(|(text, _)| text.contains("Cannot save macro")));
         std::fs::remove_dir(root.path().join("settings.json")).unwrap();
         app.handle_action(Action::StartStopMacroRecording, &ctx);
         assert!(app.macro_recording.is_none());
