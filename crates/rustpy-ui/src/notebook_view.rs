@@ -521,6 +521,9 @@ impl NotebookTab {
                                 // still-unclaimed key before registering this cell interaction.
                                 let edit_key = self.keys_enabled && ui.input(|input|
                                     input.modifiers.is_none() && input.key_pressed(Key::Enter));
+                                // Enter can activate the clickable response and retire its
+                                // focus during interaction. Retain the exact owner first.
+                                let focus_before_interaction = ui.ctx().memory(|memory| memory.focused());
                                 let cell = &self.nb.cells[i];
                                 let r = ui.push_id(("notebook-markdown", path, cell_key(cell, i), &cell.source),
                                     |ui| crate::markdown_view::render_markdown(ui, theme, &cell.source, 13.0))
@@ -529,7 +532,7 @@ impl NotebookTab {
                                     cell.source.chars().take(160).collect::<String>());
                                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button,
                                     self.keys_enabled, &label));
-                                let keyboard_edit = edit_key && r.has_focus();
+                                let keyboard_edit = edit_key && focus_before_interaction == Some(r.id);
                                 #[cfg(test)]
                                 eprintln!("NB_DIAG markdown i={i} enabled={} edit_key={edit_key} keyboard_edit={keyboard_edit} response={:?} focus={:?} editing={:?} pending={:?}", self.keys_enabled, r.id, ui.ctx().memory(|memory| memory.focused()), self.editing, self.focus_cell);
                                 if self.keys_enabled && r.clicked() {
