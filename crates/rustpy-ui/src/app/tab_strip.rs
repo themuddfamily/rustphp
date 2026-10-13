@@ -589,6 +589,12 @@ impl IdeApp {
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
+            if wrapped {
+                // Match the planned rows * bar_h strip height: egui's wrapping
+                // cursor must start with the actual tab height and no row gap.
+                ui.set_row_height(bar_h);
+                ui.spacing_mut().item_spacing.y = 0.0;
+            }
             for (i, label, w) in &members {
                 let (i, w) = (
                     *i,
