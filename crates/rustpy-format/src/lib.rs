@@ -1418,9 +1418,9 @@ impl<'a> Emitter<'a> {
             // A dependent clause (`else:` / `except:`) after an indented def
             // is not really top-level: one blank line.
             required = Some(if level > 0 || (top > 0 && attrs.is_continuation_clause) {
-                1
+                self.opts.blank_lines_in_class
             } else {
-                2
+                self.opts.blank_lines_top_level
             });
         }
         required
