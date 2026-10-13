@@ -162,7 +162,10 @@ impl IdeApp {
             }
         });
         let hover = if mixed {
-            format!("Line separators are mixed: saving converts every line to {}. Click to choose another separator.", le.label())
+            format!(
+                "Line separators are mixed: saving converts every line to {}. Click to choose another separator.",
+                le.label()
+            )
         } else {
             "Line separator: click to convert".to_string()
         };
