@@ -34,6 +34,7 @@ pub struct IdeCodeStyle {
     pub continuation_arguments: Option<bool>,
     pub continuation_collections: Option<bool>,
     pub formatter_enabled: Option<bool>,
+    pub smart_tabs: Option<bool>,
     pub blank_lines_top_level: Option<usize>,
     pub blank_lines_in_class: Option<usize>,
 }
@@ -57,6 +58,7 @@ impl IdeCodeStyle {
                 .get("ij_visual_guides")
                 .and_then(|v| parse_visual_guides(v)),
             formatter_enabled: boolean("ij_formatter_enabled"),
+            smart_tabs: boolean("ij_smart_tabs"),
             continuation_indent_size: if python {
                 values
                     .get("ij_continuation_indent_size")
@@ -288,6 +290,7 @@ pub fn resolve(file: &Path) -> EditorConfigProps {
         .extension()
         .is_some_and(|e| matches!(e.to_str(), Some("py" | "pyi" | "pyx" | "pxd")));
     let known = [
+        "ij_smart_tabs",
         "ij_continuation_indent_size",
         "ij_python_use_continuation_indent_for_parameters",
         "ij_python_use_continuation_indent_for_arguments",
@@ -546,5 +549,29 @@ mod continuation_tests {
         let txt = resolve(&root.path().join("a.txt"));
         assert_eq!(txt.ide.continuation_indent_size, None);
         assert_eq!(txt.ide.continuation_parameters, None);
+    }
+}
+
+#[cfg(test)]
+mod smart_tabs_tests {
+    use super::*;
+    #[test]
+    fn smart_tabs_bool_false_and_unset_are_distinct_from_absent() {
+        let root = tempfile::tempdir().unwrap();
+        for (value, expected) in [
+            ("TRUE", Some(true)),
+            ("false", Some(false)),
+            ("unset", None),
+            ("invalid", None),
+        ] {
+            std::fs::write(
+                root.path().join(".editorconfig"),
+                format!("root=true\n[*]\nij_smart_tabs={value}\n"),
+            )
+            .unwrap();
+            let ec = resolve(&root.path().join("a.py"));
+            assert_eq!(ec.ide.smart_tabs, expected);
+            assert!(!ec.unsupported_ide.contains_key("ij_smart_tabs"));
+        }
     }
 }

@@ -49,6 +49,26 @@ pub enum QuoteStyle {
     Preserve,
 }
 
+/// Tab indentation distinguishes syntactic block columns from alignment.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TabIndent {
+    pub width: usize,
+    pub smart: bool,
+}
+impl TabIndent {
+    pub fn render(self, columns: usize, block_columns: usize) -> String {
+        let width = self.width.clamp(1, 256);
+        let tab_columns = if self.smart {
+            block_columns.min(columns)
+        } else {
+            columns
+        };
+        let mut out = "\t".repeat(tab_columns / width);
+        out.push_str(&" ".repeat(columns - (tab_columns / width) * width));
+        out
+    }
+}
+
 /// Explicit Python hanging-indent policy; absent keeps existing formatter style.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ContinuationIndent {
@@ -78,6 +98,7 @@ impl ContinuationIndent {
 pub struct FormatOptions {
     pub indent: usize,
     pub continuation_indent: Option<ContinuationIndent>,
+    pub tabs: Option<TabIndent>,
     pub max_line_length: usize,
     pub quote: QuoteStyle,
     /// A trailing comma inside brackets forces one element per line.
@@ -92,6 +113,7 @@ impl FormatOptions {
         Self {
             indent: 4,
             continuation_indent: None,
+            tabs: None,
             max_line_length: 88,
             quote: QuoteStyle::Double,
             magic_trailing_comma: true,
@@ -105,6 +127,7 @@ impl FormatOptions {
         Self {
             indent: 4,
             continuation_indent: None,
+            tabs: None,
             max_line_length: 120,
             quote: QuoteStyle::Preserve,
             magic_trailing_comma: true,
@@ -477,7 +500,8 @@ pub fn semantic_fingerprint(src: &str) -> Option<Vec<String>> {
 }
 
 fn uses_black_engine(opts: &FormatOptions) -> bool {
-    opts.continuation_indent.is_none()
+    opts.tabs.is_none()
+        && opts.continuation_indent.is_none()
         && opts.quote != QuoteStyle::Single
         && opts.blank_lines_top_level == 2
         && opts.blank_lines_in_class == 1
@@ -1009,7 +1033,11 @@ impl<'a> Scanner<'a> {
             // `# fmt: skip`: keep the statement as written (re-indented).
             let start = self.line_starts[first.src_line];
             let end = self.line_end(last.src_line);
-            let mut text = " ".repeat(level * self.opts.indent);
+            let mut text = render_indent(
+                level * self.opts.indent,
+                level * self.opts.indent,
+                self.opts,
+            );
             text.push_str(self.src[start..end].trim_start());
             if !text.ends_with('\n') {
                 text.push('\n');
@@ -1548,7 +1576,11 @@ impl<'a> Emitter<'a> {
                         self.blank_lines_before(*level, &attrs, true)
                     };
                     self.push_blank_lines(n);
-                    self.out.push_str(&" ".repeat(level * self.opts.indent));
+                    self.out.push_str(&render_indent(
+                        level * self.opts.indent,
+                        level * self.opts.indent,
+                        self.opts,
+                    ));
                     self.out.push_str(text);
                     self.out.push('\n');
                     self.prev = Some(PrevLine {
@@ -1573,7 +1605,13 @@ impl<'a> Emitter<'a> {
                     };
                     let count = lines.len();
                     for (i, l) in lines.into_iter().enumerate() {
-                        self.out.push_str(&l);
+                        let prefix = l.bytes().take_while(|b| *b == b' ').count();
+                        self.out.push_str(&render_indent(
+                            prefix,
+                            level * self.opts.indent,
+                            self.opts,
+                        ));
+                        self.out.push_str(&l[prefix..]);
                         if i + 1 == count {
                             if let Some(c) = trailing_comment {
                                 self.out.push_str("  ");
@@ -1637,6 +1675,13 @@ fn fits(s: &str, max: usize) -> bool {
     let first = s.split('\n').next().unwrap_or("");
     let last = s.rsplit('\n').next().unwrap_or("");
     first.chars().count() <= max && last.chars().count() <= max
+}
+
+fn render_indent(columns: usize, block_columns: usize, opts: &FormatOptions) -> String {
+    opts.tabs.map_or_else(
+        || " ".repeat(columns),
+        |tabs| tabs.render(columns, block_columns),
+    )
 }
 
 /// Lines containing comments inside brackets keep their physical line
@@ -2044,5 +2089,79 @@ mod continuation_policy_tests {
         }
         let out = format_source("value = f(alpha, beta,)\n", &options(false, false)).unwrap();
         assert!(out.contains("\n  alpha,"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod smart_tabs_tests {
+    use super::*;
+    #[test]
+    fn tabs_distinguish_block_columns_from_alignment() {
+        assert_eq!(
+            TabIndent {
+                width: 4,
+                smart: true
+            }
+            .render(10, 4),
+            "\t      "
+        );
+        assert_eq!(
+            TabIndent {
+                width: 4,
+                smart: false
+            }
+            .render(10, 4),
+            "\t\t  "
+        );
+        assert_eq!(
+            TabIndent {
+                width: 4,
+                smart: true
+            }
+            .render(10, 0),
+            "          "
+        );
+    }
+    #[test]
+    fn actual_formatter_uses_tabs_for_suites_and_spaces_for_smart_alignment() {
+        let source = "def f():\n    return call(alpha, beta,)\n";
+        for smart in [false, true] {
+            let options = FormatOptions {
+                tabs: Some(TabIndent { width: 4, smart }),
+                continuation_indent: Some(ContinuationIndent {
+                    width: 4,
+                    parameters: true,
+                    arguments: true,
+                    collections: true,
+                }),
+                ..FormatOptions::pep8()
+            };
+            let out = format_source(source, &options).unwrap();
+            let inner = if smart { "\t    " } else { "\t\t" };
+            assert_eq!(
+                out,
+                format!("def f():\n\treturn call(\n{inner}alpha,\n{inner}beta,\n\t)\n")
+            );
+            assert_eq!(semantic_fingerprint(source), semantic_fingerprint(&out));
+            assert_eq!(format_source(&out, &options).unwrap(), out);
+        }
+    }
+    #[test]
+    fn tab_formatting_keeps_multiline_string_content_and_control_regions_exact() {
+        let source = "def f():\n    text = \"\"\"π\n  keep\t🙂\n    \"\"\"\n    return text\n\n# fmt: off\nuntidy = [ 1,2 ]\n# fmt: on\n";
+        let options = FormatOptions {
+            tabs: Some(TabIndent {
+                width: 4,
+                smart: true,
+            }),
+            ..FormatOptions::pep8()
+        };
+        let out = format_source(source, &options).unwrap();
+        assert!(out.contains("π\n  keep\t🙂\n    \"\"\""), "{out}");
+        assert!(
+            out.contains("# fmt: off\nuntidy = [ 1,2 ]\n# fmt: on\n"),
+            "{out}"
+        );
+        assert_eq!(semantic_fingerprint(source), semantic_fingerprint(&out));
     }
 }

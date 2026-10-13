@@ -9,6 +9,41 @@ use rustpy_syntax::lexer::tokenize;
 use rustpy_syntax::SyntaxKind::{self, *};
 use rustpy_text::util::{char_width, indent_width};
 
+/// Block indentation of an unfinished bracket/backslash logical statement.
+/// Returns None for ordinary suite lines, preserving normal tab indentation.
+pub fn continuation_base(before: &str, tab_size: usize) -> Option<usize> {
+    let (tokens, _) = tokenize(before);
+    let mut depth = 0usize;
+    let mut statement = None;
+    for token in &tokens {
+        match token.kind {
+            NEWLINE if !token.range.is_empty() => {
+                statement = None;
+                depth = 0;
+            }
+            kind if kind.is_trivia() || matches!(kind, NEWLINE | INDENT | DEDENT | EOF) => {}
+            kind => {
+                statement.get_or_insert(usize::from(token.range.start()));
+                if matches!(kind, L_PAREN | L_BRACK | L_BRACE) {
+                    depth += 1;
+                }
+                if matches!(kind, R_PAREN | R_BRACK | R_BRACE) {
+                    depth = depth.saturating_sub(1);
+                }
+            }
+        }
+    }
+    if depth == 0 && !before.trim_end_matches([' ', '\t']).ends_with('\\') {
+        return None;
+    }
+    let offset = statement?;
+    let start = line_start(before, offset);
+    let end = before[start..]
+        .find('\n')
+        .map_or(before.len(), |n| start + n);
+    Some(indent_width(&before[start..end], tab_size))
+}
+
 /// Statements after which the next line dedents.
 const DEDENT_KEYWORDS: &[SyntaxKind] = &[RETURN_KW, PASS_KW, BREAK_KW, CONTINUE_KW, RAISE_KW];
 

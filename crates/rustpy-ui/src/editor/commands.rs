@@ -309,7 +309,20 @@ impl EditorState {
                     indent = indent.saturating_sub(opts.indent_size);
                 }
             }
-            let indent_str = make_indent(indent, opts.use_tabs, opts.tab_size);
+            let indent_str = if opts.use_tabs && opts.smart_tabs == Some(true) && smart {
+                let block = super::python_indent::continuation_base(
+                    &full_text[..usize::from(start)],
+                    opts.tab_size,
+                )
+                .unwrap_or(indent);
+                rustpy_format::TabIndent {
+                    width: opts.tab_size,
+                    smart: true,
+                }
+                .render(indent, block)
+            } else {
+                make_indent(indent, opts.use_tabs, opts.tab_size)
+            };
             // Remove trailing whitespace before the caret and leading whitespace after it.
             let ws_before = before_caret.len() - trimmed.len();
             let after_caret = &line_text
@@ -402,7 +415,25 @@ impl EditorState {
             .carets
             .iter()
             .map(|k| {
-                let text = if opts.use_tabs {
+                let line = doc.line_of(k.range().start());
+                let line_text = doc.line_text(line);
+                let byte_column = usize::from(k.range().start() - doc.line_range(line).start());
+                let aligned = opts.smart_tabs == Some(true)
+                    && self.language.is_pythonic()
+                    && !self.is_large_file()
+                    && self.carets.len() <= 8
+                    && line_text[..byte_column]
+                        .bytes()
+                        .all(|b| matches!(b, b' ' | b'\t'))
+                    && super::python_indent::continuation_base(
+                        &doc.text()[..usize::from(k.range().start())],
+                        opts.tab_size,
+                    )
+                    .is_some();
+                let text = if opts.use_tabs && aligned {
+                    let vis = indent_width(&line_text[..byte_column], opts.tab_size);
+                    " ".repeat(opts.tab_size.max(1) - vis % opts.tab_size.max(1))
+                } else if opts.use_tabs {
                     "\t".to_string()
                 } else {
                     let line = doc.line_of(k.range().start());

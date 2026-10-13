@@ -93,6 +93,7 @@ pub fn shift_block(
     let shift = target as isize - base as isize;
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let replaces_prefix = at_line_start && !blank(0);
+    let mut block_columns = (first_indent.unwrap_or(base) as isize + shift).max(0) as usize;
     for (i, line) in lines.iter().enumerate() {
         if i == 0 {
             if replaces_prefix {
@@ -107,18 +108,29 @@ pub fn shift_block(
             }
             continue;
         }
-        if kinds[i] == LineKind::InString || shift == 0 {
+        if kinds[i] == LineKind::Logical {
+            block_columns = (ind(i) as isize + shift).max(0) as usize;
+        }
+        if kinds[i] == LineKind::InString || (shift == 0 && opts.smart_tabs.is_none()) {
             out.push(line.to_string());
         } else if blank(i) {
             out.push(String::new());
         } else {
             out.push(format!(
                 "{}{}",
-                make_indent(
-                    (ind(i) as isize + shift).max(0) as usize,
-                    opts.use_tabs,
-                    tab
-                ),
+                if opts.use_tabs && opts.smart_tabs == Some(true) {
+                    rustpy_format::TabIndent {
+                        width: tab,
+                        smart: true,
+                    }
+                    .render((ind(i) as isize + shift).max(0) as usize, block_columns)
+                } else {
+                    make_indent(
+                        (ind(i) as isize + shift).max(0) as usize,
+                        opts.use_tabs,
+                        tab,
+                    )
+                },
                 line.trim_start()
             ));
         }
@@ -307,5 +319,39 @@ mod tests {
             shift_block("\t\tif x:\n\t\t\ty()", true, 0, &EditOptions::default()).0,
             "if x:\n    y()"
         );
+    }
+}
+
+#[cfg(test)]
+mod smart_tabs_tests {
+    use super::*;
+    #[test]
+    fn actual_indent_block_paste_keeps_alignment_separate_from_block_tabs() {
+        let source = "def f():\n\tpass\n";
+        for smart in [false, true] {
+            let opts = EditOptions {
+                use_tabs: true,
+                smart_tabs: Some(smart),
+                tab_size: 4,
+                indent_size: 4,
+                ..Default::default()
+            };
+            let mut state = EditorState::from_text(source, Language::Python);
+            state.set_carets(vec![super::super::Caret::new(
+                TextSize::new(10),
+                TextSize::new(14),
+            )]);
+            state.paste("return call(\n    α,\n)", &opts);
+            let inner = if smart { "\t    " } else { "\t\t" };
+            let expected = format!("def f():\n\treturn call(\n{inner}α,\n\t)\n");
+            assert_eq!(state.doc.text(), expected);
+            assert!(state.undo());
+            assert_eq!(state.doc.text(), source);
+            assert!(state.redo());
+            assert_eq!(state.doc.text(), expected);
+            state.doc.set_read_only(true);
+            state.paste("BAD", &opts);
+            assert_eq!(state.doc.text(), expected);
+        }
     }
 }
