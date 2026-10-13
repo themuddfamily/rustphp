@@ -20,7 +20,7 @@ struct Session {
 }
 enum Kind {
     Members {
-        target: ClassTarget,
+        target: Box<ClassTarget>,
         request: Request,
         fields: BTreeSet<String>,
         inherited: Vec<InheritedMethod>,
@@ -115,7 +115,7 @@ impl IdeApp {
             source,
             project: self.project.as_ref().map(|project| project.root.clone()),
             kind: Kind::Members {
-                target,
+                target: Box::new(target),
                 request,
                 fields,
                 inherited,
@@ -626,8 +626,8 @@ mod tests {
             fields.remove("one");
         }
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            app.generate_methods_popup(ctx)
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.generate_methods_popup(ui.ctx())
         });
         assert_eq!(app.tabs[0].state.doc.text(), source);
         assert!(app.apply_generate_selection());
