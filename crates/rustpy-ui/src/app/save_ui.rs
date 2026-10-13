@@ -120,6 +120,7 @@ impl IdeApp {
             (le.label().to_string(), theme.text)
         };
         let mut chosen: Option<LineEnding> = None;
+        let mut project_chosen: Option<LineEnding> = None;
         let resp = ui.menu_button(egui::RichText::new(text).color(color), |ui| {
             if mixed {
                 ui.label(
@@ -132,6 +133,16 @@ impl IdeApp {
                     chosen = Some(le);
                     ui.close();
                 }
+                ui.separator();
+            }
+            if self.project.is_some() {
+                ui.menu_button("Change Project Line Separators", |ui| {
+                    ui.label("Sets end_of_line in the project's .editorconfig for future saves.");
+                    ui.label("Nested .editorconfig files retain precedence. Existing files are not rewritten now.");
+                    for (label,value) in [("LF",LineEnding::Lf),("CRLF",LineEnding::CrLf),("CR",LineEnding::Cr)] {
+                        if ui.button(label).clicked() { project_chosen=Some(value); ui.close(); }
+                    }
+                });
                 ui.separator();
             }
             ui.label(
@@ -156,6 +167,9 @@ impl IdeApp {
             "Line separator: click to convert".to_string()
         };
         resp.response.on_hover_text(hover);
+        if let Some(ending) = project_chosen {
+            self.change_project_line_separators(ending);
+        }
         if let Some(v) = chosen {
             let tab = &mut self.tabs[i];
             if tab.state.doc.is_read_only() || tab.image.is_some() {
