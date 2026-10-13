@@ -310,7 +310,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn readonly_and_symlink_config_refuse_without_changing_bytes_or_cache() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::{symlink, PermissionsExt};
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join(".editorconfig");
         let original = b"root=true\n[*]\nend_of_line=lf\n";

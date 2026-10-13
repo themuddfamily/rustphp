@@ -83,6 +83,7 @@ mod parameter_info_ui;
 mod plugins_ui;
 mod project_dialogs;
 mod project_index;
+mod project_line_separators;
 mod project_open;
 mod project_problems;
 mod project_setup;
