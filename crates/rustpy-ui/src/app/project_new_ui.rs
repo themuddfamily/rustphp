@@ -4,7 +4,11 @@ use rustpy_templates::file::{self as ft, FileTemplate, Origin, TemplateSet};
 
 /// Missing defaults only: a disabled or overridden template remains authoritative.
 pub(super) fn generation_templates(config: &Path, project: Option<&Path>) -> TemplateSet {
-    let mut set = ft::load(config, project);
+    generation_defaults(ft::load(config, project))
+}
+
+/// Also used by the template Settings scheme view so new builtins remain editable.
+pub(super) fn generation_defaults(mut set: TemplateSet) -> TemplateSet {
     for template in [
         FileTemplate::new("Python Stub", "pyi", "module", "# ${NAME}\n", "Python type stub"),
         FileTemplate::new("TypeScript File", "ts", "script", "// ${NAME}\n\n", "TypeScript source"),
