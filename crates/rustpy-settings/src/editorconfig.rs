@@ -10,10 +10,55 @@ pub struct EditorConfigProps {
     pub indent_size: Option<usize>,
     pub tab_width: Option<usize>,
     pub max_line_length: Option<usize>,
+    /// Explicit `off` disables wrapping instead of inheriting the IDE margin.
+    pub max_line_length_off: bool,
+    pub ide: IdeCodeStyle,
+    /// Unapplied IDE properties are retained, never advertised as supported.
+    pub unsupported_ide: BTreeMap<String, String>,
     pub end_of_line: Option<String>,
     pub insert_final_newline: Option<bool>,
     pub trim_trailing_whitespace: Option<bool>,
     pub charset: Option<String>,
+}
+
+/// Verified rustphp properties with actual consumers in this IDE.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IdeCodeStyle {
+    pub wrap_on_typing: Option<bool>,
+    pub formatter_enabled: Option<bool>,
+    pub blank_lines_top_level: Option<usize>,
+    pub blank_lines_in_class: Option<usize>,
+}
+
+impl IdeCodeStyle {
+    fn from_properties(values: &BTreeMap<String, String>, python: bool) -> Self {
+        let boolean = |key: &str| match values.get(key).map(|v| v.to_ascii_lowercase()).as_deref() {
+            Some("true") => Some(true),
+            Some("false") => Some(false),
+            _ => None,
+        };
+        let number = |key: &str| {
+            values
+                .get(key)
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|n| *n <= 100)
+        };
+        Self {
+            wrap_on_typing: boolean("ij_wrap_on_typing"),
+            formatter_enabled: boolean("ij_formatter_enabled"),
+            blank_lines_top_level: python
+                .then(|| number("ij_python_blank_lines_around_top_level_classes_functions"))
+                .flatten(),
+            // A language-specific value takes precedence over the common option.
+            // `unset` on the specific key removes that override and exposes the common value.
+            blank_lines_in_class: if python {
+                number("ij_python_blank_lines_around_method")
+                    .or_else(|| number("ij_any_blank_lines_around_method"))
+            } else {
+                None
+            },
+        }
+    }
 }
 
 struct Section {
@@ -34,7 +79,7 @@ fn parse(text: &str, dir: &Path) -> File {
         dir: dir.to_path_buf(),
     };
     let mut current: Option<Section> = None;
-    for raw in text.lines() {
+    for raw in text.trim_start_matches('\u{feff}').lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
@@ -191,6 +236,16 @@ pub fn resolve(file: &Path) -> EditorConfigProps {
         Some("false") => Some(false),
         _ => None,
     };
+    let python = file
+        .extension()
+        .is_some_and(|e| matches!(e.to_str(), Some("py" | "pyi" | "pyx" | "pxd")));
+    let known = [
+        "ij_wrap_on_typing",
+        "ij_formatter_enabled",
+        "ij_python_blank_lines_around_top_level_classes_functions",
+        "ij_python_blank_lines_around_method",
+        "ij_any_blank_lines_around_method",
+    ];
     let mut props = EditorConfigProps {
         indent_style: merged
             .get("indent_style")
@@ -199,12 +254,25 @@ pub fn resolve(file: &Path) -> EditorConfigProps {
         indent_size: get_usize("indent_size"),
         tab_width: get_usize("tab_width"),
         max_line_length: get_usize("max_line_length"),
+        max_line_length_off: merged
+            .get("max_line_length")
+            .is_some_and(|v| v.eq_ignore_ascii_case("off")),
+        ide: IdeCodeStyle::from_properties(&merged, python),
+        unsupported_ide: merged
+            .iter()
+            .filter(|(k, _)| k.starts_with("ij_") && !known.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
         end_of_line: merged.get("end_of_line").cloned(),
         insert_final_newline: get_bool("insert_final_newline"),
         trim_trailing_whitespace: get_bool("trim_trailing_whitespace"),
         charset: merged.get("charset").cloned(),
     };
-    if props.indent_size.is_none() && merged.get("indent_size").is_some_and(|v| v == "tab") {
+    if props.indent_size.is_none()
+        && merged
+            .get("indent_size")
+            .is_some_and(|v| v.eq_ignore_ascii_case("tab"))
+    {
         props.indent_size = props.tab_width;
     }
     if props.tab_width.is_none() {
@@ -324,5 +392,43 @@ mod tests {
         );
         invalidate_cache();
         assert_eq!(resolve_cached(&file).indent_size, Some(3));
+    }
+}
+
+#[cfg(test)]
+mod ide_tests {
+    use super::*;
+    #[test]
+    fn bom_root_tab_off_and_unapplied_properties_are_lossless() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".editorconfig"), "[*]\nindent_size=9\n").unwrap();
+        let sub = root.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join(".editorconfig"), "\u{feff}root=TRUE\n[*]\nindent_size=TAB\ntab_width=3\nmax_line_length=OFF\nij_wrap_on_typing=true\nij_unknown_future=Keep Value\n").unwrap();
+        let ec = resolve(&sub.join("a.py"));
+        assert_eq!(ec.indent_size, Some(3));
+        assert!(ec.max_line_length_off);
+        assert_eq!(ec.ide.wrap_on_typing, Some(true));
+        assert_eq!(ec.unsupported_ide["ij_unknown_future"], "Keep Value");
+    }
+    #[test]
+    fn python_specific_common_nested_unset_invalid_and_other_languages() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".editorconfig"), "root=true\n[*]\nij_any_blank_lines_around_method=2\nij_python_blank_lines_around_method=3\nij_python_blank_lines_around_top_level_classes_functions=1\nij_formatter_enabled=false\n").unwrap();
+        let py = resolve(&root.path().join("a.py"));
+        assert_eq!(py.ide.blank_lines_in_class, Some(3));
+        assert_eq!(py.ide.blank_lines_top_level, Some(1));
+        assert_eq!(py.ide.formatter_enabled, Some(false));
+        assert_eq!(
+            resolve(&root.path().join("a.js")).ide.blank_lines_in_class,
+            None
+        );
+        let sub = root.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join(".editorconfig"), "[*]\nij_python_blank_lines_around_method=unset\nij_formatter_enabled=invalid\nij_python_blank_lines_around_top_level_classes_functions=999999\n").unwrap();
+        let nested = resolve(&sub.join("a.py"));
+        assert_eq!(nested.ide.blank_lines_in_class, Some(2));
+        assert_eq!(nested.ide.blank_lines_top_level, None);
+        assert_eq!(nested.ide.formatter_enabled, None);
     }
 }

@@ -81,6 +81,13 @@ pub fn apply_file_indent(
     if let Some(n) = ec.max_line_length {
         opts.right_margin = n;
     }
+    if let Some(wrap) = ec.ide.wrap_on_typing {
+        opts.wrap_on_typing = wrap;
+    }
+    if ec.max_line_length_off {
+        opts.right_margin = 0;
+        opts.wrap_on_typing = false;
+    }
     if let Some(style) = file_override {
         set_style(opts, style);
         source = IndentSource::File;
@@ -256,5 +263,40 @@ mod tests {
             ..EditorSettings::default()
         };
         assert_eq!(file_edit_options(&off, &state).0.indent_size, 4);
+    }
+}
+
+#[cfg(test)]
+mod ide_tests {
+    use super::*;
+    #[test]
+    fn explicit_off_defeats_typing_wrap_but_not_indent_or_file_choice() {
+        let mut opts = EditOptions::default();
+        let ec = EditorConfigProps {
+            indent_size: Some(2),
+            max_line_length_off: true,
+            ide: rustpy_settings::editorconfig::IdeCodeStyle {
+                wrap_on_typing: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            apply_file_indent(&mut opts, false, None, &ec, None),
+            IndentSource::EditorConfig
+        );
+        assert_eq!(opts.indent_size, 2);
+        assert_eq!(opts.right_margin, 0);
+        assert!(!opts.wrap_on_typing);
+        let mut state = EditorState::from_text("if True:", super::super::Language::Python);
+        state.move_doc_end(false);
+        state.newline(&opts);
+        assert_eq!(state.doc.text(), "if True:\n  ");
+        assert!(state.undo());
+        assert_eq!(state.doc.text(), "if True:");
+        assert!(state.redo());
+        assert_eq!(state.doc.text(), "if True:\n  ");
+        apply_file_indent(&mut opts, false, None, &ec, Some(IndentStyle::Spaces(3)));
+        assert_eq!(opts.indent_size, 3);
     }
 }
