@@ -13,6 +13,7 @@ pub mod distributions;
 pub mod pip;
 pub mod pypi;
 pub mod requirements;
+pub mod requirements_file;
 pub mod version;
 pub mod vuln;
 

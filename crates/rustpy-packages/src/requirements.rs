@@ -38,117 +38,66 @@ pub fn normalize_name(name: &str) -> String {
     out
 }
 
-/// Strips a `#` comment (at line start or after whitespace), like pip.
-fn strip_comment(line: &str) -> &str {
-    let bytes = line.as_bytes();
-    for (i, b) in bytes.iter().enumerate() {
-        if *b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
-            return &line[..i];
-        }
-    }
-    line
-}
-
-/// Parses requirement lines; option lines (`-r`, `-e`, `--index-url`, …),
-/// URLs and paths are skipped.
+/// Extract only syntactically valid named dependencies; preserve the existing consumer API.
 pub fn parse_requirements(text: &str) -> Vec<Requirement> {
-    // Join backslash continuations first (pip does this before stripping comments).
-    let mut logical: Vec<(usize, String)> = Vec::new();
-    let mut pending: Option<(usize, String)> = None;
-    for (idx, line) in text.lines().enumerate() {
-        let line_no = idx + 1;
-        let continued =
-            line.trim_end().ends_with('\\') && strip_comment(line).trim_end().ends_with('\\');
-        let content = if continued {
-            line.trim_end().trim_end_matches('\\').to_string()
-        } else {
-            line.to_string()
-        };
-        match pending.take() {
-            Some((start, mut acc)) => {
-                acc.push_str(&content);
-                if continued {
-                    pending = Some((start, acc));
-                } else {
-                    logical.push((start, acc));
-                }
-            }
-            None => {
-                if continued {
-                    pending = Some((line_no, content));
-                } else {
-                    logical.push((line_no, content));
-                }
-            }
-        }
-    }
-    if let Some(p) = pending {
-        logical.push(p);
-    }
-    let mut out = Vec::new();
-    for (line_no, raw_line) in logical {
-        let raw = strip_comment(&raw_line).trim().to_string();
-        if raw.is_empty() || raw.starts_with('-') {
-            continue;
-        }
-        if let Some(req) = parse_requirement(&raw, line_no) {
-            out.push(req);
-        }
-    }
-    out
+    crate::requirements_file::parse(text)
+        .records
+        .into_iter()
+        .filter_map(|record| {
+            let crate::requirements_file::Syntax::Requirement {
+                target: crate::requirements_file::Target::Named(_),
+                requirement,
+                editable: false,
+                ..
+            } = record.syntax
+            else {
+                return None;
+            };
+            parse_requirement(&requirement, record.line)
+        })
+        .collect()
 }
 
-/// Parses one logical requirement (`name[extras] specifier ; marker`).
+/// Parse one named PEP 508 dependency without performing URL or include I/O.
 pub fn parse_requirement(raw: &str, line: usize) -> Option<Requirement> {
+    use pep508_rs::VersionOrUrl;
     let raw = raw.trim();
-    let bytes = raw.as_bytes();
-    if bytes.is_empty() || !bytes[0].is_ascii_alphanumeric() {
-        return None; // paths, URLs, options
-    }
-    let mut i = 0;
-    while i < bytes.len()
-        && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'_' | b'-'))
-    {
-        i += 1;
-    }
-    let name = raw[..i].to_string();
-    let mut rest = raw[i..].trim_start();
-    if rest.contains("://") && !rest.starts_with('@') && !rest.starts_with(';') {
-        return None; // `git+https://…#egg=name` style lines
-    }
-    let mut extras = Vec::new();
-    if let Some(after) = rest.strip_prefix('[') {
-        let end = after.find(']')?;
-        extras = after[..end]
-            .split(',')
-            .map(|e| e.trim().to_string())
-            .filter(|e| !e.is_empty())
-            .collect();
-        rest = after[end + 1..].trim_start();
-    }
-    let (spec_part, marker) = match rest.split_once(';') {
-        Some((s, m)) => (
-            s.trim(),
-            Some(m.trim().to_string()).filter(|m| !m.is_empty()),
-        ),
-        None => (rest.trim(), None),
+    let parsed = crate::requirements_file::parse_named(raw).ok()?;
+    // Keep original spelling for API compatibility; the structured name is normalized.
+    let name_end = raw
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
+        .unwrap_or(raw.len());
+    let specifier = match &parsed.version_or_url {
+        Some(VersionOrUrl::VersionSpecifier(_)) => {
+            let mut tail = raw[name_end..].trim_start();
+            if tail.starts_with('[') {
+                tail = tail[tail.find(']')? + 1..].trim_start();
+            }
+            Some(
+                tail.split(';')
+                    .next()?
+                    .chars()
+                    .filter(|c| !c.is_whitespace() && !matches!(c, '(' | ')'))
+                    .collect(),
+            )
+        }
+        _ => None,
     };
-    let specifier = if spec_part.starts_with('@') {
-        None // direct reference: `name @ https://…`
+    // MarkerTree is normalized semantically; the legacy API retains the original marker text.
+    let marker_start = if matches!(parsed.version_or_url, Some(VersionOrUrl::Url(_))) {
+        raw.char_indices()
+            .find(|&(i, c)| c == ';' && i > 0 && raw.as_bytes()[i - 1].is_ascii_whitespace())
+            .map(|(i, _)| i)
     } else {
-        let s: String = spec_part
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != '(' && *c != ')')
-            .collect();
-        Some(s).filter(|s| !s.is_empty())
+        raw.find(';')
     };
     Some(Requirement {
-        name,
+        name: raw[..name_end].into(),
         specifier,
-        extras,
-        marker,
+        extras: parsed.extras.iter().map(ToString::to_string).collect(),
+        marker: marker_start.map(|i| raw[i + 1..].trim().to_string()),
         line,
-        raw: raw.to_string(),
+        raw: raw.into(),
     })
 }
 

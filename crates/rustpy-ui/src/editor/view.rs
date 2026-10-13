@@ -792,6 +792,7 @@ pub fn show(
         {
             state.extra_diagnostics.clone()
         }
+        _ if state.has_data_syntax() => state.diagnostics(),
         _ => Vec::new(),
     };
     if reader_mode && !cfg.settings.reader_mode.show_warnings {
@@ -819,9 +820,15 @@ pub fn show(
             | super::Language::Markdown
             | super::Language::PlainText
             | super::Language::Gherkin
-    );
+    ) || state.has_data_syntax();
     let readiness = if !inspected_language || state.is_large_file() {
         inspection_widget::Readiness::Unavailable
+    } else if state.has_data_syntax() {
+        if state.data_syntax_current() {
+            inspection_widget::Readiness::Complete
+        } else {
+            inspection_widget::Readiness::CurrentFindings
+        }
     } else if state.semantic_version == Some(state.doc.version()) {
         inspection_widget::Readiness::Complete
     } else if state.semantic_version == Some(u64::MAX) {
@@ -3937,6 +3944,10 @@ mod session_scroll_tests {
         assert_eq!(session_scroll_row(10, &[], &[]), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "view_data_syntax_tests.rs"]
+mod data_syntax_tests;
 
 #[cfg(test)]
 #[path = "view_appearance_tests.rs"]

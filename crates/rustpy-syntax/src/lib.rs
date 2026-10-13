@@ -6,7 +6,11 @@ pub mod lexer;
 pub mod parser;
 pub mod printer;
 pub mod reparse;
+pub mod rst;
 pub mod syntax_kind;
+pub mod template;
+pub mod template_expression;
+pub mod yaml;
 
 pub use lexer::{tokenize, Token};
 pub use parser::{parse, parse_expression, Parse};

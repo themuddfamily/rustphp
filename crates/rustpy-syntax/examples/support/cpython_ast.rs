@@ -238,6 +238,10 @@ fn class_arguments(list: Option<ArgList>) -> Result<(Vec<Value>, Vec<Value>)> {
     Ok((bases, keywords))
 }
 
+fn comprehensions(iter: impl Iterator<Item = CompFor>) -> Result<Vec<Value>> {
+    iter.map(|clause| Ok(node("comprehension",json!({"target":required(clause.target(),"Store")?,"iter":required(clause.iter(),"Load")?,"ifs":clause.conditions().map(|condition|expression(condition,"Load")).collect::<Result<Vec<_>>>()?,"is_async":i32::from(clause.is_async())})))).collect()
+}
+
 fn statement(stmt: Stmt) -> Result<Value> {
     Ok(match stmt {
         Stmt::Expr(s) => node("Expr", json!({"value":required(s.expr(),"Load")?})),
@@ -343,6 +347,27 @@ fn statement(stmt: Stmt) -> Result<Value> {
         Stmt::With(s) => node(
             if s.is_async() { "AsyncWith" } else { "With" },
             json!({"items":s.items().map(|item|Ok(node("withitem",json!({"context_expr":required(item.context_expr(),"Load")?,"optional_vars":item.target().map(|target|expression(target,"Store")).transpose()?.unwrap_or(Value::Null)})))).collect::<Result<Vec<_>>>()?,"body":body(s.body())?,"type_comment":null}),
+        ),
+        Stmt::Try(s) => {
+            let clauses: Vec<_> = s.except_clauses().collect();
+            let starred = clauses.iter().any(ExceptClause::is_star);
+            if starred && clauses.iter().any(|clause| !clause.is_star()) {
+                return Err(Unsupported("Mixed except/except* clauses".into()));
+            }
+            let handlers=clauses.into_iter().map(|clause|Ok(node("ExceptHandler",json!({"type":optional(clause.exception_type())?,"name":clause.name().map(|token|name(token.text().to_owned())).transpose()?,"body":body(clause.body())?})))).collect::<Result<Vec<_>>>()?;
+            let finalbody = s
+                .finally_clause()
+                .map(|clause| body(clause.body()))
+                .transpose()?
+                .unwrap_or_default();
+            node(
+                if starred { "TryStar" } else { "Try" },
+                json!({"body":body(s.body())?,"handlers":handlers,"orelse":otherwise(s.else_clause())?,"finalbody":finalbody}),
+            )
+        }
+        Stmt::TypeAlias(s) => node(
+            "TypeAlias",
+            json!({"name":node("Name",json!({"id":name(missing(s.name(),"typealias name")?.text().to_owned())?,"ctx":empty("Store")})),"type_params":type_parameters(child::<TypeParamList>(s.syntax()))?,"value":required(s.value(),"Load")?}),
         ),
         other => return Err(unsupported(other.syntax())),
     })
@@ -450,6 +475,72 @@ fn expression(expr: Expr, ctx: &str) -> Result<Value> {
                 json!({"value":value,"kind":if original_prefix=="u"{json!("u")}else{Value::Null}}),
             )
         }
+        Expr::BoolOp(e) => {
+            // Parser conjunction/disjunction already collect one flat syntactic chain.
+            // Explicit parentheses create PAREN_EXPR and must retain nested BoolOps.
+            let values = e
+                .operands()
+                .map(|value| expression(value, "Load"))
+                .collect::<Result<Vec<_>>>()?;
+            if values.len() < 2 {
+                return Err(Unsupported("Boolean operator operand cardinality".into()));
+            }
+            node(
+                "BoolOp",
+                json!({"op":empty(if e.is_or(){"Or"}else{"And"}),"values":values}),
+            )
+        }
+        Expr::Set(e) => node(
+            "Set",
+            json!({"elts":e.elements().map(|value|expression(value,"Load")).collect::<Result<Vec<_>>>()?}),
+        ),
+        Expr::Dict(e) => {
+            let mut keys = Vec::new();
+            let mut values = Vec::new();
+            for entry in e.syntax().children() {
+                match entry.kind() {
+                    SyntaxKind::DICT_ITEM => {
+                        let item = missing(DictItem::cast(entry), "dictionary item")?;
+                        keys.push(required(item.key(), "Load")?);
+                        values.push(required(item.value(), "Load")?);
+                    }
+                    SyntaxKind::DICT_UNPACK => {
+                        let unpack = missing(DictUnpack::cast(entry), "dictionary unpack")?;
+                        keys.push(Value::Null);
+                        values.push(required(unpack.expr(), "Load")?);
+                    }
+                    _ => return Err(unsupported(&entry)),
+                }
+            }
+            node("Dict", json!({"keys":keys,"values":values}))
+        }
+        Expr::Lambda(e) => node(
+            "Lambda",
+            json!({"args":arguments(missing(e.params(),"lambda parameters")?)?,"body":required(e.body(),"Load")?}),
+        ),
+        Expr::Named(e) => node(
+            "NamedExpr",
+            json!({"target":expression(Expr::Name(missing(e.target(),"named expression target")?),"Store")?,"value":required(e.value(),"Load")?}),
+        ),
+        Expr::ListComp(e) => node(
+            "ListComp",
+            json!({"elt":required(e.element(),"Load")?,"generators":comprehensions(e.clauses())?}),
+        ),
+        Expr::SetComp(e) => node(
+            "SetComp",
+            json!({"elt":required(e.element(),"Load")?,"generators":comprehensions(e.clauses())?}),
+        ),
+        Expr::Generator(e) => node(
+            "GeneratorExp",
+            json!({"elt":required(e.element(),"Load")?,"generators":comprehensions(e.clauses())?}),
+        ),
+        Expr::DictComp(e) => {
+            let item = missing(e.item(), "dictionary comprehension item")?;
+            node(
+                "DictComp",
+                json!({"key":required(item.key(),"Load")?,"value":required(item.value(),"Load")?,"generators":comprehensions(e.clauses())?}),
+            )
+        }
         Expr::Call(e) => {
             let mut args = Vec::new();
             let mut keywords = Vec::new();
@@ -465,7 +556,7 @@ fn expression(expr: Expr, ctx: &str) -> Result<Value> {
                 AnyArg::Star(a)=>args.push(node("Starred",json!({"value":required(child::<Expr>(a.syntax()),"Load")?,"ctx":empty("Load")}))),
                 AnyArg::Keyword(a)=>keywords.push(node("keyword",json!({"arg":name(a.name_text())?,"value":required(a.value(),"Load")?}))),
                 AnyArg::StarStar(a)=>keywords.push(node("keyword",json!({"arg":null,"value":required(child::<Expr>(a.syntax()),"Load")?}))),
-                other=>return Err(unsupported(other.syntax())),
+                AnyArg::Generator(generator)=>args.push(expression(Expr::Generator(generator),"Load")?),
             }
             }
             node(
@@ -564,12 +655,12 @@ mod tests {
     #[test]
     fn unsupported_semantics_are_errors_not_fabricated_null_fields() {
         for source in [
-            "try: pass\nexcept: pass",
+            "match x:\n    case _: pass",
             "x = 1.2",
             "x = b'bytes'",
             "x = '\\N{SNOWMAN}'",
             "K = 1",
-            "x = [i for i in y]",
+            "x = f'{value}'",
         ] {
             assert!(export(source).is_err(), "{source}");
         }

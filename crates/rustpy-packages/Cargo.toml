@@ -11,6 +11,7 @@ anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+pep508_rs = { version = "=0.9.2", default-features = false }
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 # Proxy (Settings › HTTP Proxy) and certificate trust (Server Certificates).
 rustpy-net.workspace = true

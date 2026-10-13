@@ -95,29 +95,7 @@ fn sp(a: usize, b: usize, tag: HighlightTag) -> Span {
 
 /// Template constructs as `(start, end, kind)` with kind `{`, `%` or `#`.
 fn constructs(src: &str) -> Vec<(usize, usize, u8)> {
-    let b = src.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i + 1 < b.len() {
-        if b[i] == b'{' && matches!(b[i + 1], b'{' | b'%' | b'#') {
-            let kind = b[i + 1];
-            let close: &[u8] = match kind {
-                b'{' => b"}}",
-                b'%' => b"%}",
-                _ => b"#}",
-            };
-            let end = b[i + 2..]
-                .windows(2)
-                .position(|w| w == close)
-                .map(|p| i + 2 + p + 2)
-                .unwrap_or(b.len());
-            out.push((i, end, kind));
-            i = end;
-        } else {
-            i += 1;
-        }
-    }
-    out
+    rustpy_syntax::template::highlight_constructs(src)
 }
 
 fn inner_spans(src: &str, start: usize, end: usize, out: &mut Vec<Span>) {

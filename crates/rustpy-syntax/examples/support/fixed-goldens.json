@@ -1761,5 +1761,1578 @@
         "type_ignores": []
       }
     }
+  },
+  {
+    "source": "result = a and b and c or d\ngrouped = (a and b) and (c or d)\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "BoolOp",
+                "fields": {
+                  "op": {
+                    "node": "Or",
+                    "fields": {}
+                  },
+                  "values": [
+                    {
+                      "node": "BoolOp",
+                      "fields": {
+                        "op": {
+                          "node": "And",
+                          "fields": {}
+                        },
+                        "values": [
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "a",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          },
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "b",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          },
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "c",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "node": "Name",
+                      "fields": {
+                        "id": "d",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          },
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "grouped",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "BoolOp",
+                "fields": {
+                  "op": {
+                    "node": "And",
+                    "fields": {}
+                  },
+                  "values": [
+                    {
+                      "node": "BoolOp",
+                      "fields": {
+                        "op": {
+                          "node": "And",
+                          "fields": {}
+                        },
+                        "values": [
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "a",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          },
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "b",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "node": "BoolOp",
+                      "fields": {
+                        "op": {
+                          "node": "Or",
+                          "fields": {}
+                        },
+                        "values": [
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "c",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          },
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "d",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "data = {\"\u03c0\": first, **mapping, \"\ud83d\ude42\": second, **other}\nvalues = {one, *items, two}\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "data",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "Dict",
+                "fields": {
+                  "keys": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\u03c0",
+                        "kind": null
+                      }
+                    },
+                    null,
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\ud83d\ude42",
+                        "kind": null
+                      }
+                    },
+                    null
+                  ],
+                  "values": [
+                    {
+                      "node": "Name",
+                      "fields": {
+                        "id": "first",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    {
+                      "node": "Name",
+                      "fields": {
+                        "id": "mapping",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    {
+                      "node": "Name",
+                      "fields": {
+                        "id": "second",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    {
+                      "node": "Name",
+                      "fields": {
+                        "id": "other",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          },
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "values",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "Set",
+                "fields": {
+                  "elts": [
+                    {
+                      "node": "Name",
+                      "fields": {
+                        "id": "one",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    {
+                      "node": "Starred",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "items",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    {
+                      "node": "Name",
+                      "fields": {
+                        "id": "two",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "fn = lambda a=1, /, b=2, *rest, required, optional=None, **kwargs: a + b\nempty = lambda: None\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "fn",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "Lambda",
+                "fields": {
+                  "args": {
+                    "node": "arguments",
+                    "fields": {
+                      "posonlyargs": [
+                        {
+                          "node": "arg",
+                          "fields": {
+                            "arg": "a",
+                            "annotation": null,
+                            "type_comment": null
+                          }
+                        }
+                      ],
+                      "args": [
+                        {
+                          "node": "arg",
+                          "fields": {
+                            "arg": "b",
+                            "annotation": null,
+                            "type_comment": null
+                          }
+                        }
+                      ],
+                      "vararg": {
+                        "node": "arg",
+                        "fields": {
+                          "arg": "rest",
+                          "annotation": null,
+                          "type_comment": null
+                        }
+                      },
+                      "kwonlyargs": [
+                        {
+                          "node": "arg",
+                          "fields": {
+                            "arg": "required",
+                            "annotation": null,
+                            "type_comment": null
+                          }
+                        },
+                        {
+                          "node": "arg",
+                          "fields": {
+                            "arg": "optional",
+                            "annotation": null,
+                            "type_comment": null
+                          }
+                        }
+                      ],
+                      "kw_defaults": [
+                        null,
+                        {
+                          "node": "Constant",
+                          "fields": {
+                            "value": null,
+                            "kind": null
+                          }
+                        }
+                      ],
+                      "kwarg": {
+                        "node": "arg",
+                        "fields": {
+                          "arg": "kwargs",
+                          "annotation": null,
+                          "type_comment": null
+                        }
+                      },
+                      "defaults": [
+                        {
+                          "node": "Constant",
+                          "fields": {
+                            "value": 1,
+                            "kind": null
+                          }
+                        },
+                        {
+                          "node": "Constant",
+                          "fields": {
+                            "value": 2,
+                            "kind": null
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "body": {
+                    "node": "BinOp",
+                    "fields": {
+                      "left": {
+                        "node": "Name",
+                        "fields": {
+                          "id": "a",
+                          "ctx": {
+                            "node": "Load",
+                            "fields": {}
+                          }
+                        }
+                      },
+                      "op": {
+                        "node": "Add",
+                        "fields": {}
+                      },
+                      "right": {
+                        "node": "Name",
+                        "fields": {
+                          "id": "b",
+                          "ctx": {
+                            "node": "Load",
+                            "fields": {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "type_comment": null
+            }
+          },
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "empty",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "Lambda",
+                "fields": {
+                  "args": {
+                    "node": "arguments",
+                    "fields": {
+                      "posonlyargs": [],
+                      "args": [],
+                      "vararg": null,
+                      "kwonlyargs": [],
+                      "kw_defaults": [],
+                      "kwarg": null,
+                      "defaults": []
+                    }
+                  },
+                  "body": {
+                    "node": "Constant",
+                    "fields": {
+                      "value": null,
+                      "kind": null
+                    }
+                  }
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "try:\n    run()\nexcept (First, Second) as error:\n    handle(error)\nexcept:\n    raise\nelse:\n    success()\nfinally:\n    cleanup()\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Try",
+            "fields": {
+              "body": [
+                {
+                  "node": "Expr",
+                  "fields": {
+                    "value": {
+                      "node": "Call",
+                      "fields": {
+                        "func": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "run",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "args": [],
+                        "keywords": []
+                      }
+                    }
+                  }
+                }
+              ],
+              "handlers": [
+                {
+                  "node": "ExceptHandler",
+                  "fields": {
+                    "type": {
+                      "node": "Tuple",
+                      "fields": {
+                        "elts": [
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "First",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          },
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "Second",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          }
+                        ],
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    "name": "error",
+                    "body": [
+                      {
+                        "node": "Expr",
+                        "fields": {
+                          "value": {
+                            "node": "Call",
+                            "fields": {
+                              "func": {
+                                "node": "Name",
+                                "fields": {
+                                  "id": "handle",
+                                  "ctx": {
+                                    "node": "Load",
+                                    "fields": {}
+                                  }
+                                }
+                              },
+                              "args": [
+                                {
+                                  "node": "Name",
+                                  "fields": {
+                                    "id": "error",
+                                    "ctx": {
+                                      "node": "Load",
+                                      "fields": {}
+                                    }
+                                  }
+                                }
+                              ],
+                              "keywords": []
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "node": "ExceptHandler",
+                  "fields": {
+                    "type": null,
+                    "name": null,
+                    "body": [
+                      {
+                        "node": "Raise",
+                        "fields": {
+                          "exc": null,
+                          "cause": null
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "orelse": [
+                {
+                  "node": "Expr",
+                  "fields": {
+                    "value": {
+                      "node": "Call",
+                      "fields": {
+                        "func": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "success",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "args": [],
+                        "keywords": []
+                      }
+                    }
+                  }
+                }
+              ],
+              "finalbody": [
+                {
+                  "node": "Expr",
+                  "fields": {
+                    "value": {
+                      "node": "Call",
+                      "fields": {
+                        "func": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "cleanup",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "args": [],
+                        "keywords": []
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "try:\n    run()\nexcept* Error as errors:\n    handle(errors)\nfinally:\n    cleanup()\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "TryStar",
+            "fields": {
+              "body": [
+                {
+                  "node": "Expr",
+                  "fields": {
+                    "value": {
+                      "node": "Call",
+                      "fields": {
+                        "func": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "run",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "args": [],
+                        "keywords": []
+                      }
+                    }
+                  }
+                }
+              ],
+              "handlers": [
+                {
+                  "node": "ExceptHandler",
+                  "fields": {
+                    "type": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "Error",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    "name": "errors",
+                    "body": [
+                      {
+                        "node": "Expr",
+                        "fields": {
+                          "value": {
+                            "node": "Call",
+                            "fields": {
+                              "func": {
+                                "node": "Name",
+                                "fields": {
+                                  "id": "handle",
+                                  "ctx": {
+                                    "node": "Load",
+                                    "fields": {}
+                                  }
+                                }
+                              },
+                              "args": [
+                                {
+                                  "node": "Name",
+                                  "fields": {
+                                    "id": "errors",
+                                    "ctx": {
+                                      "node": "Load",
+                                      "fields": {}
+                                    }
+                                  }
+                                }
+                              ],
+                              "keywords": []
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "orelse": [],
+              "finalbody": [
+                {
+                  "node": "Expr",
+                  "fields": {
+                    "value": {
+                      "node": "Call",
+                      "fields": {
+                        "func": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "cleanup",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "args": [],
+                        "keywords": []
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "values = [x + y for x in xs if x for y in ys if y if enabled]\nunique = {x for x in xs}\nlookup = {x: x + 1 for x in xs if x}\niterator = (x for x in xs)\nconsume(x for x in xs if x)\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "values",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "ListComp",
+                "fields": {
+                  "elt": {
+                    "node": "BinOp",
+                    "fields": {
+                      "left": {
+                        "node": "Name",
+                        "fields": {
+                          "id": "x",
+                          "ctx": {
+                            "node": "Load",
+                            "fields": {}
+                          }
+                        }
+                      },
+                      "op": {
+                        "node": "Add",
+                        "fields": {}
+                      },
+                      "right": {
+                        "node": "Name",
+                        "fields": {
+                          "id": "y",
+                          "ctx": {
+                            "node": "Load",
+                            "fields": {}
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "generators": [
+                    {
+                      "node": "comprehension",
+                      "fields": {
+                        "target": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Store",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "iter": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "xs",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "ifs": [
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "x",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          }
+                        ],
+                        "is_async": 0
+                      }
+                    },
+                    {
+                      "node": "comprehension",
+                      "fields": {
+                        "target": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "y",
+                            "ctx": {
+                              "node": "Store",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "iter": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "ys",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "ifs": [
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "y",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          },
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "enabled",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          }
+                        ],
+                        "is_async": 0
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          },
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "unique",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "SetComp",
+                "fields": {
+                  "elt": {
+                    "node": "Name",
+                    "fields": {
+                      "id": "x",
+                      "ctx": {
+                        "node": "Load",
+                        "fields": {}
+                      }
+                    }
+                  },
+                  "generators": [
+                    {
+                      "node": "comprehension",
+                      "fields": {
+                        "target": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Store",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "iter": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "xs",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "ifs": [],
+                        "is_async": 0
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          },
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "lookup",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "DictComp",
+                "fields": {
+                  "key": {
+                    "node": "Name",
+                    "fields": {
+                      "id": "x",
+                      "ctx": {
+                        "node": "Load",
+                        "fields": {}
+                      }
+                    }
+                  },
+                  "value": {
+                    "node": "BinOp",
+                    "fields": {
+                      "left": {
+                        "node": "Name",
+                        "fields": {
+                          "id": "x",
+                          "ctx": {
+                            "node": "Load",
+                            "fields": {}
+                          }
+                        }
+                      },
+                      "op": {
+                        "node": "Add",
+                        "fields": {}
+                      },
+                      "right": {
+                        "node": "Constant",
+                        "fields": {
+                          "value": 1,
+                          "kind": null
+                        }
+                      }
+                    }
+                  },
+                  "generators": [
+                    {
+                      "node": "comprehension",
+                      "fields": {
+                        "target": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Store",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "iter": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "xs",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "ifs": [
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "x",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          }
+                        ],
+                        "is_async": 0
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          },
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "iterator",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "GeneratorExp",
+                "fields": {
+                  "elt": {
+                    "node": "Name",
+                    "fields": {
+                      "id": "x",
+                      "ctx": {
+                        "node": "Load",
+                        "fields": {}
+                      }
+                    }
+                  },
+                  "generators": [
+                    {
+                      "node": "comprehension",
+                      "fields": {
+                        "target": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Store",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "iter": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "xs",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "ifs": [],
+                        "is_async": 0
+                      }
+                    }
+                  ]
+                }
+              },
+              "type_comment": null
+            }
+          },
+          {
+            "node": "Expr",
+            "fields": {
+              "value": {
+                "node": "Call",
+                "fields": {
+                  "func": {
+                    "node": "Name",
+                    "fields": {
+                      "id": "consume",
+                      "ctx": {
+                        "node": "Load",
+                        "fields": {}
+                      }
+                    }
+                  },
+                  "args": [
+                    {
+                      "node": "GeneratorExp",
+                      "fields": {
+                        "elt": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "generators": [
+                          {
+                            "node": "comprehension",
+                            "fields": {
+                              "target": {
+                                "node": "Name",
+                                "fields": {
+                                  "id": "x",
+                                  "ctx": {
+                                    "node": "Store",
+                                    "fields": {}
+                                  }
+                                }
+                              },
+                              "iter": {
+                                "node": "Name",
+                                "fields": {
+                                  "id": "xs",
+                                  "ctx": {
+                                    "node": "Load",
+                                    "fields": {}
+                                  }
+                                }
+                              },
+                              "ifs": [
+                                {
+                                  "node": "Name",
+                                  "fields": {
+                                    "id": "x",
+                                    "ctx": {
+                                      "node": "Load",
+                                      "fields": {}
+                                    }
+                                  }
+                                }
+                              ],
+                              "is_async": 0
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "keywords": []
+                }
+              }
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "async def gather():\n    return [x async for x in source if x for y in values if y]\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "AsyncFunctionDef",
+            "fields": {
+              "name": "gather",
+              "args": {
+                "node": "arguments",
+                "fields": {
+                  "posonlyargs": [],
+                  "args": [],
+                  "vararg": null,
+                  "kwonlyargs": [],
+                  "kw_defaults": [],
+                  "kwarg": null,
+                  "defaults": []
+                }
+              },
+              "body": [
+                {
+                  "node": "Return",
+                  "fields": {
+                    "value": {
+                      "node": "ListComp",
+                      "fields": {
+                        "elt": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "x",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "generators": [
+                          {
+                            "node": "comprehension",
+                            "fields": {
+                              "target": {
+                                "node": "Name",
+                                "fields": {
+                                  "id": "x",
+                                  "ctx": {
+                                    "node": "Store",
+                                    "fields": {}
+                                  }
+                                }
+                              },
+                              "iter": {
+                                "node": "Name",
+                                "fields": {
+                                  "id": "source",
+                                  "ctx": {
+                                    "node": "Load",
+                                    "fields": {}
+                                  }
+                                }
+                              },
+                              "ifs": [
+                                {
+                                  "node": "Name",
+                                  "fields": {
+                                    "id": "x",
+                                    "ctx": {
+                                      "node": "Load",
+                                      "fields": {}
+                                    }
+                                  }
+                                }
+                              ],
+                              "is_async": 1
+                            }
+                          },
+                          {
+                            "node": "comprehension",
+                            "fields": {
+                              "target": {
+                                "node": "Name",
+                                "fields": {
+                                  "id": "y",
+                                  "ctx": {
+                                    "node": "Store",
+                                    "fields": {}
+                                  }
+                                }
+                              },
+                              "iter": {
+                                "node": "Name",
+                                "fields": {
+                                  "id": "values",
+                                  "ctx": {
+                                    "node": "Load",
+                                    "fields": {}
+                                  }
+                                }
+                              },
+                              "ifs": [
+                                {
+                                  "node": "Name",
+                                  "fields": {
+                                    "id": "y",
+                                    "ctx": {
+                                      "node": "Load",
+                                      "fields": {}
+                                    }
+                                  }
+                                }
+                              ],
+                              "is_async": 0
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ],
+              "decorator_list": [],
+              "returns": null,
+              "type_comment": null,
+              "type_params": []
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "type Alias[T: int, *Ts, **P] = list[T]\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "TypeAlias",
+            "fields": {
+              "name": {
+                "node": "Name",
+                "fields": {
+                  "id": "Alias",
+                  "ctx": {
+                    "node": "Store",
+                    "fields": {}
+                  }
+                }
+              },
+              "type_params": [
+                {
+                  "node": "TypeVar",
+                  "fields": {
+                    "name": "T",
+                    "bound": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "int",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "node": "TypeVarTuple",
+                  "fields": {
+                    "name": "Ts"
+                  }
+                },
+                {
+                  "node": "ParamSpec",
+                  "fields": {
+                    "name": "P"
+                  }
+                }
+              ],
+              "value": {
+                "node": "Subscript",
+                "fields": {
+                  "value": {
+                    "node": "Name",
+                    "fields": {
+                      "id": "list",
+                      "ctx": {
+                        "node": "Load",
+                        "fields": {}
+                      }
+                    }
+                  },
+                  "slice": {
+                    "node": "Name",
+                    "fields": {
+                      "id": "T",
+                      "ctx": {
+                        "node": "Load",
+                        "fields": {}
+                      }
+                    }
+                  },
+                  "ctx": {
+                    "node": "Load",
+                    "fields": {}
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "if (value := source):\n    use(value)\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "If",
+            "fields": {
+              "test": {
+                "node": "NamedExpr",
+                "fields": {
+                  "target": {
+                    "node": "Name",
+                    "fields": {
+                      "id": "value",
+                      "ctx": {
+                        "node": "Store",
+                        "fields": {}
+                      }
+                    }
+                  },
+                  "value": {
+                    "node": "Name",
+                    "fields": {
+                      "id": "source",
+                      "ctx": {
+                        "node": "Load",
+                        "fields": {}
+                      }
+                    }
+                  }
+                }
+              },
+              "body": [
+                {
+                  "node": "Expr",
+                  "fields": {
+                    "value": {
+                      "node": "Call",
+                      "fields": {
+                        "func": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "use",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "args": [
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "value",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          }
+                        ],
+                        "keywords": []
+                      }
+                    }
+                  }
+                }
+              ],
+              "orelse": []
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
   }
 ]

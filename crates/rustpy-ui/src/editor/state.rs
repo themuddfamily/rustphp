@@ -1,5 +1,8 @@
 //! Editor state: document + multiple carets + per-editor view flags.
 
+#[path = "data_syntax.rs"]
+mod data_syntax;
+
 #[path = "todo_highlights.rs"]
 pub(super) mod todo_highlights;
 #[path = "virtual_space.rs"]
@@ -55,6 +58,9 @@ pub enum Language {
 impl Language {
     pub fn from_path(path: &Path) -> Language {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name == ".editorconfig" {
+            return Language::Ini;
+        }
         if name.starts_with("Dockerfile") || name.ends_with(".dockerfile") {
             return Language::Dockerfile;
         }
@@ -319,6 +325,7 @@ pub enum LastOp {
 /// A single open editor (one document, many carets).
 #[derive(Debug)]
 pub struct EditorState {
+    data_syntax: data_syntax::Cache,
     pub doc: Document,
     pub(super) shared_anchors: Option<super::shared_views::Anchors>,
     pub path: Option<PathBuf>,
@@ -407,6 +414,7 @@ impl EditorState {
             .unwrap_or(Language::PlainText);
         let fold_document = doc.identity();
         let mut s = Self {
+            data_syntax: Default::default(),
             doc,
             shared_anchors: None,
             path,
@@ -1390,7 +1398,25 @@ impl EditorState {
 
     /// Diagnostics for the current version: semantic ones when up to date
     /// (they include syntax errors), otherwise syntax errors only.
+    /// Structured data syntax has a maintained parser independent of Python analysis.
+    pub fn has_data_syntax(&self) -> bool {
+        data_syntax::supports(self.language)
+    }
+
+    /// True only after diagnostics captured this exact authority without a limit.
+    pub fn data_syntax_current(&self) -> bool {
+        self.has_data_syntax()
+            && self
+                .data_syntax
+                .current(&self.doc, self.language, self.path.as_deref())
+    }
+
     pub fn diagnostics(&mut self) -> Vec<Diagnostic> {
+        if data_syntax::supports(self.language) {
+            return self
+                .data_syntax
+                .diagnostics(&self.doc, self.language, self.path.as_deref());
+        }
         if self.semantic_version == Some(self.doc.version()) {
             return self.extra_diagnostics.clone();
         }
