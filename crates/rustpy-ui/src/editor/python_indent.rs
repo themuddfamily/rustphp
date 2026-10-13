@@ -229,7 +229,7 @@ pub fn indent_after_enter_with_continuation(
             .rev()
             .find(|t| !t.kind.is_trivia() && !matches!(t.kind, NL | INDENT | DEDENT));
         let arguments = open.kind == L_PAREN
-            && previous.is_some_and(|t| matches!(t.kind, NAME | R_PAREN | R_BRACK | R_BRACE));
+            && previous.is_some_and(|t| matches!(t.kind, IDENT | R_PAREN | R_BRACK | R_BRACE));
         let step = policy.map_or(indent_size, |p| p.step(parameters, arguments, indent_size));
         let next_on_line = tokens[bi + 1..]
             .iter()
