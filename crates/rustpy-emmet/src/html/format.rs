@@ -43,7 +43,7 @@ pub(crate) fn is_inline(name: &str) -> bool {
     INLINE.contains(&name.to_ascii_lowercase().as_str())
 }
 
-fn is_void(name: &str) -> bool {
+pub(crate) fn is_void(name: &str) -> bool {
     VOID.contains(&name.to_ascii_lowercase().as_str())
 }
 

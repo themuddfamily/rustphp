@@ -24,6 +24,7 @@
 //! (as PyCharm does), lorem text is deterministic, and in CSS a `-` after a
 //! value with a unit is still a separator (`m10p-5p` -> `10% 5%`).
 
+mod configured;
 mod css;
 mod expansion;
 mod extract;
@@ -32,6 +33,7 @@ mod lorem;
 
 use std::ops::Range;
 
+pub use configured::{configured_at, configured_before, stylesheet_context};
 use css::Syntax;
 pub use css::{expand_css, expand_css_with_caret};
 pub use expansion::Expansion;
