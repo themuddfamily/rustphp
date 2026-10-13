@@ -1517,12 +1517,10 @@ mod tests {
         .contains("already exists"));
     }
     fn target_capture(source: &str) -> ClassTarget {
-        ClassTarget::capture(
-            source,
-            &rustpy_syntax::parse(source).syntax_node(),
-            TextSize::from((source.find("class ").unwrap() + 6) as u32),
-        )
-        .unwrap()
+        let root = rustpy_syntax::parse(source).syntax_node();
+        let class = root.descendants().find_map(ast::ClassDef::cast).unwrap();
+        let offset = class.name().unwrap().text_range().start();
+        ClassTarget::capture(source, &root, offset).unwrap()
     }
     #[test]
     fn property_redirects_only_actual_writes_and_keeps_reads_comments_and_other_class() {
