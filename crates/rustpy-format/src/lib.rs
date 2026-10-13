@@ -1856,7 +1856,7 @@ fn continuation_step(toks: &[Tok], open: usize, opts: &FormatOptions) -> usize {
         && toks.iter().take(2).any(|t| t.kind == DEF_KW);
     let arguments = toks[open].kind == L_PAREN
         && open > 0
-        && matches!(toks[open - 1].kind, NAME | R_PAREN | R_BRACK | R_BRACE);
+        && matches!(toks[open - 1].kind, IDENT | R_PAREN | R_BRACK | R_BRACE);
     policy.step(parameters, arguments, opts.indent)
 }
 
