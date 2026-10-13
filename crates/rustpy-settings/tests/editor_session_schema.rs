@@ -416,3 +416,115 @@ fn same_file_instances_retain_split_positions_and_accept_legacy_layout() {
     assert!(legacy.instances.is_empty());
     assert_eq!(legacy.active_group, 0);
 }
+
+#[test]
+fn checked_store_relocates_shared_instances_and_preserves_nested_future_fields() {
+    let directory = tempfile::tempdir().unwrap();
+    let original = directory.path().join("original project");
+    let copied = directory.path().join("copied project");
+    let file = original.join("π shared.py");
+    write(
+        &original,
+        serde_json::json!({
+            "root":original,
+            "open_files":[{"path":file,"caret_line":2,"scroll_line":1}],
+            "active_file":file,
+            "editor_layout":{
+                "split":"SideBySide","active_group":1,"detached_group":1,
+                "groups":[{"path":file,"group":0}],
+                "group_active":[file,file],
+                "detached":{"path":file},
+                "instances":[
+                    {"group":0,"future_instance":"left","file":{"path":file,"caret_line":2,"caret_column":3,"scroll_line":1,"future_file":{"side":"left"}}},
+                    {"group":1,"future_instance":"right","file":{"path":file,"caret_line":12,"caret_column":7,"scroll_line":9,"future_file":{"side":"right"}}}
+                ]
+            }
+        }),
+    );
+    let store = WorkspaceStore::new(&original);
+    let baseline = store.load().unwrap();
+    let lease = store.try_acquire_session().unwrap().unwrap();
+    let mut session = WorkspaceSession::from_workspace(baseline.workspace());
+    session.editor_layout.as_mut().unwrap().split_fraction = 0.4;
+    store
+        .commit(
+            &baseline,
+            &WorkspacePatch {
+                session: Some(session),
+                ..Default::default()
+            },
+            Some(&lease),
+        )
+        .unwrap();
+    let bytes = std::fs::read(Workspace::path_for(&original)).unwrap();
+    let raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    for (index, side) in ["left", "right"].iter().enumerate() {
+        let instance = &raw["editor_layout"]["instances"][index];
+        assert_eq!(instance["file"]["path"], "π shared.py");
+        assert_eq!(instance["future_instance"], *side);
+        assert_eq!(instance["file"]["future_file"]["side"], *side);
+    }
+    std::fs::create_dir_all(copied.join(".rustpy")).unwrap();
+    std::fs::write(Workspace::path_for(&copied), bytes).unwrap();
+    let copied_store = WorkspaceStore::new(&copied);
+    let restored = copied_store.load().unwrap();
+    let layout = restored.workspace().editor_layout.as_ref().unwrap();
+    assert_eq!(layout.instances.len(), 2);
+    for (index, (line, column, scroll)) in [(2, 3, 1), (12, 7, 9)].into_iter().enumerate() {
+        let instance = &layout.instances[index];
+        assert_eq!(instance.group, index as u8);
+        assert_eq!(instance.file.path, copied.join("π shared.py"));
+        assert_eq!(instance.file.caret_line, line);
+        assert_eq!(instance.file.caret_column, column);
+        assert_eq!(instance.file.scroll_line, scroll);
+    }
+    assert_eq!(layout.active_group, 1);
+    assert_eq!(layout.detached_group, 1);
+    assert_eq!(
+        layout.group_active,
+        [
+            Some(copied.join("π shared.py")),
+            Some(copied.join("π shared.py"))
+        ]
+    );
+    assert_eq!(
+        layout.detached.as_ref().unwrap().path,
+        copied.join("π shared.py")
+    );
+    let copied_lease = copied_store.try_acquire_session().unwrap().unwrap();
+    let mut session = WorkspaceSession::from_workspace(restored.workspace());
+    session.editor_layout.as_mut().unwrap().instances[1]
+        .file
+        .caret_line = 13;
+    copied_store
+        .commit(
+            &restored,
+            &WorkspacePatch {
+                session: Some(session),
+                ..Default::default()
+            },
+            Some(&copied_lease),
+        )
+        .unwrap();
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(Workspace::path_for(&copied)).unwrap()).unwrap();
+    for (index, side) in ["left", "right"].iter().enumerate() {
+        let instance = &raw["editor_layout"]["instances"][index];
+        assert_eq!(instance["file"]["path"], "π shared.py");
+        assert_eq!(instance["future_instance"], *side);
+        assert_eq!(instance["file"]["future_file"]["side"], *side);
+    }
+    assert_eq!(
+        copied_store
+            .load()
+            .unwrap()
+            .workspace()
+            .editor_layout
+            .as_ref()
+            .unwrap()
+            .instances[1]
+            .file
+            .caret_line,
+        13
+    );
+}
