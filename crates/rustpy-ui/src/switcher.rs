@@ -144,10 +144,66 @@ fn row_bg(ui: &egui::Ui, rect: Rect, selected: bool, hovered: bool, theme: &UiTh
     }
 }
 
+fn file_label(file: &FileEntry) -> String {
+    let identity = if file.path.as_os_str().is_empty() {
+        file.name.clone()
+    } else {
+        file.path.display().to_string()
+    };
+    format!(
+        "File {identity}{}{}",
+        if file.modified {
+            ", unsaved changes"
+        } else {
+            ""
+        },
+        if file.edited {
+            ", edited in this session"
+        } else {
+            ""
+        }
+    )
+}
+fn tool_label(tool: &ToolEntry) -> String {
+    format!(
+        "Tool window {}{}",
+        tool.label,
+        if tool.shortcut.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", tool.shortcut)
+        }
+    )
+}
+fn place_label(place: &PlaceEntry) -> String {
+    let context: String = place
+        .lines
+        .iter()
+        .find(|(line, _)| *line == place.point.line)
+        .map(|(_, text)| text.chars().take(160).collect())
+        .unwrap_or_default();
+    format!(
+        "{}: line {}, column {}: {context}",
+        place.point.path.display(),
+        place.point.line.saturating_add(1),
+        place.point.col.saturating_add(1)
+    )
+}
+fn named_row(response: &egui::Response, label: String, selected: bool) {
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
+    });
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.clear_toggled();
+        node.set_selected(selected);
+    });
+}
+
 /// Draws a file row; true when clicked.
 fn file_row(ui: &mut egui::Ui, f: &FileEntry, selected: bool, theme: &UiTheme) -> egui::Response {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+    named_row(&resp, file_label(f), selected);
     row_bg(ui, rect, selected, resp.hovered(), theme);
     let fg = if selected {
         Color32::WHITE
@@ -198,6 +254,7 @@ fn file_row(ui: &mut egui::Ui, f: &FileEntry, selected: bool, theme: &UiTheme) -
 fn tool_row(ui: &mut egui::Ui, t: &ToolEntry, selected: bool, theme: &UiTheme) -> egui::Response {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
+    named_row(&resp, tool_label(t), selected);
     row_bg(ui, rect, selected, resp.hovered(), theme);
     let fg = if selected { Color32::WHITE } else { theme.text };
     let dim = if selected {
@@ -386,6 +443,12 @@ impl RecentFilesPopup {
                         }
                         if resp.changed() {
                             self.refilter();
+                        }
+                        if outcome.is_none() && resp.has_focus() {
+                            let selected = self.shown.get(self.selected).map(|&i| format!(
+                                "Result {} of {}: {}", self.selected + 1, self.shown.len(), file_label(&self.files[i])
+                            )).unwrap_or_else(|| "No matching files".into());
+                            crate::a11y::announce(ctx, resp.id, &format!("{}. {selected}. Up and Down to select; Enter to open; Escape to close", self.title()));
                         }
                         ui.separator();
                         ui.horizontal_top(|ui| {
@@ -616,6 +679,16 @@ impl SwitcherPopup {
                             ui.interact(ui.max_rect(), focus_id, Sense::focusable_noninteractive());
                         if self.fresh {
                             focus.request_focus();
+                        }
+                        focus.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Switcher"));
+                        if outcome.is_none() && focus.has_focus() {
+                            let selected = if self.col == 0 {
+                                self.tools.get(self.selected).map(tool_label)
+                            } else {
+                                self.files.get(self.selected).map(file_label)
+                            }.unwrap_or_else(|| "No items".into());
+                            let position = if self.len(self.col) == 0 { "No items".into() } else { format!("Item {} of {}: {selected}", self.selected + 1, self.len(self.col)) };
+                            crate::a11y::announce(ctx, focus.id, &format!("Switcher. {position}. Up and Down to select; Left and Right to change column; Enter to open; Escape to close"));
                         }
                         ui.memory_mut(|m| {
                             m.set_focus_lock_filter(
@@ -861,6 +934,14 @@ impl RecentLocationsPopup {
                         if resp.changed() {
                             self.refilter();
                         }
+                        if outcome.is_none() && resp.has_focus() {
+                            let places = if self.changed_only { &self.changed } else { &self.recent };
+                            let selected = self.shown.get(self.selected).map(|&i| format!(
+                                "Result {} of {}: {}", self.selected + 1, self.shown.len(), place_label(&places[i])
+                            )).unwrap_or_else(|| "No matching locations".into());
+                            let title = if self.changed_only { "Recently Changed Locations" } else { "Recent Locations" };
+                            crate::a11y::announce(ctx, resp.id, &format!("{title}. {selected}. Up and Down to select; Enter to open; Escape to close"));
+                        }
                         ui.separator();
                         let places = if self.changed_only {
                             &self.changed
@@ -880,6 +961,7 @@ impl RecentLocationsPopup {
                                         Sense::click(),
                                     );
                                     let sel = row == self.selected;
+                                    named_row(&resp, place_label(p), sel);
                                     row_bg(ui, rect, sel, resp.hovered(), theme);
                                     if sel && self.fresh {
                                         resp.scroll_to_me(None);
@@ -1097,5 +1179,194 @@ mod tests {
         p.set_query("");
         p.toggle_changed();
         assert_eq!(p.shown_titles(), vec!["c.py:2"]);
+    }
+    fn accessible_context() -> egui::Context {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        ctx
+    }
+    fn accessible_frame(
+        ctx: &egui::Context,
+        time: f64,
+        key: Option<Key>,
+        mut paint: impl FnMut() -> Option<PopupOutcome>,
+    ) -> (egui::accesskit::TreeUpdate, Option<PopupOutcome>) {
+        let events = key
+            .map(|key| {
+                vec![
+                    egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                    egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: false,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]
+            })
+            .unwrap_or_default();
+        let mut outcome = None;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                events,
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+                ..Default::default()
+            },
+            |_| outcome = paint(),
+        );
+        let update = output.platform_output.accesskit_update.clone().unwrap();
+        output.drop_without_applying_deltas();
+        (update, outcome)
+    }
+    fn status(update: &egui::accesskit::TreeUpdate, prefix: &str) -> String {
+        let (id, node) = update
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Status
+                    && node.label().is_some_and(|s| s.starts_with(prefix))
+            })
+            .expect("real focused popup announcement");
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(_, owner)| owner.children().contains(id)),
+            "actual owner links its announcement"
+        );
+        node.label().unwrap().into()
+    }
+
+    #[test]
+    fn recent_files_tree_announces_mru_selection_and_exact_enter_target() {
+        let ctx = accessible_context();
+        let theme = UiTheme::dark();
+        let mut popup = RecentFilesPopup::default();
+        let files = vec![
+            file("α.py", "src", true, false),
+            file("β.py", "src", false, true),
+            file("γ space.py", "tests", false, false),
+        ];
+        let expected = files[2].path.clone();
+        popup.open(files, vec![], false);
+        for time in [0.0, 0.1] {
+            accessible_frame(&ctx, time, None, || popup.ui(&ctx, &theme, &[]));
+        }
+        let (update, _) = accessible_frame(&ctx, 0.2, Some(Key::ArrowDown), || {
+            popup.ui(&ctx, &theme, &[])
+        });
+        assert!(
+            status(&update, "Recent Files.").contains("Result 3 of 3: File /p/tests/γ space.py")
+        );
+        assert!(update
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("File /p/tests/γ space.py")
+                && node.is_selected() == Some(true)));
+        let (_, outcome) =
+            accessible_frame(&ctx, 0.3, Some(Key::Enter), || popup.ui(&ctx, &theme, &[]));
+        assert_eq!(outcome, Some(PopupOutcome::File(expected)));
+        assert!(!popup.visible);
+        let (update, _) = accessible_frame(&ctx, 0.4, None, || popup.ui(&ctx, &theme, &[]));
+        assert!(!update
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == egui::accesskit::Role::Status
+                && node.label().is_some_and(|s| s.starts_with("Recent Files."))));
+    }
+
+    #[test]
+    fn switcher_tree_announces_tool_column_and_preserves_stable_editor_identity() {
+        let ctx = accessible_context();
+        let theme = UiTheme::dark();
+        let mut popup = SwitcherPopup::default();
+        let editors = vec![
+            (egui::Id::new("α editor"), file("α.py", "src", true, false)),
+            (egui::Id::new("β editor"), file("β.py", "src", false, true)),
+        ];
+        let tools = vec![
+            ToolEntry {
+                label: "Project".into(),
+                shortcut: "Alt+1".into(),
+            },
+            ToolEntry {
+                label: "Problems".into(),
+                shortcut: "Alt+6".into(),
+            },
+        ];
+        popup.open_editors(editors.clone(), tools.clone(), Modifiers::NONE);
+        for time in [0.0, 0.1] {
+            accessible_frame(&ctx, time, None, || popup.ui(&ctx, &theme, &[]));
+        }
+        let (update, _) = accessible_frame(&ctx, 0.2, Some(Key::ArrowLeft), || {
+            popup.ui(&ctx, &theme, &[])
+        });
+        assert!(status(&update, "Switcher.").contains("Item 2 of 2: Tool window Problems, Alt+6"));
+        assert!(update.nodes.iter().any(|(_, node)| node.label()
+            == Some("Tool window Problems, Alt+6")
+            && node.is_selected() == Some(true)));
+        let (_, outcome) =
+            accessible_frame(&ctx, 0.3, Some(Key::Enter), || popup.ui(&ctx, &theme, &[]));
+        assert_eq!(outcome, Some(PopupOutcome::Tool(1)));
+        popup.open_editors(editors, tools, Modifiers::NONE);
+        for time in [0.4, 0.5] {
+            accessible_frame(&ctx, time, None, || popup.ui(&ctx, &theme, &[]));
+        }
+        let (_, outcome) =
+            accessible_frame(&ctx, 0.6, Some(Key::Enter), || popup.ui(&ctx, &theme, &[]));
+        assert_eq!(
+            outcome,
+            Some(PopupOutcome::Editor(egui::Id::new("β editor")))
+        );
+    }
+
+    #[test]
+    fn recent_locations_tree_announces_unicode_context_and_exact_position() {
+        let ctx = accessible_context();
+        let theme = UiTheme::dark();
+        let mono = egui::FontId::monospace(12.0);
+        let mut popup = RecentLocationsPopup::default();
+        let first = PlaceEntry {
+            point: NavPoint::new("/p/α.py", 0, 0),
+            title: "α.py:1".into(),
+            dir: "".into(),
+            lines: vec![(0, "α = 1".into())],
+        };
+        let second = PlaceEntry {
+            point: NavPoint::new("/p/β.py", 5, 2),
+            title: "β.py:6".into(),
+            dir: "".into(),
+            lines: vec![(5, "π = '😀'".into())],
+        };
+        let expected = second.point.clone();
+        popup.open(vec![first, second], vec![], false);
+        for time in [0.0, 0.1] {
+            accessible_frame(&ctx, time, None, || {
+                popup.ui(&ctx, &theme, &[], mono.clone())
+            });
+        }
+        let (update, _) = accessible_frame(&ctx, 0.2, Some(Key::ArrowDown), || {
+            popup.ui(&ctx, &theme, &[], mono.clone())
+        });
+        assert!(status(&update, "Recent Locations.")
+            .contains("Result 2 of 2: /p/β.py: line 6, column 3: π = '😀'"));
+        assert!(update.nodes.iter().any(|(_, node)| node
+            .label()
+            .is_some_and(|s| s.starts_with("/p/β.py: line 6, column 3"))
+            && node.is_selected() == Some(true)));
+        let (_, outcome) = accessible_frame(&ctx, 0.3, Some(Key::Enter), || {
+            popup.ui(&ctx, &theme, &[], mono.clone())
+        });
+        assert_eq!(outcome, Some(PopupOutcome::Place(expected)));
+        assert!(!popup.visible);
     }
 }
