@@ -462,6 +462,120 @@ mod tests {
             ))]);
         (app, dir, path)
     }
+    fn owned_frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+        ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                app.global_shortcuts(ui);
+                egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
+                app.draw_choice_popup(ui.ctx());
+                app.generate_methods_popup(ui.ctx());
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    fn owned_key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+        vec![
+            egui::Event::ModifiersChanged(modifiers),
+            egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            },
+            egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: false,
+                repeat: false,
+                modifiers,
+            },
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        ]
+    }
+    #[test]
+    fn actual_generate_modal_owns_paste_then_escape_restores_real_editor_input() {
+        let source = "class Record:\n    π: int\n    pass\n";
+        let (mut app, _dir, path) = fixture(source);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        owned_frame(&mut app, &ctx, 0.0, vec![]);
+        assert!(app.tabs[0].view.focused);
+        let selections = app.tabs[0].state.selections();
+        let offset = app.tabs[0].state.primary().head();
+        owned_frame(
+            &mut app,
+            &ctx,
+            0.1,
+            owned_key(
+                egui::Key::Insert,
+                egui::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+            ),
+        );
+        assert!(matches!(
+            app.choice.as_ref().map(|choice| choice.kind),
+            Some(ChoiceKind::Generate)
+        ));
+        owned_frame(
+            &mut app,
+            &ctx,
+            0.2,
+            vec![egui::Event::Text("__repr__".into())],
+        );
+        let choice = app.choice.as_ref().unwrap();
+        assert_eq!(choice.items[choice.current().unwrap()].0, "__repr__");
+        owned_frame(
+            &mut app,
+            &ctx,
+            0.3,
+            owned_key(egui::Key::Enter, egui::Modifiers::NONE),
+        );
+        assert!(app.generate_methods.active());
+        assert!(app.choice.is_none());
+        assert!(!app.editor_keyboard());
+        owned_frame(
+            &mut app,
+            &ctx,
+            0.4,
+            vec![egui::Event::Paste("DO_NOT_INSERT_🙂".into())],
+        );
+        assert!(app.generate_methods.active());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert_eq!(app.tabs[0].state.selections(), selections);
+        assert!(!app.tabs[0].state.doc.can_undo());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        owned_frame(
+            &mut app,
+            &ctx,
+            0.5,
+            owned_key(egui::Key::Escape, egui::Modifiers::NONE),
+        );
+        assert!(!app.generate_methods.active());
+        assert!(app.editor_keyboard());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert_eq!(app.tabs[0].state.selections(), selections);
+        assert!(!app.tabs[0].state.doc.can_undo());
+        owned_frame(&mut app, &ctx, 0.6, vec![egui::Event::Paste("X".into())]);
+        let mut expected = source.to_string();
+        expected.insert_str(usize::from(offset), "X");
+        assert_eq!(app.tabs[0].state.doc.text(), expected);
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert_eq!(app.tabs[0].state.selections(), selections);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    }
     #[test]
     fn actual_generate_selection_applies_selected_fields_once_and_undo_restores_selection() {
         let source = "class Record:\n    one: int\n    two: str\n    pass\n";

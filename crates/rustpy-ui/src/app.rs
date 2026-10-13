@@ -5271,6 +5271,7 @@ impl IdeApp {
         !self.intention_menu.dialog_active()
             && !self.emmet_ui.active()
             && !self.injection_ui.active()
+            && !self.generate_methods.active()
             && matches!(self.dialog, Dialog::None)
             && self.choice.is_none()
             && !self.everywhere.visible
