@@ -6942,7 +6942,9 @@ impl IdeApp {
                 // Tab even with the lookup open, as in PyCharm.
                 self.completion.visible = false;
                 self.import_completion = None;
-                if !self.try_expand_abbreviation() {
+                if self.live_template_management.expand_key != templates::management::ExpandKey::Tab
+                    || !self.try_expand_abbreviation()
+                {
                     self.completion.visible = true;
                     self.accept_completion(true);
                 }

@@ -1058,3 +1058,47 @@ mod actual_semantic_choice_tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), source);
     }
 }
+
+#[cfg(test)]
+mod lookup_trigger_regression_tests {
+    use super::connected_tests::{fixture, frame, key};
+    use super::*;
+    #[test]
+    fn lookup_tab_respects_enter_space_preferences_and_retains_default_tab_template_priority() {
+        for trigger in ExpandKey::ALL {
+            let (mut app, ctx) = fixture("greet");
+            app.live_template_management.expand_key = trigger;
+            app.templates = vec![LiveTemplate::new(
+                "greet",
+                "",
+                "template_expanded$END$",
+                &[TemplateContext::Module],
+                "Team",
+            )];
+            app.completion.visible = true;
+            app.completion.explicit = true;
+            app.completion.prefix_start = TextSize::new(0);
+            app.completion.doc_version = app.tabs[0].state.doc.version();
+            app.completion.caret = app.tabs[0].state.primary().head();
+            app.completion.items = vec![CompletionItem {
+                label: "completed".into(),
+                kind: CompletionKind::Variable,
+                detail: String::new(),
+                insert: "completed".into(),
+                caret_offset: None,
+                priority: 0,
+            }];
+            frame(&mut app, &ctx, 0.1, key(egui::Key::Tab));
+            let expected = if trigger == ExpandKey::Tab {
+                "template_expanded"
+            } else {
+                "completed"
+            };
+            assert_eq!(app.tabs[0].state.doc.text(), expected, "{trigger:?}");
+            assert!(app.template_session.is_none());
+            assert!(!app.completion.visible);
+            assert!(app.tabs[0].state.undo());
+            assert_eq!(app.tabs[0].state.doc.text(), "greet");
+        }
+    }
+}
