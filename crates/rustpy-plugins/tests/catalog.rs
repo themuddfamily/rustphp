@@ -24,10 +24,10 @@ fn entry(id: &str, version: &str, url: &str, sha256: &str) -> CatalogEntry {
 }
 
 #[test]
-fn bundled_catalog_lists_three_valid_examples() {
+fn bundled_catalog_lists_four_valid_examples() {
     let catalog = Catalog::bundled();
     assert!(catalog.problems.is_empty(), "{:?}", catalog.problems);
-    assert_eq!(catalog.plugins.len(), 3);
+    assert_eq!(catalog.plugins.len(), 4);
     for e in &catalog.plugins {
         assert!(e.problems().is_empty(), "{}: {:?}", e.id, e.problems());
         assert!(
@@ -39,7 +39,7 @@ fn bundled_catalog_lists_three_valid_examples() {
         assert!(e.is_compatible());
     }
     assert!(catalog.latest(EXAMPLE_ID).is_some());
-    assert_eq!(catalog.listing().len(), 3);
+    assert_eq!(catalog.listing().len(), 4);
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn updates_compare_installed_versions() {
 #[test]
 fn search_is_case_insensitive_over_names_descriptions_and_tags() {
     let catalog = Catalog::bundled();
-    assert_eq!(catalog.search("").len(), 3);
+    assert_eq!(catalog.search("").len(), 4);
     let theme: Vec<&str> = catalog
         .search("SOLARIZED")
         .iter()
@@ -437,6 +437,7 @@ const SHIPPED: &[(&str, &str, &str)] = &[
     ("solarized-theme", "com.example.solarized-theme", "1.0.0"),
     ("emacs-keymap", "com.example.emacs-keymap", "0.3.1"),
     ("pytest-kit", "com.example.pytest-kit", "2.1.0"),
+    ("csv-table", "org.rustpy.csv-table", "1.0.0"),
 ];
 
 /// `assets/bundles/` holds the packed examples and `assets/catalog.json` lists
@@ -535,4 +536,34 @@ fn the_bundled_catalog_installs_without_a_network() {
     let mut tampered = catalog.plugins[0].clone();
     tampered.sha256 = "0".repeat(64);
     assert!(shipped_bundle(&tampered).is_none());
+}
+
+#[test]
+fn shipped_csv_catalog_install_registers_the_table_editor_and_disable_retires_it() {
+    let catalog = Catalog::bundled();
+    let entry = catalog.latest("org.rustpy.csv-table").unwrap();
+    assert_eq!(entry.version, "1.0.0");
+    assert!(catalog
+        .search("csv")
+        .iter()
+        .any(|entry| entry.id == "org.rustpy.csv-table"));
+    let config = tempfile::tempdir().unwrap();
+    download_and_install(entry, config.path()).unwrap();
+    let mut registry = PluginRegistry::load(config.path());
+    let contributions = registry.contributions();
+    assert_eq!(contributions.table_editors.len(), 1);
+    let editor = &contributions.table_editors[0];
+    assert_eq!(editor.plugin_id, "org.rustpy.csv-table");
+    assert_eq!(editor.extensions, ["csv"]);
+    assert_eq!(editor.kind, rustpy_plugins::TableEditorKind::Csv);
+    registry.disable("org.rustpy.csv-table").unwrap();
+    assert!(registry.contributions().table_editors.is_empty());
+    registry.enable("org.rustpy.csv-table").unwrap();
+    assert_eq!(
+        PluginRegistry::load(config.path())
+            .contributions()
+            .table_editors
+            .len(),
+        1
+    );
 }

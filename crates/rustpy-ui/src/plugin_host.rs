@@ -532,6 +532,11 @@ fn render_with_now(
     ])
 }
 
+/// Enabled, validated CSV-table viewer registrations, in deterministic plugin order.
+pub fn table_editors() -> Vec<rustpy_plugins::TableEditorContribution> {
+    contributions().table_editors.clone()
+}
+
 // ----- TextMate grammars -------------------------------------------------------
 
 /// TextMate grammars of the enabled plugins (language, extensions, file,

@@ -414,7 +414,8 @@ impl IdeApp {
         // Cancel must not revive a Shift tap from before the consent prompt.
         self.search_everywhere_gesture.reset();
         if self.coordinated_quit_committed {
-            if self.shell_defer_committed_close {
+            self.poll_svg_previews(ctx);
+            if self.shell_defer_committed_close || self.svg_jobs.is_active() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint();
             } else {
@@ -509,6 +510,9 @@ impl IdeApp {
             .filter(|session| session.is_running())
             .map(|session| format!("Run '{}'", session.name))
             .collect();
+        if self.svg_jobs.is_active() {
+            labels.push("SVG preview".into());
+        }
         if self
             .debug
             .as_ref()
@@ -584,6 +588,7 @@ impl IdeApp {
                 self.test_panel.quit_process_state(),
                 self.py_console.quit_process_state(),
                 self.packages_panel.quit_process_state(),
+                self.svg_jobs.lifecycle_stamp(),
                 self.tabs
                     .iter()
                     .filter_map(|tab| tab

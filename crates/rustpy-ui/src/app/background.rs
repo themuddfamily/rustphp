@@ -578,6 +578,7 @@ impl IdeApp {
 
     /// Stops the work that belongs to the open project (closing it).
     pub(super) fn cancel_project_tasks(&mut self) {
+        self.stop_svg_previews();
         for job in [
             self.bg.index.take().map(|j| j.handle.token().clone()),
             self.bg.remap.take().map(|j| j.handle.token().clone()),

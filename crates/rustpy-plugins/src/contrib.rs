@@ -34,6 +34,15 @@ pub struct Contributions {
     pub textmate_grammars: Vec<GrammarContribution>,
     pub external_tools: Vec<ExternalToolContribution>,
     pub file_templates: Vec<FileTemplateContribution>,
+    pub table_editors: Vec<TableEditorContribution>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableEditorContribution {
+    pub plugin_id: String,
+    pub name: String,
+    pub extensions: Vec<String>,
+    pub kind: crate::manifest::TableEditorKind,
 }
 
 /// One live-template file.
@@ -128,6 +137,7 @@ impl Contributions {
             && self.textmate_grammars.is_empty()
             && self.external_tools.is_empty()
             && self.file_templates.is_empty()
+            && self.table_editors.is_empty()
     }
 
     /// Every contributed live template, in plugin order.
@@ -165,6 +175,8 @@ impl Contributions {
     }
 
     pub(crate) fn append(&mut self, other: &Contributions) {
+        self.table_editors
+            .extend(other.table_editors.iter().cloned());
         self.live_templates
             .extend(other.live_templates.iter().cloned());
         self.color_schemes
@@ -298,6 +310,19 @@ fn resolve(
     let mut out = Contributions::default();
     let plugin_id = &manifest.id;
     let c = &manifest.contributes;
+
+    for decl in &c.table_editors {
+        out.table_editors.push(TableEditorContribution {
+            plugin_id: plugin_id.clone(),
+            name: decl.name.clone(),
+            kind: decl.kind.clone(),
+            extensions: decl
+                .extensions
+                .iter()
+                .map(|e| normalize_extension(e).expect("validated manifest extension"))
+                .collect(),
+        });
+    }
 
     for (i, rel) in c.live_templates.iter().enumerate() {
         let at = format!("contributes.live_templates[{i}]");

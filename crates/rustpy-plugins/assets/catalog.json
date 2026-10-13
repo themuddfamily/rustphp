@@ -33,6 +33,22 @@
       "sha256": "90e1354558e609e4fe0545ee15e05c0dff23a11aab627be6479b63b988c0e3c3",
       "homepage": "https://example.com/rustpy-plugins/pytest-kit",
       "tags": ["testing", "pytest", "file templates", "external tools"]
+    },
+    {
+      "id": "org.rustpy.csv-table",
+      "name": "CSV Table",
+      "version": "1.0.0",
+      "description": "Read-only CSV table with source editing fallback. Source: crates/rustpy-plugins/examples/csv-table.",
+      "vendor": "RustPy",
+      "download_url": "https://plugins.example.com/org.rustpy.csv-table/1.0.0.rpplugin",
+      "sha256": "717e12d07e7e4e568bf8b1bb8e2fc7d7f58fb0a3bd2136c12599a8d4e68892dd",
+      "homepage": "https://example.com/rustpy-plugins/csv-table",
+      "tags": [
+        "csv",
+        "table editor",
+        "data"
+      ],
+      "min_ide_version": "0.1.0"
     }
   ]
 }

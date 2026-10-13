@@ -107,12 +107,12 @@ pub use catalog::{
 pub use contrib::{
     validate_plugin_dir, ColorSchemeContribution, Contributions, ExternalToolContribution,
     FileTemplateContribution, GrammarContribution, KeymapContribution, LiveTemplateContribution,
-    ValidatedPlugin,
+    TableEditorContribution, ValidatedPlugin,
 };
 pub use error::PluginError;
 pub use manifest::{
     validate_plugin_id, Contributes, ExternalToolDecl, FileTemplateDecl, GrammarDecl,
-    PluginManifest, MANIFEST_FILE, TOOL_MACROS,
+    PluginManifest, TableEditorDecl, TableEditorKind, MANIFEST_FILE, TOOL_MACROS,
 };
 pub use registry::{InstallOutcome, InstalledPlugin, PluginRegistry, PLUGINS_DIR, STATE_FILE};
 pub use sha256::{sha256_hex, to_hex, Sha256};

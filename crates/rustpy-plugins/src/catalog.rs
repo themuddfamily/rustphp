@@ -49,6 +49,7 @@ const SHIPPED_BUNDLES: &[&[u8]] = &[
     include_bytes!("../assets/bundles/com.example.solarized-theme-1.0.0.rpplugin"),
     include_bytes!("../assets/bundles/com.example.emacs-keymap-0.3.1.rpplugin"),
     include_bytes!("../assets/bundles/com.example.pytest-kit-2.1.0.rpplugin"),
+    include_bytes!("../assets/bundles/org.rustpy.csv-table-1.0.0.rpplugin"),
 ];
 
 /// One downloadable plugin version.

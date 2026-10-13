@@ -66,6 +66,19 @@ pub struct Contributes {
     pub textmate_grammars: Vec<GrammarDecl>,
     pub external_tools: Vec<ExternalToolDecl>,
     pub file_templates: Vec<FileTemplateDecl>,
+    /// Declarative host-provided viewers; plugins execute no editor code.
+    pub table_editors: Vec<TableEditorDecl>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TableEditorKind {
+    Csv,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableEditorDecl {
+    pub name: String,
+    pub extensions: Vec<String>,
+    pub kind: TableEditorKind,
 }
 
 /// A TextMate grammar (`.tmLanguage.json` or `.tmLanguage` property list).
@@ -190,6 +203,18 @@ impl PluginManifest {
                 }
             }
         }
+        for (i, editor) in c.table_editors.iter().enumerate() {
+            let at = format!("contributes.table_editors[{i}]");
+            check_label(&mut out, &at, "name", &editor.name);
+            if editor.extensions.is_empty() || editor.extensions.len() > 16 {
+                out.push(format!("{at}.extensions: expected 1..16 extensions"));
+            }
+            for extension in &editor.extensions {
+                if let Err(error) = normalize_extension(extension) {
+                    out.push(format!("{at}.extensions: {error}"));
+                }
+            }
+        }
         for (i, g) in c.textmate_grammars.iter().enumerate() {
             let at = format!("contributes.textmate_grammars[{i}]");
             check_label(&mut out, &at, "language", &g.language);
@@ -297,7 +322,9 @@ fn unknown_manifest_fields(value: &Value) -> Vec<String> {
         "textmate_grammars",
         "external_tools",
         "file_templates",
+        "table_editors",
     ];
+    const TABLE_EDITOR: &[&str] = &["name", "extensions", "kind"];
     const GRAMMAR: &[&str] = &["language", "extensions", "path"];
     const TOOL: &[&str] = &[
         "name",
@@ -314,6 +341,7 @@ fn unknown_manifest_fields(value: &Value) -> Vec<String> {
     if let Some(contributes) = value.get("contributes") {
         unknown_keys(contributes, CONTRIBUTES, "contributes", &mut out);
         for (field, known) in [
+            ("table_editors", TABLE_EDITOR),
             ("textmate_grammars", GRAMMAR),
             ("external_tools", TOOL),
             ("file_templates", FILE_TEMPLATE),

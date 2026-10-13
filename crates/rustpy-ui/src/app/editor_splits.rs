@@ -100,6 +100,10 @@ impl IdeApp {
         let id = egui::Id::new(("editor", self.next_tab_id));
         self.next_tab_id += 1;
         let image = self.tabs[source].image.clone();
+        let svg = self.tabs[source]
+            .svg
+            .as_ref()
+            .map(crate::editor::svg_preview::SvgPane::split_view);
         let notebook = self.tabs[source]
             .notebook
             .as_ref()
@@ -111,6 +115,7 @@ impl IdeApp {
             group,
             preview: false,
             image,
+            svg,
             notebook,
         });
         let index = self.tabs.len() - 1;
@@ -649,6 +654,7 @@ mod tests {
             texture: None,
             zoom: 1.0,
             checkerboard: true,
+            pixel_grid: false,
         });
         app.split_shared_editor(SplitDir::Horizontal);
         app.tabs[1].image.as_mut().unwrap().zoom = 2.0;

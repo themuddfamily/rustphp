@@ -32,6 +32,10 @@ mod console_accessibility_tests;
 mod console_exec;
 mod copy_reference_paths;
 mod copyright_ui;
+mod csv_table;
+#[cfg(test)]
+mod csv_table_connected_tests;
+mod csv_table_ui;
 #[cfg(test)]
 mod debug_tree_accessibility_tests;
 mod debugger_ui;
@@ -72,6 +76,8 @@ mod git_workflows;
 mod grammar_policy;
 mod gutter_actions;
 mod gutter_actions_ui;
+mod hidden_source_actions;
+mod image_grid;
 mod indent_status;
 mod index_ui;
 mod inlay_code_vision;
@@ -144,6 +150,9 @@ mod signature_ui;
 #[cfg(test)]
 mod smartkeys_tests;
 mod string_paste_prompt;
+#[cfg(test)]
+mod svg_preview_connected_tests;
+mod svg_preview_ui;
 #[cfg(test)]
 mod terminal_accessibility_tests;
 mod todo_settings_ui;
@@ -221,6 +230,7 @@ pub struct Tab {
     pub preview: bool,
     /// Non-text viewer: decoded image bytes (texture created lazily) and its texture.
     pub image: Option<ImageTab>,
+    pub svg: Option<crate::editor::svg_preview::SvgPane>,
     /// Jupyter notebook editor (the document holds the `.ipynb` JSON).
     pub notebook: Option<Box<crate::notebook_view::NotebookTab>>,
 }
@@ -243,6 +253,7 @@ pub struct ImageTab {
     pub texture: Option<egui::TextureHandle>,
     pub zoom: f32,
     pub checkerboard: bool,
+    pub pixel_grid: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -717,6 +728,8 @@ pub struct IdeApp {
     file_permissions:
         std::collections::HashMap<rustpy_text::DocumentId, file_permissions::FilePermissionState>,
     permission_viewers: std::collections::HashSet<rustpy_text::DocumentId>,
+    csv_routes: std::collections::HashMap<egui::Id, csv_table_ui::CsvUi>,
+    svg_jobs: crate::editor::svg_preview::SvgJobs,
     permissions_window_focused: bool,
     save_synchronization: save_synchronization::SaveSynchronization,
     observed_revisions:
@@ -948,6 +961,8 @@ impl IdeApp {
             disk_revisions: Default::default(),
             file_permissions: Default::default(),
             permission_viewers: Default::default(),
+            csv_routes: Default::default(),
+            svg_jobs: crate::editor::svg_preview::SvgJobs::bundled(),
             permissions_window_focused: false,
             save_synchronization: Default::default(),
             observed_revisions: Default::default(),
@@ -1320,6 +1335,7 @@ impl IdeApp {
                             texture: None,
                             zoom: 1.0,
                             checkerboard: true,
+                            pixel_grid: false,
                         });
                     }
                     return;
@@ -2763,6 +2779,11 @@ impl IdeApp {
     /// Inserts the selected lookup item. `replace` (Tab) also replaces the rest
     /// of the identifier after the caret, as in PyCharm.
     fn accept_completion(&mut self, replace: bool) {
+        if self.non_text_source_hidden() {
+            self.completion.visible = false;
+            self.import_completion = None;
+            return;
+        }
         let Some(item) = self.completion.items.get(self.completion.selected).cloned() else {
             return;
         };
@@ -3230,6 +3251,10 @@ impl IdeApp {
 
     /// Applies a refactoring result: edits, then an in-place rename session on the new name.
     fn apply_refactoring(&mut self, r: Result<Refactoring, String>) {
+        if self.non_text_source_hidden() {
+            self.set_status("Choose Source to apply text changes");
+            return;
+        }
         match r {
             Ok(r) => {
                 let title = r.title.clone();
@@ -3472,10 +3497,14 @@ impl IdeApp {
                 img.zoom = fit.clamp(0.05, 8.0);
             }
             ui.checkbox(&mut img.checkerboard, "Chessboard");
+            ui.checkbox(&mut img.pixel_grid, "Pixel grid")
+                .on_hover_text("Show source-pixel boundaries at 400% zoom and above.");
         });
         ui.separator();
         let zoom = img.zoom;
         let checker = img.checkerboard;
+        let grid = img.pixel_grid;
+        let pixels = img.size;
         let size = egui::Vec2::new(img.size[0] as f32 * zoom, img.size[1] as f32 * zoom);
         let tex = img.texture.clone().unwrap();
         egui::ScrollArea::both()
@@ -3513,6 +3542,9 @@ impl IdeApp {
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                     Color32::WHITE,
                 );
+                if grid {
+                    image_grid::paint(ui, img_rect, pixels, zoom);
+                }
             });
         let wheel = ui.input(|i| i.smooth_scroll_delta.y);
         if ui.input(|i| i.modifiers.ctrl) && wheel != 0.0 {
@@ -3584,8 +3616,26 @@ impl IdeApp {
                             reattach = true;
                         }
                     });
+                    let controls_available = self.non_text_controls_available(ui.ctx())
+                        && !self.detached_tab_drag.is_dragging();
+                    if ui
+                        .add_enabled_ui(controls_available, |ui| self.csv_table_area(ui, i))
+                        .inner
+                    {
+                        self.retire_non_text_focus(i, ui.ctx(), controls_available);
+                        return;
+                    }
+                    if ui
+                        .add_enabled_ui(controls_available, |ui| self.svg_controls(ui, i))
+                        .inner
+                    {
+                        self.retire_non_text_focus(i, ui.ctx(), controls_available);
+                        self.svg_preview_view(ui, i);
+                        return;
+                    }
                     let (gutter_markers, gutter_quick_fixes) = self.gutter_view_inputs(i);
-                    let keyboard = self.editor_keyboard() && !self.detached_tab_drag.is_dragging();
+                    let keyboard =
+                        self.editor_keyboard_for(i) && !self.detached_tab_drag.is_dragging();
                     let clipboard_events = {
                         let scheme = &self.scheme;
                         let settings = &self.settings.editor;
@@ -5129,6 +5179,7 @@ impl IdeApp {
             group,
             preview: false,
             image: None,
+            svg: None,
             notebook: None,
         });
         self.reconcile_document_markers();
@@ -5314,7 +5365,7 @@ impl IdeApp {
     /// Whether the editors may take keyboard input: not while a dialog or a
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
-    fn editor_keyboard(&self) -> bool {
+    fn editor_controls_available(&self) -> bool {
         self.editor_accessibility.owner.is_none()
             && !self.intention_menu.dialog_active()
             && !self.emmet_ui.active()
@@ -5326,6 +5377,48 @@ impl IdeApp {
             && !self.nav.popup_visible()
             && !self.git_panel.branch_popup
             && self.layout.exit_prompt.is_none()
+    }
+
+    fn editor_keyboard(&self) -> bool {
+        self.editor_controls_available() && !self.non_text_source_hidden()
+    }
+
+    fn non_text_controls_available(&self, ctx: &egui::Context) -> bool {
+        self.editor_controls_available()
+            && !self.find_in_files.visible
+            && !self.completion.visible
+            && self.quick_doc.is_none()
+            && self.inplace_rename.is_none()
+            && self.intentions.is_none()
+            && !self.coordinated_quit_active()
+            && !egui::Popup::is_any_open(ctx)
+    }
+
+    fn editor_keyboard_for(&self, index: usize) -> bool {
+        self.editor_controls_available()
+            && !self.csv_table_owns_input_for(index)
+            && !self.svg_preview_owns_input_for(index)
+    }
+
+    fn retire_non_text_focus(
+        &mut self,
+        index: usize,
+        ctx: &egui::Context,
+        controls_available: bool,
+    ) {
+        if controls_available && self.active == Some(index) {
+            self.focus_editor = false;
+            let view = &mut self.tabs[index].view;
+            ctx.memory_mut(|memory| memory.surrender_focus(view.id));
+            view.focused = false;
+        }
+    }
+
+    fn non_text_source_hidden(&self) -> bool {
+        self.csv_table_owns_input()
+            || self
+                .active
+                .is_some_and(|index| self.svg_preview_owns_input_for(index))
     }
 
     fn parameter_info_keyboard(&self, ui: &egui::Ui) -> bool {
@@ -5454,6 +5547,10 @@ impl IdeApp {
     // ----- actions -----------------------------------------------------------
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
+        if self.non_text_source_hidden() && hidden_source_actions::requires_visible_source(action) {
+            self.set_status("Choose Source to use text editor actions");
+            return;
+        }
         // A later explicit action supersedes an unpainted tool-focus request.
         // In particular Hide All / Jump Last must not revive a hidden pane intent.
         if action != Action::FocusToolWindowControls {
@@ -6808,11 +6905,12 @@ impl IdeApp {
         }
         // Tab / Enter template keys act only in the editor that has the keyboard
         // (not while the Project view or a field has it).
-        let editor_focused = self
-            .active
-            .and_then(|i| self.tabs.get(i))
-            .map(|t| ui.memory(|m| m.has_focus(t.view.id)))
-            .unwrap_or(false);
+        let editor_focused = self.editor_keyboard()
+            && self
+                .active
+                .and_then(|i| self.tabs.get(i))
+                .map(|t| ui.memory(|m| m.has_focus(t.view.id)))
+                .unwrap_or(false);
         // Template stops must follow the edits of the last frame before keys use them.
         if self.template_session.is_some() {
             self.sync_template_session();
@@ -6826,7 +6924,7 @@ impl IdeApp {
             return;
         }
         // Double Shift → Search Everywhere.
-        if !self.editor_keyboard()
+        if !self.editor_controls_available()
             || self.find_in_files.visible
             || self.coordinated_quit_active()
             || !ui.input(|i| i.focused)
@@ -7775,6 +7873,14 @@ impl IdeApp {
         // actual clicked group acquires keyboard ownership.
         let auxiliary_view = self.tabs[i].image.is_some()
             || self.tabs[i].notebook.is_some()
+            || self.csv_registration(i).is_some()
+            || self.tabs[i]
+                .state
+                .path
+                .as_ref()
+                .and_then(|p| p.extension())
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("svg"))
             || self.is_large_file_placeholder(i)
             || (matches!(
                 self.tabs[i].state.language,
@@ -7782,10 +7888,15 @@ impl IdeApp {
             ) && self.markdown_mode != MarkdownMode::EditorOnly);
         let rect = ui.available_rect_before_wrap();
         if auxiliary_view
-            && self.editor_keyboard()
+            && self.non_text_controls_available(ui.ctx())
             && ui.rect_contains_pointer(rect)
             && ui.input(|input| input.pointer.primary_pressed())
         {
+            if let Some(previous) = self.active.filter(|&previous| previous != i) {
+                let view = &mut self.tabs[previous].view;
+                ui.memory_mut(|memory| memory.surrender_focus(view.id));
+                view.focused = false;
+            }
             self.active = Some(i);
             self.group_active[group as usize] = Some(self.tabs[i].view.id);
         }
@@ -7798,6 +7909,22 @@ impl IdeApp {
             return;
         }
         if self.large_file_banner(ui, i) {
+            return;
+        }
+        let controls_available = self.non_text_controls_available(ui.ctx());
+        if ui
+            .add_enabled_ui(controls_available, |ui| self.csv_table_area(ui, i))
+            .inner
+        {
+            self.retire_non_text_focus(i, ui.ctx(), controls_available);
+            return;
+        }
+        if ui
+            .add_enabled_ui(controls_available, |ui| self.svg_controls(ui, i))
+            .inner
+        {
+            self.retire_non_text_focus(i, ui.ctx(), controls_available);
+            self.svg_preview_view(ui, i);
             return;
         }
         if matches!(
@@ -7833,7 +7960,7 @@ impl IdeApp {
             let focused_now;
             let clipboard_events;
             // A queued activation belongs to the active instance, not retained passive focus.
-            let keyboard = self.editor_keyboard() && !self.focus_editor;
+            let keyboard = self.editor_keyboard_for(i) && !self.focus_editor;
             {
                 let scheme = &self.scheme;
                 let settings = &self.settings.editor;
@@ -11693,6 +11820,7 @@ impl eframe::App for IdeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll_svg_previews(ui.ctx());
         self.prune_file_permissions();
         let focused = ui.input(|input| input.viewport().focused.unwrap_or(false));
         if focused && !self.permissions_window_focused {
@@ -12100,14 +12228,18 @@ impl eframe::App for IdeApp {
                         self.ai_panel.start(&cfg, req, text, None);
                     }
                     crate::ai_panel::AiPanelEvent::InsertAtCaret(code) => {
-                        if let Some(i) = self.active {
+                        if self.non_text_source_hidden() {
+                            self.set_status("Choose Source to insert AI text");
+                        } else if let Some(i) = self.active {
                             let opts = self.edit_options();
                             self.tabs[i].state.paste(&code, &opts);
                             self.focus_editor = true;
                         }
                     }
                     crate::ai_panel::AiPanelEvent::ReplaceSelection(code) => {
-                        if let Some(i) = self.active {
+                        if self.non_text_source_hidden() {
+                            self.set_status("Choose Source to replace text");
+                        } else if let Some(i) = self.active {
                             let st = &mut self.tabs[i].state;
                             let r = st.primary().range();
                             st.apply_text_edits(vec![(r, code)], "AI: replace selection");
@@ -12226,7 +12358,7 @@ impl eframe::App for IdeApp {
                         return;
                     }
                     let mut action = None;
-                    let keyboard = self.editor_keyboard();
+                    let keyboard = self.editor_controls_available();
                     if let Some(p) = &mut self.project {
                         p.tree.scratch_languages = self.settings_ui.textmate.scratch_languages();
                         action = p.tree.ui(ui, &theme, &self.keymap, keyboard);
@@ -12683,6 +12815,12 @@ impl eframe::App for IdeApp {
             }
         }
         if self.exit_requested {
+            self.stop_svg_previews();
+            if self.svg_jobs.is_active() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                return;
+            }
             self.save_workspace();
             let _ = self.settings_to_persist().save();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
