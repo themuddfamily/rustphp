@@ -54,7 +54,7 @@ pub struct InheritedMethod {
     pub signature: String,
     pub owner: String,
     pub source_path: std::path::PathBuf,
-    pub source: String,
+    pub source: Arc<str>,
     definition: ast::FuncDef,
     kind: rustpy_semantic::classes::MemberKind,
     header: String,
@@ -202,6 +202,9 @@ impl ClassTarget {
                     });
                 }
             }
+        }
+        if fields.len() > 256 {
+            return Err("This class has too many fields for the Generate picker".into());
         }
         let methods = class
             .body()
@@ -746,7 +749,7 @@ pub fn inherited_methods(
                 signature,
                 owner: base.name.to_string(),
                 source_path: base_file.path.clone(),
-                source: base_file.text.to_string(),
+                source: base_file.text.clone(),
                 definition,
                 kind: member.kind,
                 header,

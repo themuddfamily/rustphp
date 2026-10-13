@@ -204,7 +204,7 @@ impl IdeApp {
                     current
                         .as_ref()
                         .and_then(|(db, _)| db.file_for_path(&method.source_path))
-                        .is_none_or(|file| file.text.as_ref() != method.source)
+                        .is_none_or(|file| file.text.as_ref() != method.source.as_ref())
                 });
                 if stale {
                     Err("An inherited method changed; reopen Generate".into())
