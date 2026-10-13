@@ -302,7 +302,19 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
                 )
             })
             .collect::<Vec<_>>();
-        let body = ordinary
+        if target.dataclass
+            && (request.post_init || target.methods.contains("__post_init__"))
+            && target
+                .fields
+                .iter()
+                .any(|field| field.init_only && !names.contains(&field.name))
+        {
+            return Err(
+                "Select all InitVar parameters when generating a constructor with __post_init__"
+                    .into(),
+            );
+        }
+        let mut body = ordinary
             .iter()
             .filter_map(|field| {
                 let value = if let Some(factory) = &field.factory {
@@ -325,6 +337,16 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
                 ))
             })
             .collect::<String>();
+        if target.dataclass && (request.post_init || target.methods.contains("__post_init__")) {
+            let args = target
+                .fields
+                .iter()
+                .filter(|field| field.init_only)
+                .map(|field| field.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            body.push_str(&format!("{ind}    self.__post_init__({args})\n"));
+        }
         let args = if params.is_empty() {
             String::new()
         } else {
@@ -561,6 +583,22 @@ fn storage_name(request: &Request, field: &str) -> String {
         format!("_{}", field.trim_start_matches('_'))
     } else {
         field.into()
+    }
+}
+
+/// Resolve decorator aliases through the same semantic model used by the
+/// existing abstract-method generator, while retaining the exact CST source.
+pub fn resolve_class_facts(db: &Analysis, file: &Arc<FileInfo>, target: &mut ClassTarget) {
+    if file.text.as_ref() != target.source() {
+        return;
+    }
+    let class = ClassRef {
+        file: file.id,
+        range: target.range,
+        name: target.name.clone().into(),
+    };
+    if let Some(info) = Inferer::new(db).class_info(&class) {
+        target.dataclass = info.is_dataclass;
     }
 }
 

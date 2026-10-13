@@ -59,7 +59,7 @@ impl IdeApp {
         let source = state.doc.text();
         let caret = state.primary().head();
         let root = state.syntax().syntax_node();
-        let target = match ClassTarget::capture(&source, &root, caret) {
+        let mut target = match ClassTarget::capture(&source, &root, caret) {
             Ok(target) => target,
             Err(error) => {
                 self.set_status(error);
@@ -68,7 +68,10 @@ impl IdeApp {
         };
         let inherited = self
             .analysis_file(i)
-            .map(|(db, file)| generation::inherited_methods(&db, &file, &target))
+            .map(|(db, file)| {
+                generation::resolve_class_facts(&db, &file, &mut target);
+                generation::inherited_methods(&db, &file, &target)
+            })
             .unwrap_or_default();
         let mut request = Request::default();
         match key {
