@@ -364,7 +364,29 @@ pub(crate) fn eval_expression(
                 .size_limit(1024 * 1024)
                 .build()
                 .ok()?;
-            regex.replace_all(&value, replacement.as_str()).into_owned()
+            let mut out = String::new();
+            let mut end = 0;
+            for captures in regex.captures_iter(&value) {
+                let matched = captures.get(0)?;
+                let mut replaced = String::new();
+                captures.expand(&replacement, &mut replaced);
+                if out
+                    .len()
+                    .saturating_add(matched.start() - end)
+                    .saturating_add(replaced.len())
+                    > 1024 * 1024
+                {
+                    return None;
+                }
+                out.push_str(&value[end..matched.start()]);
+                out.push_str(&replaced);
+                end = matched.end();
+            }
+            if out.len().saturating_add(value.len() - end) > 1024 * 1024 {
+                return None;
+            }
+            out.push_str(&value[end..]);
+            out
         }
         "firstWord" => arg(0)?.split_whitespace().next().unwrap_or("").to_string(),
         "escapeString" => arg(0)?.replace('\\', "\\\\").replace('"', "\\\""),

@@ -290,8 +290,23 @@ fn publish(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
+    let existing = match std::fs::symlink_metadata(path) {
+        Ok(metadata)
+            if !metadata.is_file()
+                || metadata.file_type().is_symlink()
+                || metadata.permissions().readonly() =>
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Template destination must be a writable regular file",
+            ))
+        }
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    if let Ok(metadata) = std::fs::metadata(path) {
+    if let Some(metadata) = existing {
         temp.as_file().set_permissions(metadata.permissions())?;
     }
     temp.write_all(bytes)?;
