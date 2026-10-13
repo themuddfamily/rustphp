@@ -329,6 +329,8 @@ pub struct EditorState {
     /// Highlight cache: (document version, spans).
     highlight: Option<(u64, Vec<Span>)>,
     todo_highlights: todo_highlights::Cache,
+    temporary_injection: Option<super::language_injections::Temporary>,
+    injection_cache: Option<(DocumentId, u64, Option<PathBuf>, Vec<Span>)>,
     /// Syntax tree cache: (document version, parse, fold regions).
     syntax: Option<(u64, Parse, Vec<FoldRegion>)>,
     /// Current syntax projection; persistent fold intent lives in document markers.
@@ -409,6 +411,8 @@ impl EditorState {
             last_op: LastOp::None,
             highlight: None,
             todo_highlights: Default::default(),
+            temporary_injection: None,
+            injection_cache: None,
             syntax: None,
             folded: HashSet::new(),
             fold_markers: HashMap::new(),
@@ -768,6 +772,103 @@ impl EditorState {
         Ok(())
     }
 
+    pub(crate) fn inject_language(
+        &mut self,
+        language: super::language_injections::Language,
+    ) -> Result<(), String> {
+        if self.language != Language::Python {
+            return Err("Language injection requires a Python string".into());
+        }
+        let parse = self.syntax().clone();
+        let temporary = super::language_injections::Temporary::new(
+            self,
+            &parse,
+            self.primary().head(),
+            language,
+        )?;
+        self.temporary_injection = Some(temporary);
+        self.injection_cache = None;
+        self.highlight = None;
+        Ok(())
+    }
+    pub(crate) fn remove_temporary_injection(&mut self) {
+        self.temporary_injection = None;
+        self.injection_cache = None;
+        self.highlight = None;
+    }
+    pub(crate) fn current_injection(&mut self) -> Option<super::language_injections::Injection> {
+        if self.language != Language::Python {
+            return None;
+        }
+        let source = self.doc.text();
+        let parse = self.syntax().clone();
+        let caret = self.primary().head();
+        super::language_injections::discover(
+            &source,
+            &parse,
+            self.temporary_injection.as_ref(),
+            self,
+        )
+        .into_iter()
+        .find(|i| i.content.contains_inclusive(caret))
+    }
+    fn injected_highlights(&mut self) -> Vec<Span> {
+        if self.language != Language::Python || self.is_large_file() {
+            return vec![];
+        }
+        if self
+            .temporary_injection
+            .as_ref()
+            .is_some_and(|temp| !temp.current(self))
+        {
+            self.temporary_injection = None;
+            self.injection_cache = None;
+        }
+        if let Some((id, version, path, spans)) = &self.injection_cache {
+            if *id == self.doc.identity() && *version == self.doc.version() && *path == self.path {
+                return spans.clone();
+            }
+        }
+        let source = self.doc.text();
+        let parse = self.syntax().clone();
+        let baseline_regex = rustpy_regex::injections(&source, &parse);
+        let mut spans = vec![];
+        for injection in super::language_injections::discover(
+            &source,
+            &parse,
+            self.temporary_injection.as_ref(),
+            self,
+        ) {
+            let explicit_regex = self
+                .temporary_injection
+                .as_ref()
+                .is_some_and(|temp| temp.injection().literal == injection.literal);
+            if injection.language == super::language_injections::Language::Regex
+                && !explicit_regex
+                && baseline_regex
+                    .iter()
+                    .any(|old| old.string_range == injection.literal)
+            {
+                continue;
+            } // Existing regex overlay keeps its original styling.
+            if injection.language == super::language_injections::Language::FileReference {
+                spans.push(Span {
+                    range: injection.content,
+                    tag: HighlightTag::Link,
+                });
+            } else {
+                spans.extend(super::language_injections::highlights(&source, &injection));
+            }
+        }
+        self.injection_cache = Some((
+            self.doc.identity(),
+            self.doc.version(),
+            self.path.clone(),
+            spans.clone(),
+        ));
+        spans
+    }
+
     /// App supplies persisted TODO policy; unchanged settings never recompile.
     pub fn set_todo_settings(&mut self, settings: &rustpy_settings::todo::TodoSettings) {
         self.todo_highlights.configure(settings);
@@ -791,6 +892,10 @@ impl EditorState {
     pub fn highlight_spans(&mut self) -> &[Span] {
         let version = self.doc.version();
         let stale = self.textmate.is_some()
+            || self
+                .injection_cache
+                .as_ref()
+                .is_some_and(|(id, _, path, _)| *id != self.doc.identity() || *path != self.path)
             || self
                 .highlight
                 .as_ref()
@@ -924,6 +1029,7 @@ impl EditorState {
             } else {
                 spans
             };
+            let spans = apply_overlay(spans, self.injected_highlights());
             self.highlight = Some((version, spans));
         }
         &self.highlight.as_ref().unwrap().1

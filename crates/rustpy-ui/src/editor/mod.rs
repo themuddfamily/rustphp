@@ -13,6 +13,7 @@ pub mod find;
 pub mod gutter_actions;
 pub mod hard_wrap;
 pub mod indent_options;
+pub(crate) mod language_injections;
 pub mod line_commands;
 pub mod method_separators;
 pub mod navigation_scroll;

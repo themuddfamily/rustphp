@@ -61,6 +61,9 @@ mod inlay_code_vision;
 mod inlay_code_vision_ui;
 mod inplace_rename;
 mod install_package;
+#[cfg(test)]
+mod language_injections_connected_tests;
+mod language_injections_ui;
 mod layout;
 mod local_history;
 #[cfg(test)]
@@ -583,6 +586,7 @@ pub struct IdeApp {
     everywhere: SearchEverywhere,
     search_everywhere_gesture: search_everywhere_gesture::SearchEverywhereGesture,
     /// Alt+Enter popup: fixes for the caret position.
+    injection_ui: language_injections_ui::InjectionUi,
     intentions: Option<(Vec<QuickFix>, usize)>,
     /// Editor (view id), document version and caret the open intentions were computed for.
     intentions_at: Option<(egui::Id, u64, TextSize)>,
@@ -821,6 +825,7 @@ impl IdeApp {
             find_in_files: FindInFiles::default(),
             everywhere: SearchEverywhere::default(),
             search_everywhere_gesture: Default::default(),
+            injection_ui: Default::default(),
             intentions: None,
             intentions_at: None,
             error_description: Default::default(),
@@ -4992,6 +4997,7 @@ impl IdeApp {
                 });
             }
         }
+        fixes.extend(self.injected_intentions());
         fixes.retain(|f| !self.settings.disabled_intentions.contains(&f.title));
         if fixes.is_empty() {
             self.set_status("No context actions available at this location");
@@ -5020,6 +5026,9 @@ impl IdeApp {
             return;
         }
         let Some(fix) = fixes.get(idx) else { return };
+        if self.injected_intention_action(&fix.title) {
+            return;
+        }
         if let Some(word) = fix
             .title
             .strip_prefix("Save '")
@@ -5399,7 +5408,8 @@ impl IdeApp {
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
     fn editor_keyboard(&self) -> bool {
-        matches!(self.dialog, Dialog::None)
+        !self.injection_ui.active()
+            && matches!(self.dialog, Dialog::None)
             && self.choice.is_none()
             && !self.everywhere.visible
             && !self.git_panel.branch_popup
@@ -6191,6 +6201,9 @@ impl IdeApp {
                 self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(dir)));
             }
             CodeCleanup => self.code_cleanup(),
+            InjectLanguage => self.inject_language_action(),
+            EditInjectedFragment => self.edit_injected_fragment_action(),
+            GoToInjectedReference => self.navigate_injected_reference(),
             CheckRegExp => {
                 let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
                     return;
@@ -6202,8 +6215,21 @@ impl IdeApp {
                     .into_iter()
                     .find(|j| j.string_range.contains_inclusive(caret));
                 match inj {
-                    Some(j) => self.dialog = Dialog::CheckRegex { pattern: j.pattern.clone(), flags: if j.verbose { "VERBOSE".into() } else { String::new() }, sample: String::new(), result: None, error: None, rx: None },
-                    None => self.set_status("Place the caret inside a regular expression string (re.compile(...), re.match(...), …)"),
+                    Some(j) => {
+                        self.dialog = Dialog::CheckRegex {
+                            pattern: j.pattern.clone(),
+                            flags: if j.verbose {
+                                "VERBOSE".into()
+                            } else {
+                                String::new()
+                            },
+                            sample: String::new(),
+                            result: None,
+                            error: None,
+                            rx: None,
+                        }
+                    }
+                    None => self.open_temporary_regex_checker(),
                 }
             }
             FillParagraph => self.fill_paragraph(),
@@ -6810,6 +6836,11 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        if self.injection_ui.active() {
+            self.run_panel.launcher.reset_ctrl_gesture();
+            self.search_everywhere_gesture.reset();
+            return;
+        }
         if matches!(self.dialog, Dialog::StringPaste(_)) {
             self.run_panel.launcher.reset_ctrl_gesture();
             return;
@@ -7265,7 +7296,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Code", |ui| {
-                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("AI Actions", |ui| {
@@ -9486,6 +9517,10 @@ impl IdeApp {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        if self.injection_ui.active() {
+            self.injection_dialog(ctx);
+            return;
+        }
         let dialog = std::mem::replace(&mut self.dialog, Dialog::None);
         match dialog {
             Dialog::EncodingReload(request) => self.encoding_reload_dialog(ctx, request),
