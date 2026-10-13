@@ -193,7 +193,8 @@ impl IdeApp {
         if failure.is_some() {
             self.status = failure;
         }
-        self.save_synchronization.attempted(stamps(self));
+        let after = stamps(self);
+        self.save_synchronization.attempted(after);
     }
     pub(super) fn save_synchronization_settings_ui(&mut self, ui: &mut egui::Ui) {
         ui.separator();
