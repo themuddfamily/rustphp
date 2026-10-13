@@ -205,7 +205,7 @@ fn actual_terminal_keyboard_menu_exposes_select_all_and_preserves_source() {
     );
     let menu = frame(app, &ctx, 0.3, vec![]);
     assert!(egui::Popup::is_any_open(&ctx));
-    for label in ["Paste", "Select All"] {
+    for label in ["Paste Ctrl+Shift+V", "Select All"] {
         assert!(
             menu.nodes
                 .iter()

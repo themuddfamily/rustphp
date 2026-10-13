@@ -233,7 +233,7 @@ fn actual_run_output_keyboard_menu_exposes_copy_all_and_clear_without_running_so
     frame(app, &ctx, 10.0, key(egui::Key::F10, egui::Modifiers::SHIFT));
     let menu = frame(app, &ctx, 10.1, vec![]);
     assert!(egui::Popup::is_any_open(&ctx));
-    for label in ["Copy All", "Select All", "Clear All"] {
+    for label in ["Copy All", "Select All Ctrl+A", "Clear All"] {
         assert!(
             menu.nodes
                 .iter()
