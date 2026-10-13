@@ -344,7 +344,7 @@ mod tests {
         app.tabs[0]
             .state
             .set_carets(vec![crate::editor::Caret::at(TextSize::new(0))]);
-        app.tabs[1].state.go_to_line(2);
+        app.tabs[1].state.go_to_line(2, None);
         app.tabs[1]
             .state
             .insert_text("# π🙂\n", &EditOptions::default());
@@ -357,8 +357,8 @@ mod tests {
             app.tabs[1].state.doc.to_bytes().unwrap()
         );
         assert!(!app.tabs[1].state.doc.is_modified());
-        app.tabs[0].state.go_to_line(1);
-        app.tabs[1].state.go_to_line(3);
+        app.tabs[0].state.go_to_line(1, None);
+        app.tabs[1].state.go_to_line(3, None);
         app.active = Some(1);
         let layout = app.capture_editor_layout();
         assert!(app.save_workspace());

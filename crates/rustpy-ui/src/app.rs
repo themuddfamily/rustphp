@@ -4018,7 +4018,7 @@ impl IdeApp {
                     }
                 }
             }
-            match remap_range(TextRange::new(sess.end, sess.end), edits, false) {
+            match remap_range(TextRange::new(sess.end, sess.end), &edits, false) {
                 Some(n) => sess.end = n.start(),
                 None => ok = false,
             }
