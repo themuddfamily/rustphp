@@ -90,7 +90,39 @@ impl IdeApp {
         Ok(())
     }
 
+    pub(super) fn open_comparison_picker(&mut self, path: Option<&Path>) {
+        match self.capture_comparison(path, false) {
+            Ok(source) => {
+                let start = source
+                    .path
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .map(Path::to_owned)
+                    .or_else(|| self.project.as_ref().map(|p| p.root.clone()))
+                    .or_else(dirs::home_dir)
+                    .unwrap_or_else(|| PathBuf::from("/"));
+                self.dialog = Dialog::CompareFilePick(Box::new((FileBrowser::new(start), source)));
+            }
+            Err(error) => self.set_status(error),
+        }
+    }
+
+    pub(super) fn confirm_comparison_picker(
+        &mut self,
+        state: Box<(FileBrowser, ComparisonSource)>,
+        path: &Path,
+    ) {
+        if let Err(error) = self.compare_captured_file(&state.1, path) {
+            self.set_status(error);
+            self.dialog = Dialog::CompareFilePick(state);
+        }
+    }
+
     pub(super) fn compare_current_clipboard(&mut self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(value) = tests::clipboard_override() {
+            return self.compare_clipboard_with(|| value);
+        }
         self.compare_clipboard_with(|| {
             arboard::Clipboard::new()
                 .and_then(|mut clipboard| clipboard.get_text())

@@ -43,6 +43,7 @@ mod encoding_ui;
 #[cfg(test)]
 mod error_description_connected_tests;
 mod error_description_ui;
+mod file_comparisons;
 mod file_permissions;
 #[cfg(test)]
 mod file_permissions_tests;
@@ -548,7 +549,7 @@ enum Dialog {
         diffs: Vec<rustpy_vcs::FileDiff>,
         selected: usize,
     },
-    CompareFilePick(Box<FileBrowser>),
+    CompareFilePick(Box<(FileBrowser, file_comparisons::ComparisonSource)>),
     /// External Tools: the value of `$Prompt$` before the tool runs.
     ToolPrompt(Box<tools_ui::ToolPromptState>),
     /// New › <file template>: the name of the new file.
@@ -5943,15 +5944,7 @@ impl IdeApp {
             }
             GitBranches => self.dialog = Dialog::Branches,
             CompareWithClipboard => self.compare_with_clipboard(ctx),
-            CompareFiles => {
-                let start = self
-                    .project
-                    .as_ref()
-                    .map(|p| p.root.clone())
-                    .or_else(dirs::home_dir)
-                    .unwrap_or_else(|| PathBuf::from("/"));
-                self.dialog = Dialog::CompareFilePick(Box::new(FileBrowser::new(start)));
-            }
+            CompareFiles => self.open_comparison_picker(None),
             ToggleMarkdownPreview => {
                 self.markdown_mode = match self.markdown_mode {
                     MarkdownMode::EditorOnly => MarkdownMode::Split,
@@ -11620,7 +11613,8 @@ impl IdeApp {
                 }
             }
             Dialog::Diff(st) => self.diff_dialog(ctx, st),
-            Dialog::CompareFilePick(mut b) => {
+            Dialog::CompareFilePick(mut state) => {
+                let (b, _) = &mut *state;
                 let theme = self.theme.clone();
                 let mut open = true;
                 let mut chosen: Option<PathBuf> = None;
@@ -11648,9 +11642,9 @@ impl IdeApp {
                         }
                     });
                 if let Some(p) = chosen {
-                    self.compare_files(&p);
+                    self.confirm_comparison_picker(state, &p);
                 } else if open && !cancel {
-                    self.dialog = Dialog::CompareFilePick(b);
+                    self.dialog = Dialog::CompareFilePick(state);
                 } else {
                     self.focus_editor = true;
                 }
@@ -12265,6 +12259,9 @@ impl eframe::App for IdeApp {
                         }
                         Some(TreeAction::Rename(path)) => self.open_tree_rename(path),
                         Some(TreeAction::Delete(path)) => self.open_tree_delete(path),
+                        Some(TreeAction::CompareFile(path)) => {
+                            self.open_comparison_picker(Some(&path))
+                        }
                         Some(TreeAction::LocalHistory(path)) => self.open_path_history(&path),
                         Some(TreeAction::CopyPath(path)) => {
                             self.open_copy_path_target(copy_reference_paths::CopyTarget::path(

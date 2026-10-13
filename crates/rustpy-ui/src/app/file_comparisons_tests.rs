@@ -91,3 +91,72 @@ fn checked_decoder_handles_cookie_and_refuses_missing_invalid_and_oversized() {
     assert!(matches!(app.dialog, Dialog::Diff(_)));
     assert_eq!(source.text, "α original\n");
 }
+
+thread_local! {
+    static CLIPBOARD: std::cell::RefCell<Option<Result<String, String>>> = const { std::cell::RefCell::new(None) };
+}
+pub(super) fn clipboard_override() -> Option<Result<String, String>> {
+    CLIPBOARD.with(|value| value.borrow().clone())
+}
+struct ClipboardOverride;
+impl Drop for ClipboardOverride {
+    fn drop(&mut self) {
+        CLIPBOARD.with(|value| *value.borrow_mut() = None);
+    }
+}
+
+#[test]
+fn actual_action_and_shared_picker_confirmation_keep_captured_owner_on_error_and_switch() {
+    let (_dir, mut app, a, b) = fixture();
+    let ctx = egui::Context::default();
+    app.handle_action(Action::CompareFiles, &ctx);
+    let Dialog::CompareFilePick(state) = std::mem::replace(&mut app.dialog, Dialog::None) else {
+        panic!("picker not dispatched")
+    };
+    assert_eq!(state.1.path.as_ref(), Some(&b));
+    app.active = app
+        .tabs
+        .iter()
+        .position(|tab| tab.state.path.as_ref() == Some(&a));
+    app.confirm_comparison_picker(state, Path::new("/missing-comparison-fixture"));
+    assert!(app
+        .status
+        .as_ref()
+        .is_some_and(|(text, _)| text.contains("Cannot compare")));
+    let Dialog::CompareFilePick(state) = std::mem::replace(&mut app.dialog, Dialog::None) else {
+        panic!("picker lost after error")
+    };
+    assert_eq!(state.1.path.as_ref(), Some(&b));
+    let captured_title = state.1.title.clone();
+    app.confirm_comparison_picker(state, &a);
+    let Dialog::Diff(diff) = &app.dialog else {
+        panic!("comparison not published")
+    };
+    assert_eq!(diff.right_title, captured_title);
+    assert_eq!(app.tabs[app.active.unwrap()].state.path.as_ref(), Some(&a));
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "α original\n");
+}
+
+#[test]
+fn actual_clipboard_action_reads_current_authority_and_keeps_diff_on_unavailable() {
+    let (_dir, mut app, _, _) = fixture();
+    let ctx = egui::Context::default();
+    let _reset = ClipboardOverride;
+    app.clipboard_history = vec!["old unrelated clipboard".into()];
+    CLIPBOARD.with(|value| *value.borrow_mut() = Some(Ok("β original\n".into())));
+    app.handle_action(Action::CompareWithClipboard, &ctx);
+    let Dialog::Diff(diff) = &app.dialog else {
+        panic!("action not dispatched")
+    };
+    assert_eq!(diff.diff.changes, 0);
+    CLIPBOARD.with(|value| *value.borrow_mut() = Some(Err("clipboard refused".into())));
+    app.handle_action(Action::CompareWithClipboard, &ctx);
+    let Dialog::Diff(diff) = &app.dialog else {
+        panic!("prior dialog lost")
+    };
+    assert_eq!(diff.diff.changes, 0);
+    assert!(app
+        .status
+        .as_ref()
+        .is_some_and(|(text, _)| text == "clipboard refused"));
+}

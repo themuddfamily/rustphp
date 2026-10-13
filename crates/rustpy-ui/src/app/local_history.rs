@@ -486,42 +486,10 @@ impl IdeApp {
         }
     }
 
-    pub(super) fn compare_with_clipboard(&mut self, ctx: &egui::Context) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
-            return;
-        };
-        let k = tab.state.primary();
-        let (text, title) = if k.has_selection() {
-            (tab.state.doc.slice(k.range()), "Selection".to_string())
-        } else {
-            (tab.state.doc.text(), tab.state.title())
-        };
-        // egui exposes the clipboard only through paste events; use the last copied text as fallback.
-        let clip = self.clipboard_history.first().cloned().unwrap_or_default();
-        let _ = ctx;
-        let diff = SideBySide::new(&clip, &text);
-        self.dialog = Dialog::Diff(Box::new(DiffDialog {
-            title: "Compare with Clipboard".into(),
-            left_title: "Clipboard".into(),
-            right_title: title,
-            diff,
-        }));
-    }
-
-    pub(super) fn compare_files(&mut self, other: &Path) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
-            return;
-        };
-        let text = tab.state.doc.text();
-        let title = tab.state.title();
-        let other_text = std::fs::read_to_string(other).unwrap_or_default();
-        let diff = SideBySide::new(&other_text, &text);
-        self.dialog = Dialog::Diff(Box::new(DiffDialog {
-            title: "Compare Files".into(),
-            left_title: other.display().to_string(),
-            right_title: title,
-            diff,
-        }));
+    pub(super) fn compare_with_clipboard(&mut self, _ctx: &egui::Context) {
+        if let Err(error) = self.compare_current_clipboard() {
+            self.set_status(error);
+        }
     }
 
     pub(super) fn diff_dialog(&mut self, ctx: &egui::Context, st: Box<DiffDialog>) {
