@@ -844,6 +844,102 @@ mod tests {
     use super::*;
 
     #[test]
+    fn actual_narrow_tab_titles_keep_distinct_unicode_basenames_inside_clip() {
+        let directory = tempfile::tempdir().unwrap();
+        let long = directory
+            .path()
+            .join("very_long_shared_directory_prefix_for_all_three_editors");
+        std::fs::create_dir(&long).unwrap();
+        let mut app = app_with(&[]);
+        let names = ["alpha_π.py", "beta_β.py", "gamma_γ.py"];
+        for name in names {
+            let path = long.join(name);
+            std::fs::write(&path, "value = 1\n").unwrap();
+            app.open_file(&path);
+        }
+        app.settings.editor.tabs.show_full_path = true;
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        for placement in [
+            rustpy_settings::tab_policy::TabPlacement::Left,
+            rustpy_settings::tab_policy::TabPlacement::Right,
+            rustpy_settings::tab_policy::TabPlacement::Top,
+        ] {
+            app.settings.editor.tabs.placement = placement;
+            app.settings.editor.tabs.multiple_rows = true;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(220.0, 300.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| app.tab_bar(ui, 0));
+                },
+            );
+            for name in names {
+                let painted = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text().contains(name) => {
+                            Some((shape.clip_rect, text))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    painted.len(),
+                    1,
+                    "distinct filename must be painted: {name}"
+                );
+                let (clip, text) = painted[0];
+                assert!(
+                    clip.contains_rect(Rect::from_min_size(text.pos, text.galley.size())),
+                    "filename galley must fit its visible clip: {name}"
+                );
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn actual_narrow_duplicate_titles_keep_folder_context_and_literal_ellipsis() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = app_with(&[]);
+        for folder in ["alpha_π", "beta_β"] {
+            let parent = directory
+                .path()
+                .join("very_long_shared_prefix_for_duplicate_filenames")
+                .join(folder);
+            std::fs::create_dir_all(&parent).unwrap();
+            let path = parent.join("same.py");
+            std::fs::write(&path, "value = 1\n").unwrap();
+            app.open_file(&path);
+        }
+        let special = directory.path().join("………");
+        std::fs::write(&special, "x").unwrap();
+        app.open_file(&special);
+        app.tabs[0].preview = true;
+        app.settings.editor.tabs.show_full_path = true;
+        app.settings.editor.tabs.placement = rustpy_settings::tab_policy::TabPlacement::Left;
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(220.0, 300.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| app.tab_bar(ui, 0));
+            },
+        );
+        for folder in ["alpha_π", "beta_β"] {
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(folder) && text.galley.text().contains("same.py") && shape.clip_rect.contains_rect(Rect::from_min_size(text.pos,text.galley.size())))), "duplicate folder identity must remain visible: {folder}");
+        }
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
     fn keyboard_tab_menu_follows_editor_identity_through_reorder_and_retires_reset() {
         fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
             vec![
