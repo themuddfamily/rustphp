@@ -1542,6 +1542,15 @@ impl Workspace {
         self.source_roots = self.source_roots.iter().filter_map(|p| f(p)).collect();
         self.excluded_dirs = self.excluded_dirs.iter().filter_map(|p| f(p)).collect();
         if let Some(layout) = &mut self.editor_layout {
+            layout.instances = std::mem::take(&mut layout.instances)
+                .into_iter()
+                .filter_map(|mut instance| {
+                    f(&instance.file.path).map(|path| {
+                        instance.file.path = path;
+                        instance
+                    })
+                })
+                .collect();
             layout.groups = std::mem::take(&mut layout.groups)
                 .into_iter()
                 .filter_map(|mut member| {

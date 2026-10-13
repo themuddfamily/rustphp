@@ -650,6 +650,13 @@ fn overlay(old: &mut Value, new: &Value, project: &Path) {
                             (value.get("path").is_some()
                                 && same_record_path(v.get("path"), value.get("path"), project)
                                 && v.get("line") == value.get("line"))
+                                || (value.get("group").is_some()
+                                    && v.get("group") == value.get("group")
+                                    && same_record_path(
+                                        v.get("file").and_then(|file| file.get("path")),
+                                        value.get("file").and_then(|file| file.get("path")),
+                                        project,
+                                    ))
                                 || (value.get("name").is_some()
                                     && v.get("name") == value.get("name"))
                         })
@@ -696,6 +703,16 @@ fn normalize_record_paths(raw: &mut Value, project: &Path) {
         }
     }
     if let Some(layout) = raw.get_mut("editor_layout").and_then(Value::as_object_mut) {
+        if let Some(instances) = layout.get_mut("instances").and_then(Value::as_array_mut) {
+            for instance in instances {
+                if let Some(path) = instance
+                    .get_mut("file")
+                    .and_then(|file| file.get_mut("path"))
+                {
+                    remap(path);
+                }
+            }
+        }
         if let Some(groups) = layout.get_mut("groups").and_then(Value::as_array_mut) {
             for member in groups {
                 if let Some(path) = member.get_mut("path") {
