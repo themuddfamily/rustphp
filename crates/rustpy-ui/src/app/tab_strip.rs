@@ -986,7 +986,8 @@ mod tests {
                 let (clip, text) = painted[0];
                 assert!(
                     clip.contains_rect(Rect::from_min_size(text.pos, text.galley.size())),
-                    "filename galley must fit its visible clip: {name}"
+                    "filename galley must fit its visible clip: {name}; placement={placement:?}; clip={clip:?}; pos={:?}; galley_size={:?}; painted={:?}",
+                    text.pos, text.galley.size(), text.galley.text()
                 );
             }
         }
