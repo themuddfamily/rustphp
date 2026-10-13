@@ -366,7 +366,10 @@ mod tests {
                     break;
                 }
             }
-            assert!(reached, "real Tab traversal must reach {panel} resize handle");
+            assert!(
+                reached,
+                "real Tab traversal must reach {panel} resize handle"
+            );
             let size = |app: &IdeApp| match dimension {
                 ToolDimension::LeftWidth => app.layout.left_width,
                 ToolDimension::BottomHeight => app.layout.bottom_height,
