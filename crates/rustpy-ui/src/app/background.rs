@@ -1944,3 +1944,7 @@ mod tests {
         assert_eq!(app.tabs[1].state.doc.len(), app.tabs[0].state.doc.len());
     }
 }
+
+#[cfg(test)]
+#[path = "large_file_connected_tests.rs"]
+mod large_file_connected_tests;

@@ -19,6 +19,8 @@ mod a11y_ui;
 mod accessibility_connected_tests;
 mod analysis_jobs;
 mod background;
+#[cfg(test)]
+mod binary_view_connected_tests;
 mod bookmark_lists_ui;
 #[cfg(test)]
 mod bookmark_shortcuts_connected_tests;
@@ -94,6 +96,8 @@ mod language_injections_ui;
 mod layout;
 mod local_history;
 mod macro_ui;
+#[cfg(test)]
+mod markdown_preview_connected_tests;
 #[cfg(test)]
 mod menu_tests;
 mod navigation;
