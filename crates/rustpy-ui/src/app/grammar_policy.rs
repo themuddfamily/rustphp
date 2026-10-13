@@ -17,7 +17,12 @@ pub(super) fn check(
     text: &str,
     context: Context,
 ) -> Result<Vec<rustpy_grammar::Issue>, PolicyError> {
-    if !settings.grammar {
+    if !settings.grammar
+        || settings
+            .disabled_inspections
+            .iter()
+            .any(|code| code == "Grammar")
+    {
         return Ok(Vec::new());
     }
     Ok(rustpy_grammar::policy::check(
@@ -29,7 +34,13 @@ pub(super) fn check(
 
 impl super::IdeApp {
     pub(super) fn configure_git_grammar(&mut self) {
-        self.git_panel.check_grammar = self.settings.inspections.grammar;
+        self.git_panel.check_grammar = self.settings.inspections.grammar
+            && !self
+                .settings
+                .inspections
+                .disabled_inspections
+                .iter()
+                .any(|code| code == "Grammar");
         self.git_panel.grammar_policy = configured(&self.settings.inspections);
     }
 }

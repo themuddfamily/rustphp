@@ -24,6 +24,8 @@ pub(super) struct ProjectProblems {
     /// Files inspected and how long it took, once a run finished.
     summary: Option<(usize, Duration)>,
     job: Option<TaskHandle<(Vec<FileErrors>, usize)>>,
+    /// Explicit single-inspection run; None retains the existing Project Errors scope.
+    inspection: Option<(String, Option<PathBuf>)>,
 }
 
 impl ProjectProblems {
@@ -38,6 +40,7 @@ impl ProjectProblems {
         self.cancel();
         self.results.clear();
         self.summary = None;
+        self.inspection = None;
     }
 }
 
@@ -64,7 +67,165 @@ pub(super) fn errors_of(
         .collect()
 }
 
+// Exact currently emitted inspection codes: unknown entries never start a project walk.
+const KNOWN_INSPECTIONS: &[&str] = &[
+    "Grammar",
+    "PEP8:E225",
+    "PEP8:E231",
+    "PEP8:E261",
+    "PEP8:E302",
+    "PEP8:E303",
+    "PEP8:E401",
+    "PEP8:E501",
+    "PEP8:E711",
+    "PEP8:E712",
+    "PEP8:W291",
+    "PEP8:W292",
+    "PEP8:W293",
+    "PyAbstractClass",
+    "PyArgumentList",
+    "PyAssertTuple",
+    "PyAsyncCall",
+    "PyAttributeOutsideInit",
+    "PyAwaitOutsideAsync",
+    "PyBroadException",
+    "PyChainedComparisons",
+    "PyCompatibility",
+    "PyComprehensionInCollectionCall",
+    "PyDefaultArgument",
+    "PyDeprecation",
+    "PyDictDuplicateKeys",
+    "PyDocstring",
+    "PyFromFutureImport",
+    "PyFunctionInCondition",
+    "PyGlobalAtModuleLevel",
+    "PyGlobalUndefined",
+    "PyIsLiteral",
+    "PyLenZeroCheck",
+    "PyLoopControlOutsideLoop",
+    "PyMethodMayBeStatic",
+    "PyMethodParameters",
+    "PyMissingConstructor",
+    "PyMissingOrEmptyDocstring",
+    "PyNegatedIn",
+    "PyNonlocalDeclaration",
+    "PyParameterList",
+    "PyPep8Naming",
+    "PyProtectedMember",
+    "PyRaiseNotImplemented",
+    "PyRedeclaration",
+    "PyRedundantParentheses",
+    "PyRegex",
+    "PyReturnFromInit",
+    "PyReturnOutsideFunction",
+    "PySecurityEval",
+    "PySecurityHardcodedSecret",
+    "PySecurityOsSystem",
+    "PySecurityShellInjection",
+    "PySecurityTempfile",
+    "PySecurityUnsafeDeserialization",
+    "PySetDuplicateItems",
+    "PyShadowingBuiltins",
+    "PyShadowingNames",
+    "PyStatementEffect",
+    "PyTypeChecker",
+    "PyUnboundLocalVariable",
+    "PyUnreachableCode",
+    "PyUnresolvedReferences",
+    "PyUnusedImports",
+    "PyUnusedLocal",
+    "PyYAML",
+    "PyYieldOutsideFunction",
+    "SpellCheckingInspection",
+];
+
 impl IdeApp {
+    /// Runs one known inspection explicitly, including warning/typo results.
+    pub(super) fn run_selected_inspection(&mut self, code: String, project: bool) {
+        let file = if project {
+            None
+        } else {
+            self.active
+                .and_then(|i| self.tabs.get(i))
+                .and_then(|tab| tab.state.path.clone())
+        };
+        if !project && file.is_none() {
+            self.set_status("Save this file before running an inspection");
+            return;
+        }
+        self.run_selected_inspection_for(code, file);
+    }
+    fn run_selected_inspection_for(&mut self, code: String, file: Option<PathBuf>) {
+        if !KNOWN_INSPECTIONS.contains(&code.as_str()) {
+            self.set_status(format!("Unknown inspection: {code}"));
+            return;
+        }
+        let Some(project) = &self.project else {
+            self.set_status("Open a project before running an inspection");
+            return;
+        };
+        let root = project.root.clone();
+        let db = project.analysis.clone();
+        let excluded = self.excluded_dirs();
+        self.sync_open_tabs_now();
+        let mut inputs = self.analysis_inputs();
+        inputs.disabled_inspections.clear(); // Explicit Run can inspect a disabled profile entry.
+        inputs.inspections = InspectionOptions {
+            max_line_length: inputs.inspections.max_line_length,
+            python_version: inputs.inspections.python_version,
+            project_symbols: inputs.inspections.project_symbols.clone(),
+            missing_docstrings: true,
+            ..Default::default()
+        };
+        inputs.grammar = code == "Grammar";
+        if inputs.grammar {
+            match grammar_policy::configured(&self.settings.inspections) {
+                Ok(policy) => inputs.grammar_policy = Some(policy),
+                Err(error) => {
+                    self.set_status(error.to_string());
+                    return;
+                }
+            }
+        }
+        inputs.dictionary = (code == "SpellCheckingInspection").then(spell_dictionary);
+        inputs.parameter_hints = false;
+        inputs.type_hints = false;
+        let selected_file = file.clone();
+        let selected_code = code.clone();
+        self.bg.problems.cancel();
+        self.bg.problems.results.clear();
+        self.bg.problems.summary = None;
+        self.bg.problems.inspection = Some((code, file));
+        self.bg.problems.show = true;
+        let handle = TaskManager::global().task(format!("Running {selected_code}")).exclusive(INSPECT_TASK).spawn(move |progress| {
+            let files = match selected_file {
+                Some(file) => vec![file],
+                None => rustpy_search::project_files_with_progress(&root, &excluded, progress).into_iter().filter(|p| p.extension().and_then(|s| s.to_str()) == Some("py")).collect(),
+            };
+            let mut results = Vec::new();
+            for path in &files {
+                progress.check()?; progress.set_text(path.display().to_string());
+                let text = db.current_text(path).ok_or_else(|| format!("Cannot read {}", path.display()))?;
+                let language = Language::from_path(path);
+                let diagnostics = if matches!(language, Language::Python | Language::Cython) {
+                    let file = db.file_for_path(path).ok_or_else(|| format!("Cannot analyze {}", path.display()))?;
+                    analysis_jobs::analyze_file(&db, &file, &inputs, progress.token())?.diagnostics
+                } else if matches!(language, Language::Markdown | Language::PlainText) && selected_code == "Grammar" {
+                    let context = if language == Language::Markdown { rustpy_grammar::policy::Context::Markdown } else { rustpy_grammar::policy::Context::Prose };
+                    rustpy_analysis::file_analysis::grammar_problems(&rustpy_grammar::policy::check(&text, context, inputs.grammar_policy.unwrap())).into_iter().map(|p| p.diagnostic).collect()
+                } else if matches!(language, Language::Markdown | Language::PlainText) && selected_code == "SpellCheckingInspection" {
+                    rustpy_analysis::file_analysis::spelling_problems(&rustpy_spell::check_plain_text(&text, inputs.dictionary.as_deref().unwrap()), rustpy_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly).into_iter().map(|p| p.diagnostic).collect()
+                } else { return Err(format!("Inspection {selected_code} does not support {}", path.display()).into()); };
+                let matches: Vec<_> = diagnostics.into_iter().filter(|d| d.code.as_str() == selected_code).map(|d| { let (line,col)=line_col(&text, usize::from(d.range.start())); (line,col,d) }).collect();
+                if !matches.is_empty() { results.push((path.clone(),matches)); }
+            }
+            progress.check()?;
+            Ok((results,files.len()))
+        });
+        self.bg.problems.job = Some(handle);
+        self.bottom = Some(BottomTool::Problems);
+    }
+
     /// Inspects every Python file of the project in the background.
     pub(super) fn inspect_project(&mut self) {
         let Some(p) = &self.project else { return };
@@ -72,7 +233,10 @@ impl IdeApp {
         let excluded = self.excluded_dirs();
         // Open editors' texts are what gets inspected.
         self.sync_open_tabs_now();
-        let opts = self.analysis_inputs().inspections;
+        let inputs = self.analysis_inputs();
+        let opts = inputs.inspections;
+        let disabled = inputs.disabled_inspections;
+        self.bg.problems.inspection = None;
         self.bg.problems.cancel();
         let handle = TaskManager::global()
             .task("Inspecting project")
@@ -90,6 +254,10 @@ impl IdeApp {
                     .into_iter()
                     .filter_map(|(path, problems)| {
                         let text = db.current_text(&path)?;
+                        let problems = problems
+                            .into_iter()
+                            .filter(|p| !disabled.contains(&p.diagnostic.code.to_string()))
+                            .collect();
                         let errors = errors_of(&text, problems);
                         (!errors.is_empty()).then_some((path, errors))
                     })
@@ -116,9 +284,14 @@ impl IdeApp {
                 self.bg.problems.summary = Some((files, took));
             }
             Err(TaskError::Cancelled) => {}
-            Err(TaskError::Failed(e)) => {
-                self.set_status(format!("Inspecting the project failed: {e}"))
-            }
+            Err(TaskError::Failed(e)) => self.set_status(format!(
+                "{}: {e}",
+                if self.bg.problems.inspection.is_some() {
+                    "Running inspection failed"
+                } else {
+                    "Inspecting the project failed"
+                }
+            )),
         }
     }
 
@@ -131,8 +304,19 @@ impl IdeApp {
                 project = false;
             }
             if ui
-                .selectable_label(project, "Project Errors")
-                .on_hover_text("Errors in every Python file of the project")
+                .selectable_label(
+                    project,
+                    if self.bg.problems.inspection.is_some() {
+                        "Inspection Results"
+                    } else {
+                        "Project Errors"
+                    },
+                )
+                .on_hover_text(if self.bg.problems.inspection.is_some() {
+                    "Results of the explicitly selected inspection and scope"
+                } else {
+                    "Errors in every Python file of the project"
+                })
                 .clicked()
             {
                 project = true;
@@ -153,6 +337,7 @@ impl IdeApp {
     }
 
     fn project_errors_view(&mut self, ui: &mut egui::Ui) {
+        let selected = self.bg.problems.inspection.clone();
         let theme = self.theme.clone();
         let root = self
             .project
@@ -181,7 +366,12 @@ impl IdeApp {
                     let errors: usize = self.bg.problems.results.iter().map(|(_, e)| e.len()).sum();
                     ui.label(
                         egui::RichText::new(format!(
-                            "{errors} error(s) in {} file(s) · {files} file(s) inspected in {}",
+                            "{errors} {} in {} file(s) · {files} file(s) inspected in {}",
+                            if selected.is_some() {
+                                "problem(s)"
+                            } else {
+                                "error(s)"
+                            },
                             self.bg.problems.results.len(),
                             crate::progress_ui::format_elapsed(took)
                         ))
@@ -210,7 +400,14 @@ impl IdeApp {
                     && self.bg.problems.summary.is_some()
                     && self.bg.problems.results.is_empty()
                 {
-                    ui.label(egui::RichText::new("✔ No errors found").color(theme.success));
+                    ui.label(
+                        egui::RichText::new(if selected.is_some() {
+                            "✔ No matching problems found"
+                        } else {
+                            "✔ No errors found"
+                        })
+                        .color(theme.success),
+                    );
                 }
                 for (path, errors) in &self.bg.problems.results {
                     ui.label(
@@ -227,7 +424,15 @@ impl IdeApp {
                             ui.add_space(14.0);
                             let (dot, _) =
                                 ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 4.0, theme.error);
+                            ui.painter().circle_filled(
+                                dot.center(),
+                                4.0,
+                                if d.severity == rustpy_core::Severity::Error {
+                                    theme.error
+                                } else {
+                                    theme.warning
+                                },
+                            );
                             ui.add(
                                 egui::Label::new(egui::RichText::new(&d.message).color(theme.text))
                                     .sense(Sense::click()),
@@ -250,7 +455,11 @@ impl IdeApp {
                 }
             });
         if rerun {
-            self.inspect_project();
+            if let Some((code, file)) = selected {
+                self.run_selected_inspection_for(code, file);
+            } else {
+                self.inspect_project();
+            }
         }
         if let Some((path, line, col)) = open {
             self.open_file(&path);
@@ -308,5 +517,92 @@ mod tests {
                     && d.message.contains("undefined_name")),
             "{errors:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod selected_inspection_tests {
+    use super::*;
+    fn wait(app: &mut IdeApp) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while app.bg.problems.job.is_some() {
+            app.poll_project_problems();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "selected inspection did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.bg.problems.summary.is_some(), "{:?}", app.status);
+    }
+    #[test]
+    fn actual_project_run_lists_selected_warnings_and_inspects_open_and_closed_files() {
+        let root = tempfile::tempdir().unwrap();
+        let open = root.path().join("π.py");
+        let closed = root.path().join("closed.py");
+        std::fs::write(&open, "value = 1\n").unwrap();
+        std::fs::write(&closed, "import sys\nmissing_name\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        settings.inspections.unused_imports = false;
+        settings.inspections.disabled_inspections = vec!["PyUnusedImports".into()];
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        app.open_file(&open);
+        app.tabs[0].state.apply_text_edits(
+            vec![(TextRange::empty(TextSize::new(0)), "import os\n".into())],
+            "Unsaved import",
+        );
+        app.run_selected_inspection("PyUnusedImports".into(), true);
+        wait(&mut app);
+        assert_eq!(app.bg.problems.summary.unwrap().0, 2);
+        assert_eq!(app.bg.problems.results.len(), 2);
+        assert!(app
+            .bg
+            .problems
+            .results
+            .iter()
+            .flat_map(|(_, items)| items)
+            .all(|(_, _, d)| d.code == "PyUnusedImports"
+                && d.severity == rustpy_core::Severity::Warning));
+        assert_eq!(std::fs::read_to_string(&open).unwrap(), "value = 1\n");
+        assert_eq!(
+            std::fs::read_to_string(closed).unwrap(),
+            "import sys\nmissing_name\n"
+        );
+        app.run_selected_inspection("PyUnusedImports".into(), false);
+        wait(&mut app);
+        assert_eq!(app.bg.problems.summary.unwrap().0, 1);
+        assert_eq!(app.bg.problems.results[0].0, open);
+        assert!(app.tabs[0].state.doc.can_undo());
+        app.tabs[0].state.doc.undo().unwrap();
+        assert!(
+            !app.tabs[0].state.doc.can_undo(),
+            "inspection added no editor undo unit"
+        );
+    }
+    #[test]
+    fn actual_markdown_file_run_honors_grammar_categories_not_profile_disable_and_never_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("note.md");
+        let text = "the the answer happens alot";
+        std::fs::write(&path, text).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        settings.inspections.grammar = false;
+        settings.inspections.disabled_inspections = vec!["Grammar".into()];
+        settings.inspections.grammar_disabled_categories = vec!["grammar".into()];
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        app.open_file(&path);
+        app.run_selected_inspection("Grammar".into(), false);
+        wait(&mut app);
+        assert_eq!(app.bg.problems.summary.unwrap().0, 1);
+        assert_eq!(app.bg.problems.results[0].1.len(), 1);
+        assert_eq!(
+            app.bg.problems.results[0].1[0].2.range.start(),
+            TextSize::new(text.find("alot").unwrap() as u32)
+        );
+        assert_eq!(app.tabs[0].state.doc.text(), text);
+        assert!(!app.tabs[0].state.doc.can_undo());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
     }
 }

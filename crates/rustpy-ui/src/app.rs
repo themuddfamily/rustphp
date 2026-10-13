@@ -61,6 +61,7 @@ mod inlay_code_vision;
 mod inlay_code_vision_ui;
 mod inplace_rename;
 mod install_package;
+mod intention_actions;
 #[cfg(test)]
 mod language_injections_connected_tests;
 mod language_injections_ui;
@@ -588,6 +589,7 @@ pub struct IdeApp {
     search_everywhere_gesture: search_everywhere_gesture::SearchEverywhereGesture,
     /// Alt+Enter popup: fixes for the caret position.
     injection_ui: language_injections_ui::InjectionUi,
+    intention_menu: intention_actions::IntentionMenu,
     intentions: Option<(Vec<QuickFix>, usize)>,
     /// Editor (view id), document version and caret the open intentions were computed for.
     intentions_at: Option<(egui::Id, u64, TextSize)>,
@@ -827,6 +829,7 @@ impl IdeApp {
             everywhere: SearchEverywhere::default(),
             search_everywhere_gesture: Default::default(),
             injection_ui: Default::default(),
+            intention_menu: Default::default(),
             intentions: None,
             intentions_at: None,
             error_description: Default::default(),
@@ -1731,12 +1734,23 @@ impl IdeApp {
         }
         let Some(i) = self.active else { return };
         let grammar_settings = self.settings.inspections.clone();
-        if grammar_settings.grammar {
+        if grammar_settings.grammar
+            && !grammar_settings
+                .disabled_inspections
+                .iter()
+                .any(|code| code == "Grammar")
+        {
             if let Err(error) = grammar_policy::configured(&grammar_settings) {
                 self.set_status(error.to_string());
             }
         }
-        let spelling_on = self.settings.inspections.spelling;
+        let spelling_on = self.settings.inspections.spelling
+            && !self
+                .settings
+                .inspections
+                .disabled_inspections
+                .iter()
+                .any(|code| code == "SpellCheckingInspection");
         if self.tabs[i].state.language == Language::Gherkin {
             let v = self.tabs[i].state.doc.version();
             if self.tabs[i].state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
@@ -4969,6 +4983,7 @@ impl IdeApp {
                 }
             }
         }
+        let quick_titles = fixes.iter().map(|fix| fix.title.clone()).collect();
         if let Some((analysis, file)) = self.analysis_file(i) {
             if rustpy_semantic::docstrings::generate(
                 &analysis,
@@ -5004,6 +5019,7 @@ impl IdeApp {
         }
         fixes.extend(self.injected_intentions());
         fixes.retain(|f| !self.settings.disabled_intentions.contains(&f.title));
+        self.prepare_intention_management(&mut fixes, &quick_titles);
         if fixes.is_empty() {
             self.set_status("No context actions available at this location");
         } else {
@@ -5021,7 +5037,8 @@ impl IdeApp {
         };
         // Only for the editor state the fixes were computed for.
         let at = self.intentions_at.take();
-        if at.is_none()
+        if !self.intention_context_current()
+            || at.is_none()
             || at
                 != self
                     .active
@@ -5031,6 +5048,9 @@ impl IdeApp {
             return;
         }
         let Some(fix) = fixes.get(idx) else { return };
+        if self.apply_intention_management(idx) {
+            return;
+        }
         if self.injected_intention_action(&fix.title) {
             return;
         }
@@ -5413,7 +5433,8 @@ impl IdeApp {
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
     fn editor_keyboard(&self) -> bool {
-        !self.injection_ui.active()
+        !self.intention_menu.dialog_active()
+            && !self.injection_ui.active()
             && matches!(self.dialog, Dialog::None)
             && self.choice.is_none()
             && !self.everywhere.visible
@@ -6837,6 +6858,11 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        if self.intention_menu.dialog_active() {
+            self.run_panel.launcher.reset_ctrl_gesture();
+            self.search_everywhere_gesture.reset();
+            return;
+        }
         if self.injection_ui.active() {
             self.run_panel.launcher.reset_ctrl_gesture();
             self.search_everywhere_gesture.reset();
@@ -8312,38 +8338,60 @@ impl IdeApp {
                     .inner_margin(egui::Margin::same(4))
                     .show(ui, |ui| {
                         ui.set_min_width(260.0);
-                        for (i, f) in fixes.iter().enumerate() {
-                            let (rect, resp) = ui.allocate_exact_size(
-                                Vec2::new(ui.available_width().max(260.0), 22.0),
-                                Sense::click(),
-                            );
-                            if i == selected {
-                                ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
-                            } else if resp.hovered() {
-                                ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
-                            }
-                            ui.painter().text(
-                                Pos2::new(rect.left() + 8.0, rect.center().y),
-                                Align2::LEFT_CENTER,
-                                "💡",
-                                egui::FontId::proportional(12.0),
-                                theme.warning,
-                            );
-                            ui.painter().text(
-                                Pos2::new(rect.left() + 28.0, rect.center().y),
-                                Align2::LEFT_CENTER,
-                                &f.title,
-                                egui::FontId::proportional(13.0),
-                                if i == selected {
-                                    Color32::WHITE
-                                } else {
-                                    theme.text
-                                },
-                            );
-                            if resp.clicked() {
-                                clicked = Some(i);
-                            }
-                        }
+                        egui::ScrollArea::vertical()
+                            .max_height(420.0)
+                            .show(ui, |ui| {
+                                let mut previous_group = None;
+                                for (i, f) in fixes.iter().enumerate() {
+                                    if let Some(group) = self.intention_menu.group(i) {
+                                        if previous_group != Some(group) {
+                                            if previous_group.is_some() {
+                                                ui.separator();
+                                            }
+                                            ui.label(
+                                                egui::RichText::new(group.label())
+                                                    .small()
+                                                    .strong()
+                                                    .color(theme.text_dim),
+                                            );
+                                            previous_group = Some(group);
+                                        }
+                                    }
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width().max(260.0), 22.0),
+                                        Sense::click(),
+                                    );
+                                    if i == selected {
+                                        ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
+                                    } else if resp.hovered() {
+                                        ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
+                                    }
+                                    ui.painter().text(
+                                        Pos2::new(rect.left() + 8.0, rect.center().y),
+                                        Align2::LEFT_CENTER,
+                                        "💡",
+                                        egui::FontId::proportional(12.0),
+                                        theme.warning,
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new(rect.left() + 28.0, rect.center().y),
+                                        Align2::LEFT_CENTER,
+                                        &f.title,
+                                        egui::FontId::proportional(13.0),
+                                        if i == selected {
+                                            Color32::WHITE
+                                        } else {
+                                            theme.text
+                                        },
+                                    );
+                                    if i == selected {
+                                        resp.scroll_to_me(Some(egui::Align::Center));
+                                    }
+                                    if resp.clicked() {
+                                        clicked = Some(i);
+                                    }
+                                }
+                            });
                     });
             });
         let (up, down, enter, esc) = ui.input(|i| {
@@ -9505,6 +9553,10 @@ impl IdeApp {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        if self.intention_menu.dialog_active() {
+            self.intention_run_dialog(ctx);
+            return;
+        }
         if self.injection_ui.active() {
             self.injection_dialog(ctx);
             return;

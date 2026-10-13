@@ -44,6 +44,7 @@ pub(super) struct FileAnalysis {
 #[derive(Clone)]
 pub(super) struct AnalysisInputs {
     pub inspections: InspectionOptions,
+    pub disabled_inspections: Vec<String>,
     pub grammar: bool,
     pub grammar_policy: Option<rustpy_grammar::policy::Policy>,
     /// The spelling dictionary, when spell checking is on.
@@ -97,6 +98,14 @@ impl AnalysisInputs {
             python_version,
         )
             .hash(&mut h);
+        let mut disabled = self
+            .disabled_inspections
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        disabled.sort_unstable();
+        disabled.dedup();
+        disabled.hash(&mut h);
         self.index.generation.hash(&mut h);
         (
             self.grammar,
@@ -167,6 +176,13 @@ pub(super) fn analyze_file(
         ),
         None => file_analysis::analyze_python(analysis, file, &options, token),
     }?;
+    problems.retain(|problem| {
+        problem.diagnostic.code == "syntax"
+            || !inputs
+                .disabled_inspections
+                .iter()
+                .any(|code| code == problem.diagnostic.code.as_str())
+    });
     super::index_ui::add_library_import_fixes(&mut problems, file, &inputs.index);
     let quick_fixes: QuickFixes = problems
         .iter()
@@ -471,6 +487,7 @@ impl IdeApp {
         };
         AnalysisInputs {
             inspections,
+            disabled_inspections: s.inspections.disabled_inspections.clone(),
             grammar: s.inspections.grammar
                 && super::grammar_policy::configured(&s.inspections).is_ok(),
             grammar_policy: super::grammar_policy::configured(&s.inspections).ok(),
@@ -632,6 +649,7 @@ mod tests {
     fn inputs() -> AnalysisInputs {
         AnalysisInputs {
             inspections: InspectionOptions::default(),
+            disabled_inspections: Vec::new(),
             grammar: false,
             grammar_policy: None,
             dictionary: None,

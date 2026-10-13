@@ -213,6 +213,8 @@ impl SettingsUi {
 #[derive(Default)]
 pub(super) struct SettingsUi {
     pub page: SettingsPage,
+    pub inspection_focus: Option<String>,
+    pub inspection_request_focus: bool,
     pub search: String,
     pub keymap_filter: String,
     /// Action whose shortcut is being recorded.
@@ -2482,7 +2484,32 @@ impl IdeApp {
 
     fn page_inspections(&mut self, ui: &mut egui::Ui) {
         let before = self.settings.inspections.clone();
+        let selected = self.settings_ui.inspection_focus.clone();
+        let focus = std::mem::take(&mut self.settings_ui.inspection_request_focus);
         let i = &mut self.settings.inspections;
+        let codes: std::collections::BTreeSet<_> = i
+            .disabled_inspections
+            .iter()
+            .cloned()
+            .chain(selected.iter().cloned())
+            .collect();
+        if !codes.is_empty() {
+            ui.heading("Individual inspections");
+            for code in codes {
+                let mut enabled = !i.disabled_inspections.contains(&code);
+                let response = ui.checkbox(&mut enabled, &code);
+                if focus && selected.as_ref() == Some(&code) {
+                    response.request_focus();
+                    response.scroll_to_me(Some(egui::Align::Center));
+                }
+                if response.changed() {
+                    i.disabled_inspections.retain(|id| id != &code);
+                    if !enabled {
+                        i.disabled_inspections.push(code);
+                    }
+                }
+            }
+        }
         ui.heading("Python");
         ui.checkbox(
             &mut i.unresolved_references,
@@ -2554,9 +2581,7 @@ impl IdeApp {
             "Spelling (typos in identifiers, comments, strings and text files)",
         );
         if before != self.settings.inspections {
-            for t in &mut self.tabs {
-                t.state.semantic_version = None;
-            }
+            self.invalidate_inspection_profile();
         }
     }
 

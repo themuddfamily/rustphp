@@ -371,6 +371,8 @@ pub struct InspectionSettings {
     /// access, attributes defined outside `__init__`, abstract classes,
     /// coroutines that are not awaited.
     pub probable_bugs: bool,
+    /// Exact diagnostic inspection codes disabled in the editor profile.
+    pub disabled_inspections: Vec<String>,
     /// Grammar checks in comments, docstrings, Markdown and commit messages.
     pub grammar: bool,
     /// Supported grammar locale key; unknown values are retained and reported.
@@ -395,6 +397,7 @@ impl Default for InspectionSettings {
             naming: true,
             missing_docstrings: false,
             probable_bugs: true,
+            disabled_inspections: Vec::new(),
             grammar: true,
             grammar_language: "en-US".into(),
             grammar_disabled_categories: Vec::new(),

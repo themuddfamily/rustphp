@@ -4,6 +4,8 @@
 //!   or the whole definition when it sits above a `def`/`class` (or its
 //!   decorators); at the end of a line it covers that line. `ALL` matches
 //!   every inspection.
+//! * `# noinspection file: Id[,Id…]` on its own comment line covers the file,
+//!   without suppressing syntax errors or changing ordinary marker scopes.
 //! * `# noqa` / `# noqa: E501,F401` silence a line (flake8 codes, matched by
 //!   prefix, or inspection ids); as in flake8, a comment after a multi-line
 //!   string or a backslash-continued line covers the lines it ends.
@@ -27,6 +29,7 @@ type Codes = Option<Vec<String>>;
 pub struct Suppressions {
     /// `# noinspection` comments: covered range and inspection ids.
     regions: Vec<(TextRange, Vec<String>)>,
+    file_ids: Vec<String>,
     noqa: FxHashMap<usize, Codes>,
     type_ignore: FxHashMap<usize, Codes>,
     /// Byte offset of every line start.
@@ -43,6 +46,7 @@ impl Suppressions {
         lines.extend(text.match_indices('\n').map(|(i, _)| i + 1));
         let mut s = Suppressions {
             regions: Vec::new(),
+            file_ids: Vec::new(),
             noqa: FxHashMap::default(),
             type_ignore: FxHashMap::default(),
             lines,
@@ -64,6 +68,11 @@ impl Suppressions {
             let own_line = text[s.lines[line]..start].trim().is_empty();
             for marker in markers(tok.text()) {
                 match marker {
+                    Marker::FileNoInspection(ids) => {
+                        if own_line {
+                            s.file_ids.extend(ids);
+                        }
+                    }
                     Marker::NoInspection(ids) => {
                         let covered = if own_line {
                             covered_statement(text, &tok)
@@ -100,6 +109,13 @@ impl Suppressions {
             return false;
         }
         let ids = inspection_ids(d);
+        if self
+            .file_ids
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case("all") || ids.contains(&id.as_str()))
+        {
+            return true;
+        }
         if self.regions.iter().any(|(r, rids)| {
             (r.contains(d.range.start()) || r.start() == d.range.start())
                 && rids
@@ -135,6 +151,7 @@ fn merge(map: &mut FxHashMap<usize, Codes>, line: usize, codes: Codes) {
 }
 
 enum Marker {
+    FileNoInspection(Vec<String>),
     NoInspection(Vec<String>),
     Noqa(Codes),
     TypeIgnore(Codes),
@@ -146,6 +163,10 @@ fn markers(comment: &str) -> Vec<Marker> {
     for seg in comment.split('#').map(str::trim) {
         if let Some(rest) = seg.strip_prefix("noinspection") {
             if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                let (rest, file) = rest
+                    .trim_start()
+                    .strip_prefix("file:")
+                    .map_or((rest, false), |ids| (ids, true));
                 let ids: Vec<String> = rest
                     .split([',', ' ', '\t'])
                     .map(str::trim)
@@ -153,7 +174,11 @@ fn markers(comment: &str) -> Vec<Marker> {
                     .map(str::to_string)
                     .collect();
                 if !ids.is_empty() {
-                    out.push(Marker::NoInspection(ids));
+                    out.push(if file {
+                        Marker::FileNoInspection(ids)
+                    } else {
+                        Marker::NoInspection(ids)
+                    });
                 }
             }
             continue;
@@ -371,7 +396,28 @@ pub fn fixes(file: &FileInfo, d: &Diagnostic) -> Vec<QuickFix> {
     else {
         return Vec::new();
     };
-    let mut out = Vec::new();
+    // A dedicated file directive differs from the existing next-statement marker.
+    // Keep both initial comment/blank lines ahead of it so shebang/cookie semantics
+    // remain intact; never insert into an actual string token.
+    let mut offset = 0;
+    for line in text.split_inclusive('\n').take(2) {
+        if !line.trim().is_empty() && !line.trim_start().starts_with('#') {
+            break;
+        }
+        offset += line.len();
+    }
+    let prefix = if offset > 0 && !text[..offset].ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
+    let mut out = vec![QuickFix {
+        title: format!("Suppress '{id}' for file"),
+        edits: vec![(
+            TextRange::empty(ts(offset)),
+            format!("{prefix}# noinspection file: {id}\n"),
+        )],
+    }];
     // The statement owning the problem, or the first statement of its line
     // (`x = 1; y = …`: a comment above the line covers both).
     let stmt = tok
@@ -801,5 +847,50 @@ mod tests {
         assert!(!codes(&src2)
             .iter()
             .any(|m| m.starts_with("PyIncorrectDocstring")));
+    }
+}
+
+#[cfg(test)]
+mod file_directive_tests {
+    use super::*;
+    #[test]
+    fn actual_file_comment_covers_nested_and_later_definitions_but_not_syntax() {
+        let db = rustpy_semantic::Analysis::for_project(std::path::Path::new("/project"));
+        let source = "# noinspection file: PyUnresolvedReferences\nπ = missing_one\nclass A:\n    def f(self):\n        return missing_two\n";
+        let id = db.set_file_text(std::path::Path::new("/project/π.py"), source);
+        let file = db.file(id).unwrap();
+        let suppressions = Suppressions::new(&file);
+        for name in ["missing_one", "missing_two"] {
+            let offset = source.find(name).unwrap();
+            let range = TextRange::new(ts(offset), ts(offset + name.len()));
+            assert!(suppressions.is_suppressed(&Diagnostic::error(
+                range,
+                "PyUnresolvedReferences",
+                "missing"
+            )));
+            assert!(!suppressions.is_suppressed(&Diagnostic::error(range, "syntax", "bad syntax")));
+            assert!(!suppressions.is_suppressed(&Diagnostic::warning(
+                range,
+                "PyUnusedLocal",
+                "unused"
+            )));
+        }
+    }
+    #[test]
+    fn file_directive_in_string_or_inline_comment_does_not_become_global() {
+        for source in [
+            "text = '# noinspection file: ALL'\nmissing\n",
+            "value = 1 # noinspection file: ALL\nmissing\n",
+        ] {
+            let db = rustpy_semantic::Analysis::for_project(std::path::Path::new("/project"));
+            let id = db.set_file_text(std::path::Path::new("/project/a.py"), source);
+            let file = db.file(id).unwrap();
+            let offset = source.find("missing").unwrap();
+            assert!(!Suppressions::new(&file).is_suppressed(&Diagnostic::error(
+                TextRange::new(ts(offset), ts(offset + 7)),
+                "PyUnresolvedReferences",
+                "missing"
+            )));
+        }
     }
 }
