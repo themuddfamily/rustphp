@@ -33,6 +33,9 @@ pub enum TreeAction {
     SelectDir(PathBuf),
     /// New file in a directory with a template kind.
     NewFile(PathBuf, &'static str),
+    NewFromTemplate(PathBuf, String),
+    EditFileTemplates,
+    NewDataSource(PathBuf),
     NewDirectory(PathBuf),
     NewPackage(PathBuf),
     Rename(PathBuf),
@@ -179,6 +182,7 @@ pub struct ProjectTree {
     /// Content roots besides `root`, shown as further top-level nodes.
     pub content_roots: Vec<PathBuf>,
     pub selected: Option<PathBuf>,
+    new_template_groups: Vec<(String, Vec<String>)>,
     pub show_hidden: bool,
     cache: HashMap<PathBuf, Vec<Entry>>,
     /// Path to reveal & select on next render (autoscroll from source).
@@ -225,6 +229,7 @@ impl ProjectTree {
             namespace_packages: HashSet::new(),
             content_roots: Vec::new(),
             selected: None,
+            new_template_groups: Vec::new(),
             show_hidden: false,
             cache: HashMap::new(),
             reveal: None,
@@ -240,6 +245,11 @@ impl ProjectTree {
         };
         t.expanded.insert(root);
         t
+    }
+
+    /// Supplied by App on project/template changes; no settings IO in painting.
+    pub fn set_new_template_groups(&mut self, groups: Vec<(String, Vec<String>)>) {
+        self.new_template_groups = groups;
     }
 
     fn marks(&self, kind: RootKind) -> &HashSet<PathBuf> {
@@ -914,20 +924,25 @@ impl ProjectTree {
                 return;
             }
             ui.menu_button("New", |ui| {
-                for (label, kind) in [
-                    ("Python File", "python"),
-                    ("Python Unit Test", "unittest"),
-                    ("Python pytest", "pytest"),
-                    ("Python Stub (.pyi)", "stub"),
-                    ("File", "file"),
-                    ("Markdown File", "markdown"),
-                    ("JSON File", "json"),
-                    ("requirements.txt", "requirements"),
-                ] {
-                    if ui.button(label).clicked() {
-                        *action = Some(TreeAction::NewFile(dir_for_new.clone(), kind));
-                        ui.close();
-                    }
+                if ui.button("File").clicked() {
+                    *action = Some(TreeAction::NewFromTemplate(
+                        dir_for_new.clone(),
+                        String::new(),
+                    ));
+                    ui.close();
+                }
+                for (group, templates) in &self.new_template_groups {
+                    ui.menu_button(group, |ui| {
+                        for template in templates {
+                            if ui.button(template).clicked() {
+                                *action = Some(TreeAction::NewFromTemplate(
+                                    dir_for_new.clone(),
+                                    template.clone(),
+                                ));
+                                ui.close();
+                            }
+                        }
+                    });
                 }
                 // File templates contributed by plugins.
                 let plugin_templates = crate::plugin_host::file_template_menu_entries();
@@ -947,6 +962,18 @@ impl ProjectTree {
                 }
                 if ui.button("Directory").clicked() {
                     *action = Some(TreeAction::NewDirectory(dir_for_new.clone()));
+                    ui.close();
+                }
+                if ui.button("Data Source (SQLite)").clicked() {
+                    *action = Some(TreeAction::NewDataSource(dir_for_new.clone()));
+                    ui.close();
+                }
+                if ui.button("Scratch File").clicked() {
+                    *action = Some(TreeAction::NewScratch);
+                    ui.close();
+                }
+                if ui.button("Edit File Templates…").clicked() {
+                    *action = Some(TreeAction::EditFileTemplates);
                     ui.close();
                 }
             });
