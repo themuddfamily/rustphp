@@ -62,7 +62,7 @@ fn actual_ctrl_q_escape_pin_and_dock_action_preserve_document_and_keyboard_owner
     app.documentation.pinned = true;
     app.tabs[i]
         .state
-        .set_carets(vec![Caret::at(TextSize::ZERO)]);
+        .set_carets(vec![Caret::at(TextSize::new(0))]);
     frame(&mut app, &ctx, 0.2, vec![]);
     assert!(app.quick_doc.is_some(), "pin survives caret movement");
     frame(

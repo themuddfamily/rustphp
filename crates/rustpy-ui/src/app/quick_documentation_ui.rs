@@ -143,7 +143,7 @@ pub(super) fn documentation_options(ui: &mut egui::Ui, enabled: &mut bool, delay
     );
 }
 impl IdeApp {
-    fn documentation_entry(&self, i: usize, offset: TextSize) -> Option<Entry> {
+    fn documentation_entry(&mut self, i: usize, offset: TextSize) -> Option<Entry> {
         let (analysis, file) = self.analysis_file(i)?;
         let token = features::ident_at(&file, offset)?;
         let word = token.text();
