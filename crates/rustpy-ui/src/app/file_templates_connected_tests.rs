@@ -376,3 +376,37 @@ fn native_transport_live_end_after_expression_uses_nested_style_and_separate_fin
         empty
     );
 }
+
+#[test]
+fn live_end_formatting_after_number_and_within_unicode_literal_has_exact_caret() {
+    for (body, expected, end) in [
+        (
+            "def ${NAME}():\n        return 42$END$\n",
+            "def created():\n   return 42\n",
+            "def created():\n   return 42".len(),
+        ),
+        (
+            "def ${NAME}():\n        return 'π$END$😀'\n",
+            "def created():\n   return 'π😀'\n",
+            "def created():\n   return 'π".len(),
+        ),
+    ] {
+        let mut template = FileTemplate::new("Python File", "py", "created", body, "");
+        template.live_templates = true;
+        template.reformat = true;
+        let (root, mut app, ctx) = fixture(template);
+        std::fs::write(
+            root.path().join(".editorconfig"),
+            "root=true\n[*.py]\nindent_size=3\n",
+        )
+        .unwrap();
+        app.open_new_file_dialog(root.path().to_owned(), "Python File".into());
+        frame(&mut app, &ctx, 0.0, vec![]);
+        frame(&mut app, &ctx, 0.1, key(egui::Key::Enter));
+        let tab = &app.tabs[app.active.unwrap()];
+        assert_eq!(tab.state.doc.text(), expected);
+        assert_eq!(u32::from(tab.state.primary().head()) as usize, end);
+        assert!(app.template_session.is_none());
+        assert!(!tab.state.doc.can_undo());
+    }
+}

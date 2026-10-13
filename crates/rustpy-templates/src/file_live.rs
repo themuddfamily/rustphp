@@ -39,6 +39,82 @@ impl PreparedLive {
             prefix,
         })
     }
+    /// Make an end-of-statement END stop legal Python while formatting. END
+    /// inside literals/comments or expressions keeps its ordinary captured mask.
+    /// Only uniquely owned comment anchors are removed after formatting.
+    pub fn format_python<E: std::fmt::Display>(
+        &self,
+        text: &str,
+        format: impl FnOnce(&str) -> Result<String, E>,
+    ) -> Result<String, String> {
+        use rustpy_syntax::SyntaxKind;
+        let (tokens, _) = rustpy_syntax::tokenize(text);
+        let mut anchors = Vec::new();
+        for (mask, name) in &self.masks {
+            if name != "END" {
+                continue;
+            }
+            for (start, _) in text.match_indices(mask) {
+                let end = start + mask.len();
+                let line_start = text[..start].rfind('\n').map_or(0, |at| at + 1);
+                let line_end = text[end..].find('\n').map_or(text.len(), |at| end + at);
+                if !text[end..line_end].trim().is_empty()
+                    || text[line_start..start].trim().is_empty()
+                {
+                    continue;
+                }
+                let inside_literal = tokens.iter().any(|token| {
+                    matches!(
+                        token.kind,
+                        SyntaxKind::STRING
+                            | SyntaxKind::COMMENT
+                            | SyntaxKind::FSTRING_MIDDLE
+                            | SyntaxKind::TSTRING_MIDDLE
+                    ) && u32::from(token.range.start()) as usize <= start
+                        && start < u32::from(token.range.end()) as usize
+                });
+                if inside_literal {
+                    continue;
+                }
+                let before = &text[line_start..start];
+                let gap = before[before.trim_end_matches([' ', '\t']).len()..].to_owned();
+                let sentinel = format!("{mask}{}_end_anchor__", self.prefix);
+                anchors.push((start, end, mask.clone(), sentinel, gap));
+            }
+        }
+        anchors.sort_by_key(|anchor| anchor.0);
+        let mut input = text.to_owned();
+        for (start, end, _, sentinel, _) in anchors.iter().rev() {
+            input.replace_range(*start..*end, &format!("#{sentinel}"));
+        }
+        let mut output = format(&input).map_err(|error| error.to_string())?;
+        for (_, _, mask, sentinel, gap) in anchors {
+            let matches = output
+                .match_indices(&sentinel)
+                .map(|(at, _)| at)
+                .collect::<Vec<_>>();
+            if matches.len() != 1 {
+                return Err("Formatting changed an END anchor".into());
+            }
+            let start = matches[0];
+            let line_start = output[..start].rfind('\n').map_or(0, |at| at + 1);
+            let Some(hash) = output[line_start..start]
+                .rfind('#')
+                .map(|at| line_start + at)
+            else {
+                return Err("Formatting changed an END anchor".into());
+            };
+            if !output[hash + 1..start].trim().is_empty() {
+                return Err("Formatting changed an END anchor".into());
+            }
+            let gap_start = output[..hash].trim_end_matches([' ', '\t']).len();
+            output.replace_range(gap_start..start + sentinel.len(), &format!("{gap}{mask}"));
+        }
+        // This checks ordinary masks and their captured order as well as anchors.
+        self.finish(&output)?;
+        Ok(output)
+    }
+
     /// Formatting may change whitespace, but must retain every live marker.
     /// Missing/duplicated markers refuse creation rather than publish bad stops.
     pub fn finish(&self, text: &str) -> Result<Expansion, String> {
@@ -264,5 +340,36 @@ mod coverage {
         let mut large = t;
         large.body = "$FIELD$".repeat(4097);
         assert!(PreparedLive::render(&set, &large, &BTreeMap::new()).is_err());
+    }
+    #[test]
+    fn python_end_anchors_preserve_literals_comments_middle_gaps_and_identity() {
+        let set = TemplateSet::default();
+        for (body, expected, anchor) in [
+            ("return 'π'$END$\n", "return 'π'\n", true),
+            ("return 42  $END$\n", "return 42  \n", true),
+            ("return '$END$π'\n", "return 'π'\n", false),
+            ("# note $END$\n", "# note \n", false),
+            ("return ($END$ + 1)\n", "return ( + 1)\n", false),
+        ] {
+            let template = FileTemplate::new("Test", "py", "m", body, "");
+            let live = PreparedLive::render(&set, &template, &BTreeMap::new()).unwrap();
+            let formatted = live
+                .format_python(&live.text, |input| {
+                    assert_eq!(input.contains("_end_anchor__"), anchor);
+                    Ok::<_, String>(input.replace("#", "# "))
+                })
+                .unwrap();
+            assert_eq!(
+                live.finish(&formatted).unwrap().text,
+                if body.starts_with('#') {
+                    "#  note \n"
+                } else {
+                    expected
+                }
+            );
+            assert!(live
+                .format_python(&live.text, |_| Ok::<_, String>(String::new()))
+                .is_err());
+        }
     }
 }

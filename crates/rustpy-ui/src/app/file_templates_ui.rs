@@ -384,7 +384,13 @@ fn create_prepared_file(
     };
     text = header(&path, &text)?;
     if t.as_ref().is_some_and(|t| t.reformat) && is_python(&file_name) {
-        if let Ok(formatted) = rustpy_format::format_source(&text, &format(&path)) {
+        if let Some(live) = &live {
+            text = live
+                .format_python(&text, |source| {
+                    rustpy_format::format_source(source, &format(&path))
+                })
+                .map_err(|error| format!("Cannot reformat live template: {error}"))?;
+        } else if let Ok(formatted) = rustpy_format::format_source(&text, &format(&path)) {
             text = formatted;
         }
     }
