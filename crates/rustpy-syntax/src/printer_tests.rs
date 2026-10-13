@@ -209,3 +209,50 @@ fn statement_moves_keep_crlf_and_cr_exact_and_have_no_final_newline_guess() {
         );
     }
 }
+
+#[test]
+fn mutable_root_alias_cannot_invalidate_a_rewrite_snapshot() {
+    let mutable = crate::parse("x=1\n").syntax_node().clone_for_update();
+    let alias = mutable.clone();
+    assert!(alias.is_mutable());
+    assert!(matches!(
+        Rewrite::new(mutable),
+        Err(RewriteError::MutableRoot)
+    ));
+}
+#[test]
+fn trailing_body_comment_stays_with_function_but_next_sibling_docs_stay() {
+    let source="def outer():\n    def helper():\n        return 1\n\n        # trailing body π🙂\n    # next sibling docs\n    return helper()\n";
+    let root = crate::parse(source).syntax_node();
+    let helper = root
+        .descendants()
+        .filter_map(crate::ast::FuncDef::cast)
+        .find(|f| f.name_text() == "helper")
+        .unwrap();
+    let range = attached_range(source, helper.syntax(), TriviaAttachment::LeadingComments).unwrap();
+    assert_eq!(
+        &source[usize::from(range.start())..usize::from(range.end())],
+        "    def helper():\n        return 1\n\n        # trailing body π🙂\n"
+    );
+}
+#[test]
+fn formatter_and_region_boundaries_do_not_attach_to_one_statement() {
+    for boundary in [
+        "# fmt: off",
+        "#fmt:off",
+        "# notes; fmt: off",
+        "# note # fmt: on",
+        "# yapf: disable",
+        "# region helpers",
+        "# <editor-fold desc='helpers'>",
+    ] {
+        let source = format!("{boundary}\n# ordinary documentation\na=1\nb=2\n");
+        let root = crate::parse(&source).syntax_node();
+        let node = statements(&root)[0].clone();
+        let range = attached_range(&source, &node, TriviaAttachment::LeadingComments).unwrap();
+        assert_eq!(
+            &source[usize::from(range.start())..usize::from(range.end())],
+            "# ordinary documentation\na=1\n"
+        );
+    }
+}

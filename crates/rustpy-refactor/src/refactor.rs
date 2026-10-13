@@ -2471,7 +2471,12 @@ pub fn move_to_top_level(file: &Arc<FileInfo>, offset: TextSize) -> Result<Refac
     } else {
         ""
     };
-    let def_off = moved.find("def ").map(|i| i + 4).unwrap_or(0);
+    let name_token = func.name().ok_or("The function has no name token")?;
+    let prefix = slice(
+        text,
+        TextRange::new(lines.start(), name_token.text_range().start()),
+    );
+    let def_off = reindent(prefix, &indent, "").len();
     let inserted = format!("{nl}\n\n{moved}");
     printer
         .relocate_statement(
@@ -2909,6 +2914,27 @@ mod tests {
         let result = move_to_top_level(&file, at(src, "helper():")).unwrap();
         let output = try_apply_edits(src, &result.edits).unwrap();
         assert_eq!(output, "def outer():\n    return helper()\n\n\n# helper documentation π🙂\n@decorate\ndef helper():\n    return 1  # result\n");
+        assert_eq!(slice(&output, result.rename_ranges[0]), "helper");
+        assert!(rustpy_syntax::parse(&output).ok());
+    }
+
+    #[test]
+    fn move_nested_function_maps_real_name_after_comment_with_def() {
+        let src="def outer():\n    # documentation def phantom π🙂\n    def helper():\n        return 1\n    return helper()\n";
+        let (_, file) = setup(src);
+        let result = move_to_top_level(&file, at(src, "helper():")).unwrap();
+        let output = try_apply_edits(src, &result.edits).unwrap();
+        assert_eq!(output,"def outer():\n    return helper()\n\n\n# documentation def phantom π🙂\ndef helper():\n    return 1\n");
+        assert_eq!(slice(&output, result.rename_ranges[0]), "helper");
+        assert!(rustpy_syntax::parse(&output).ok());
+    }
+    #[test]
+    fn move_nested_function_preserves_body_comment_and_formatter_region_at_source() {
+        let src="def outer():\n    # fmt: off\n    # documentation\n    def helper():\n        return 1\n        # trailing body π🙂\n    # fmt: on\n    return helper()\n";
+        let (_, file) = setup(src);
+        let result = move_to_top_level(&file, at(src, "helper():")).unwrap();
+        let output = try_apply_edits(src, &result.edits).unwrap();
+        assert_eq!(output,"def outer():\n    # fmt: off\n    # fmt: on\n    return helper()\n\n\n# documentation\ndef helper():\n    return 1\n    # trailing body π🙂\n");
         assert_eq!(slice(&output, result.rename_ranges[0]), "helper");
         assert!(rustpy_syntax::parse(&output).ok());
     }

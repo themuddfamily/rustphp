@@ -18,6 +18,8 @@ pub enum RewriteError {
     ForeignElement,
     #[error("a rewrite requires a complete root tree")]
     NotRoot,
+    #[error("a rewrite cannot snapshot a mutable syntax tree")]
+    MutableRoot,
     #[error("edit range {0:?} does not fit the source or splits a Unicode character")]
     InvalidRange(TextRange),
     #[error("overlapping edits at {0:?}")]
@@ -119,6 +121,33 @@ fn trivia(kind: SyntaxKind) -> bool {
             | SyntaxKind::EOF
     )
 }
+// Match actual formatter directives, including compound #/semicolon lists.
+// Editor regions also delimit a larger span rather than one declaration.
+fn boundary_comment(comment: &str) -> bool {
+    comment
+        .split('#')
+        .flat_map(|part| part.split(';'))
+        .any(|part| {
+            let part = part.trim();
+            matches!(
+                part,
+                "fmt: off"
+                    | "fmt:off"
+                    | "fmt: on"
+                    | "fmt:on"
+                    | "fmt: skip"
+                    | "fmt:skip"
+                    | "yapf: disable"
+                    | "yapf: enable"
+            ) || part.starts_with("<editor-fold")
+                || part.starts_with("</editor-fold")
+                || ["region", "endregion"].iter().any(|name| {
+                    part.strip_prefix(name).is_some_and(|tail| {
+                        tail.is_empty() || tail.starts_with(char::is_whitespace)
+                    })
+                })
+        })
+}
 fn line_start(source: &str, at: usize) -> usize {
     source[..at].rfind(['\r', '\n']).map_or(0, |n| n + 1)
 }
@@ -164,10 +193,37 @@ pub fn attached_range(
         return Err(RewriteError::NotStandaloneStatement);
     }
     let last_end = usize::from(last.text_range().end());
-    let end = line_end(source, last_end);
+    let mut end = line_end(source, last_end);
     let tail = source[last_end..end].trim();
     if !tail.is_empty() && !tail.starts_with('#') {
         return Err(RewriteError::NotStandaloneStatement);
+    }
+    // The CST can own trailing body comments before a DEDENT. Include only
+    // actual owned comment tokens at deeper indentation, never documentation
+    // for the next same-indent sibling. Interior blank lines follow that body
+    // comment; boundary blank lines remain at the original site.
+    for token in node
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|token| token.kind() == SyntaxKind::COMMENT)
+    {
+        let at = usize::from(token.text_range().start());
+        if at < end {
+            continue;
+        }
+        let comment_start = line_start(source, at);
+        let comment_indent = &source[comment_start..at];
+        if comment_start < end
+            || !source[end..comment_start].chars().all(char::is_whitespace)
+            || !comment_indent.starts_with(indent)
+            || comment_indent.len() <= indent.len()
+            || !comment_indent
+                .chars()
+                .all(|c| matches!(c, ' ' | '\t' | '\x0c'))
+        {
+            break;
+        }
+        end = line_end(source, usize::from(token.text_range().end()));
     }
     if attachment == TriviaAttachment::LeadingComments {
         while start > 0 {
@@ -184,6 +240,7 @@ pub fn attached_range(
                 break;
             };
             if !comment.starts_with('#')
+                || boundary_comment(comment)
                 || comment.starts_with("#!")
                 || (indent.is_empty()
                     && previous <= line_end(source, 0)
@@ -209,6 +266,9 @@ pub struct Rewrite {
 }
 impl Rewrite {
     pub fn new(root: SyntaxNode) -> Result<Self, RewriteError> {
+        if root.is_mutable() {
+            return Err(RewriteError::MutableRoot);
+        }
         if root.parent().is_some() || root.text_range().start() != TextSize::new(0) {
             return Err(RewriteError::NotRoot);
         }
