@@ -533,8 +533,6 @@ impl NotebookTab {
                                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button,
                                     self.keys_enabled, &label));
                                 let keyboard_edit = edit_key && focus_before_interaction == Some(r.id);
-                                #[cfg(test)]
-                                eprintln!("NB_DIAG markdown i={i} enabled={} edit_key={edit_key} keyboard_edit={keyboard_edit} response={:?} focus={:?} editing={:?} pending={:?}", self.keys_enabled, r.id, ui.ctx().memory(|memory| memory.focused()), self.editing, self.focus_cell);
                                 if self.keys_enabled && r.clicked() {
                                     select = Some(i);
                                 }
@@ -571,8 +569,6 @@ impl NotebookTab {
                                 if r.changed() {
                                     edited = true;
                                 }
-                                #[cfg(test)]
-                                eprintln!("NB_DIAG textedit i={i} enabled={} response={:?} focus={:?} editing={:?} pending={:?} started={edit_started:?}", self.keys_enabled, r.id, ui.ctx().memory(|memory| memory.focused()), self.editing, self.focus_cell);
                             }
                             // Outputs.
                             let outputs = self.nb.cells[i].outputs.clone();
