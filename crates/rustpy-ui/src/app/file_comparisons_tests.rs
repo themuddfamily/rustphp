@@ -81,6 +81,11 @@ fn checked_decoder_handles_cookie_and_refuses_missing_invalid_and_oversized() {
     app.compare_captured_file(&source, &latin).unwrap();
     let bad = dir.path().join("bad.txt");
     std::fs::write(&bad, [0xff]).unwrap();
+    assert_eq!(
+        app.capture_comparison(Some(&bad), false).unwrap().text,
+        "ÿ"
+    );
+    std::fs::write(&bad, [0xef, 0xbb, 0xbf, 0xff]).unwrap();
     assert!(app.compare_captured_file(&source, &bad).is_err());
     assert!(app
         .compare_captured_file(&source, &dir.path().join("missing"))
@@ -90,6 +95,23 @@ fn checked_decoder_handles_cookie_and_refuses_missing_invalid_and_oversized() {
     assert!(app.compare_captured_file(&source, &bad).is_err());
     assert!(matches!(app.dialog, Dialog::Diff(_)));
     assert_eq!(source.text, "α original\n");
+}
+
+#[test]
+fn closed_operand_alias_uses_normalized_saved_encoding_like_editor_open() {
+    let (dir, mut app, _, _) = fixture();
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let path = dir.path().join("encoded.txt");
+    std::fs::write(&path, [b'p', 0, 0xe9, 0]).unwrap();
+    app.publish_encoding_override(&path, rustpy_text::Encoding::Utf16LeNoBom);
+    let alias = folder.join("../encoded.txt");
+    let captured = app.capture_comparison(Some(&alias), false).unwrap();
+    assert_eq!(captured.path.as_deref(), Some(path.as_path()));
+    assert_eq!(captured.text, "pé");
+    app.open_file(&alias);
+    assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), captured.text);
+    assert_eq!(std::fs::read(&path).unwrap(), [b'p', 0, 0xe9, 0]);
 }
 
 thread_local! {

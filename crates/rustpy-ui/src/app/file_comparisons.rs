@@ -57,6 +57,8 @@ impl IdeApp {
             });
         }
         let path = path.ok_or_else(|| "Open an editor to compare first".to_owned())?;
+        let normalized = normalize_path(path);
+        let path = normalized.as_path();
         let snapshot = Vfs::new()
             .read(
                 path,
