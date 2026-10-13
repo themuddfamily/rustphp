@@ -1557,15 +1557,23 @@ mod recent_scroll_tests {
             (moved.y - idle.y).abs() < 1.0,
             "idle must preserve manual browsing"
         );
+        let previous_selection = popup.selected;
         frame(&ctx, &theme, 4.1, key(Key::ArrowDown), || {
             popup.ui(&ctx, &theme, &[]);
         });
-        frame(&ctx, &theme, 5.0, vec![], || {
-            popup.ui(&ctx, &theme, &[]);
-        });
+        assert_eq!(popup.selected, previous_selection + 1);
+        // scroll_to_me installs its animation target after painting the rows;
+        // advance real frames through the default maximum 0.3-second animation.
+        for i in 1..=60 {
+            frame(&ctx, &theme, 4.1 + i as f64 / 60.0, vec![], || {
+                popup.ui(&ctx, &theme, &[]);
+            });
+        }
         assert!(
             popup.last_scroll.unwrap().1.y > moved.y + 50.0,
-            "next keyboard selection reveals again"
+            "next keyboard selection reveals again: moved={moved:?}, revealed={:?}, selection={}",
+            popup.last_scroll.unwrap().1,
+            popup.selected,
         );
     }
     #[test]
