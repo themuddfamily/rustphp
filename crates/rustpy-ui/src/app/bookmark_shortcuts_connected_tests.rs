@@ -28,7 +28,7 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
             app.global_shortcuts(ui);
             app.dialogs(ui.ctx());
             let keyboard = app.editor_keyboard();
-            egui::SidePanel::left("bookmark-fixture-project").show(ui.ctx(), |ui| {
+            egui::Panel::left("bookmark-fixture-project").show(ui, |ui| {
                 if let Some(project) = app.project.as_mut() {
                     let _ = project.tree.ui(ui, &app.theme, &app.keymap, keyboard);
                 }

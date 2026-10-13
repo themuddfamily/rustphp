@@ -219,11 +219,9 @@ impl IdeApp {
             .map(|line| {
                 let range = tab.state.doc.line_range(line);
                 let end = tab.state.doc.clamp(TextSize::new(
-                    range
-                        .start()
-                        .get()
+                    u32::from(range.start())
                         .saturating_add(960)
-                        .min(range.end().get()),
+                        .min(u32::from(range.end())),
                 ));
                 let text = tab.state.doc.slice(TextRange::new(range.start(), end));
                 format!(

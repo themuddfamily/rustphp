@@ -469,6 +469,8 @@ mod tests {
             line: 2,
             mnemonic: Some('a'),
             description: "owned bookmark".into(),
+            kind: rustpy_settings::BookmarkKind::Line,
+            list: String::new(),
         });
         app.reconcile_document_markers();
         let request = reload_request(&mut app, Encoding::Latin1);
