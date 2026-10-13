@@ -80,10 +80,15 @@ pub(crate) static NUMPY_SECTION: Lazy<Regex> = Lazy::new(|| {
 });
 static FIELD_LINE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^(\s*)[:@](\w+)(?:\s+([^:]+?))?\s*:\s?(.*)$").unwrap());
-pub(crate) static GOOGLE_ARG: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^(\*{0,2}[A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:\s*(.*)$").unwrap());
-pub(crate) static GOOGLE_RAISE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^([A-Za-z_][\w.]*)\s*:\s*(.*)$").unwrap());
+// Python names use Unicode XID boundaries, including combining continuations.
+// These shared patterns also drive rendered doc blocks, not only popup Markdown.
+pub(crate) static GOOGLE_ARG: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"^(\*{0,2}[_\p{XID_Start}][\p{XID_Continue}]*)\s*(?:\(([^)]*)\))?\s*:\s*(.*)$")
+        .unwrap()
+});
+pub(crate) static GOOGLE_RAISE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"^([_\p{XID_Start}][\p{XID_Continue}]*(?:\.[_\p{XID_Start}][\p{XID_Continue}]*)*)\s*:\s*(.*)$").unwrap()
+});
 static ROLE: Lazy<Regex> = Lazy::new(|| Regex::new(r":[a-zA-Z_.]+:`([^`]+)`").unwrap());
 static LINK: Lazy<Regex> = Lazy::new(|| Regex::new(r"`([^`<]+?)\s*<([^>]+)>`_").unwrap());
 
