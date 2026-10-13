@@ -39,6 +39,7 @@ mod editor_transform_tests;
 mod emacs_editing;
 #[cfg(test)]
 mod emacs_editing_tests;
+mod emmet_ui;
 mod encoding_ui;
 #[cfg(test)]
 mod error_description_connected_tests;
@@ -94,7 +95,6 @@ mod push_dialog;
 #[cfg(test)]
 mod quick_documentation_connected_tests;
 mod quick_documentation_ui;
-mod emmet_ui;
 mod refactor_ui;
 mod remotes_dialog;
 mod rename_ui;
