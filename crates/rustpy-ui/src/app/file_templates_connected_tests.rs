@@ -310,3 +310,69 @@ fn real_project_settings_checkbox_and_save_publish_live_flag_with_description() 
     assert!(loaded.templates[0].live_templates);
     assert_eq!(loaded.templates[0].description, "Unicode описание");
 }
+
+#[test]
+fn native_transport_live_end_after_expression_uses_nested_style_and_separate_final_edit() {
+    let mut template = FileTemplate::new(
+        "Python File",
+        "py",
+        "created",
+        "def ${NAME}():\n        value = \"$FIELD$\"\n        return \"$FIELD$\"$END$\n",
+        "Native live-end regression",
+    );
+    template.live_templates = true;
+    template.reformat = true;
+    let (root, mut app, ctx) = fixture(template);
+    std::fs::create_dir(root.path().join("pkg")).unwrap();
+    std::fs::write(
+        root.path().join(".editorconfig"),
+        "root=true\n[*.py]\nindent_size=2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("pkg/.editorconfig"),
+        "[*.py]\nindent_size=3\n",
+    )
+    .unwrap();
+    app.open_new_file_dialog(root.path().to_owned(), "Python File".into());
+    let mut transport = crate::input_script::InputPlayer::new(
+        crate::input_script::parse("key A ctrl\ntypefast pkg/created\nkey Enter\n").unwrap(),
+    );
+    frame(&mut app, &ctx, 0.0, vec![]);
+    let mut time = 0.1;
+    while transport.is_active() {
+        let mut raw = egui::RawInput::default();
+        transport.feed(&mut raw);
+        frame(&mut app, &ctx, time, raw.events);
+        time += 0.1;
+    }
+    let index = app.active.unwrap();
+    let empty = "def created():\n   value = \"\"\n   return \"\"\n";
+    assert_eq!(app.tabs[index].state.doc.text(), empty);
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("pkg/created.py")).unwrap(),
+        empty
+    );
+    frame(&mut app, &ctx, time, vec![]);
+    let mut transport = crate::input_script::InputPlayer::new(
+        crate::input_script::parse("typefast π\nkey Tab\ntypefast + 1\n").unwrap(),
+    );
+    while transport.is_active() {
+        time += 0.1;
+        let mut raw = egui::RawInput::default();
+        transport.feed(&mut raw);
+        frame(&mut app, &ctx, time, raw.events);
+    }
+    let linked = "def created():\n   value = \"π\"\n   return \"π\"\n";
+    let final_text = "def created():\n   value = \"π\"\n   return \"π\"+ 1\n";
+    assert_eq!(app.tabs[index].state.doc.text(), final_text);
+    assert!(app.template_session.is_none());
+    app.handle_action(Action::Undo, &ctx);
+    assert_eq!(app.tabs[index].state.doc.text(), linked);
+    app.handle_action(Action::Redo, &ctx);
+    assert_eq!(app.tabs[index].state.doc.text(), final_text);
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("pkg/created.py")).unwrap(),
+        empty
+    );
+}
