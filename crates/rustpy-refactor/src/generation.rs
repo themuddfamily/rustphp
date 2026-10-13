@@ -491,9 +491,9 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
                     call.arg_list().is_some_and(|args| {
                         args.keywords().any(|arg| {
                             arg.name_text() == "slots"
-                                && arg.value().is_some_and(|value| {
-                                    value.syntax().text() == "True"
-                                })
+                                && arg
+                                    .value()
+                                    .is_some_and(|value| value.syntax().text() == "True")
                         })
                     })
                 })
