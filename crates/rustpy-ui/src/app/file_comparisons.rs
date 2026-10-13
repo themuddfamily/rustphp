@@ -93,6 +93,10 @@ impl IdeApp {
     }
 
     pub(super) fn open_comparison_picker(&mut self, path: Option<&Path>) {
+        if let Some(path) = path.filter(|path| path.is_dir()) {
+            self.open_directory_comparison_picker(path);
+            return;
+        }
         match self.capture_comparison(path, false) {
             Ok(source) => {
                 let start = source

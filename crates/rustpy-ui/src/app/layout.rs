@@ -705,6 +705,9 @@ impl IdeApp {
         if self.py_console.is_running() {
             out.push("Python Console".into());
         }
+        if self.directory_comparisons_pending() {
+            out.push("Directory comparison".into());
+        }
         let mut count = out.len();
         let terminals = self
             .terminal_panel
@@ -737,7 +740,7 @@ impl IdeApp {
 
     /// An exit is waiting for an answer: the exit question, or the unsaved-changes
     /// question of an editor while exiting.
-    fn exit_questions_open(&self) -> bool {
+    pub(super) fn exit_questions_open(&self) -> bool {
         self.layout.exit_prompt.is_some()
             || matches!(
                 self.dialog,

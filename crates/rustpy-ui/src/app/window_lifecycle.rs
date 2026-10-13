@@ -107,7 +107,7 @@ impl IdeApp {
             return self.poll_coordinated_quit(transaction);
         }
         if transaction.is_empty()
-            || !matches!(self.dialog, Dialog::None)
+            || !matches!(self.dialog, Dialog::None | Dialog::DirectoryComparison)
             || self.layout.exit_prompt.is_some()
         {
             return QuitProgress::Rejected {
@@ -332,6 +332,7 @@ impl IdeApp {
         }
         // The coordinator must privately prove no durable publication before Abort.
         self.coordinated_quit = None;
+        self.restore_directory_comparison();
         QuitProgress::Aborted
     }
     pub fn validate_coordinated_quit(
@@ -415,7 +416,11 @@ impl IdeApp {
         self.search_everywhere_gesture.reset();
         if self.coordinated_quit_committed {
             self.poll_svg_previews(ctx);
-            if self.shell_defer_committed_close || self.svg_jobs.is_active() {
+            self.poll_directory_comparison(ctx);
+            if self.shell_defer_committed_close
+                || self.svg_jobs.is_active()
+                || self.directory_comparisons_pending()
+            {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint();
             } else {
@@ -513,6 +518,9 @@ impl IdeApp {
         if self.svg_jobs.is_active() {
             labels.push("SVG preview".into());
         }
+        if self.directory_comparisons_pending() {
+            labels.push("Directory comparison".into());
+        }
         if self
             .debug
             .as_ref()
@@ -588,7 +596,10 @@ impl IdeApp {
                 self.test_panel.quit_process_state(),
                 self.py_console.quit_process_state(),
                 self.packages_panel.quit_process_state(),
-                self.svg_jobs.lifecycle_stamp(),
+                (
+                    self.svg_jobs.lifecycle_stamp(),
+                    self.directory_comparison_stamps()
+                ),
                 self.tabs
                     .iter()
                     .filter_map(|tab| tab

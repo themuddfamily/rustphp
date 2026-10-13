@@ -40,6 +40,8 @@ mod csv_table_ui;
 mod debug_tree_accessibility_tests;
 mod debugger_ui;
 mod diagnostics;
+mod directory_comparison_ui;
+mod directory_diff;
 mod document_markers;
 mod editor_accessibility_ui;
 mod editor_actions;
@@ -602,6 +604,8 @@ enum Dialog {
         selected: usize,
     },
     CompareFilePick(Box<(FileBrowser, file_comparisons::ComparisonSource)>),
+    DirectoryComparePick(Box<(FileBrowser, PathBuf)>),
+    DirectoryComparison,
     /// External Tools: the value of `$Prompt$` before the tool runs.
     ToolPrompt(Box<tools_ui::ToolPromptState>),
     /// New › <file template>: the name of the new file.
@@ -732,6 +736,10 @@ pub struct IdeApp {
     permission_viewers: std::collections::HashSet<rustpy_text::DocumentId>,
     csv_routes: std::collections::HashMap<egui::Id, csv_table_ui::CsvUi>,
     svg_jobs: crate::editor::svg_preview::SvgJobs,
+    directory_comparison: Option<Box<directory_diff::DirectoryDiff>>,
+    directory_diff_domain: rustpy_core::CancellationToken,
+    directory_diff_draining: Vec<directory_diff::DirectoryJob>,
+    directory_comparison_suspended: bool,
     permissions_window_focused: bool,
     save_synchronization: save_synchronization::SaveSynchronization,
     observed_revisions:
@@ -965,6 +973,10 @@ impl IdeApp {
             permission_viewers: Default::default(),
             csv_routes: Default::default(),
             svg_jobs: crate::editor::svg_preview::SvgJobs::bundled(),
+            directory_comparison: None,
+            directory_diff_domain: rustpy_core::CancellationToken::new(),
+            directory_diff_draining: Vec::new(),
+            directory_comparison_suspended: false,
             permissions_window_focused: false,
             save_synchronization: Default::default(),
             observed_revisions: Default::default(),
@@ -5938,7 +5950,14 @@ impl IdeApp {
             }
             GitBranches => self.dialog = Dialog::Branches,
             CompareWithClipboard => self.compare_with_clipboard(ctx),
-            CompareFiles => self.open_comparison_picker(None),
+            CompareFiles => {
+                let selected_directory = self
+                    .project
+                    .as_ref()
+                    .filter(|_| ProjectTree::has_focus(ctx) || self.active.is_none())
+                    .and_then(|project| project.tree.selected.clone().filter(|path| path.is_dir()));
+                self.open_comparison_picker(selected_directory.as_deref());
+            }
             ToggleMarkdownPreview => {
                 self.markdown_mode = match self.markdown_mode {
                     MarkdownMode::EditorOnly => MarkdownMode::Split,
@@ -11751,6 +11770,10 @@ impl IdeApp {
                 }
             }
             Dialog::Diff(st) => self.diff_dialog(ctx, st),
+            Dialog::DirectoryComparison => self.draw_directory_comparison(ctx),
+            Dialog::DirectoryComparePick(state) => {
+                self.draw_directory_comparison_picker(ctx, state)
+            }
             Dialog::CompareFilePick(mut state) => {
                 let (b, _) = &mut *state;
                 let theme = self.theme.clone();
@@ -11823,6 +11846,7 @@ impl eframe::App for IdeApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_svg_previews(ui.ctx());
+        self.poll_directory_comparison(ui.ctx());
         self.prune_file_permissions();
         let focused = ui.input(|input| input.viewport().focused.unwrap_or(false));
         if focused && !self.permissions_window_focused {
@@ -11869,6 +11893,9 @@ impl eframe::App for IdeApp {
         // Settings closed some other way (Escape, a dialog taking its place): that is Cancel.
         if self.settings_ui.snapshot.is_some() && !matches!(self.dialog, Dialog::Settings) {
             self.restore_settings_snapshot(&ctx);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.directory_comparisons_pending() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.intercept_close(&ctx) {
             if let Some(i) = self.tabs.iter().position(|t| t.has_unsaved_changes()) {
@@ -12544,7 +12571,9 @@ impl eframe::App for IdeApp {
         self.draw_choice_popup(&ctx);
         self.live_template_choices_ui(&ctx);
         self.generate_methods_popup(&ctx);
+        self.poll_directory_comparison(&ctx);
         self.dialogs(&ctx);
+        self.poll_directory_comparison(&ctx);
         self.draw_exit_prompt(&ctx);
         self.background_ui(&ctx);
         self.save_synchronization_tick(&ctx);
@@ -12818,7 +12847,9 @@ impl eframe::App for IdeApp {
         }
         if self.exit_requested {
             self.stop_svg_previews();
-            if self.svg_jobs.is_active() {
+            self.cancel_directory_comparisons();
+            self.poll_directory_comparison(&ctx);
+            if self.svg_jobs.is_active() || self.directory_comparisons_pending() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
                 return;
