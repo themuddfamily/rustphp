@@ -445,14 +445,23 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
                     };
                     for target_node in targets {
                         match target_node {
-                            ast::Expr::Attribute(attr) if matches!(attr.object(),Some(ast::Expr::Name(receiver))if receiver.name_text()=="self") => {
+                            ast::Expr::Attribute(attr)
+                                if matches!(attr.object(),Some(ast::Expr::Name(receiver))if receiver.name_text()=="self")
+                                    && instance_receiver(&attr, target.class.syntax()) =>
+                            {
                                 if let Some(token) =
                                     attr.attr().filter(|token| token.text() == field.name)
                                 {
                                     changes.push((token.text_range(), backing.clone()));
                                 }
                             }
-                            ast::Expr::Name(own) if own.name_text() == field.name => {
+                            ast::Expr::Name(own)
+                                if own.name_text() == field.name
+                                    && !own
+                                        .syntax()
+                                        .ancestors()
+                                        .any(|node| node.kind() == SyntaxKind::FUNC_DEF) =>
+                            {
                                 if let Some(token) = own.name() {
                                     changes.push((token.text_range(), backing.clone()));
                                 }
@@ -465,8 +474,63 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
         }
     }
     if request.slots {
+        if target.dataclass
+            && target
+                .class
+                .decorators()
+                .filter_map(|decorator| decorator.expr())
+                .filter_map(|expr| {
+                    if let ast::Expr::Call(call) = expr {
+                        Some(call)
+                    } else {
+                        None
+                    }
+                })
+                .any(|call| {
+                    call.arg_list().is_some_and(|args| {
+                        args.keywords().any(|arg| {
+                            arg.name_text() == "slots"
+                                && arg.value().is_some_and(|value| {
+                                    value.syntax().text().to_string() == "True"
+                                })
+                        })
+                    })
+                })
+        {
+            return Err("The dataclass decorator already generates slots".into());
+        }
         if crate::refactor2::defined_names(&target.class).contains("__slots__") {
             return Err("'__slots__' already exists".into());
+        }
+        for stmt in target
+            .class
+            .body()
+            .into_iter()
+            .flat_map(|body| body.statements())
+        {
+            let ast::Stmt::AnnAssign(assign) = stmt else {
+                continue;
+            };
+            let (Some(ast::Expr::Name(name)), Some(annotation), Some(value)) =
+                (assign.target(), assign.annotation(), assign.value())
+            else {
+                continue;
+            };
+            if ordinary.iter().any(|field| field.name == name.name_text()) {
+                if !request.constructor {
+                    return Err(
+                        "Select Constructor as well to move class defaults into slotted instances"
+                            .into(),
+                    );
+                }
+                changes.push((
+                    TextRange::new(
+                        annotation.syntax().text_range().end(),
+                        value.syntax().text_range().end(),
+                    ),
+                    String::new(),
+                ));
+            }
         }
         let slots = ordinary
             .iter()
@@ -577,6 +641,39 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
     Ok(changes)
 }
 
+fn instance_receiver(attr: &ast::AttributeExpr, class: &SyntaxNode) -> bool {
+    let Some(method) = attr.syntax().ancestors().find_map(ast::FuncDef::cast) else {
+        return false;
+    };
+    if method
+        .syntax()
+        .ancestors()
+        .skip(1)
+        .any(|node| node.kind() == SyntaxKind::FUNC_DEF)
+    {
+        return false;
+    }
+    if method
+        .syntax()
+        .ancestors()
+        .find(|node| node.kind() == SyntaxKind::CLASS_DEF)
+        .as_ref()
+        != Some(class)
+    {
+        return false;
+    }
+    !method.decorators().any(|decorator| {
+        decorator
+            .name_text()
+            .is_some_and(|name| name == "staticmethod" || name == "classmethod")
+    }) && method.params().is_some_and(|params| {
+        params
+            .plain_params()
+            .next()
+            .is_some_and(|param| param.name_text() == "self")
+    })
+}
+
 fn storage_name(request: &Request, field: &str) -> String {
     if request
         .property
@@ -603,6 +700,104 @@ pub fn resolve_class_facts(db: &Analysis, file: &Arc<FileInfo>, target: &mut Cla
     if let Some(info) = Inferer::new(db).class_info(&class) {
         target.dataclass = info.is_dataclass;
     }
+    for stmt in target
+        .class
+        .body()
+        .into_iter()
+        .flat_map(|body| body.statements())
+    {
+        let ast::Stmt::AnnAssign(assign) = stmt else {
+            continue;
+        };
+        let (Some(ast::Expr::Name(name)), Some(annotation)) =
+            (assign.target(), assign.annotation())
+        else {
+            continue;
+        };
+        if let ast::Expr::Subscript(subscript) = &annotation {
+            if subscript.object().is_some_and(|expr| {
+                symbol_is(db, file, &expr, "typing", "ClassVar")
+                    || symbol_is(db, file, &expr, "typing_extensions", "ClassVar")
+            }) {
+                target.fields.retain(|field| field.name != name.name_text());
+                continue;
+            }
+        }
+        let Some(field) = target
+            .fields
+            .iter_mut()
+            .find(|field| field.name == name.name_text())
+        else {
+            continue;
+        };
+        if let ast::Expr::Subscript(subscript) = annotation {
+            if subscript
+                .object()
+                .is_some_and(|expr| symbol_is(db, file, &expr, "dataclasses", "InitVar"))
+            {
+                field.init_only = true;
+                field.annotation = subscript.index().map(|node| node.text().to_string());
+            }
+        }
+        if let Some(ast::Expr::Call(call)) = assign.value() {
+            if call
+                .callee()
+                .is_some_and(|callee| symbol_is(db, file, &callee, "dataclasses", "field"))
+            {
+                field.default = None;
+                field.factory = None;
+                field.init = true;
+                if let Some(args) = call.arg_list() {
+                    for arg in args.keywords() {
+                        let value = arg.value().map(|value| value.syntax().text().to_string());
+                        match arg.name_text().as_str() {
+                            "default" => field.default = value,
+                            "default_factory" => field.factory = value,
+                            "init" => field.init = value.as_deref() != Some("False"),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn symbol_is(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    expression: &ast::Expr,
+    module: &str,
+    name: &str,
+) -> bool {
+    let inf = Inferer::new(db);
+    let scope = file
+        .scopes
+        .scope_at(expression.syntax().text_range().start());
+    let definition = match expression {
+        ast::Expr::Name(expr) => inf.resolve_name(file, scope, &expr.name_text()),
+        ast::Expr::Attribute(attr) => {
+            let (Some(ast::Expr::Name(receiver)), Some(attribute)) = (attr.object(), attr.attr())
+            else {
+                return false;
+            };
+            inf.resolve_name(file, scope, &receiver.name_text())
+                .and_then(|definition| inf.import_target_module(&definition))
+                .and_then(|file| inf.resolve_in_module(&file, attribute.text(), 0))
+        }
+        _ => None,
+    };
+    let Some(definition) = definition else {
+        return false;
+    };
+    if let rustpy_semantic::scope::BindingKind::Import(info) = &definition.binding().kind {
+        if info.level == 0 && info.module.as_str() == module && info.name.as_deref() == Some(name) {
+            return true;
+        }
+    }
+    let definition = inf.follow_imports(definition);
+    definition.file.module_name.as_deref() == Some(module)
+        && definition.binding().name.as_str() == name
 }
 
 /// Uses the resolver's actual C3 MRO; the first declaration (including an
@@ -681,7 +876,13 @@ pub fn inherited_methods(
                 let Some(module) = base_file.module_name.as_ref() else {
                     continue;
                 };
-                let mut alias = format!("_generated_{}", base.name);
+                let mut alias = format!(
+                    "_generated_{}",
+                    module
+                        .bytes()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>()
+                );
                 while target.source.contains(&alias) {
                     alias.push('_');
                 }
@@ -1033,6 +1234,119 @@ mod tests {
     fn output(target: &ClassTarget, request: Request) -> String {
         let edits = generate(target, &request).unwrap();
         rustpy_syntax::printer::apply_text_edits(target.source(), &edits).unwrap()
+    }
+    #[test]
+    fn property_keeps_method_locals_and_unrelated_static_receivers() {
+        let source="class Record:\n    value: int = 1\n    def update(self):\n        value = 2\n        self.value = value\n        return value\n    @staticmethod\n    def other(self):\n        self.value = 3\n";
+        let text = output(
+            &target_capture(source),
+            Request {
+                property: Some(Property {
+                    field: "value".into(),
+                    getter: true,
+                    setter: true,
+                    deleter: false,
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(
+            text.contains("        value = 2\n        self._value = value\n        return value")
+        );
+        assert!(text.contains("def other(self):\n        self.value = 3"));
+    }
+    #[test]
+    fn slots_move_defaults_into_selected_constructor_and_refuse_decorator_duplicates() {
+        let target = target("class Record:\n    value: int = 1\n    pass\n");
+        let request = Request {
+            fields: vec!["value".into()],
+            slots: true,
+            ..Default::default()
+        };
+        assert!(generate(&target, &request)
+            .unwrap_err()
+            .contains("Select Constructor"));
+        let text = output(
+            &target,
+            Request {
+                constructor: true,
+                ..request
+            },
+        );
+        assert!(text.contains("    value: int\n"));
+        assert!(!text.contains("    value: int = 1\n"));
+        assert!(text.contains("def __init__(self, value: int = 1)"));
+        assert!(text.contains("self.value = value"));
+        let decorated=target_capture("from dataclasses import dataclass\n@dataclass(slots=True)\nclass Record:\n    value: int\n");
+        assert!(generate(
+            &decorated,
+            &Request {
+                fields: vec!["value".into()],
+                slots: true,
+                ..Default::default()
+            }
+        )
+        .unwrap_err()
+        .contains("decorator already"));
+    }
+    #[test]
+    fn actual_semantic_dataclass_field_initvar_classvar_aliases_keep_runtime_values() {
+        use std::path::Path;
+        let source="from dataclasses import dataclass, field as f, InitVar as IV\nfrom typing import ClassVar as CV\n@dataclass\nclass Record:\n    values: list = f(default_factory=list)\n    seed: IV[str]\n    shared: CV[int] = 7\n";
+        let db = Analysis::for_project(Path::new("/proj"));
+        let id = db.set_file_text(Path::new("/proj/record.py"), source);
+        let file = db.file(id).unwrap();
+        let mut target = target_capture(source);
+        resolve_class_facts(&db, &file, &mut target);
+        assert!(!target.fields.iter().any(|field| field.name == "shared"));
+        assert_eq!(
+            target
+                .fields
+                .iter()
+                .find(|field| field.name == "seed")
+                .unwrap()
+                .annotation
+                .as_deref(),
+            Some("str")
+        );
+        let text = output(
+            &target,
+            Request {
+                fields: vec!["values".into(), "seed".into()],
+                constructor: true,
+                post_init: true,
+                ..Default::default()
+            },
+        );
+        assert!(!text.contains("def __init__(self, values: list = f("));
+        assert!(text.contains("list() if values is self._generated_missing_values else values"));
+        assert!(text.contains("self.__post_init__(seed)"));
+    }
+    #[test]
+    fn inherited_same_named_bases_have_distinct_module_signature_bindings() {
+        use std::path::Path;
+        let db = Analysis::for_project(Path::new("/proj"));
+        db.set_file_text(Path::new("/proj/a.py"),"class Token:\n    pass\nclass Base:\n    def first(self, token: Token) -> Token:\n        return token\n");
+        db.set_file_text(Path::new("/proj/b.py"),"class Token:\n    pass\nclass Base:\n    def second(self, token: Token) -> Token:\n        return token\n");
+        let source =
+            "from a import Base as A\nfrom b import Base as B\nclass Child(A, B):\n    pass\n";
+        let id = db.set_file_text(Path::new("/proj/child.py"), source);
+        let file = db.file(id).unwrap();
+        let target = target_capture(source);
+        let inherited = inherited_methods(&db, &file, &target);
+        let text = output(
+            &target,
+            Request {
+                inherited,
+                ..Default::default()
+            },
+        );
+        assert!(text.contains("import a as _generated_61"));
+        assert!(text.contains("import b as _generated_62"));
+        assert!(text.contains("def first(self, token: _generated_61.Token) -> _generated_61.Token"));
+        assert!(
+            text.contains("def second(self, token: _generated_62.Token) -> _generated_62.Token")
+        );
     }
     #[test]
     fn test_picker_uses_actual_declarations_and_both_frameworks() {
