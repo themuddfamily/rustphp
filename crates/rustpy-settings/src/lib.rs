@@ -1300,23 +1300,25 @@ impl EditorLayout {
 impl<'de> Deserialize<'de> for EditorLayout {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
-        let mut layout = Self::default();
-        layout.instances = value
-            .get("instances")
-            .and_then(|value| serde_json::from_value(value.clone()).ok())
-            .unwrap_or_default();
-        layout.active_group = u8::from(
-            value
-                .get("active_group")
-                .and_then(serde_json::Value::as_u64)
-                == Some(1),
-        );
-        layout.detached_group = u8::from(
-            value
-                .get("detached_group")
-                .and_then(serde_json::Value::as_u64)
-                == Some(1),
-        );
+        let mut layout = Self {
+            instances: value
+                .get("instances")
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                .unwrap_or_default(),
+            active_group: u8::from(
+                value
+                    .get("active_group")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(1),
+            ),
+            detached_group: u8::from(
+                value
+                    .get("detached_group")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(1),
+            ),
+            ..Self::default()
+        };
         let path =
             |value: &serde_json::Value| serde_json::from_value::<PathBuf>(value.clone()).ok();
         if let Some(groups) = value.get("groups").and_then(serde_json::Value::as_array) {
