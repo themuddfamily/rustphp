@@ -143,7 +143,7 @@ impl IdeApp {
         self.quick_doc = None;
         self.param_info = None;
     }
-    fn line_actions_owner_available(&self, ctx: &egui::Context) -> bool {
+    pub(super) fn line_actions_owner_available(&self, ctx: &egui::Context) -> bool {
         self.component_menu_owner_available(false) && !egui::Popup::is_any_open(ctx)
     }
     /// A component's own context menu does not retire its modal authority.

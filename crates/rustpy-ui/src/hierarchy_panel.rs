@@ -163,7 +163,7 @@ impl HierarchyPanel {
             node.set_role(egui::accesskit::Role::TreeItem);
             node.set_selected(resp.has_focus());
             if can_expand {
-                node.set_expanded(!collapsed && !(lazy && node.children.is_empty()));
+                node.set_expanded(!collapsed && !(lazy && node.children().is_empty()));
             }
         });
         let (left, right) = if available && resp.has_focus() && !egui::Popup::is_any_open(ui.ctx())

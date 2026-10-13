@@ -1191,7 +1191,9 @@ impl GitPanel {
                                     &label, available, authority,
                                 )
                                 .show(|ui| {
-                                    ui.set_enabled(available);
+                                    if !available {
+                                        ui.disable();
+                                    }
                                     if ui.button("Show Diff").clicked() {
                                         select = Some(e.path.clone());
                                         ui.close();
@@ -1559,7 +1561,9 @@ impl GitPanel {
                     let authority = egui::Id::new((&root, &c.id));
                     crate::a11y::bound_keyboard_context_menu(&resp, available, authority).show(
                         |ui| {
-                            ui.set_enabled(available);
+                            if !available {
+                                ui.disable();
+                            }
                             if ui.button("Checkout Revision").clicked() {
                                 op = Some((c.id.clone(), LogOp::Checkout));
                                 ui.close();
