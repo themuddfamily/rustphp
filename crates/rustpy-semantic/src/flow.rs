@@ -382,9 +382,14 @@ impl<'a> Walker<'a> {
                 if let Some(v) = a.value() {
                     self.visit(v.syntax(), &mut st);
                 }
-                // A bare `x: T` declares the type the name has from here on.
                 if let Some(t) = a.target() {
-                    self.target(&t, &mut st);
+                    if a.value().is_some() {
+                        self.target(&t, &mut st);
+                    } else if !matches!(t.clone().unparen(), ast::Expr::Name(_)) {
+                        // Annotation-only declarations do not store a value.
+                        // Expression targets still evaluate their object/index.
+                        self.visit(t.syntax(), &mut st);
+                    }
                 }
                 Some(st)
             }

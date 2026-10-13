@@ -417,9 +417,10 @@ impl IdeApp {
         if self.coordinated_quit_committed {
             self.poll_svg_previews(ctx);
             self.poll_directory_comparison(ctx);
+            self.poll_native_skeletons(ctx);
             if self.shell_defer_committed_close
                 || self.svg_jobs.is_active()
-                || self.directory_comparisons_pending()
+                || (self.directory_comparisons_pending() || self.native_skeletons_pending())
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint();
@@ -521,6 +522,9 @@ impl IdeApp {
         if self.directory_comparisons_pending() {
             labels.push("Directory comparison".into());
         }
+        if self.native_skeletons_pending() {
+            labels.push("Native stub generation".into());
+        }
         if self
             .debug
             .as_ref()
@@ -598,7 +602,10 @@ impl IdeApp {
                 self.packages_panel.quit_process_state(),
                 (
                     self.svg_jobs.lifecycle_stamp(),
-                    self.directory_comparison_stamps()
+                    (
+                        self.directory_comparison_stamps(),
+                        self.native_skeleton_stamps()
+                    )
                 ),
                 self.tabs
                     .iter()

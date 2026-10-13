@@ -333,7 +333,7 @@ pub fn inspect_cancellable(
     out.extend(sink.out);
     token.check()?;
     if opts.unused_imports && !file.is_package_init() {
-        out.extend(unused_imports(file));
+        out.extend(unused_imports_with(db, file));
     }
     if opts.unused_variables {
         out.extend(unused_variables(file));
@@ -457,8 +457,28 @@ pub fn install_package_target(title: &str) -> Option<&str> {
 
 /// Unused import bindings after inspection suppression policy.
 fn unused_import_bindings(file: &Arc<FileInfo>) -> Vec<(TextRange, TextRange, String, String)> {
+    unused_import_bindings_from(
+        file,
+        rustpy_semantic::imports::unused_import_candidates(file),
+    )
+}
+
+fn unused_import_bindings_with(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+) -> Vec<(TextRange, TextRange, String, String)> {
+    unused_import_bindings_from(
+        file,
+        rustpy_semantic::imports::unused_import_candidates_with(db, file),
+    )
+}
+
+fn unused_import_bindings_from(
+    file: &Arc<FileInfo>,
+    candidates: Vec<rustpy_semantic::imports::UnusedImport>,
+) -> Vec<(TextRange, TextRange, String, String)> {
     let suppressions = Suppressions::new(file);
-    rustpy_semantic::imports::unused_import_candidates(file)
+    candidates
         .into_iter()
         .filter(|b| {
             !suppressions.is_suppressed(&Diagnostic::new(
@@ -487,9 +507,28 @@ pub fn unused_import_ranges(file: &Arc<FileInfo>) -> Vec<TextRange> {
         .collect()
 }
 
+/// Current imported export facts, retaining the same suppression/optimizer policy.
+pub fn unused_import_ranges_with(db: &Analysis, file: &Arc<FileInfo>) -> Vec<TextRange> {
+    unused_import_bindings_with(db, file)
+        .into_iter()
+        .map(|(range, _, _, _)| range)
+        .collect()
+}
+
+#[cfg(test)]
 fn unused_imports(file: &Arc<FileInfo>) -> Vec<Problem> {
+    unused_import_problems(file, unused_import_bindings(file))
+}
+
+fn unused_imports_with(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Problem> {
+    unused_import_problems(file, unused_import_bindings_with(db, file))
+}
+
+fn unused_import_problems(
+    file: &Arc<FileInfo>,
+    bindings: Vec<(TextRange, TextRange, String, String)>,
+) -> Vec<Problem> {
     let mut out = Vec::new();
-    let bindings = unused_import_bindings(file);
     let ranges: Vec<TextRange> = bindings.iter().map(|(range, _, _, _)| *range).collect();
     let optimize = rustpy_format::imports::optimize_imports(file, &ranges);
     for (range, node_range, what, name) in bindings {

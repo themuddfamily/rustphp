@@ -2,7 +2,9 @@
 
 use rustpy_core::TextRange;
 
-use crate::db::FileInfo;
+use crate::db::{Analysis, FileInfo};
+
+mod export_resolver;
 use crate::scope::BindingKind;
 
 /// One unused binding candidate, before inspection suppression policy.
@@ -25,7 +27,36 @@ pub fn dunder_all(file: &FileInfo) -> Vec<String> {
 /// Module-level import bindings with no reads or export use.
 /// Suppression comments are inspection policy and are deliberately not applied here.
 pub fn unused_import_candidates(file: &FileInfo) -> Vec<UnusedImport> {
-    let policy = rustpy_syntax::exports::evaluate(&file.parse.syntax_node());
+    unused_import_candidates_with_policy(
+        file,
+        rustpy_syntax::exports::evaluate(&file.parse.syntax_node()),
+    )
+}
+
+/// Current, bounded cross-module export authority; never executes source code.
+pub fn evaluated_exports(
+    db: &Analysis,
+    file: &FileInfo,
+) -> Option<rustpy_syntax::exports::Exports> {
+    export_resolver::evaluate(db, file)
+}
+
+/// Known exported names using current imported module snapshots.
+pub fn dunder_all_with(db: &Analysis, file: &FileInfo) -> Vec<String> {
+    evaluated_exports(db, file)
+        .map(|exports| exports.names)
+        .unwrap_or_default()
+}
+
+/// Db-aware facts for inspections and immutable candidate import optimization.
+pub fn unused_import_candidates_with(db: &Analysis, file: &FileInfo) -> Vec<UnusedImport> {
+    unused_import_candidates_with_policy(file, evaluated_exports(db, file))
+}
+
+fn unused_import_candidates_with_policy(
+    file: &FileInfo,
+    policy: Option<rustpy_syntax::exports::Exports>,
+) -> Vec<UnusedImport> {
     // An unknown export list might use any import. Never optimize away a
     // potentially exported binding on the strength of incomplete authority.
     if policy.as_ref().is_some_and(|exports| !exports.exact) {

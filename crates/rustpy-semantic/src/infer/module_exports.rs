@@ -5,20 +5,66 @@ use rustpy_syntax::exports::Exports;
 use std::collections::HashSet;
 
 impl Inferer<'_> {
+    /// Select the latest executed definition preceding this expression. A later
+    /// import cannot authorize an earlier expression, and ordinary definitions
+    /// retain their shadowing authority over imported names.
+    pub(crate) fn export_import_binding(
+        &self,
+        file: &FileInfo,
+        name: &str,
+        at: TextSize,
+    ) -> Option<BindingId> {
+        let id = file
+            .scopes
+            .bindings_in(file.scopes.module_scope(), name)
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| {
+                let binding = file.scopes.binding(*id);
+                binding.range.start() <= at
+                    && !binding.value.is_some_and(|value| value.contains(at))
+                    && !matches!(binding.kind, BindingKind::Global | BindingKind::Nonlocal)
+                    && self.import_fallback_binding_is_live(file, *id)
+            })?;
+        let binding = file.scopes.binding(id);
+        let root = file.parse.syntax_node();
+        let node = match root.covering_element(binding.node_range) {
+            rustpy_syntax::rowan::NodeOrToken::Node(node) => node,
+            rustpy_syntax::rowan::NodeOrToken::Token(token) => token.parent()?,
+        };
+        // A retained conditional definition is possible, not a proven executed
+        // import. Do not borrow an earlier import past that uncertain overwrite.
+        if node.ancestors().any(|node| {
+            matches!(
+                node.kind(),
+                rustpy_syntax::SyntaxKind::IF_STMT
+                    | rustpy_syntax::SyntaxKind::TRY_STMT
+                    | rustpy_syntax::SyntaxKind::FOR_STMT
+                    | rustpy_syntax::SyntaxKind::WHILE_STMT
+                    | rustpy_syntax::SyntaxKind::WITH_STMT
+                    | rustpy_syntax::SyntaxKind::MATCH_STMT
+            )
+        }) {
+            return None;
+        }
+        Some(id)
+    }
+
     fn export_policy(&self, module: &FileInfo) -> Option<Exports> {
+        if let Some(policy) = self.export_cache.borrow().get(&module.id) {
+            return policy.clone();
+        }
+        // Resolve outside the cache borrow: callbacks may inspect other modules.
+        let policy = crate::imports::evaluated_exports(self.db, module);
         self.export_cache
             .borrow_mut()
-            .entry(module.id)
-            .or_insert_with(|| rustpy_syntax::exports::evaluate(&module.parse.syntax_node()))
-            .clone()
+            .insert(module.id, policy.clone());
+        policy
     }
 
     pub(crate) fn star_import_allows(&self, module: &FileInfo, name: &str) -> bool {
-        let mut cache = self.export_cache.borrow_mut();
-        let policy = cache
-            .entry(module.id)
-            .or_insert_with(|| rustpy_syntax::exports::evaluate(&module.parse.syntax_node()));
-        match policy {
+        match self.export_policy(module) {
             None => !name.starts_with('_'),
             Some(exports) => !exports.exact || exports.names.iter().any(|n| n == name),
         }

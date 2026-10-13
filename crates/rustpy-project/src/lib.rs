@@ -6,6 +6,7 @@ pub mod files;
 pub mod interpreter;
 #[cfg(all(test, unix))]
 mod interpreter_provider_fixture;
+pub mod native_skeleton;
 pub mod probe;
 pub mod project;
 pub mod scope;

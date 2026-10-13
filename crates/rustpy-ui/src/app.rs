@@ -100,6 +100,7 @@ mod macro_ui;
 mod markdown_preview_connected_tests;
 #[cfg(test)]
 mod menu_tests;
+mod native_skeleton_ui;
 mod navigation;
 mod navigation_bar;
 #[cfg(test)]
@@ -741,6 +742,7 @@ pub struct IdeApp {
     csv_routes: std::collections::HashMap<egui::Id, csv_table_ui::CsvUi>,
     svg_jobs: crate::editor::svg_preview::SvgJobs,
     directory_comparison: Option<Box<directory_diff::DirectoryDiff>>,
+    native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi,
     directory_diff_domain: rustpy_core::CancellationToken,
     directory_diff_draining: Vec<directory_diff::DirectoryJob>,
     directory_comparison_suspended: bool,
@@ -978,6 +980,7 @@ impl IdeApp {
             csv_routes: Default::default(),
             svg_jobs: crate::editor::svg_preview::SvgJobs::bundled(),
             directory_comparison: None,
+            native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi::default(),
             directory_diff_domain: rustpy_core::CancellationToken::new(),
             directory_diff_draining: Vec::new(),
             directory_comparison_suspended: false,
@@ -1586,6 +1589,7 @@ impl IdeApp {
     /// Updates module resolution: the project's import roots (content, Sources and
     /// Test Sources roots) and the selected interpreter's search paths.
     fn apply_interpreter_paths(&mut self) {
+        self.cancel_native_skeletons();
         let Some(p) = &self.project else { return };
         let roots = p.tree.import_roots();
         // Stub `sys.version_info` / `sys.platform` branches follow the interpreter;
@@ -3890,10 +3894,10 @@ impl IdeApp {
             self.tabs[i].state.apply_text_edits(edits, "Code Cleanup");
             self.sync_analysis_now();
         }
-        if let Some((_, file)) = self.analysis_file(i) {
+        if let Some((analysis, file)) = self.analysis_file(i) {
             let edits = rustpy_format::imports::optimize_imports(
                 &file,
-                &inspections::unused_import_ranges(&file),
+                &inspections::unused_import_ranges_with(&analysis, &file),
             );
             if !edits.is_empty() {
                 applied += edits.len();
@@ -4950,7 +4954,7 @@ impl IdeApp {
             }
             let edits = rustpy_format::imports::optimize_imports(
                 &file,
-                &inspections::unused_import_ranges(&file),
+                &inspections::unused_import_ranges_with(&analysis, &file),
             );
             if !edits.is_empty() && !fixes.iter().any(|f| f.title == "Optimize imports") {
                 fixes.push(QuickFix {
@@ -5767,6 +5771,7 @@ impl IdeApp {
             NavigateForward => self.nav_history_step(false),
             CodeCompletion => self.open_completion(true),
             SmartTypeCompletion => self.open_smart_completion(),
+            GenerateNativeStub => self.generate_native_stub(),
             GenerateDocstring => self.generate_docstring(),
             QuickDocumentation => self.quick_documentation(),
             ExternalDocumentation => self.external_documentation(),
@@ -5777,10 +5782,10 @@ impl IdeApp {
             Rename => self.rename_at_caret(),
             OptimizeImports => {
                 if let Some(i) = self.active {
-                    if let Some((_, file)) = self.analysis_file(i) {
+                    if let Some((analysis, file)) = self.analysis_file(i) {
                         let edits = rustpy_format::imports::optimize_imports(
                             &file,
-                            &inspections::unused_import_ranges(&file),
+                            &inspections::unused_import_ranges_with(&analysis, &file),
                         );
                         if edits.is_empty() {
                             self.set_status("Imports are already optimized");
@@ -11901,7 +11906,9 @@ impl eframe::App for IdeApp {
         if self.settings_ui.snapshot.is_some() && !matches!(self.dialog, Dialog::Settings) {
             self.restore_settings_snapshot(&ctx);
         }
-        if ctx.input(|i| i.viewport().close_requested()) && self.directory_comparisons_pending() {
+        if ctx.input(|i| i.viewport().close_requested())
+            && (self.directory_comparisons_pending() || self.native_skeletons_pending())
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.intercept_close(&ctx) {
@@ -12410,6 +12417,12 @@ impl eframe::App for IdeApp {
                             // A single click keeps the keyboard in the Project view.
                             self.focus_editor = false;
                         }
+                        Some(TreeAction::GenerateNativeStub(path)) => {
+                            if let Some(project) = &mut self.project {
+                                project.tree.selected = Some(path);
+                            }
+                            self.generate_native_stub();
+                        }
                         Some(TreeAction::OpenInRightSplit(path)) => self.open_in_right_split(&path),
                         Some(TreeAction::FocusEditor) => self.focus_editor = true,
                         Some(TreeAction::OpenFileDoubleClick(path)) => {
@@ -12579,6 +12592,7 @@ impl eframe::App for IdeApp {
         self.live_template_choices_ui(&ctx);
         self.generate_methods_popup(&ctx);
         self.poll_directory_comparison(&ctx);
+        self.poll_native_skeletons(&ctx);
         self.dialogs(&ctx);
         self.poll_directory_comparison(&ctx);
         self.draw_exit_prompt(&ctx);
@@ -12855,8 +12869,12 @@ impl eframe::App for IdeApp {
         if self.exit_requested {
             self.stop_svg_previews();
             self.cancel_directory_comparisons();
+            self.cancel_native_skeletons();
             self.poll_directory_comparison(&ctx);
-            if self.svg_jobs.is_active() || self.directory_comparisons_pending() {
+            self.poll_native_skeletons(&ctx);
+            if self.svg_jobs.is_active()
+                || (self.directory_comparisons_pending() || self.native_skeletons_pending())
+            {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
                 return;

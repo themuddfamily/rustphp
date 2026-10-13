@@ -31,6 +31,7 @@ pub enum TreeAction {
     /// Double-click or Enter: open as a regular (non-preview) tab and focus the editor.
     OpenFileDoubleClick(PathBuf),
     OpenInRightSplit(PathBuf),
+    GenerateNativeStub(PathBuf),
     SelectDir(PathBuf),
     /// New file in a directory with a template kind.
     NewFile(PathBuf, &'static str),
@@ -957,6 +958,18 @@ impl ProjectTree {
             self.selected = Some(entry.path.clone());
             if !entry.is_dir && ui.button("Open in Right Split").clicked() {
                 *action = Some(TreeAction::OpenInRightSplit(entry.path.clone()));
+                ui.close();
+            }
+            if !entry.is_dir
+                && entry
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(rustpy_semantic::module::extension_module_name)
+                    .is_some()
+                && ui.button("Generate stub").clicked()
+            {
+                *action = Some(TreeAction::GenerateNativeStub(entry.path.clone()));
                 ui.close();
             }
             if in_scratches {

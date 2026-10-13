@@ -179,6 +179,7 @@ actions! {
     SaveContext => ("context.save", "Save Context…", ["Alt+Shift+S"]),
     LoadContext => ("context.load", "Load Context…", ["Alt+Shift+L"]),
     ClearContext => ("context.clear", "Clear Context", ["Alt+Shift+X"]),
+    GenerateNativeStub => ("GenerateNativeStub", "Generate stub for native module", []),
     GenerateDocstring => ("GenerateDocstring", "Generate Docstring", []),
     UpdateCopyright => ("UpdateCopyright", "Update Copyright", []),
     CopyFile => ("CopyElement", "Copy File…", ["F5"]),

@@ -51,6 +51,11 @@ impl IdeApp {
             })
             .map(Path::to_path_buf)
             .collect();
+        wanted.extend(
+            self.native_skeleton_paths()
+                .iter()
+                .filter_map(|path| path.parent().map(Path::to_path_buf)),
+        );
         if let Some(parent) = self.template_watch_parent().filter(|parent| {
             !self
                 .project
@@ -140,6 +145,7 @@ impl IdeApp {
         let mut rescan = self.fs_overflow.swap(false, Ordering::AcqRel);
         let mut packages_changed = false;
         let mut templates_changed = false;
+        let mut native_changed = false;
         if let Some(rx) = &self.fs_events {
             // A fixed drain budget keeps the UI responsive during event storms.
             for _ in 0..1024 {
@@ -161,6 +167,7 @@ impl IdeApp {
                         self.project_index.note_fs_event(&event.kind);
                         for path in event.paths {
                             templates_changed |= self.is_template_store_event(&path);
+                            native_changed |= self.is_native_skeleton_event(&path);
                             open_paths.push(rustpy_core::vfs::normalize_path(&path));
                             if path.components().any(|c| {
                                 matches!(
@@ -183,6 +190,9 @@ impl IdeApp {
                     }
                 }
             }
+        }
+        if native_changed || rescan {
+            self.cancel_native_skeletons();
         }
         if templates_changed || rescan {
             self.project_template_store_changed();

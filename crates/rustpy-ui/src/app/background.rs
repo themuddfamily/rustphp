@@ -580,6 +580,7 @@ impl IdeApp {
     pub(super) fn cancel_project_tasks(&mut self) {
         self.stop_svg_previews();
         self.cancel_directory_comparisons();
+        self.cancel_native_skeletons();
         for job in [
             self.bg.index.take().map(|j| j.handle.token().clone()),
             self.bg.remap.take().map(|j| j.handle.token().clone()),

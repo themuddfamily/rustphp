@@ -324,6 +324,7 @@ pub struct Analysis {
     files: RwLock<Files>,
     pub vfs: Arc<Vfs>,
     runtime_types: RwLock<Arc<crate::runtime_types::RuntimeTypes>>,
+    native_state: RwLock<Arc<crate::native_state::NativeState>>,
     runtime_docs: RwLock<Arc<crate::runtime_docs::RuntimeDocs>>,
     clock: Instant,
     max_files: AtomicUsize,
@@ -343,6 +344,7 @@ impl Analysis {
             files: RwLock::new(Files::default()),
             vfs: Arc::new(Vfs::new()),
             runtime_types: RwLock::new(Arc::default()),
+            native_state: RwLock::new(Arc::default()),
             clock: Instant::now(),
             max_files: AtomicUsize::new(limits.max_files),
             max_bytes: AtomicUsize::new(limits.max_bytes),
@@ -417,6 +419,7 @@ impl Analysis {
             .ok_or(SnapshotError::BudgetExceeded)?;
         frozen.snapshot_next_id.store(next_id, Ordering::Relaxed);
         *frozen.runtime_types.write() = self.runtime_types();
+        *frozen.native_state.write() = self.native_state.read().clone();
         *frozen.runtime_docs.write() = self.runtime_docs();
         {
             let mut files = frozen.files.write();
@@ -498,6 +501,29 @@ impl Analysis {
 
     pub fn runtime_types(&self) -> Arc<crate::runtime_types::RuntimeTypes> {
         self.runtime_types.read().clone()
+    }
+
+    /// Application publishes only a completed, identity-verified trusted library index.
+    /// Passing NativeState::default() revokes generated skeleton authority.
+    pub fn set_native_skeletons(&self, state: crate::native_state::NativeState) {
+        assert!(!self.frozen, "cannot mutate an analysis snapshot");
+        *self.native_state.write() = Arc::new(state);
+        self.resolver.invalidate();
+        let mut files = self.files.write();
+        let compiled: Vec<_> = files
+            .by_path
+            .iter()
+            .filter(|(path, _)| path.starts_with("<typeshed>/@compiled"))
+            .map(|(path, id)| (path.clone(), *id))
+            .collect();
+        for (path, id) in compiled {
+            files.by_path.remove(&path);
+            files.evicted.remove(&id);
+            files.take(&id);
+        }
+        files.by_module.clear();
+        drop(files);
+        self.world_changed();
     }
 
     /// Replaces the interpreter's docstrings (see `runtime_docs`).
@@ -1121,6 +1147,11 @@ impl Analysis {
                 .unwrap_or("module")
                 .to_string()
         });
+        let native = self.native_state.read().clone();
+        if let Some(source) = native.source(&shown, path) {
+            let virtual_path = native.virtual_path(&shown, path, &source)?;
+            return self.insert_virtual(virtual_path, module_name, source.text.to_string(), true);
+        }
         let virtual_path = PathBuf::from(format!("<typeshed>/@compiled/{shown}.pyi"));
         let text = format!(
             "# {}\n{}",
@@ -1916,3 +1947,7 @@ mod candidate_tests {
         assert_eq!(&*live.text, "OLD = 1\n");
     }
 }
+
+#[cfg(test)]
+#[path = "native_skeleton_connected_tests.rs"]
+mod native_skeleton_connected_tests;
