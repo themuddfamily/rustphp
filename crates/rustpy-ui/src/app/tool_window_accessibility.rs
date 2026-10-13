@@ -406,6 +406,45 @@ mod tests {
     }
 
     #[test]
+    fn actual_resize_handle_does_not_consume_find_in_files_input() {
+        let (_root, mut app, ctx) = fixture();
+        frame(
+            &mut app,
+            &ctx,
+            0.2,
+            key_events(egui::Key::Num1, egui::Modifiers::ALT),
+        );
+        frame(&mut app, &ctx, 0.3, vec![]);
+        frame(
+            &mut app,
+            &ctx,
+            0.4,
+            key_events(egui::Key::Tab, egui::Modifiers::NONE),
+        );
+        let handle = egui::Id::new("project_panel").with("__resize");
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(handle));
+        frame(
+            &mut app,
+            &ctx,
+            0.5,
+            key_events(egui::Key::F, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
+        );
+        assert!(app.find_in_files.visible, "real shortcut opens Find in Files");
+        let width = app.layout.left_width;
+        let document = app.tabs[0].state.doc.text();
+        frame(
+            &mut app,
+            &ctx,
+            0.6,
+            key_events(egui::Key::ArrowRight, egui::Modifiers::NONE),
+        );
+        assert_eq!(app.layout.left_width, width);
+        assert!(app.find_in_files.visible);
+        assert_eq!(app.tabs[0].state.doc.text(), document);
+        assert!(!app.tabs[0].state.doc.can_undo());
+    }
+
+    #[test]
     fn actual_bound_keyboard_commands_resize_dock_and_name_toolbar_controls() {
         let (_root, mut app, ctx) = fixture();
         let original = app.tabs[0].state.doc.text();
