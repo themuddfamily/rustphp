@@ -200,11 +200,10 @@ impl<'a> Inferer<'a> {
             return None;
         }
         if let Some(ids) = file.scopes.resolve(scope, name) {
-            if let Some(id) = ids
-                .iter()
-                .rev()
-                .find(|id| file.scopes.binding(**id).is_definition())
-            {
+            if let Some(id) = ids.iter().rev().find(|id| {
+                file.scopes.binding(**id).is_definition()
+                    && self.import_fallback_binding_is_live(file, **id)
+            }) {
                 return Some(Definition {
                     file: file.clone(),
                     binding: *id,
@@ -246,11 +245,10 @@ impl<'a> Inferer<'a> {
     ) -> Option<Definition> {
         let scope = module.scopes.module_scope();
         let ids = module.scopes.bindings_in(scope, name);
-        if let Some(id) = ids
-            .iter()
-            .rev()
-            .find(|id| module.scopes.binding(**id).is_definition())
-        {
+        if let Some(id) = ids.iter().rev().find(|id| {
+            module.scopes.binding(**id).is_definition()
+                && self.import_fallback_binding_is_live(module, **id)
+        }) {
             return Some(Definition {
                 file: module.clone(),
                 binding: *id,
@@ -270,6 +268,159 @@ impl<'a> Inferer<'a> {
             }
         }
         None
+    }
+
+    /// Selects only statically decidable import-only try/except paths. Arbitrary
+    /// executable bodies and unknown exception handlers retain all bindings.
+    fn import_fallback_binding_is_live(&self, file: &FileInfo, id: BindingId) -> bool {
+        let binding = file.scopes.binding(id);
+        let root = file.parse.syntax_node();
+        let start = match root.covering_element(binding.node_range) {
+            rustpy_syntax::rowan::NodeOrToken::Node(node) => node,
+            rustpy_syntax::rowan::NodeOrToken::Token(token) => {
+                let Some(parent) = token.parent() else {
+                    return true;
+                };
+                parent
+            }
+        };
+        for node in start.ancestors() {
+            let Some(statement) = ast::TryStmt::cast(node) else {
+                continue;
+            };
+            let Some(body) = statement.body() else {
+                continue;
+            };
+            let handlers: Vec<_> = statement.except_clauses().collect();
+            if handlers.len() != 1 || handlers[0].is_star() {
+                continue;
+            }
+            let Some(ast::Expr::Name(exception)) = handlers[0].exception_type() else {
+                continue;
+            };
+            let exception_name = exception.name_text();
+            if !matches!(
+                exception_name.as_str(),
+                "ImportError" | "ModuleNotFoundError"
+            ) || file
+                .scopes
+                .resolve(binding.scope, &exception_name)
+                .is_some()
+            {
+                continue;
+            }
+            let statements: Vec<_> = body.statements().collect();
+            if statements.is_empty() {
+                continue;
+            }
+            // Validate the whole syntax before using sequential import authority.
+            if statements
+                .iter()
+                .any(|s| !matches!(s, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_)))
+            {
+                continue;
+            }
+            let mut failure: Option<TextSize> = None;
+            let mut decided = true;
+            for import in statements {
+                if failure.is_some() {
+                    break;
+                }
+                match import {
+                    ast::Stmt::Import(import) => {
+                        for alias in import.aliases() {
+                            if self.db.module(&alias.name()).is_none() {
+                                failure = Some(alias.text_range().start());
+                                break;
+                            }
+                        }
+                    }
+                    ast::Stmt::ImportFrom(import)
+                        if !import.is_star() && exception_name == "ImportError" =>
+                    {
+                        let module_name = import.module_path();
+                        let Some(module) = self.db.module_relative(
+                            file,
+                            import.level(),
+                            module_name.trim_start_matches('.'),
+                        ) else {
+                            failure = Some(import.text_range().start());
+                            break;
+                        };
+                        for alias in import.aliases() {
+                            let name = alias.name();
+                            let definitions = module
+                                .scopes
+                                .bindings_in(module.scopes.module_scope(), &name);
+                            if !definitions.is_empty() {
+                                // A re-export might itself fail. Do not assume that
+                                // syntactic binding existence proves import success.
+                                if definitions.iter().any(|id| {
+                                    matches!(
+                                        module.scopes.binding(*id).kind,
+                                        BindingKind::Import(_)
+                                    )
+                                }) {
+                                    decided = false;
+                                    break;
+                                }
+                                continue;
+                            }
+                            if !module
+                                .scopes
+                                .bindings_in(module.scopes.module_scope(), "__getattr__")
+                                .is_empty()
+                                || !module
+                                    .scopes
+                                    .scope(module.scopes.module_scope())
+                                    .star_imports
+                                    .is_empty()
+                            {
+                                decided = false;
+                                break;
+                            }
+                            let full = if module_name.trim_start_matches('.').is_empty() {
+                                name
+                            } else {
+                                format!("{}.{}", module_name.trim_start_matches('.'), name)
+                            };
+                            if self
+                                .db
+                                .module_relative(file, import.level(), &full)
+                                .is_none()
+                            {
+                                failure = Some(alias.text_range().start());
+                                break;
+                            }
+                        }
+                    }
+                    _ => {
+                        decided = false;
+                        break;
+                    }
+                }
+            }
+            if !decided {
+                continue;
+            }
+            if body.text_range().contains_range(binding.node_range)
+                && failure.is_some_and(|start| binding.node_range.start() >= start)
+            {
+                return false;
+            }
+            if handlers[0].text_range().contains_range(binding.node_range) && failure.is_none() {
+                return false;
+            }
+            if statement
+                .else_clause()
+                .and_then(|e| e.body())
+                .is_some_and(|b| b.text_range().contains_range(binding.node_range))
+                && failure.is_some()
+            {
+                return false;
+            }
+        }
+        true
     }
 
     /// Follows import bindings to the ultimate definition (for navigation).
@@ -434,6 +585,9 @@ impl<'a> Inferer<'a> {
         id: BindingId,
         b: &crate::scope::Binding,
     ) -> Type {
+        if !self.import_fallback_binding_is_live(file, id) {
+            return Type::Never;
+        }
         match &b.kind {
             BindingKind::Import(info) => {
                 let module = info.module.trim_start_matches('.');
@@ -1089,6 +1243,9 @@ impl<'a> Inferer<'a> {
                 let Some(callee) = c.callee() else {
                     return Type::Unknown;
                 };
+                if let Some(imported) = self.literal_dynamic_import(file, c) {
+                    return imported;
+                }
                 let callee_ty = self.type_of_expr(file, &callee);
                 // Special forms.
                 if let ast::Expr::Name(n) = &callee {
@@ -1547,6 +1704,164 @@ impl<'a> Inferer<'a> {
     // ----- calls ------------------------------------------------------------------
 
     /// Inferred positional, generator and named argument types for a call.
+    /// Literal imports are resolved without executing user code. Only the actual
+    /// standard-library callable qualifies; spelling alone is never authority.
+    fn literal_dynamic_import(&self, file: &Arc<FileInfo>, call: &ast::CallExpr) -> Option<Type> {
+        let callee = call.callee()?;
+        let (module, function) = match &callee {
+            ast::Expr::Name(n) => {
+                let def =
+                    self.resolve_name(file, self.scope_of(file, n.syntax()), &n.name_text())?;
+                let def = self.follow_imports(def);
+                (def.file.clone(), def.binding().name.to_string())
+            }
+            ast::Expr::Attribute(a) => {
+                let Type::Module(id) = self.type_of_expr(file, &a.object()?) else {
+                    return None;
+                };
+                (self.db.file(id)?, a.attr_text())
+            }
+            _ => return None,
+        };
+        let canonical = module.module_name.as_deref()?;
+        if !module.path.starts_with("<typeshed>") {
+            return None;
+        }
+        let import_module = canonical == "importlib" && function == "import_module";
+        let builtin_import = canonical == "builtins" && function == "__import__";
+        if !import_module && !builtin_import {
+            return None;
+        }
+        let args = call.arg_list()?;
+        if args
+            .args()
+            .any(|a| !matches!(a, ast::AnyArg::Positional(_) | ast::AnyArg::Keyword(_)))
+        {
+            return Some(Type::Unknown);
+        }
+        let positional: Vec<_> = args.positional().collect();
+        let names: &[&str] = if import_module {
+            &["name", "package"]
+        } else {
+            &["name", "globals", "locals", "fromlist", "level"]
+        };
+        if positional.len() > names.len() {
+            return Some(Type::Unknown);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for keyword in args.keywords() {
+            let name = keyword.name_text();
+            let Some(index) = names.iter().position(|allowed| *allowed == name) else {
+                return Some(Type::Unknown);
+            };
+            if index < positional.len() || !seen.insert(name) {
+                return Some(Type::Unknown);
+            }
+        }
+        let argument = |index: usize, name: &str| -> Option<ast::Expr> {
+            let keyword: Vec<_> = args.keywords().filter(|k| k.name_text() == name).collect();
+            if keyword.len() > 1 || (positional.get(index).is_some() && !keyword.is_empty()) {
+                return None;
+            }
+            positional
+                .get(index)
+                .cloned()
+                .or_else(|| keyword.first().and_then(|k| k.value()))
+        };
+        let Some(ast::Expr::String(name)) = argument(0, "name") else {
+            return Some(Type::Unknown);
+        };
+        if name.is_bytes() {
+            return Some(Type::Unknown);
+        }
+        let mut name = name.value();
+        if name.is_empty() {
+            return Some(Type::Unknown);
+        }
+        if import_module {
+            if positional.len() > 2
+                || args
+                    .keywords()
+                    .any(|k| !matches!(k.name_text().as_str(), "name" | "package"))
+            {
+                return Some(Type::Unknown);
+            }
+            let level = name.bytes().take_while(|b| *b == b'.').count();
+            if level > 0 {
+                let Some(ast::Expr::String(package)) = argument(1, "package") else {
+                    return Some(Type::Unknown);
+                };
+                if package.is_bytes() {
+                    return Some(Type::Unknown);
+                }
+                let package = package.value();
+                let mut parts: Vec<_> = package.split('.').collect();
+                if parts.iter().any(|p| p.is_empty()) || level > parts.len() {
+                    return Some(Type::Unknown);
+                }
+                parts.truncate(parts.len() - level + 1);
+                let tail = &name[level..];
+                let mut resolved = parts.join(".");
+                if !tail.is_empty() {
+                    resolved.push('.');
+                    resolved.push_str(tail);
+                }
+                name = resolved;
+            }
+        } else {
+            // A globals-dependent relative builtin import is deliberately unknown.
+            if positional.len() > 5
+                || args.keywords().any(|k| {
+                    !matches!(
+                        k.name_text().as_str(),
+                        "name" | "globals" | "locals" | "fromlist" | "level"
+                    )
+                })
+            {
+                return Some(Type::Unknown);
+            }
+            if let Some(level) = argument(4, "level") {
+                if level.syntax().text() != "0" {
+                    return Some(Type::Unknown);
+                }
+            }
+            let fromlist = match argument(3, "fromlist") {
+                None => false,
+                Some(ast::Expr::Tuple(t)) => {
+                    if t.elements()
+                        .any(|e| !matches!(e, ast::Expr::String(s) if !s.is_bytes()))
+                    {
+                        return Some(Type::Unknown);
+                    }
+                    t.elements().next().is_some()
+                }
+                Some(ast::Expr::List(t)) => {
+                    if t.elements()
+                        .any(|e| !matches!(e, ast::Expr::String(s) if !s.is_bytes()))
+                    {
+                        return Some(Type::Unknown);
+                    }
+                    t.elements().next().is_some()
+                }
+                _ => return Some(Type::Unknown),
+            };
+            // Importing a dotted name must first resolve that entire name, even
+            // when the builtin returns its top-level package.
+            if self.db.module(&name).is_none() {
+                return Some(Type::Unknown);
+            }
+            if !fromlist {
+                name = name.split('.').next()?.to_owned();
+            }
+        }
+        Some(
+            self.db
+                .module(&name)
+                .map(|m| Type::Module(m.id))
+                .unwrap_or(Type::Unknown),
+        )
+    }
+
     /// Unpacked `*args` and `**kwargs` are omitted, as their arity and names
     /// may be unknown. The result can be passed to overload selection.
     pub fn call_args(
