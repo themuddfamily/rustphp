@@ -1146,4 +1146,136 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn actual_project_activation_tab_traverses_to_editor_tab_and_its_menu() {
+        fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+            vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                },
+            ]
+        }
+        fn frame(
+            app: &mut IdeApp,
+            ctx: &egui::Context,
+            time: f64,
+            events: Vec<egui::Event>,
+        ) -> egui::accesskit::TreeUpdate {
+            let mut native_frame = eframe::Frame::_new_kittest();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 850.0))),
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(app, ui, &mut native_frame),
+            );
+            let update = output.platform_output.accesskit_update.clone().unwrap();
+            output.drop_without_applying_deltas();
+            update
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("π.py");
+        std::fs::write(&path, "π = 1\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(directory.path());
+        let mut app = IdeApp::new(settings, Some(directory.path().into()));
+        app.open_file(&path);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        frame(&mut app, &ctx, 0.0, vec![]);
+        frame(&mut app, &ctx, 0.1, vec![]);
+        let identity = app.tabs[app.active.unwrap()].state.doc.identity();
+        let version = app.tabs[app.active.unwrap()].state.doc.version();
+        frame(
+            &mut app,
+            &ctx,
+            0.2,
+            key(
+                egui::Key::Num1,
+                egui::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+            ),
+        );
+        frame(&mut app, &ctx, 0.3, vec![]);
+        assert!(
+            ProjectTree::has_focus(&ctx),
+            "real Alt+1 activates the actual Project tree"
+        );
+        let tree_selection = app.project.as_ref().unwrap().tree.selected.clone();
+        let update = frame(
+            &mut app,
+            &ctx,
+            0.4,
+            key(egui::Key::Tab, egui::Modifiers::NONE),
+        );
+        assert!(
+            !ProjectTree::has_focus(&ctx),
+            "ordinary Tab must leave the tree focus owner"
+        );
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(id, node)| node.role() == egui::accesskit::Role::Tab
+                    && node.label().is_some_and(|label| label.contains("π.py"))
+                    && ctx
+                        .memory(|memory| memory.focused())
+                        .is_some_and(|focus| focus.accesskit_id() == *id)),
+            "the next real component is the actual editor tab, not forced tab focus"
+        );
+        frame(
+            &mut app,
+            &ctx,
+            0.5,
+            key(
+                egui::Key::F10,
+                egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    alt: true,
+                    ..Default::default()
+                },
+            ),
+        );
+        let menu = frame(&mut app, &ctx, 0.6, vec![]);
+        let labels: Vec<_> = menu
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label())
+            .collect();
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("Close Other Tabs")),
+            "actual Tab menu opens: {labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|label| label.contains("New Directory")),
+            "the Project menu must not retain the chord: {labels:?}"
+        );
+        assert_eq!(app.project.as_ref().unwrap().tree.selected, tree_selection);
+        assert_eq!(app.tabs[app.active.unwrap()].state.doc.identity(), identity);
+        assert_eq!(app.tabs[app.active.unwrap()].state.doc.version(), version);
+        assert!(!app.tabs[app.active.unwrap()].state.doc.can_undo());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "π = 1\n");
+    }
 }
