@@ -27,6 +27,8 @@ pub struct EditorConfigProps {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IdeCodeStyle {
     pub wrap_on_typing: Option<bool>,
+    /// None inherits the IDE guides; Some(empty) explicitly clears them.
+    pub visual_guides: Option<Vec<usize>>,
     pub formatter_enabled: Option<bool>,
     pub blank_lines_top_level: Option<usize>,
     pub blank_lines_in_class: Option<usize>,
@@ -47,6 +49,9 @@ impl IdeCodeStyle {
         };
         Self {
             wrap_on_typing: boolean("ij_wrap_on_typing"),
+            visual_guides: values
+                .get("ij_visual_guides")
+                .and_then(|v| parse_visual_guides(v)),
             formatter_enabled: boolean("ij_formatter_enabled"),
             blank_lines_top_level: python
                 .then(|| number("ij_python_blank_lines_around_top_level_classes_functions"))
@@ -61,6 +66,24 @@ impl IdeCodeStyle {
             },
         }
     }
+}
+
+/// Matches upstream VisualGuidesAccessor: comma-separated signed 32-bit columns,
+/// malformed/negative entries discarded, explicit empty list permitted. `unset`
+/// inherits instead of clearing. Bound adversarial lists before allocating.
+fn parse_visual_guides(value: &str) -> Option<Vec<usize>> {
+    if value.eq_ignore_ascii_case("unset") || value.split(',').take(129).count() > 128 {
+        return None;
+    }
+    let mut guides: Vec<_> = value
+        .split(',')
+        .filter_map(|part| part.trim().parse::<i32>().ok())
+        .filter(|column| *column >= 0)
+        .map(|column| column as usize)
+        .collect();
+    guides.sort_unstable();
+    guides.dedup();
+    Some(guides)
 }
 
 struct Section {
@@ -242,6 +265,7 @@ pub fn resolve(file: &Path) -> EditorConfigProps {
         .extension()
         .is_some_and(|e| matches!(e.to_str(), Some("py" | "pyi" | "pyx" | "pxd")));
     let known = [
+        "ij_visual_guides",
         "ij_wrap_on_typing",
         "ij_formatter_enabled",
         "ij_python_blank_lines_around_top_level_classes_functions",
@@ -435,5 +459,41 @@ mod ide_tests {
         assert_eq!(nested.ide.blank_lines_in_class, Some(2));
         assert_eq!(nested.ide.blank_lines_top_level, None);
         assert_eq!(nested.ide.formatter_enabled, None);
+    }
+}
+
+#[cfg(test)]
+mod visual_guides_tests {
+    use super::*;
+    #[test]
+    fn guides_match_upstream_empty_invalid_and_bounded_list_semantics() {
+        assert_eq!(
+            parse_visual_guides("79, 80,80,0,bad,-1,+120"),
+            Some(vec![0, 79, 80, 120])
+        );
+        assert_eq!(parse_visual_guides(""), Some(vec![]));
+        assert_eq!(parse_visual_guides("bad,-1,2147483648"), Some(vec![]));
+        assert_eq!(parse_visual_guides("UnSeT"), None);
+        assert_eq!(parse_visual_guides(&vec!["1"; 129].join(",")), None);
+    }
+    #[test]
+    fn guides_nested_clear_unset_and_unknown_retention() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join(".editorconfig"),
+            "root=true\n[*]\nij_visual_guides=79,120\nij_unrecognized=keep\n",
+        )
+        .unwrap();
+        let dir = root.path().join("sub");
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("a.py");
+        assert_eq!(resolve(&file).ide.visual_guides, Some(vec![79, 120]));
+        std::fs::write(dir.join(".editorconfig"), "[*]\nij_visual_guides=\n").unwrap();
+        let empty = resolve(&file);
+        assert_eq!(empty.ide.visual_guides, Some(vec![]));
+        assert!(!empty.unsupported_ide.contains_key("ij_visual_guides"));
+        assert_eq!(empty.unsupported_ide["ij_unrecognized"], "keep");
+        std::fs::write(dir.join(".editorconfig"), "[*]\nij_visual_guides=unset\n").unwrap();
+        assert_eq!(resolve(&file).ide.visual_guides, None);
     }
 }

@@ -1202,7 +1202,7 @@ pub fn show(
         // ---- indent guides & right margin ----------------------------------
         if cfg.settings.show_right_margin {
             // The file's margin: EditorConfig `max_line_length` overrides the setting.
-            for column in super::hard_wrap::visual_guide_columns(cfg.opts.right_margin, &cfg.settings.visual_guides) {
+            for column in super::hard_wrap::visual_guide_columns(cfg.opts.right_margin, cfg.opts.visual_guides.as_deref().unwrap_or(&cfg.settings.visual_guides)) {
                 let x = text_origin.x + column as f32 * char_w;
                 painter.line_segment([Pos2::new(x, clip.top()), Pos2::new(x, clip.bottom())], Stroke::new(1.0, rgb(cfg.scheme.editor.right_margin)));
             }
@@ -3354,6 +3354,127 @@ mod clone_caret_gesture_tests {
         );
         settings.show_right_margin = false;
         assert!(guide_xs(&settings, &mut state, &mut view).is_empty());
+    }
+
+    #[test]
+    fn actual_view_imports_editorconfig_guides_without_mutating_global_settings_or_source() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fixture.py");
+        let config = root.path().join(".editorconfig");
+        let source = "\tπ = '🙂'\n";
+        std::fs::write(&path, source).unwrap();
+        std::fs::write(
+            &config,
+            "root=true\n[*]\nmax_line_length=40\nij_visual_guides=20,30,30,0\n",
+        )
+        .unwrap();
+        let mut state = EditorState::from_text(source, super::super::Language::Python);
+        state.path = Some(path.clone());
+        let original_carets = state.carets.clone();
+        let original_version = state.doc.version();
+        let mut settings = EditorSettings {
+            right_margin: 120,
+            visual_guides: vec![120, 79, 80, 80, 0],
+            ..Default::default()
+        };
+        let scheme = ColorScheme::darcula();
+        let theme = UiTheme::dark();
+
+        let keymap = Keymap::default_keymap();
+        let mut view = EditorView::new(egui::Id::new("reader-fold-test"));
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let guide_xs = |settings: &EditorSettings,
+                        state: &mut EditorState,
+                        view: &mut EditorView| {
+            let opts = super::super::indent_options::file_edit_options(settings, state).0;
+            let cfg = ViewConfig {
+                scheme: &scheme,
+                theme: &theme,
+                settings,
+                opts: &opts,
+                keymap: &keymap,
+                font_size: 14.0,
+                search_highlights: &[],
+                request_focus: false,
+                run_lines: &[],
+                line_changes: &[],
+                breakpoints: &[],
+                exec_line: None,
+                inline_values: &[],
+                bookmarks: &[],
+                gutter_markers: &[],
+                gutter_quick_fixes: &[],
+                code_vision: None,
+                annotations: None,
+                coverage: &[],
+                keyboard: false,
+            };
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    show(ui, state, view, &cfg);
+                },
+            );
+            let mut xs = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::LineSegment { points, stroke }
+                        if stroke.color == rgb(scheme.editor.right_margin)
+                            && points[0].x == points[1].x
+                            && points[1].y - points[0].y > 100.0 =>
+                    {
+                        Some(points[0].x)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            xs.sort_by(f32::total_cmp);
+            output.drop_without_applying_deltas();
+            xs
+        };
+        let xs = guide_xs(&settings, &mut state, &mut view);
+        assert_eq!(
+            xs.len(),
+            3,
+            "file guides20/30 plus margin40, not global79/80/120"
+        );
+        let char_w = ctx.fonts_mut(|fonts| {
+            fonts.glyph_width(&FontId::new(14.0, mono_family(false, false)), 'M')
+        });
+        assert!((xs[1] - xs[0] - 10.0 * char_w).abs() < 0.1);
+        assert!((xs[2] - xs[1] - 10.0 * char_w).abs() < 0.1);
+        std::fs::write(
+            &config,
+            "root=true\n[*]\nmax_line_length=40\nij_visual_guides=\n",
+        )
+        .unwrap();
+        rustpy_settings::editorconfig::invalidate_cache();
+        let cleared = guide_xs(&settings, &mut state, &mut view);
+        assert_eq!(
+            cleared.len(),
+            1,
+            "empty clears auxiliary guides but retains margin"
+        );
+        assert!((cleared[0] - xs[2]).abs() < 0.1);
+        std::fs::write(
+            &config,
+            "root=true\n[*]\nmax_line_length=40\nij_visual_guides=unset\n",
+        )
+        .unwrap();
+        rustpy_settings::editorconfig::invalidate_cache();
+        assert_eq!(guide_xs(&settings, &mut state, &mut view).len(), 4);
+        assert_eq!(settings.visual_guides, vec![120, 79, 80, 80, 0]);
+        settings.show_right_margin = false;
+        assert!(guide_xs(&settings, &mut state, &mut view).is_empty());
+        assert_eq!(state.doc.text(), source);
+        assert_eq!(state.carets, original_carets);
+        assert_eq!(state.doc.version(), original_version);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
 
     #[test]

@@ -234,6 +234,8 @@ pub struct EditOptions {
     pub close_triple_quotes: bool,
     /// Right margin / hard wrap column (EditorConfig `max_line_length` overrides the setting).
     pub right_margin: usize,
+    /// File-specific EditorConfig guides; None preserves the global setting.
+    pub visual_guides: Option<Vec<usize>>,
     /// Insert safe physical line breaks while typing at the file margin.
     pub wrap_on_typing: bool,
 }
@@ -261,6 +263,7 @@ impl Default for EditOptions {
             jump_outside_brackets_with_tab: true,
             close_triple_quotes: true,
             right_margin: 120,
+            visual_guides: None,
             wrap_on_typing: false,
         }
     }
@@ -292,6 +295,7 @@ impl EditOptions {
             jump_outside_brackets_with_tab: e.jump_outside_brackets_with_tab,
             close_triple_quotes: e.auto_close_triple_quotes,
             right_margin: e.right_margin,
+            visual_guides: None,
             wrap_on_typing: e.wrap_on_typing,
         }
     }

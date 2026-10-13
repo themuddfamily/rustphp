@@ -84,6 +84,7 @@ pub fn apply_file_indent(
     if let Some(n) = ec.max_line_length {
         opts.right_margin = n;
     }
+    opts.visual_guides = ec.ide.visual_guides.clone();
     if let Some(wrap) = ec.ide.wrap_on_typing {
         opts.wrap_on_typing = wrap;
     }
