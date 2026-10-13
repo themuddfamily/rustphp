@@ -130,13 +130,7 @@ impl IdeApp {
                     return;
                 }
             };
-        let revision = match crate::editor::save_actions::checked_write(
-            &self.file_vfs(),
-            &path,
-            plan.bytes(),
-            baseline,
-            self.editor_read_limits(),
-        ) {
+        let revision = match self.checked_editor_write(&path, plan.bytes(), baseline) {
             Ok(revision) => revision,
             Err(error) => {
                 self.set_status(format!("Cannot convert {}: {error}", path.display()));

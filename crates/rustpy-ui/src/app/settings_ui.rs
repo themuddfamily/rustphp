@@ -398,6 +398,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
             old.appearance != new.appearance
                 || old.reopen_last_project != new.reopen_last_project
                 || old.confirm_exit != new.confirm_exit
+                || old.save_synchronization != new.save_synchronization
                 || old.show_tips_on_startup != new.show_tips_on_startup
                 || old.open_project_in() != new.open_project_in()
         }
@@ -1644,6 +1645,7 @@ impl IdeApp {
                 }
             }
         });
+        self.save_synchronization_settings_ui(ui);
     }
 
     fn page_keymap(&mut self, ui: &mut egui::Ui) {

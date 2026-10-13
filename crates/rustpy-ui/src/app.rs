@@ -100,6 +100,7 @@ mod remotes_dialog;
 mod rename_ui;
 mod run_launch;
 mod save_pipeline;
+mod save_synchronization;
 #[cfg(test)]
 mod save_pipeline_tests;
 mod save_ui;
@@ -675,6 +676,7 @@ pub struct IdeApp {
         std::collections::HashMap<rustpy_text::DocumentId, file_permissions::FilePermissionState>,
     permission_viewers: std::collections::HashSet<rustpy_text::DocumentId>,
     permissions_window_focused: bool,
+    save_synchronization: save_synchronization::SaveSynchronization,
     observed_revisions:
         std::collections::HashMap<PathBuf, Option<rustpy_core::vfs::ContentRevision>>,
     vfs: Arc<rustpy_core::vfs::Vfs>,
@@ -898,6 +900,7 @@ impl IdeApp {
             file_permissions: Default::default(),
             permission_viewers: Default::default(),
             permissions_window_focused: false,
+            save_synchronization: Default::default(),
             observed_revisions: Default::default(),
             vfs: Arc::new(rustpy_core::vfs::Vfs::new()),
             fs_overflow: Default::default(),
@@ -12340,6 +12343,7 @@ impl eframe::App for IdeApp {
         self.dialogs(&ctx);
         self.draw_exit_prompt(&ctx);
         self.background_ui(&ctx);
+        self.save_synchronization_tick(&ctx);
         {
             let theme = self.theme.clone();
             let keymap = self.keymap.clone();

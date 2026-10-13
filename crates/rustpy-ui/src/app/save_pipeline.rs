@@ -336,32 +336,30 @@ impl IdeApp {
             self.set_status(format!("Cannot save {}: {error}", path.display()));
             return false;
         }
-        let revision = match crate::editor::save_actions::checked_write(
-            &self.file_vfs(),
-            &path,
-            prepared.plan.bytes(),
-            prepared.baseline,
-            self.editor_read_limits(),
-        ) {
-            Ok(revision) => revision,
-            Err(error) => {
-                self.set_status(format!("Cannot save {}: {error}", path.display()));
-                if error.kind() == std::io::ErrorKind::AlreadyExists {
-                    let observed = match self.file_vfs().read(&path, self.editor_read_limits()) {
-                        Ok(snapshot) => Some(Some(snapshot.revision)),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
-                        Err(_) => None,
-                    };
-                    if let Some(observed) = observed {
-                        self.observed_revisions.insert(path.clone(), observed);
+        let revision =
+            match self.checked_editor_write(&path, prepared.plan.bytes(), prepared.baseline) {
+                Ok(revision) => revision,
+                Err(error) => {
+                    self.set_status(format!("Cannot save {}: {error}", path.display()));
+                    if error.kind() == std::io::ErrorKind::AlreadyExists {
+                        let observed = match self.file_vfs().read(&path, self.editor_read_limits())
+                        {
+                            Ok(snapshot) => Some(Some(snapshot.revision)),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                Some(None)
+                            }
+                            Err(_) => None,
+                        };
+                        if let Some(observed) = observed {
+                            self.observed_revisions.insert(path.clone(), observed);
+                        }
+                        if matches!(self.dialog, Dialog::None) {
+                            self.dialog = Dialog::ExternalChange(path.clone());
+                        }
                     }
-                    if matches!(self.dialog, Dialog::None) {
-                        self.dialog = Dialog::ExternalChange(path.clone());
-                    }
+                    return false;
                 }
-                return false;
-            }
-        };
+            };
         let tab = &mut self.tabs[index];
         if let Err(error) = tab.state.commit_prepared_save(prepared.plan) {
             self.set_status(format!("Cannot publish saved {}: {error}", path.display()));

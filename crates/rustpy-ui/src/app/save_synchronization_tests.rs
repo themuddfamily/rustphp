@@ -161,8 +161,10 @@ fn pending_notebook_model_is_saved_and_active_transactions_defer_publication() {
     assert!(!fixture.app.tabs[0].state.doc.is_modified());
     fixture.frame(0.1, true, vec![]);
     fixture.frame(1.1, true, vec![]);
-    let saved =
-        rustpy_notebook::Notebook::parse(&std::fs::read_to_string(&fixture.path).unwrap()).unwrap();
+    let saved: rustpy_notebook::Notebook = std::fs::read_to_string(&fixture.path)
+        .unwrap()
+        .parse()
+        .unwrap();
     assert_eq!(saved.cells[0].source, "print('π😀')");
     assert!(!fixture.app.tabs[0].notebook.as_ref().unwrap().dirty);
     let mut plain = Fixture::new("scope.txt", b"original");
@@ -263,4 +265,55 @@ fn activation_uses_existing_reconciliation_and_settings_own_dirty_page() {
         &old,
         &fixture.app.settings
     ));
+}
+
+#[test]
+fn actual_manual_sync_reload_and_backup_open_preserve_source_authority() {
+    let mut fixture = Fixture::new("manual.txt", b"original\r\n");
+    std::fs::write(&fixture.path, "external π\r\n").unwrap();
+    fixture.app.handle_action(Action::Synchronize, &fixture.ctx);
+    assert_eq!(fixture.app.tabs[0].state.doc.text(), "external π\n");
+    assert!(!fixture.app.tabs[0].state.doc.is_modified());
+    fixture.edit("editor 😀\n");
+    std::fs::write(&fixture.path, b"new external\r\n").unwrap();
+    fixture.app.handle_action(Action::Synchronize, &fixture.ctx);
+    assert!(matches!(fixture.app.dialog, Dialog::ExternalChange(_)));
+    assert_eq!(fixture.app.tabs[0].state.doc.text(), "editor 😀\n");
+    fixture
+        .app
+        .handle_action(Action::ReloadFromDisk, &fixture.ctx);
+    assert_eq!(fixture.app.tabs[0].state.doc.text(), "new external\n");
+    assert!(!fixture.app.tabs[0].state.doc.is_modified());
+    fixture.app.dialog = Dialog::None;
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_BACKUP_ROOT.with(|value| *value.borrow_mut() = None);
+        }
+    }
+    let _reset = Reset;
+    let root = fixture.dir.path().join("backups");
+    TEST_BACKUP_ROOT.with(|value| *value.borrow_mut() = Some(root.clone()));
+    fixture.app.settings.save_synchronization.backup_before_save = true;
+    fixture.edit("saved 😀\n");
+    fixture.app.handle_action(Action::SaveAll, &fixture.ctx);
+    assert_eq!(
+        std::fs::read(&fixture.path).unwrap(),
+        "saved 😀\r\n".as_bytes()
+    );
+    let backup =
+        crate::editor::file_backups::backup_path(&root, &fixture.path, b"new external\r\n");
+    assert_eq!(std::fs::read(&backup).unwrap(), b"new external\r\n");
+    fixture.app.open_file(&backup);
+    let index = fixture.app.active.unwrap();
+    assert_eq!(
+        fixture.app.tabs[index].state.path.as_deref(),
+        Some(backup.as_path())
+    );
+    assert_eq!(fixture.app.tabs[index].state.doc.text(), "new external\n");
+    assert!(!fixture.app.tabs[index].state.doc.is_modified());
+    assert_eq!(
+        std::fs::read(&fixture.path).unwrap(),
+        "saved 😀\r\n".as_bytes()
+    );
 }
