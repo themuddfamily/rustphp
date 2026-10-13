@@ -568,4 +568,35 @@ mod tests {
                 .all(|s| i.content.start() <= s.range.start() && s.range.end() <= i.content.end()));
         }
     }
+    #[test]
+    fn decoded_escape_offsets_and_octal_fragment_value_are_source_authoritative() {
+        let raw = r#"{\"π\":\u0031}\n"#;
+        let (decoded, map) = decoded_map(raw, false);
+        assert_eq!(decoded, "{\"π\":1}\n");
+        assert_eq!(map.len(), decoded.len());
+        let one = decoded.find('1').unwrap();
+        assert_eq!(&raw[map[one].0..map[one].1], r"\u0031");
+        assert_eq!(decoded_map(r"\012", false).0, "\n");
+        assert_eq!(decoded_map(r"\u0031", true).0, r"\u0031");
+        let state = state(r"x='\012'");
+        let i = target(
+            &state.doc.text(),
+            &rustpy_syntax::parse(&state.doc.text()),
+            TextSize::new(3),
+            Language::Json,
+        )
+        .unwrap();
+        assert_eq!(Fragment::open(&state, i).unwrap().text, "\n");
+    }
+    #[test]
+    fn directives_use_real_comments_and_cover_parenthesized_statement_only() {
+        let text = "# language=json\nx=(\n    '{}'\n)\ny='not injected'\n";
+        let editor = state(text);
+        let found = discover(text, &rustpy_syntax::parse(text), None, &editor);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].language, Language::Json);
+        let text = "x='''\n# language=json\nnot a directive\n'''\ny='not injected'";
+        let editor = state(text);
+        assert!(discover(text, &rustpy_syntax::parse(text), None, &editor).is_empty());
+    }
 }
