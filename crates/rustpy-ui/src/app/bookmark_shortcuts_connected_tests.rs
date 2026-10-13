@@ -76,7 +76,7 @@ fn line(app: &IdeApp) -> usize {
 fn actual_ctrl_zero_one_nine_distinguish_first_second_line_and_file_same_path() {
     let (_root, mut app, ctx, path) = fixture();
     app.bookmarks = vec![
-        bookmark(&path, 0, '0', BookmarkKind::Line),
+        bookmark(&path, 1, '0', BookmarkKind::Line),
         bookmark(&path, 2, '1', BookmarkKind::Line),
         bookmark(&path, 0, '9', BookmarkKind::File),
     ];
@@ -88,7 +88,7 @@ fn actual_ctrl_zero_one_nine_distinguish_first_second_line_and_file_same_path() 
     assert_eq!(
         line(&app),
         0,
-        "Ctrl0 must navigate line-zero bookmark rather than reset zoom"
+        "Ctrl0 must navigate first-line bookmark rather than reset zoom"
     );
     frame(&mut app, &ctx, 0.06, digit(egui::Key::Num1));
     assert_eq!(line(&app), 1);
@@ -132,7 +132,7 @@ fn actual_numbered_keys_do_not_steal_modal_find_tree_or_global_popup_ownership()
     for owner in ["modal", "find", "tree", "popup"] {
         let (_root, mut app, ctx, path) = fixture();
         app.bookmarks
-            .push(bookmark(&path, 0, '0', BookmarkKind::Line));
+            .push(bookmark(&path, 1, '0', BookmarkKind::Line));
         let i = app.active.unwrap();
         app.tabs[i].state.go_to_line(3, Some(2));
         let caret = app.tabs[i].state.primary();
