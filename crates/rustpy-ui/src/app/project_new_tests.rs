@@ -191,4 +191,16 @@ fn actual_project_catalog_tracks_successful_save_and_queued_external_template_ev
     assert!(app.fs_events.as_ref().unwrap().is_empty());
     assert!(names(&app).contains(&"External π".to_owned()));
     assert!(!names(&app).contains(&"Saved project".to_owned()));
+    // A watcher may emit only the removed parent, which is no longer a directory.
+    let parent = root.path().join(".rustpy");
+    std::fs::remove_dir_all(&parent).unwrap();
+    tx.send(Ok(notify::Event::new(notify::EventKind::Remove(
+        notify::event::RemoveKind::Folder,
+    ))
+    .add_path(parent)))
+        .unwrap();
+    app.poll_fs_events(2.0);
+    assert!(app.fs_events.as_ref().unwrap().is_empty());
+    assert!(!names(&app).contains(&"External π".to_owned()));
+    assert!(names(&app).contains(&"TypeScript File".to_owned()));
 }

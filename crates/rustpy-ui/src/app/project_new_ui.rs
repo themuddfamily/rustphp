@@ -120,7 +120,7 @@ impl IdeApp {
         }
         stores.into_iter().any(|store| {
             let store = rustpy_core::vfs::normalize_path(&store);
-            path == store || (store.starts_with(&path) && path.is_dir())
+            path == store || store.starts_with(&path)
         })
     }
 
