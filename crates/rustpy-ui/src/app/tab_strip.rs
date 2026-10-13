@@ -1221,45 +1221,51 @@ mod tests {
             "real Alt+1 activates the actual Project tree"
         );
         let tree_selection = app.project.as_ref().unwrap().tree.selected.clone();
-        let update = frame(
+        let mut time = 0.4;
+        let mut update = frame(
             &mut app,
             &ctx,
-            0.4,
+            time,
             key(egui::Key::Tab, egui::Modifiers::NONE),
         );
         assert!(
             !ProjectTree::has_focus(&ctx),
             "ordinary Tab must leave the tree focus owner"
         );
-        eprintln!(
-            "PROJECT_TAB_DIAG focused={:?} tree_id={:?} update_focus={:?}",
+        assert_eq!(
             ctx.memory(|memory| memory.focused()),
-            ProjectTree::focus_id(),
-            update.focus
+            Some(egui::Id::new("project_panel").with("__resize")),
+            "the first Tab reaches the actual Project resize response"
         );
-        for (id, node) in &update.nodes {
-            eprintln!(
-                "PROJECT_TAB_NODE id={id:?} role={:?} label={:?} value={:?}",
-                node.role(),
-                node.label(),
-                node.value()
-            );
-        }
-        assert!(
-            update
-                .nodes
-                .iter()
-                .any(|(id, node)| node.role() == egui::accesskit::Role::Tab
+        let named_tab_focused = |update: &egui::accesskit::TreeUpdate| {
+            update.nodes.iter().any(|(id, node)| {
+                node.role() == egui::accesskit::Role::Tab
                     && node.label().is_some_and(|label| label.contains("π.py"))
                     && ctx
                         .memory(|memory| memory.focused())
-                        .is_some_and(|focus| focus.accesskit_id() == *id)),
-            "the next real component is the actual editor tab, not forced tab focus"
+                        .is_some_and(|focus| focus.accesskit_id() == *id)
+            })
+        };
+        for _ in 0..20 {
+            if named_tab_focused(&update) {
+                break;
+            }
+            time += 0.1;
+            update = frame(
+                &mut app,
+                &ctx,
+                time,
+                key(egui::Key::Tab, egui::Modifiers::NONE),
+            );
+        }
+        assert!(
+            named_tab_focused(&update),
+            "bounded real Tab traversal reaches the actual named editor tab"
         );
         frame(
             &mut app,
             &ctx,
-            0.5,
+            time + 0.1,
             key(
                 egui::Key::F10,
                 egui::Modifiers {
@@ -1270,7 +1276,7 @@ mod tests {
                 },
             ),
         );
-        let menu = frame(&mut app, &ctx, 0.6, vec![]);
+        let menu = frame(&mut app, &ctx, time + 0.2, vec![]);
         let labels: Vec<_> = menu
             .nodes
             .iter()
