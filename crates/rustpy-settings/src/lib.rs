@@ -156,6 +156,9 @@ pub struct EditorSettings {
     pub wrap_on_typing: bool,
     /// Navigate highlighted errors with F2 without including warnings.
     pub error_navigation_errors_only: bool,
+    /// Show shared Quick Documentation after a continuous pointer hover.
+    pub documentation_on_hover: bool,
+    pub documentation_delay_ms: u64,
     pub show_right_margin: bool,
     pub visual_guides: Vec<usize>,
     pub soft_wrap: bool,
@@ -295,6 +298,8 @@ impl Default for EditorSettings {
             right_margin: 120,
             wrap_on_typing: false,
             error_navigation_errors_only: false,
+            documentation_on_hover: true,
+            documentation_delay_ms: 600,
             show_right_margin: true,
             visual_guides: Vec::new(),
             soft_wrap: false,
