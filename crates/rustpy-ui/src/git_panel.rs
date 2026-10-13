@@ -2093,7 +2093,9 @@ mod tests {
                 let update = frame(panel, repo, ctx, key(egui::Key::Tab, egui::Modifiers::NONE));
                 let focused = ctx.memory(|memory| memory.focused());
                 if update.nodes.iter().any(|(id, node)| {
-                    node.label().is_some_and(|label| label.contains(target))
+                    node.label()
+                        .or_else(|| node.value())
+                        .is_some_and(|label| label.contains(target))
                         && focused.is_some_and(|focused| focused.accesskit_id() == *id)
                 }) {
                     return focused.unwrap();
@@ -2143,6 +2145,7 @@ mod tests {
         assert!(
             !update.nodes.iter().any(|(id, node)| node
                 .label()
+                .or_else(|| node.value())
                 .is_some_and(|label| label.contains("replacement.py"))
                 && ctx
                     .memory(|memory| memory.focused())
