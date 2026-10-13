@@ -26,6 +26,12 @@ pub(super) struct ProjectProblems {
     job: Option<TaskHandle<(Vec<FileErrors>, usize)>>,
     /// Explicit single-inspection run; None retains the existing Project Errors scope.
     inspection: Option<(String, Option<PathBuf>)>,
+    // Per-App, test-only pacing proves overlap without serializing the suite.
+    #[cfg(test)]
+    scan_gate: Option<(
+        std::sync::mpsc::SyncSender<()>,
+        std::sync::mpsc::Receiver<()>,
+    )>,
 }
 
 impl ProjectProblems {
@@ -65,6 +71,22 @@ pub(super) fn errors_of(
             (line, col, p.diagnostic)
         })
         .collect()
+}
+
+#[cfg(test)]
+fn pause_scan(
+    gate: Option<(
+        std::sync::mpsc::SyncSender<()>,
+        std::sync::mpsc::Receiver<()>,
+    )>,
+) -> rustpy_core::tasks::TaskResult<()> {
+    if let Some((entered, release)) = gate {
+        entered.send(()).map_err(|error| error.to_string())?;
+        release
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 // Exact currently emitted inspection codes: unknown entries never start a project walk.
@@ -193,12 +215,16 @@ impl IdeApp {
         inputs.type_hints = false;
         let selected_file = file.clone();
         let selected_code = code.clone();
+        #[cfg(test)]
+        let scan_gate = self.bg.problems.scan_gate.take();
         self.bg.problems.cancel();
         self.bg.problems.results.clear();
         self.bg.problems.summary = None;
         self.bg.problems.inspection = Some((code, file));
         self.bg.problems.show = true;
         let handle = TaskManager::global().task(format!("Running {selected_code}")).exclusive(INSPECT_TASK).spawn(move |progress| {
+            #[cfg(test)]
+            pause_scan(scan_gate)?;
             let files = match selected_file {
                 Some(file) => vec![file],
                 None => rustpy_search::project_files_with_progress(&root, &excluded, progress).into_iter().filter(|p| p.extension().and_then(|s| s.to_str()) == Some("py")).collect(),
@@ -630,5 +656,64 @@ mod selected_inspection_tests {
         assert_eq!(app.tabs[0].state.doc.text(), source);
         assert!(!app.tabs[0].state.doc.can_undo());
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    }
+    // Releases the actual worker even if an assertion fails; no test owns a global lock.
+    struct ReleaseScan(Option<std::sync::mpsc::Sender<()>>);
+    impl Drop for ReleaseScan {
+        fn drop(&mut self) {
+            if let Some(release) = self.0.take() {
+                let _ = release.send(());
+            }
+        }
+    }
+    fn hold_next_scan(app: &mut IdeApp) -> (std::sync::mpsc::Receiver<()>, ReleaseScan) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        app.bg.problems.scan_gate = Some((entered_tx, release_rx));
+        (entered_rx, ReleaseScan(Some(release_tx)))
+    }
+    fn inspection_app() -> (tempfile::TempDir, IdeApp) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("m.py");
+        std::fs::write(&path, "import os\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        app.open_file(&path);
+        (root, app)
+    }
+    #[test]
+    fn actual_two_apps_overlap_without_cancelling_each_other_and_same_app_supersedes() {
+        let (_first_root, mut first) = inspection_app();
+        let (_second_root, mut second) = inspection_app();
+        let (entered, release) = hold_next_scan(&mut first);
+        first.run_selected_inspection("PyUnusedImports".into(), false);
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let first_token = first.bg.problems.job.as_ref().unwrap().token().clone();
+        second.run_selected_inspection("PyUnusedImports".into(), false);
+        assert!(
+            !first_token.is_cancelled(),
+            "a second App must not cancel the first App's held real inspection"
+        );
+        drop(release);
+        wait(&mut first);
+        wait(&mut second);
+        assert_eq!(first.bg.problems.results[0].1.len(), 1);
+        assert_eq!(second.bg.problems.results[0].1.len(), 1);
+        let (entered, release) = hold_next_scan(&mut first);
+        first.run_selected_inspection("PyUnusedImports".into(), false);
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let old_token = first.bg.problems.job.as_ref().unwrap().token().clone();
+        first.run_selected_inspection("PyIncorrectDocstring".into(), false);
+        assert!(
+            old_token.is_cancelled(),
+            "same-App replacement still cancels its owned previous job"
+        );
+        drop(release);
+        wait(&mut first);
+        assert!(first.bg.problems.results.is_empty());
+        assert_eq!(first.bg.problems.summary.unwrap().0, 1);
+        assert!(!first.tabs[0].state.doc.can_undo());
+        assert!(!second.tabs[0].state.doc.can_undo());
     }
 }
