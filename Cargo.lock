@@ -3974,6 +3974,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "once_cell",
+ "regex",
  "rustpy-core",
  "rustpy-syntax",
  "serde",
