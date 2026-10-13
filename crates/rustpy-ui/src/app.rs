@@ -89,6 +89,7 @@ mod plugins_ui;
 mod project_dialogs;
 mod project_index;
 mod project_line_separators;
+mod project_navigation_ui;
 mod project_new_ui;
 mod project_open;
 #[cfg(test)]
@@ -768,6 +769,7 @@ pub struct IdeApp {
     next_session_id: u64,
     /// Navigation history, Recent Files / Switcher / Recent Locations popups, Find window results.
     nav: navigation::NavState,
+    project_navigation: project_navigation_ui::ProjectNavigationUi,
     last_edit_time: f64,
     status: Option<(String, f64)>,
     focus_editor: bool,
@@ -983,6 +985,7 @@ impl IdeApp {
             screenshot_requested: false,
             frame_count: 0,
             nav: Default::default(),
+            project_navigation: Default::default(),
             symbol_indexes: Default::default(),
             updates: Default::default(),
             docs: Default::default(),
@@ -1172,29 +1175,6 @@ impl IdeApp {
     /// Closes any project so the Welcome screen shows (smoke tests).
     pub fn show_welcome(&mut self) {
         self.close_project();
-    }
-
-    /// Opens `path` in a preview tab: the previous unmodified preview tab is replaced.
-    fn open_preview(&mut self, path: &Path) {
-        if self
-            .tabs
-            .iter()
-            .any(|t| t.state.path.as_deref() == Some(path))
-        {
-            self.open_file(path);
-            return;
-        }
-        if let Some(i) = self
-            .tabs
-            .iter()
-            .position(|t| t.preview && !t.has_unsaved_changes())
-        {
-            self.close_tab(i);
-        }
-        self.open_file(path);
-        if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-            t.preview = true;
-        }
     }
 
     pub fn open_file(&mut self, path: &Path) {
@@ -11870,6 +11850,7 @@ impl eframe::App for IdeApp {
             }
         }
         self.observe_navigation();
+        self.autoscroll_from_source();
         self.refresh_git(now);
         if self.run_panel.poll() || self.run_panel.has_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -12035,6 +12016,7 @@ impl eframe::App for IdeApp {
                     });
                     if self.left_tool == LeftTool::Project {
                         ui.horizontal(|ui| {
+                            self.project_navigation_options(ui);
                             ui.add_space(4.0);
                             if ui.small_button("⟳").icon_hint("Refresh").clicked() {
                                 if let Some(p) = &mut self.project {
@@ -12074,6 +12056,7 @@ impl eframe::App for IdeApp {
                         p.tree.scratch_languages = self.settings_ui.textmate.scratch_languages();
                         action = p.tree.ui(ui, &theme, &self.keymap, keyboard);
                     }
+                    self.autoscroll_to_source(ui.ctx());
                     match action {
                         Some(TreeAction::OpenFile(path)) => {
                             if self.settings.editor.open_in_preview_tab {
