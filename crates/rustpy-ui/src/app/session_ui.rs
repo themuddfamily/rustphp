@@ -539,6 +539,8 @@ mod workspace_pending_reversion_tests {
                 encoding: "utf-8".into(),
             }],
             bookmarks: vec![rustpy_settings::BookmarkState {
+                kind: rustpy_settings::BookmarkKind::Line,
+                list: String::new(),
                 path: file.clone(),
                 line: 1,
                 mnemonic: None,

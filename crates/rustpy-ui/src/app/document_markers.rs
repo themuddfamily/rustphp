@@ -240,16 +240,22 @@ impl MarkerState {
             }
             let current = bookmarks
                 .iter()
-                .filter(|mark| mark.path == *path)
+                .filter(|mark| {
+                    mark.path == *path && mark.kind == rustpy_settings::BookmarkKind::Line
+                })
                 .map(|mark| (mark.line, mark.clone()))
                 .collect();
             let (rows, changed) = state.bookmarks.reconcile(doc, current, false);
             if changed {
                 let first = bookmarks
                     .iter()
-                    .position(|mark| mark.path == *path)
+                    .position(|mark| {
+                        mark.path == *path && mark.kind == rustpy_settings::BookmarkKind::Line
+                    })
                     .unwrap_or(bookmarks.len());
-                bookmarks.retain(|mark| mark.path != *path);
+                bookmarks.retain(|mark| {
+                    mark.path != *path || mark.kind != rustpy_settings::BookmarkKind::Line
+                });
                 let moved = rows.into_iter().map(|(line, mut mark)| {
                     mark.line = line;
                     mark
@@ -261,7 +267,9 @@ impl MarkerState {
                 // The externally visible bookmark contains its projected line.
                 state.bookmarks.published = bookmarks
                     .iter()
-                    .filter(|mark| mark.path == *path)
+                    .filter(|mark| {
+                        mark.path == *path && mark.kind == rustpy_settings::BookmarkKind::Line
+                    })
                     .map(|mark| (mark.line, mark.clone()))
                     .collect();
             }
@@ -416,6 +424,8 @@ mod tests {
             },
         );
         app.bookmarks.push(Bookmark {
+            kind: rustpy_settings::BookmarkKind::Line,
+            list: String::new(),
             path: path.to_path_buf(),
             line,
             mnemonic: Some('K'),
@@ -1043,5 +1053,67 @@ mod tests {
                 "old persisted path models stay intact"
             );
         }
+    }
+    #[test]
+    fn whole_file_bookmark_and_named_line_membership_survive_line_edit_and_undo() {
+        let (_root, mut app, path) = fixture("π = 1\nvalue = 2\n");
+        app.bookmarks.push(Bookmark {
+            path: path.clone(),
+            line: 0,
+            mnemonic: None,
+            description: "whole file".into(),
+            kind: rustpy_settings::BookmarkKind::File,
+            list: "Files".into(),
+        });
+        app.bookmarks.push(Bookmark {
+            path: path.clone(),
+            line: 2,
+            mnemonic: Some('2'),
+            description: "line".into(),
+            kind: rustpy_settings::BookmarkKind::Line,
+            list: "Review".into(),
+        });
+        app.reconcile_document_markers();
+        edit(
+            &mut app,
+            0,
+            vec![DocumentEdit::insert(TextSize::new(0), "# above\n")],
+        );
+        app.reconcile_document_markers();
+        assert_eq!(app.bookmarks.len(), 2);
+        let file = app
+            .bookmarks
+            .iter()
+            .find(|b| b.kind == rustpy_settings::BookmarkKind::File)
+            .unwrap();
+        assert_eq!(
+            (file.line, file.list.as_str(), file.description.as_str()),
+            (0, "Files", "whole file")
+        );
+        let line = app
+            .bookmarks
+            .iter()
+            .find(|b| b.kind == rustpy_settings::BookmarkKind::Line)
+            .unwrap();
+        assert_eq!((line.line, line.list.as_str()), (3, "Review"));
+        app.tabs[0].state.undo();
+        app.reconcile_document_markers();
+        assert_eq!(app.bookmarks.len(), 2);
+        assert_eq!(
+            app.bookmarks
+                .iter()
+                .find(|b| b.kind == rustpy_settings::BookmarkKind::Line)
+                .unwrap()
+                .line,
+            2
+        );
+        assert_eq!(
+            app.bookmarks
+                .iter()
+                .find(|b| b.kind == rustpy_settings::BookmarkKind::File)
+                .unwrap()
+                .line,
+            0
+        );
     }
 }

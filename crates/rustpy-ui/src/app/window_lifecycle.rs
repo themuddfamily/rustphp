@@ -597,10 +597,13 @@ impl IdeApp {
         let mut current = Workspace {
             tool_windows: self.tool_window_layout(),
             recent_files: self.recent_files.clone(),
+            bookmark_lists: self.bookmark_lists.persisted_names(),
             bookmarks: self
                 .bookmarks
                 .iter()
                 .map(|bookmark| rustpy_settings::BookmarkState {
+                    kind: bookmark.kind,
+                    list: bookmark.list.clone(),
                     path: bookmark.path.clone(),
                     line: bookmark.line,
                     mnemonic: bookmark.mnemonic,
@@ -1314,6 +1317,8 @@ mod tests {
             }),
             ("bookmarks", |app, root| {
                 app.bookmarks.push(Bookmark {
+                    kind: rustpy_settings::BookmarkKind::Line,
+                    list: String::new(),
                     path: root.join("first.py"),
                     line: 1,
                     mnemonic: Some('Q'),
@@ -1480,5 +1485,26 @@ mod tests {
         app.debug.as_mut().unwrap().stop();
         assert!(rejected, "prepared guard missed current watch expressions");
         assert_eq!(app.tabs.len(), 2);
+    }
+    #[test]
+    fn captured_quit_workspace_stamp_includes_empty_lists_and_bookmark_membership() {
+        let (_root, mut app) = fixture();
+        let before = app.quit_current_workspace_stamp();
+        app.bookmark_lists
+            .restore(vec!["Default".into(), "Empty review".into()]);
+        let with_empty = app.quit_current_workspace_stamp();
+        assert_ne!(before, with_empty);
+        app.bookmarks.push(Bookmark {
+            path: PathBuf::from("/bookmark-only.py"),
+            line: 0,
+            mnemonic: None,
+            description: String::new(),
+            kind: rustpy_settings::BookmarkKind::File,
+            list: "Empty review".into(),
+        });
+        let with_file = app.quit_current_workspace_stamp();
+        assert_ne!(with_empty, with_file);
+        app.bookmarks.last_mut().unwrap().list = "Default".into();
+        assert_ne!(with_file, app.quit_current_workspace_stamp());
     }
 }

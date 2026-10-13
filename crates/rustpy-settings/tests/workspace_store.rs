@@ -544,3 +544,111 @@ fn oversized_first_patch_cannot_create_an_unloadable_workspace() {
     assert_eq!(missing.revision(), None);
     assert_eq!(patch.watches.as_ref().unwrap()[0].len(), 8 * 1024 * 1024);
 }
+
+#[test]
+fn empty_bookmark_lists_persist_and_concurrent_list_changes_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = WorkspaceStore::new(dir.path());
+    let base = store.load().unwrap();
+    let saved = store
+        .commit(
+            &base,
+            &WorkspacePatch {
+                bookmark_lists: Some(vec!["Default".into(), "Empty review".into()]),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    assert!(saved.workspace().bookmarks.is_empty());
+    assert_eq!(
+        store.load().unwrap().workspace().bookmark_lists,
+        ["Default", "Empty review"]
+    );
+    let competing = WorkspaceStore::new(dir.path());
+    let competing_base = competing.load().unwrap();
+    let accepted = store
+        .commit(
+            &saved,
+            &WorkspacePatch {
+                bookmark_lists: Some(vec!["Default".into(), "Renamed".into()]),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    assert!(matches!(competing.commit(&competing_base, &WorkspacePatch {
+        bookmark_lists: Some(vec!["Default".into(), "Other owner".into()]),
+        ..Default::default()
+    }, None), Err(WorkspaceError::Conflict(field)) if field == "bookmark_lists"));
+    assert_eq!(store.load().unwrap().workspace(), accepted.workspace());
+    let mut compatible = accepted.workspace().clone();
+    compatible.bookmark_lists.push("Still empty".into());
+    compatible.save(dir.path()).unwrap();
+    assert_eq!(
+        Workspace::load(dir.path()).bookmark_lists,
+        compatible.bookmark_lists
+    );
+}
+
+#[test]
+fn whole_file_and_line_bookmarks_coexist_and_membership_metadata_roundtrips() {
+    use rustpy_settings::BookmarkKind;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("same.py");
+    let store = WorkspaceStore::new(dir.path());
+    let base = store.load().unwrap();
+    let mut patch = WorkspacePatch {
+        bookmark_lists: Some(vec!["Default".into(), "Review".into()]),
+        ..Default::default()
+    };
+    patch.bookmarks.insert(
+        (path.clone(), 0),
+        Some(BookmarkState {
+            path: path.clone(),
+            line: 0,
+            kind: BookmarkKind::File,
+            list: "Review".into(),
+            ..Default::default()
+        }),
+    );
+    patch.bookmarks.insert(
+        (path.clone(), 1),
+        Some(BookmarkState {
+            path: path.clone(),
+            line: 1,
+            kind: BookmarkKind::Line,
+            list: "Review".into(),
+            description: "π🙂".into(),
+            ..Default::default()
+        }),
+    );
+    let saved = store.commit(&base, &patch, None).unwrap();
+    assert_eq!(saved.workspace().bookmarks.len(), 2);
+    let mut changed = WorkspacePatch::default();
+    let mut line = saved
+        .workspace()
+        .bookmarks
+        .iter()
+        .find(|b| b.line == 1)
+        .unwrap()
+        .clone();
+    line.list = "Default".into();
+    changed.bookmarks.insert((path.clone(), 1), Some(line));
+    store.commit(&saved, &changed, None).unwrap();
+    let loaded = Workspace::load(dir.path());
+    assert_eq!(loaded.bookmarks.len(), 2);
+    let file = loaded
+        .bookmarks
+        .iter()
+        .find(|b| b.kind == BookmarkKind::File)
+        .unwrap();
+    assert_eq!((file.line, file.list.as_str()), (0, "Review"));
+    let line = loaded
+        .bookmarks
+        .iter()
+        .find(|b| b.kind == BookmarkKind::Line)
+        .unwrap();
+    assert_eq!(line.list, "Default");
+    assert_eq!(line.description, "π🙂");
+}

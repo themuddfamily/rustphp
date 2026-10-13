@@ -164,6 +164,8 @@ fn combined_save_publishes_one_full_format_history_unit_and_mapped_markers() {
     };
     app.breakpoints.set(&path, 3, breakpoint.clone());
     app.bookmarks.push(Bookmark {
+        kind: rustpy_settings::BookmarkKind::Line,
+        list: String::new(),
         path: path.clone(),
         line: 3,
         mnemonic: Some('x'),
@@ -400,6 +402,8 @@ fn late_os_write_failure_after_external_format_and_cleanup_preserves_everything(
         },
     );
     app.bookmarks.push(Bookmark {
+        kind: rustpy_settings::BookmarkKind::Line,
+        list: String::new(),
         path: path.clone(),
         line: 2,
         mnemonic: Some('y'),

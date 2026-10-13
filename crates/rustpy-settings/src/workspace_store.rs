@@ -137,6 +137,7 @@ pub struct WorkspacePatch {
     pub file_encodings: BTreeMap<PathBuf, Option<String>>,
     pub startup_tasks: BTreeMap<String, bool>,
     pub bookmarks: BTreeMap<(PathBuf, usize), Option<BookmarkState>>,
+    pub bookmark_lists: Option<Vec<String>>,
     pub watches: Option<Vec<String>>,
     pub breakpoints: Option<WorkspaceBreakpoints>,
     pub legacy_roots: Option<WorkspaceLegacyRoots>,
@@ -369,6 +370,16 @@ impl WorkspaceStore {
             ws.bookmarks = now.into_values().collect();
             fields.push("bookmarks");
         }
+        if let Some(value) = &patch.bookmark_lists {
+            merge(
+                &base.bookmark_lists,
+                &ws.bookmark_lists,
+                value,
+                "bookmark_lists",
+            )?;
+            ws.bookmark_lists = value.clone();
+            fields.push("bookmark_lists");
+        }
         if let Some(value) = &patch.watches {
             merge(&base.watches, &ws.watches, value, "watches")?;
             ws.watches = value.clone();
@@ -443,6 +454,7 @@ impl WorkspaceStore {
         if let Some(order) = compatibility_order {
             ws.file_encodings = order.file_encodings.clone();
             ws.bookmarks = order.bookmarks.clone();
+            ws.bookmark_lists = order.bookmark_lists.clone();
             ws.startup_tasks = order.startup_tasks.clone();
         }
         let mut stored = ws.clone();
@@ -538,6 +550,7 @@ impl WorkspaceStore {
             .try_acquire_session()?
             .ok_or(WorkspaceError::SessionRequired)?;
         let mut patch = WorkspacePatch {
+            bookmark_lists: Some(ws.bookmark_lists.clone()),
             interpreter: Some(ws.interpreter.clone()),
             watches: Some(ws.watches.clone()),
             breakpoints: Some(WorkspaceBreakpoints::from_workspace(ws)),

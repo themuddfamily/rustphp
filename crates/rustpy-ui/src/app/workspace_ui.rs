@@ -94,6 +94,7 @@ impl WorkspaceClient {
             && self.pending.interpreter.is_none()
             && self.pending.startup_tasks.is_empty()
             && self.pending.bookmarks.is_empty()
+            && self.pending.bookmark_lists.is_none()
             && self.pending.breakpoints.is_none()
             && self.pending.watches.is_none()
             && self.pending.legacy_roots.is_none()
@@ -142,6 +143,9 @@ impl WorkspaceClient {
         if let Some(interpreter) = &self.pending.interpreter {
             ws.interpreter = interpreter.clone();
         }
+        if let Some(names) = &self.pending.bookmark_lists {
+            ws.bookmark_lists = names.clone();
+        }
         if let Some(watches) = &self.pending.watches {
             ws.watches = watches.clone();
         }
@@ -183,10 +187,14 @@ impl WorkspaceClient {
         }
         if session {
             self.pending.bookmarks.clear();
+            self.pending.bookmark_lists = None;
             self.pending.breakpoints = None;
             self.pending.watches = None;
             self.pending.legacy_roots = None;
             self.pending.session = None;
+            if desired.bookmark_lists != self.reference.bookmark_lists {
+                self.pending.bookmark_lists = Some(desired.bookmark_lists.clone());
+            }
             let before: BTreeMap<_, _> = self
                 .reference
                 .bookmarks
@@ -258,13 +266,15 @@ impl WorkspaceClient {
         if session {
             let full = WorkspacePatch {
                 bookmarks: self.pending.bookmarks.clone(),
+                bookmark_lists: self.pending.bookmark_lists.clone(),
                 breakpoints: self.pending.breakpoints.clone(),
                 watches: self.pending.watches.clone(),
                 legacy_roots: self.pending.legacy_roots.clone(),
                 session: self.pending.session.clone(),
                 ..Default::default()
             };
-            if !full.bookmarks.is_empty()
+            if full.bookmark_lists.is_some()
+                || !full.bookmarks.is_empty()
                 || full.breakpoints.is_some()
                 || full.watches.is_some()
                 || full.legacy_roots.is_some()
@@ -283,6 +293,7 @@ impl WorkspaceClient {
             }
             self.reference = desired.clone();
             self.pending.bookmarks.clear();
+            self.pending.bookmark_lists = None;
             self.pending.breakpoints = None;
             self.pending.watches = None;
             self.pending.legacy_roots = None;
@@ -409,6 +420,7 @@ impl IdeApp {
                 && c.pending.interpreter.is_none()
                 && c.pending.startup_tasks.is_empty()
                 && c.pending.bookmarks.is_empty()
+                && c.pending.bookmark_lists.is_none()
                 && c.pending.breakpoints.is_none()
                 && c.pending.watches.is_none()
                 && c.pending.legacy_roots.is_none()
@@ -501,5 +513,47 @@ impl IdeApp {
         } else {
             self.dialog = Dialog::WorkspacePersistence(transition);
         }
+    }
+}
+
+#[cfg(test)]
+mod bookmark_list_persistence_tests {
+    use super::*;
+    #[test]
+    fn successful_empty_group_commit_clears_pending_and_conflict_keeps_intent() {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = WorkspaceClient::open(root.path());
+        let mut desired = client.reference.clone();
+        desired.bookmark_lists = vec!["Default".into(), "Empty".into()];
+        client.commit(&desired, true).unwrap();
+        assert!(client.pending.bookmark_lists.is_none());
+        assert_eq!(
+            Workspace::load(root.path()).bookmark_lists,
+            desired.bookmark_lists
+        );
+        let other = WorkspaceStore::new(root.path());
+        let baseline = other.load().unwrap();
+        other
+            .commit(
+                &baseline,
+                &WorkspacePatch {
+                    bookmark_lists: Some(vec!["Default".into(), "Other".into()]),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        desired.bookmark_lists = vec!["Default".into(), "My retained change".into()];
+        assert!(client.commit(&desired, true).is_err());
+        assert_eq!(
+            client.pending.bookmark_lists.as_ref(),
+            Some(&desired.bookmark_lists)
+        );
+        assert_eq!(client.effective().bookmark_lists, desired.bookmark_lists);
+        assert_eq!(client.reference.bookmark_lists, ["Default", "Empty"]);
+        assert_eq!(
+            Workspace::load(root.path()).bookmark_lists,
+            ["Default", "Other"]
+        );
     }
 }
