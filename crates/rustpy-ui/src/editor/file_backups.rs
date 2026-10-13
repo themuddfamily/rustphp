@@ -24,6 +24,11 @@ pub fn source_directory(root: &Path, path: &Path) -> PathBuf {
 }
 pub fn backup_path(root: &Path, path: &Path, bytes: &[u8]) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut end = name.len().min(120);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let name = &name[..end];
     source_directory(root, path).join(format!("{}-{name}.bak", digest(bytes)))
 }
 
@@ -171,5 +176,20 @@ mod tests {
         .is_err());
         assert_eq!(std::fs::read(source).unwrap(), b"original");
         assert_eq!(std::fs::read(destination).unwrap(), b"unrelated");
+    }
+    #[test]
+    fn long_unicode_source_names_have_bounded_backup_names_and_exact_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{}.txt", "π".repeat(100)));
+        let root = dir.path().join("backups");
+        std::fs::write(&path, b"original").unwrap();
+        let vfs = Vfs::new();
+        let limits = ReadLimits::default();
+        let expected = vfs.read(&path, limits).unwrap().revision;
+        checked_write(&vfs, &path, b"new", Some(expected), limits, Some(&root)).unwrap();
+        let backup = backup_path(&root, &path, b"original");
+        assert!(backup.file_name().unwrap().as_encoded_bytes().len() <= 189);
+        assert_eq!(std::fs::read(backup).unwrap(), b"original");
+        assert_eq!(std::fs::read(path).unwrap(), b"new");
     }
 }

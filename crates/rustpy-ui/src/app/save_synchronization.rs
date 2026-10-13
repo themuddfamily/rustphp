@@ -15,6 +15,7 @@ struct Stamp {
     ending: rustpy_text::LineEnding,
     scopes: usize,
     notebook_dirty: bool,
+    notebook_busy: bool,
     revision: Option<Option<rustpy_core::vfs::ContentRevision>>,
 }
 fn stamps(app: &IdeApp) -> Vec<Stamp> {
@@ -30,6 +31,7 @@ fn stamps(app: &IdeApp) -> Vec<Stamp> {
             ending: tab.state.doc.line_ending(),
             scopes: tab.state.doc.transaction_depth(),
             notebook_dirty: tab.notebook.as_ref().is_some_and(|nb| nb.dirty),
+            notebook_busy: tab.notebook.as_ref().is_some_and(|nb| nb.is_busy()),
             revision: tab
                 .state
                 .path
@@ -49,8 +51,19 @@ pub(super) struct SaveSynchronization {
     deactivated: bool,
     settings: Option<SaveSynchronizationSettings>,
     synchronization_pending: bool,
+    input_seen: bool,
 }
 impl SaveSynchronization {
+    /// Capture before shortcut/text widgets consume events. Document versions
+    /// cannot reveal navigation, selection or an already-dirty notebook edit.
+    pub(super) fn note_input(&mut self, raw: &egui::RawInput) {
+        self.input_seen |= raw.events.iter().any(|event| {
+            !matches!(
+                event,
+                egui::Event::WindowFocused(_) | egui::Event::Screenshot { .. }
+            )
+        });
+    }
     fn observe(
         &mut self,
         now: f64,
@@ -133,6 +146,8 @@ impl IdeApp {
     pub(super) fn save_synchronization_tick(&mut self, ctx: &egui::Context) {
         let (now, focused, input) =
             ctx.input(|input| (input.time, input.focused, !input.events.is_empty()));
+        let captured_input = std::mem::take(&mut self.save_synchronization.input_seen);
+        let input = input || captured_input;
         let settings = self.settings.save_synchronization.clone();
         let current = stamps(self);
         let active = self
@@ -172,6 +187,7 @@ impl IdeApp {
                 || tab.image.is_some()
                 || tab.state.doc.is_read_only()
                 || tab.state.doc.transaction_depth() != 0
+                || tab.notebook.as_ref().is_some_and(|nb| nb.is_busy())
             {
                 continue;
             }

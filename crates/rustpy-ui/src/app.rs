@@ -11614,6 +11614,7 @@ impl eframe::App for IdeApp {
         // Smoke tests: replay scripted input only after startup settled.
         if self.frame_count < 10 {
             self.clipboard_shortcuts.normalize(raw_input);
+            self.save_synchronization.note_input(raw_input);
             if self.input_player.is_some() {
                 ctx.request_repaint();
             }
@@ -11627,6 +11628,7 @@ impl eframe::App for IdeApp {
             ctx.request_repaint();
         }
         self.clipboard_shortcuts.normalize(raw_input);
+        self.save_synchronization.note_input(raw_input);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

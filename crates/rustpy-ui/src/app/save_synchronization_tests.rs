@@ -317,3 +317,82 @@ fn actual_manual_sync_reload_and_backup_open_preserve_source_authority() {
         "saved 😀\r\n".as_bytes()
     );
 }
+
+#[test]
+fn consumed_real_view_navigation_resets_idle_before_the_post_view_tick() {
+    let mut fixture = Fixture::new("navigation.txt", b"original");
+    fixture.app.settings.save_synchronization.save_when_idle = true;
+    fixture.app.settings.save_synchronization.idle_seconds = 1;
+    fixture.edit("dirty π😀");
+    let end = fixture.app.tabs[0].state.doc.len();
+    fixture.app.tabs[0]
+        .state
+        .set_carets(vec![crate::editor::Caret::at(end)]);
+    fixture.app.focus_editor = true;
+    fn actual_frame(fixture: &mut Fixture, time: f64, events: Vec<egui::Event>, consumed: bool) {
+        let mut raw = egui::RawInput {
+            time: Some(time),
+            focused: true,
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000., 720.),
+            )),
+            ..Default::default()
+        };
+        eframe::App::raw_input_hook(&mut fixture.app, &fixture.ctx, &mut raw);
+        fixture
+            .ctx
+            .run_ui(raw, |ui| {
+                fixture.app.global_shortcuts(ui);
+                egui::CentralPanel::default().show(ui, |ui| fixture.app.editor_area(ui));
+                if consumed {
+                    assert!(!ui.input(|input| input.events.iter().any(|event| matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::ArrowLeft,
+                            pressed: true,
+                            ..
+                        }
+                    ))));
+                }
+                fixture.app.save_synchronization_tick(ui.ctx());
+            })
+            .drop_without_applying_deltas();
+    }
+    actual_frame(&mut fixture, 0., vec![], false);
+    actual_frame(&mut fixture, 0.1, vec![], false);
+    let version = fixture.app.tabs[0].state.doc.version();
+    actual_frame(
+        &mut fixture,
+        1.1,
+        vec![egui::Event::Key {
+            key: egui::Key::ArrowLeft,
+            physical_key: Some(egui::Key::ArrowLeft),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        true,
+    );
+    assert!(fixture.app.tabs[0].state.primary().head() < end);
+    assert_eq!(fixture.app.tabs[0].state.doc.version(), version);
+    assert_eq!(std::fs::read(&fixture.path).unwrap(), b"original");
+    actual_frame(
+        &mut fixture,
+        1.2,
+        vec![egui::Event::Key {
+            key: egui::Key::ArrowLeft,
+            physical_key: Some(egui::Key::ArrowLeft),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        false,
+    );
+    actual_frame(&mut fixture, 2.3, vec![], false);
+    assert_eq!(
+        std::fs::read(&fixture.path).unwrap(),
+        "dirty π😀".as_bytes()
+    );
+}
