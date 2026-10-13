@@ -15,6 +15,7 @@ use crate::db::{Analysis, FileInfo};
 use crate::scope::{BindingId, BindingKind, ScopeId, ScopeKind};
 use crate::types::{ClassRef, FunctionRef, LiteralValue, Param, ParamKind, Signature, Type};
 
+mod module_exports;
 mod synth;
 pub use synth::{SynthKind, SynthSpec};
 
@@ -84,6 +85,7 @@ pub struct Inferer<'a> {
     mro_cache: RefCell<FxHashMap<ClassRef, Arc<Vec<ClassRef>>>>,
     sig_cache: RefCell<FxHashMap<FunctionRef, Arc<Signature>>>,
     synth_cache: RefCell<FxHashMap<ClassRef, Option<SynthSpec>>>,
+    export_cache: RefCell<FxHashMap<FileId, Option<rustpy_syntax::exports::Exports>>>,
 }
 
 const BUILTIN_SPECIAL: &[&str] = &[
@@ -134,6 +136,7 @@ impl<'a> Inferer<'a> {
             mro_cache: RefCell::new(FxHashMap::default()),
             sig_cache: RefCell::new(FxHashMap::default()),
             synth_cache: RefCell::new(FxHashMap::default()),
+            export_cache: RefCell::new(FxHashMap::default()),
         }
     }
 
@@ -219,6 +222,9 @@ impl<'a> Inferer<'a> {
                     self.db
                         .module_relative(file, star.level, star.module.trim_start_matches('.'))
                 {
+                    if !self.star_import_allows(&m, name) {
+                        continue;
+                    }
                     if let Some(def) = self.resolve_in_module(&m, name, depth + 1) {
                         return Some(def);
                     }
@@ -262,6 +268,9 @@ impl<'a> Inferer<'a> {
                 self.db
                     .module_relative(module, star.level, star.module.trim_start_matches('.'))
             {
+                if !self.star_import_allows(&m, name) {
+                    continue;
+                }
                 if let Some(def) = self.resolve_in_module(&m, name, depth + 1) {
                     return Some(def);
                 }
@@ -1107,7 +1116,19 @@ impl<'a> Inferer<'a> {
     fn type_of_expr_inner(&self, file: &Arc<FileInfo>, expr: &ast::Expr) -> Type {
         match expr {
             // Flow-sensitive and narrowed (see narrow.rs).
-            ast::Expr::Name(n) => self.name_type(file, n),
+            ast::Expr::Name(n) => {
+                let ty = self.name_type(file, n);
+                if ty.is_unknown() {
+                    if let Some(module) = self.star_imported_module(
+                        file,
+                        self.scope_of(file, n.syntax()),
+                        &n.name_text(),
+                    ) {
+                        return Type::Module(module.id);
+                    }
+                }
+                ty
+            }
             ast::Expr::Literal(l) => match l.kind() {
                 Some(SyntaxKind::INT_NUMBER) => {
                     let text = l.text();
@@ -2808,6 +2829,17 @@ impl<'a> Inferer<'a> {
                             .find(|id| m.scopes.binding(**id).is_definition())
                         {
                             out.insert(name.clone(), self.type_of_binding(&m, *id));
+                        }
+                    }
+                    for star in &m.scopes.scope(scope).star_imports {
+                        if let Some(target) = self.db.module_relative(
+                            &m,
+                            star.level,
+                            star.module.trim_start_matches('.'),
+                        ) {
+                            for (name, ty) in self.star_members(&target) {
+                                out.entry(name).or_insert(ty);
+                            }
                         }
                     }
                     if let Some(modname) = &m.module_name {

@@ -1,6 +1,4 @@
 //! Independent CST mapping. Unsupported is a hard exporter error, never a null AST.
-#[path = "unicode_names.rs"]
-mod unicode_names;
 use rustpy_syntax::{ast::*, parse, SyntaxKind, SyntaxNode};
 use serde_json::{json, Value};
 #[path = "fstrings.rs"]

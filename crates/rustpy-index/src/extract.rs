@@ -101,14 +101,8 @@ pub struct Symbol {
     pub origin: String,
 }
 
-/// A module's `__all__`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DunderAll {
-    pub names: Vec<String>,
-    /// Only string literals were seen, so `names` is the complete list
-    /// (`__all__ = core.__all__ + [...]` is not exact).
-    pub exact: bool,
-}
+/// Shared bounded module export authority (names plus exactness).
+pub use rustpy_syntax::exports::Exports as DunderAll;
 
 /// Everything recorded for one file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -143,6 +137,7 @@ pub fn extract_from(root: &SyntaxNode, text: &str) -> FileSymbols {
     if let Some(module) = ast::Module::cast(root.clone()) {
         ex.block(module.statements(), None, 0);
     }
+    ex.out.dunder_all = rustpy_syntax::exports::evaluate(root);
     ex.out
 }
 
@@ -243,9 +238,6 @@ impl Extractor {
                 ast::Stmt::ClassDef(c) => self.class(&c, parent, depth),
                 ast::Stmt::Assign(a) => {
                     let targets = a.targets();
-                    if module_level && targets.iter().any(is_dunder_all) {
-                        self.set_all(a.value(), true);
-                    }
                     for t in &targets {
                         self.assign_target(t, parent, None);
                     }
@@ -253,21 +245,11 @@ impl Extractor {
                 ast::Stmt::AnnAssign(a) => {
                     let Some(target) = a.target() else { continue };
                     if module_level && is_dunder_all(&target) {
-                        if let Some(v) = a.value() {
-                            self.set_all(Some(v), true);
-                        }
+                        // Export evaluation is delegated once for the whole module.
                     } else {
                         self.assign_target(&target, parent, a.annotation());
                     }
                 }
-                ast::Stmt::AugAssign(a) if module_level => {
-                    if a.target().as_ref().is_some_and(is_dunder_all)
-                        && a.op().is_some_and(|t| t.text() == "+=")
-                    {
-                        self.set_all(a.value(), false);
-                    }
-                }
-                ast::Stmt::Expr(e) if module_level => self.dunder_all_call(e.expr()),
                 ast::Stmt::TypeAlias(t) => {
                     if let Some(tok) = t.name() {
                         self.push(
@@ -498,113 +480,6 @@ impl Extractor {
                 orig,
             );
         }
-    }
-
-    /// `__all__ = …` (`replace`) or `__all__ += …`.
-    fn set_all(&mut self, value: Option<ast::Expr>, replace: bool) {
-        let all = self.out.dunder_all.get_or_insert_with(|| DunderAll {
-            names: Vec::new(),
-            exact: true,
-        });
-        if replace {
-            all.names.clear();
-            all.exact = true;
-        }
-        match value {
-            Some(v) => {
-                if !collect_strings(v, &mut all.names) {
-                    all.exact = false;
-                }
-            }
-            None => all.exact = false,
-        }
-    }
-
-    /// `__all__.extend([...])`, `__all__.append("x")`, `__all__.remove("x")`.
-    fn dunder_all_call(&mut self, expr: Option<ast::Expr>) {
-        let Some(ast::Expr::Call(call)) = expr else {
-            return;
-        };
-        let Some(ast::Expr::Attribute(attr)) = call.callee() else {
-            return;
-        };
-        if !attr.object().as_ref().is_some_and(is_dunder_all) {
-            return;
-        }
-        let method = attr.attr_text();
-        let args: Vec<ast::Expr> = call
-            .arg_list()
-            .map(|l| l.positional().collect())
-            .unwrap_or_default();
-        let all = self.out.dunder_all.get_or_insert_with(|| DunderAll {
-            names: Vec::new(),
-            exact: true,
-        });
-        match (method.as_str(), args.as_slice()) {
-            ("extend", [arg]) => {
-                if !collect_strings(arg.clone(), &mut all.names) {
-                    all.exact = false;
-                }
-            }
-            ("append", [ast::Expr::String(s)]) => all.names.push(s.value()),
-            ("remove", [ast::Expr::String(s)]) => {
-                let v = s.value();
-                all.names.retain(|n| *n != v);
-            }
-            _ => all.exact = false,
-        }
-    }
-}
-
-/// Collects the string literals of a list/tuple display (or a sum of them),
-/// in order; false when something else was seen.
-///
-/// Iterative: a sum of thousands of lists is valid Python, and its tree is
-/// that deep (recursing per term overflowed the stack of indexing threads).
-fn collect_strings(expr: ast::Expr, out: &mut Vec<String>) -> bool {
-    let mut exact = true;
-    // Operands still to visit, the next one last.
-    let mut pending = vec![expr];
-    while let Some(e) = pending.pop() {
-        match e.unparen() {
-            ast::Expr::List(l) => exact &= push_strings(l.elements(), out),
-            ast::Expr::Tuple(t) => exact &= push_strings(t.elements(), out),
-            ast::Expr::Binary(b) => {
-                let mut parts = ast::children::<ast::Expr>(b.syntax());
-                let (Some(l), Some(r)) = (parts.next(), parts.next()) else {
-                    exact = false;
-                    continue;
-                };
-                exact &= b
-                    .syntax()
-                    .children_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .any(|t| t.kind() == SyntaxKind::PLUS);
-                pending.push(r);
-                pending.push(l);
-            }
-            _ => exact = false,
-        }
-    }
-    exact
-}
-
-/// [`push_string`] for every element (all of them, even after a non-string).
-fn push_strings(elements: impl Iterator<Item = ast::Expr>, out: &mut Vec<String>) -> bool {
-    let mut ok = true;
-    for e in elements {
-        ok &= push_string(e, out);
-    }
-    ok
-}
-
-fn push_string(e: ast::Expr, out: &mut Vec<String>) -> bool {
-    match e.unparen() {
-        ast::Expr::String(s) => {
-            out.push(s.value());
-            true
-        }
-        _ => false,
     }
 }
 
@@ -990,5 +865,20 @@ pub(crate) mod tests {
             assert_eq!(SymbolKind::from_code(k.code()), Some(k));
         }
         assert_eq!(SymbolKind::from_code(6), None);
+    }
+    #[test]
+    fn shared_exports_constants_and_aliases_are_identical_to_syntax_authority() {
+        let source = "PART=['π']\n__all__=PART\nPART.append('other')\n";
+        assert_eq!(
+            extract(source).dunder_all,
+            rustpy_syntax::exports::evaluate(&rustpy_syntax::parse(source).syntax_node())
+        );
+        assert_eq!(
+            extract(source).dunder_all,
+            Some(DunderAll {
+                names: vec!["π".into(), "other".into()],
+                exact: true
+            })
+        );
     }
 }

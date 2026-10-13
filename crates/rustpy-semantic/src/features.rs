@@ -236,7 +236,16 @@ pub fn definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> V
                         is_stub: def.file.is_stub,
                     }]
                 }
-                None => Vec::new(),
+                None => inf
+                    .star_imported_module(file, scope, name)
+                    .map(|module| {
+                        vec![Location {
+                            path: module.path.clone(),
+                            range: TextRange::empty(TextSize::new(0)),
+                            is_stub: module.is_stub,
+                        }]
+                    })
+                    .unwrap_or_default(),
             }
         }
         SyntaxKind::ATTRIBUTE_EXPR => {
@@ -863,7 +872,9 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
         if r.resolved.is_some() || r.is_write || dead(r.range) {
             continue;
         }
-        if inf.resolve_name(file, r.scope, &r.name).is_some() {
+        if inf.resolve_name(file, r.scope, &r.name).is_some()
+            || inf.star_imported_module(file, r.scope, &r.name).is_some()
+        {
             continue;
         }
         if matches!(
@@ -1433,6 +1444,22 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
                     caret_offset: caret,
                     priority: depth,
                 });
+            }
+        }
+        if !skip_class {
+            for star in &sc.star_imports {
+                if let Some(module) =
+                    db.module_relative(file, star.level, star.module.trim_start_matches('.'))
+                {
+                    for (name, ty) in inf.star_members(&module) {
+                        if !seen.insert(name.clone()) {
+                            continue;
+                        }
+                        let mut item = member_item(&inf, &Type::Module(module.id), &name, &ty);
+                        item.priority = depth;
+                        items.push(item);
+                    }
+                }
             }
         }
         first = false;

@@ -1,7 +1,6 @@
 //! Import usage facts shared by inspections and import formatting.
 
 use rustpy_core::TextRange;
-use rustpy_syntax::ast::{self, AstNode};
 
 use crate::db::FileInfo;
 use crate::scope::BindingKind;
@@ -16,34 +15,23 @@ pub struct UnusedImport {
     pub is_from: bool,
 }
 
-/// Names exported via `__all__` (string literals).
+/// Known names exported by the shared bounded __all__ evaluator.
 pub fn dunder_all(file: &FileInfo) -> Vec<String> {
-    let mut out = Vec::new();
-    let root = file.parse.syntax_node();
-    let Some(module) = ast::Module::cast(root) else {
-        return out;
-    };
-    for stmt in module.statements() {
-        if let ast::Stmt::Assign(a) = stmt {
-            if a.targets()
-                .iter()
-                .any(|t| matches!(t, ast::Expr::Name(n) if n.name_text() == "__all__"))
-            {
-                if let Some(v) = a.value() {
-                    for s in v.syntax().descendants().filter_map(ast::StringExpr::cast) {
-                        out.push(s.value());
-                    }
-                }
-            }
-        }
-    }
-    out
+    rustpy_syntax::exports::evaluate(&file.parse.syntax_node())
+        .map(|exports| exports.names)
+        .unwrap_or_default()
 }
 
 /// Module-level import bindings with no reads or export use.
 /// Suppression comments are inspection policy and are deliberately not applied here.
 pub fn unused_import_candidates(file: &FileInfo) -> Vec<UnusedImport> {
-    let exported = dunder_all(file);
+    let policy = rustpy_syntax::exports::evaluate(&file.parse.syntax_node());
+    // An unknown export list might use any import. Never optimize away a
+    // potentially exported binding on the strength of incomplete authority.
+    if policy.as_ref().is_some_and(|exports| !exports.exact) {
+        return Vec::new();
+    }
+    let exported = policy.map(|exports| exports.names).unwrap_or_default();
     let module_scope = file.scopes.module_scope();
     // Names that are read anywhere through a module-level import binding. A
     // reference resolves to one binding only, but `import xml.dom` and
