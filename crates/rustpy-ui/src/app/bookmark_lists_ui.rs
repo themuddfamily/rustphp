@@ -47,7 +47,7 @@ pub(super) fn list_name(bookmark: &Bookmark) -> &str {
     }
 }
 impl IdeApp {
-    fn go_to_numbered_bookmark(&mut self, digit: char) {
+    pub(super) fn go_to_numbered_bookmark(&mut self, digit: char) {
         self.reconcile_document_markers();
         let target = self.bookmarks.iter().find(|bookmark| bookmark.mnemonic == Some(digit)).cloned();
         if let Some(target) = target {
