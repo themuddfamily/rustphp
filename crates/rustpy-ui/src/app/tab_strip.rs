@@ -576,7 +576,12 @@ impl IdeApp {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(strip_rect).layout(if side {
             egui::Layout::top_down(egui::Align::Min)
         } else {
-            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(wrapped)
+            egui::Layout::left_to_right(if wrapped {
+                egui::Align::Min
+            } else {
+                egui::Align::Center
+            })
+            .with_main_wrap(wrapped)
         }));
         child.style_mut().always_scroll_the_only_direction = true;
         let scroll = (if side || wrapped {
