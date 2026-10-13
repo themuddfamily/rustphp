@@ -1,5 +1,7 @@
 # Review backlog
 
+- OPEN (current unmerged integration, 2026-10-13; Unicode documentation rendering) — Source189dab4 passes fmt/strict all-target Clippy; actual documentation focused gate v3 original46349 closes101 at10passed/2failed. Original actual popup expects Parameters and format fixture expects Unicode π parameter preserved; both fail in shared docstring rendering. `/tmp/rustpy-documentation-bookmarks-validation-20261013-v3/documentation-ui.log`. Agent foundation_indexes investigating bounded semantic renderer correction; assertions retained. Rows167/174 stay partial; no combined full/build/native claim. Main02a8308 unchanged114/291.
+
 - FIXED (2026-10-13; diagnostic navigation visibility) — Source628ae0e reserves fixed gutter width in the existing caret reveal rectangle. Identical actual View assertions fail before and pass after repair; strict/full3,435/0/17+10docs/build pass. Final frozen binaryfeb8c5a2 and two independently viewed captures show visible unused-os warning caret0:7 after long-line return and errors-only missing_name caret2:8. `/tmp/rustpy-parameter-error-native-root-acceptance.json`; independent `/tmp/rustpy-parameter-error-native-preparation/actual-navigation-final-independent-review.json`. Original invisible-target and readonly/no-background-analysis cases remain preserved with distinct Source/binary bindings. Rows166/173/176 complete; roadmap114/291. Main publication receipt `/tmp/rustpy-parameter-error-main-publication-20261013-v1/metadata.json` records authoritative push status. No OPEN current finding.
 
 
