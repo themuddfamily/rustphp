@@ -495,7 +495,7 @@ impl IdeApp {
 pub(super) mod tests {
     use super::*;
     use crate::editor::Caret;
-    pub(super) fn fixture() -> (tempfile::TempDir, IdeApp, String) {
+    pub(in crate::app) fn fixture() -> (tempfile::TempDir, IdeApp, String) {
         let dir = tempfile::tempdir().unwrap();
         let source = "def first(π: str) -> str:\n    \"\"\"Go [Related second](python:second).\n\n    Args:\n        π (str): Unicode argument.\n    Returns:\n        str: Result.\n    \"\"\"\n    return π\ndef second():\n    \"\"\"Second documentation.\"\"\"\n    return 2\nfirst('a')\nlen([])\nasync def task():\n    await task()\n".to_owned();
         let path = dir.path().join("main.py");
