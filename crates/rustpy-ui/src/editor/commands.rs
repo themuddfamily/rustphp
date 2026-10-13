@@ -1340,7 +1340,11 @@ impl EditorState {
             });
         let mut format_options = opts.paste_format_options.clone();
         format_options.indent = opts.indent_size.max(1);
-        format_options.max_line_length = opts.right_margin.max(40);
+        format_options.max_line_length = if opts.right_margin == 0 {
+            usize::MAX / 4
+        } else {
+            opts.right_margin.max(40)
+        };
         reformat.then_some(format_options)
     }
 

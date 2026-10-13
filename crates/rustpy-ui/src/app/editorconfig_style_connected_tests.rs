@@ -64,6 +64,26 @@ fn imported_style_real_paste_reformat_and_save_share_one_policy() {
     );
 }
 #[test]
+fn imported_margin_off_keeps_long_pasted_calls_on_one_line() {
+    let source = "pass\n";
+    let (_root, mut app, path) = fixture(source, "root=true\n[*.py]\nmax_line_length=off\n");
+    app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
+        TextSize::new(0),
+        TextSize::new(4),
+    )]);
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    frame(&mut app, &ctx, 0.0, vec![]);
+    let pasted =
+        "result = some_function(first_argument_that_is_long, second_argument_that_is_long)";
+    frame(&mut app, &ctx, 0.1, vec![egui::Event::Paste(pasted.into())]);
+    assert_eq!(app.tabs[0].state.doc.text(), format!("{pasted}\n"));
+    assert!(app.tabs[0].state.undo());
+    assert_eq!(app.tabs[0].state.doc.text(), source);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+}
+
+#[test]
 fn imported_formatter_disable_keeps_paste_and_save_text_but_standard_save_still_applies() {
     let source = "pass\n";
     let (_root, mut app, path) = fixture(source,
