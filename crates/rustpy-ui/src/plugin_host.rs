@@ -946,6 +946,134 @@ mod tests {
     }
 
     /// Plugin tools run through the same runner as the user's tools. Their
+    // Only the exact helper process ever writable-opens source or installed
+    // executable inodes. The default-parallel parent cannot pass such writers
+    // to another concurrently spawned pre-exec child.
+    #[cfg(unix)]
+    const TOOL_FIXTURE_SCRIPT: &str = "#!/bin/sh\nprintf '[%s]\\n' \"$0\" \"$@\"\n";
+
+    #[cfg(unix)]
+    #[test]
+    fn plugin_tool_writer_child() {
+        use std::io::Write;
+        use std::os::unix::fs::MetadataExt;
+        let Some(source) = std::env::var_os("RUSTPY_PLUGIN_TOOL_WRITER_SOURCE") else {
+            return;
+        };
+        let source = PathBuf::from(source);
+        let config = PathBuf::from(std::env::var_os("RUSTPY_PLUGIN_TOOL_WRITER_CONFIG").unwrap());
+        let script = source.join("bin/run.sh");
+        if !script.exists() {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&script)
+                .unwrap();
+            file.write_all(TOOL_FIXTURE_SCRIPT.as_bytes()).unwrap();
+            drop(file);
+        }
+        assert_eq!(
+            std::fs::read(&script).unwrap(),
+            TOOL_FIXTURE_SCRIPT.as_bytes()
+        );
+        let installed = rustpy_plugins::PluginRegistry::load(&config)
+            .install_from_dir(&source)
+            .unwrap()
+            .dir;
+        let meta = std::fs::metadata(installed.join("bin/run.sh")).unwrap();
+        assert_eq!(
+            std::fs::read(installed.join("bin/run.sh")).unwrap(),
+            TOOL_FIXTURE_SCRIPT.as_bytes()
+        );
+        println!(
+            "PLUGIN_WRITER_ACK {}",
+            serde_json::json!({
+                "pid": std::process::id(), "nonce": std::env::var("RUSTPY_PLUGIN_TOOL_WRITER_NONCE").unwrap(),
+                "path": installed, "dev": meta.dev(), "ino": meta.ino(), "len": meta.len(), "mode": meta.mode()
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    fn install_tool_fixture_in_owned_child(source: &Path, config: &Path) -> PathBuf {
+        use std::os::unix::fs::MetadataExt;
+        struct Owned(std::process::Child);
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                }
+            }
+        }
+        let nonce = format!("{}:{}", std::process::id(), config.display());
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .env_clear()
+            .args([
+                "--exact",
+                "plugin_host::tests::plugin_tool_writer_child",
+                "--nocapture",
+            ])
+            .env("RUSTPY_PLUGIN_TOOL_WRITER_SOURCE", source)
+            .env("RUSTPY_PLUGIN_TOOL_WRITER_CONFIG", config)
+            .env("RUSTPY_PLUGIN_TOOL_WRITER_NONCE", &nonce)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut owned = Owned(command.spawn().unwrap());
+        let pid = owned.0.id();
+        drop(owned.0.stdin.take());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while owned.0.try_wait().unwrap().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "owned plugin writer exceeded three seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        use std::io::Read;
+        owned
+            .0
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        owned
+            .0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert!(owned.0.wait().unwrap().success(), "{stdout}\n{stderr}");
+        let ack: serde_json::Value = serde_json::from_str(
+            stdout
+                .lines()
+                .find_map(|line| line.split_once("PLUGIN_WRITER_ACK ").map(|(_, ack)| ack))
+                .expect("original writer ACK"),
+        )
+        .unwrap();
+        assert_eq!(ack["pid"], pid);
+        assert_eq!(ack["nonce"], nonce);
+        let installed = config.join("plugins/com.example.paths");
+        assert_eq!(ack["path"], installed.to_str().unwrap());
+        let meta = std::fs::metadata(installed.join("bin/run.sh")).unwrap();
+        assert_eq!(ack["dev"], meta.dev());
+        assert_eq!(ack["ino"], meta.ino());
+        assert_eq!(ack["len"], meta.len());
+        assert_eq!(ack["mode"], meta.mode());
+        assert_ne!(meta.mode() & 0o111, 0);
+        assert_eq!(
+            std::fs::read(installed.join("bin/run.sh")).unwrap(),
+            TOOL_FIXTURE_SCRIPT.as_bytes()
+        );
+        installed
+    }
+
     /// `$PluginDir$` is filled in when the plugin loads, so it must reach the
     /// program exactly, whatever the configuration directory is called (`'`,
     /// `"`, `$`, `\`, spaces), and a `$PluginDir$` program must be the file
@@ -965,11 +1093,6 @@ mod tests {
             {"name": "Whole", "program": "\"$PluginDir$/bin/run.sh\"", "arguments": "-x", "working_dir": "$PluginDir$"}
         ]}});
         std::fs::write(src.join("plugin.json"), manifest.to_string()).unwrap();
-        std::fs::write(
-            src.join("bin/run.sh"),
-            "#!/bin/sh\nprintf '[%s]\\n' \"$0\" \"$@\"\n",
-        )
-        .unwrap();
         std::fs::write(src.join("data/a b.txt"), "").unwrap();
         std::fs::write(src.join("data/plain.txt"), "").unwrap();
         let project = tmp.path().join("project");
@@ -980,13 +1103,10 @@ mod tests {
             "it's \"my\" $config \\ `dir`",
             "$FilePath$ $ProjectFileDir$ $Prompt$ $$ line\nbreak",
         ] {
-            let mut registry = rustpy_plugins::PluginRegistry::load(&tmp.path().join(config));
-            let p = registry
-                .install_from_dir(&src)
-                .unwrap()
-                .dir
-                .display()
-                .to_string();
+            let config_path = tmp.path().join(config);
+            let installed = install_tool_fixture_in_owned_child(&src, &config_path);
+            let registry = rustpy_plugins::PluginRegistry::load(&config_path);
+            let p = installed.display().to_string();
             let tools = registry.contributions().external_tools;
             let out = |name: &str| {
                 run_like_the_ide(
