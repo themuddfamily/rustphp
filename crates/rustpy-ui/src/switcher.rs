@@ -1526,9 +1526,24 @@ mod recent_scroll_tests {
         frame(&ctx, &theme, 2.1, events, || {
             popup.ui(&ctx, &theme, &[]);
         });
-        frame(&ctx, &theme, 3.0, vec![], || {
-            popup.ui(&ctx, &theme, &[]);
-        });
+        // egui drains wheel smoothing per frame using stable_dt capped at 0.1;
+        // a large timestamp jump is not a completed manual scroll gesture.
+        for i in 1..=60 {
+            frame(&ctx, &theme, 2.1 + i as f64 / 60.0, vec![], || {
+                popup.ui(&ctx, &theme, &[]);
+            });
+            if !ctx.input(|input| input.is_scrolling()) {
+                break;
+            }
+        }
+        assert!(
+            !ctx.input(|input| input.is_scrolling()),
+            "actual manual wheel smoothing must finish within sixty frames"
+        );
+        assert!(
+            !popup.reveal_selection,
+            "idle must not reissue keyboard reveal"
+        );
         let moved = popup.last_scroll.unwrap().1;
         frame(&ctx, &theme, 4.0, vec![], || {
             popup.ui(&ctx, &theme, &[]);
