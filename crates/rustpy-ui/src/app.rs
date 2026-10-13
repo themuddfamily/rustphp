@@ -94,6 +94,7 @@ mod push_dialog;
 #[cfg(test)]
 mod quick_documentation_connected_tests;
 mod quick_documentation_ui;
+mod emmet_ui;
 mod refactor_ui;
 mod remotes_dialog;
 mod rename_ui;
@@ -582,6 +583,7 @@ pub struct IdeApp {
     completion: CompletionPopup,
     import_completion: Option<index_ui::ImportCompletionJob>,
     documentation: quick_documentation_ui::DocumentationUi,
+    emmet_ui: emmet_ui::EmmetUi,
     quick_doc: Option<HoverInfo>,
     run_panel: RunPanel,
     terminal_panel: TerminalPanel,
@@ -824,6 +826,7 @@ impl IdeApp {
             completion: CompletionPopup::default(),
             import_completion: None,
             documentation: Default::default(),
+            emmet_ui: Default::default(),
             quick_doc: None,
             run_panel: RunPanel::default(),
             terminal_panel: TerminalPanel::default(),
@@ -3885,72 +3888,7 @@ impl IdeApp {
     /// Tab with a template abbreviation before the caret → expand it. Returns true when handled.
     /// Tab in HTML / CSS / template files: expand the Emmet abbreviation before the caret.
     fn try_expand_emmet(&mut self) -> bool {
-        let Some(i) = self.active else { return false };
-        let state = &self.tabs[i].state;
-        let position = state.virtual_caret(0);
-        if position.anchor != state.doc.offset_to_position(state.primary().sel.anchor)
-            || position.head != state.doc.offset_to_position(state.primary().head())
-        {
-            return false;
-        }
-        let lang = match self.tabs[i].state.language {
-            Language::Html => {
-                let xml = self.tabs[i]
-                    .state
-                    .path
-                    .as_ref()
-                    .and_then(|p| p.extension())
-                    .is_some_and(|e| e == "xml" || e == "svg");
-                if xml {
-                    "xml"
-                } else {
-                    "html"
-                }
-            }
-            Language::Css => match self.tabs[i]
-                .state
-                .path
-                .as_ref()
-                .and_then(|p| p.extension())
-                .and_then(|e| e.to_str())
-            {
-                Some("scss") => "scss",
-                Some("less") => "less",
-                Some("sass") => "sass",
-                _ => "css",
-            },
-            Language::Template => "jinja",
-            _ => return false,
-        };
-        let st = &self.tabs[i].state;
-        if st.carets.len() != 1 || st.has_selection() {
-            return false;
-        }
-        let caret = usize::from(st.primary().head());
-        let text = st.doc.text();
-        let file_opts = self.edit_options_for(i);
-        let indent = if file_opts.use_tabs {
-            "\t".to_string()
-        } else {
-            " ".repeat(file_opts.indent_size.max(1))
-        };
-        let Some((range, exp)) = rustpy_emmet::expand_at(&text, caret, lang, &indent) else {
-            return false;
-        };
-        let r = TextRange::new(
-            TextSize::new(range.start as u32),
-            TextSize::new(range.end as u32),
-        );
-        let new_caret = TextSize::new((range.start + exp.caret) as u32);
-        let st = &mut self.tabs[i].state;
-        st.last_op = crate::editor::state::LastOp::Other;
-        st.apply(
-            vec![rustpy_text::Edit::replace(r, exp.text.clone())],
-            vec![crate::editor::Caret::at(new_caret)],
-            rustpy_text::EditGroup::Separate,
-            Some("Emmet"),
-        );
-        true
+        self.expand_configured_emmet()
     }
 
     fn try_expand_abbreviation(&mut self) -> bool {
@@ -5440,6 +5378,7 @@ impl IdeApp {
     /// document behind it).
     fn editor_keyboard(&self) -> bool {
         !self.intention_menu.dialog_active()
+            && !self.emmet_ui.active()
             && !self.injection_ui.active()
             && matches!(self.dialog, Dialog::None)
             && self.choice.is_none()
@@ -6560,6 +6499,8 @@ impl IdeApp {
                 }
             }
             SurroundWith => self.open_surround_with(),
+            EmmetPreview => self.open_emmet_preview(false),
+            SurroundWithEmmet => self.open_emmet_preview(true),
             InsertLiveTemplate => self.open_insert_live_template(),
             PasteFromHistory => {
                 if self.clipboard_history.is_empty() {
@@ -6856,6 +6797,11 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        if self.emmet_ui.active() {
+            self.run_panel.launcher.reset_ctrl_gesture();
+            self.search_everywhere_gesture.reset();
+            return;
+        }
         if self.intention_menu.dialog_active() {
             self.run_panel.launcher.reset_ctrl_gesture();
             self.search_everywhere_gesture.reset();
@@ -7324,7 +7270,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Code", |ui| {
-                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::EmmetPreview, Action::SurroundWithEmmet, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("AI Actions", |ui| {
@@ -12388,6 +12334,7 @@ impl eframe::App for IdeApp {
                     self.editor_area_for_view_mode(ui);
                 }
             });
+        self.emmet_preview_ui(&ctx);
         self.error_description_ui(&ctx);
         self.draw_choice_popup(&ctx);
         self.dialogs(&ctx);

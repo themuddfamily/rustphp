@@ -69,6 +69,13 @@ fn key(key: egui::Key) -> Vec<egui::Event> {
 }
 #[test]
 fn actual_surround_preview_paints_unicode_and_apply_is_one_undo_cancel_preserves_selection() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_CONFIGURATION.with(|value| *value.borrow_mut() = None);
+        }
+    }
+    let _reset = Reset;
     let source = "π <b>😀</b>";
     let (dir, mut app, ctx) = fixture(source, Language::Html);
     let index = app.active.unwrap();
@@ -79,7 +86,8 @@ fn actual_surround_preview_paints_unicode_and_apply_is_one_undo_cancel_preserves
             TextSize::new(source.len() as u32),
         )]);
     let before = app.tabs[index].state.carets.clone();
-    app.open_emmet_at(true, dir.path().join("snippets.json"));
+    TEST_CONFIGURATION.with(|value| *value.borrow_mut() = Some(dir.path().join("snippets.json")));
+    app.handle_action(Action::SurroundWithEmmet);
     app.emmet_ui.preview.as_mut().unwrap().abbreviation = "section>p".into();
     let labels = frame(&mut app, &ctx, 0., vec![]);
     assert!(labels.iter().any(|(text, _)| text.contains(source)));
@@ -88,7 +96,8 @@ fn actual_surround_preview_paints_unicode_and_apply_is_one_undo_cancel_preserves
     assert!(!app.emmet_ui.active());
     assert_eq!(app.tabs[index].state.doc.text(), source);
     assert_eq!(app.tabs[index].state.carets, before);
-    app.open_emmet_at(true, dir.path().join("snippets.json"));
+    TEST_CONFIGURATION.with(|value| *value.borrow_mut() = Some(dir.path().join("snippets.json")));
+    app.handle_action(Action::SurroundWithEmmet);
     app.emmet_ui.preview.as_mut().unwrap().abbreviation = "section>p".into();
     frame(&mut app, &ctx, 0.2, vec![]);
     frame(&mut app, &ctx, 0.3, key(egui::Key::Enter));
@@ -140,4 +149,36 @@ fn stale_and_readonly_confirmation_never_publish_and_snippets_persist_checked() 
     };
     assert!(save(&path, &invalid).is_err());
     assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn actual_preview_action_and_tab_use_persisted_custom_snippet() {
+    let (dir, mut app, ctx) = fixture("card", Language::Html);
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_CONFIGURATION.with(|value| *value.borrow_mut() = None);
+        }
+    }
+    let _reset = Reset;
+    let path = dir.path().join("snippets.json");
+    TEST_CONFIGURATION.with(|value| *value.borrow_mut() = Some(path.clone()));
+    let mut snippets = Snippets::default();
+    snippets.html.insert("card".into(), "section>p{π😀}".into());
+    save(&path, &snippets).unwrap();
+    let index = app.active.unwrap();
+    app.tabs[index]
+        .state
+        .set_carets(vec![crate::editor::Caret::at(TextSize::new(4))]);
+    app.handle_action(Action::EmmetPreview);
+    assert!(!app.editor_keyboard());
+    let labels = frame(&mut app, &ctx, 0., vec![]);
+    assert!(labels.iter().any(|(text, _)| text.contains("π😀")));
+    frame(&mut app, &ctx, 0.1, key(egui::Key::Enter));
+    let expected = "<section>\n    <p>π😀</p>\n</section>";
+    assert_eq!(app.tabs[index].state.doc.text(), expected);
+    app.tabs[index].state.undo();
+    assert_eq!(app.tabs[index].state.doc.text(), "card");
+    assert!(app.try_expand_emmet());
+    assert_eq!(app.tabs[index].state.doc.text(), expected);
 }

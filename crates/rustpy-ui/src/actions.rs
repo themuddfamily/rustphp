@@ -191,6 +191,8 @@ actions! {
     ParameterInfo => ("ParameterInfo", "Parameter Info", ["Ctrl+P"]),
     QuickDocumentation => ("QuickJavaDoc", "Quick Documentation", ["Ctrl+Q"]),
     ExternalDocumentation => ("ExternalJavaDoc", "External Documentation", ["Shift+F1"]),
+    EmmetPreview => ("EmmetPreview", "Emmet Preview…", []),
+    SurroundWithEmmet => ("SurroundWithEmmet", "Surround with Emmet…", []),
     SurroundWith => ("SurroundWith", "Surround With…", ["Ctrl+Alt+T"]),
     RunAllTests => ("RunAllTests", "Run All Tests", []),
     RunDoctests => ("RunDoctests", "Run Doctests in Current File", []),

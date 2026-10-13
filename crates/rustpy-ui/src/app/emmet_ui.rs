@@ -133,6 +133,18 @@ impl Preview {
         )
     }
 }
+fn configuration_path() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = TEST_CONFIGURATION.with(|value| value.borrow().clone()) {
+        return path;
+    }
+    Settings::config_dir().join("emmet-snippets.json")
+}
+#[cfg(test)]
+thread_local! {
+    static TEST_CONFIGURATION: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 impl IdeApp {
     pub(super) fn expand_configured_emmet(&mut self) -> bool {
         let Some(index) = self.active.filter(|&index| index < self.tabs.len()) else {
@@ -158,7 +170,7 @@ impl IdeApp {
             return false;
         }
         let text = state.doc.text();
-        let snippets = match load(&Settings::config_dir().join("emmet-snippets.json")) {
+        let snippets = match load(&configuration_path()) {
             Ok(value) => value,
             Err(error) => {
                 self.set_status(error);
@@ -198,7 +210,7 @@ impl IdeApp {
     }
 
     pub(super) fn open_emmet_preview(&mut self, surround: bool) {
-        self.open_emmet_at(surround, Settings::config_dir().join("emmet-snippets.json"));
+        self.open_emmet_at(surround, configuration_path());
     }
     fn open_emmet_at(&mut self, surround: bool, config: PathBuf) {
         let Some(index) = self.active.filter(|&index| index < self.tabs.len()) else {
@@ -280,6 +292,10 @@ impl IdeApp {
     }
 
     pub(super) fn emmet_preview_ui(&mut self, ctx: &egui::Context) {
+        if !matches!(self.dialog, Dialog::None) {
+            self.emmet_ui.preview = None;
+            return;
+        }
         let Some(mut preview) = self.emmet_ui.preview.take() else {
             return;
         };

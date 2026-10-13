@@ -470,6 +470,7 @@ impl IdeApp {
             return;
         }
         self.reset_documentation();
+        self.emmet_ui = Default::default();
         self.cancel_startup_terminal();
         self.cancel_project_tasks();
         self.forget_all_tabs();
