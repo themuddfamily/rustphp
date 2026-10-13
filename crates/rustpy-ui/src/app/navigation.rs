@@ -765,7 +765,7 @@ impl IdeApp {
     /// Create New Test…: writes `tests/test_<module>.py` (pytest or unittest,
     /// as the project uses) with a test for the symbol at the caret, and opens it.
     fn create_test(&mut self) {
-        let Some((src, symbols)) = self.nav.create_test.take() else {
+        let Some((src, _symbols)) = self.nav.create_test.take() else {
             return;
         };
         let root = self
@@ -780,39 +780,7 @@ impl IdeApp {
             self.open_file(&target);
             return;
         }
-        let interpreter = self
-            .project
-            .as_ref()
-            .and_then(|p| p.interpreter.as_ref())
-            .map(|i| i.path.clone());
-        let pytest = rustpy_test::detect_framework(&root, interpreter.as_deref())
-            == rustpy_test::Framework::Pytest;
-        let syms: Vec<&str> = symbols.iter().map(String::as_str).collect();
-        let (text, line) =
-            related::new_test_source(&related::import_path(&root, &src), &syms, pytest);
-        if let Some(dir) = target.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(e) = std::fs::write(&target, &text) {
-            self.set_status(format!("Cannot create {}: {e}", target.display()));
-            return;
-        }
-        if let Some(p) = &mut self.project {
-            p.tree.invalidate_all();
-            p.git_refreshed = -100.0;
-        }
-        let col = text
-            .lines()
-            .nth(line)
-            .map(|l| l.len() - l.trim_start().len())
-            .unwrap_or(0);
-        self.mark_nav_jump();
-        self.open_at(&target, line, col);
-        self.set_status(format!(
-            "Created {} ({})",
-            self.display_path(&target),
-            if pytest { "pytest" } else { "unittest" }
-        ));
+        self.open_generate_test_picker(src);
     }
 
     // ----- Find / Replace in Files ---------------------------------------------

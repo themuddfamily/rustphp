@@ -1,0 +1,543 @@
+//! Generate selections are captured from the current document, never inferred
+//! from display labels or reapplied to a different tab after a popup opens.
+use super::*;
+use rustpy_refactor::generation::{
+    self, ClassTarget, InheritedMethod, Property, Request, TestSubject,
+};
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+pub(super) struct GenerateMethodsUi {
+    session: Option<Session>,
+}
+struct Session {
+    document: rustpy_text::DocumentId,
+    version: u64,
+    source: String,
+    project: Option<PathBuf>,
+    kind: Kind,
+    error: Option<String>,
+}
+enum Kind {
+    Members {
+        target: ClassTarget,
+        request: Request,
+        fields: BTreeSet<String>,
+        inherited: Vec<InheritedMethod>,
+        selected: BTreeSet<usize>,
+    },
+    Tests {
+        source_path: PathBuf,
+        subjects: Vec<TestSubject>,
+        selected: BTreeSet<usize>,
+        pytest: bool,
+    },
+}
+impl GenerateMethodsUi {
+    pub(super) fn active(&self) -> bool {
+        self.session.is_some()
+    }
+}
+
+impl IdeApp {
+    pub(super) fn open_generate_members(&mut self, key: &str) {
+        let Some(i) = self.active.filter(|i| *i < self.tabs.len()) else {
+            return;
+        };
+        if !matches!(
+            self.tabs[i].state.language,
+            Language::Python | Language::Cython
+        ) {
+            self.set_status("Generate methods is available in Python source");
+            return;
+        }
+        if self.tabs[i].state.doc.is_read_only() {
+            self.set_status("Cannot generate in a read-only document");
+            return;
+        }
+        let state = &mut self.tabs[i].state;
+        let source = state.doc.text();
+        let caret = state.primary().head();
+        let root = state.syntax().syntax_node();
+        let target = match ClassTarget::capture(&source, &root, caret) {
+            Ok(target) => target,
+            Err(error) => {
+                self.set_status(error);
+                return;
+            }
+        };
+        let inherited = self
+            .analysis_file(i)
+            .map(|(db, file)| generation::inherited_methods(&db, &file, &target))
+            .unwrap_or_default();
+        let mut request = Request::default();
+        match key {
+            "__init__" => request.constructor = true,
+            "__eq__" => request.dunders = vec!["__eq__".into(), "__hash__".into()],
+            "__lt__" => {
+                request.dunders = vec![
+                    "__lt__".into(),
+                    "__le__".into(),
+                    "__gt__".into(),
+                    "__ge__".into(),
+                ]
+            }
+            "property" => {
+                if let Some(field) = target.fields.iter().find(|field| !field.init_only) {
+                    request.property = Some(Property {
+                        field: field.name.clone(),
+                        getter: true,
+                        setter: true,
+                        deleter: false,
+                    });
+                }
+            }
+            "__slots__" => request.slots = true,
+            "__post_init__" => request.post_init = true,
+            "override" => {}
+            key if generation::DUNDERS.iter().any(|(name, _)| *name == key) => {
+                request.dunders.push(key.into())
+            }
+            _ => {}
+        }
+        let fields = target
+            .fields
+            .iter()
+            .map(|field| field.name.clone())
+            .collect();
+        let state = &self.tabs[i].state;
+        self.generate_methods.session = Some(Session {
+            document: state.doc.identity(),
+            version: state.doc.version(),
+            source,
+            project: self.project.as_ref().map(|project| project.root.clone()),
+            kind: Kind::Members {
+                target,
+                request,
+                fields,
+                inherited,
+                selected: BTreeSet::new(),
+            },
+            error: None,
+        });
+        self.completion.visible = false;
+        self.choice = None;
+    }
+    pub(super) fn open_generate_test_picker(&mut self, source_path: PathBuf) {
+        let Some(i) = self.active.filter(|i| *i < self.tabs.len()) else {
+            return;
+        };
+        let state = &self.tabs[i].state;
+        let source = state.doc.text();
+        if state.path.as_ref() != Some(&source_path) {
+            self.set_status("Return to the source file before creating its test");
+            return;
+        }
+        let subjects = generation::test_subjects(&source);
+        if subjects.is_empty() {
+            self.set_status("No functions or methods are available to test");
+            return;
+        }
+        let root = self
+            .project
+            .as_ref()
+            .map(|project| project.root.clone())
+            .unwrap_or_else(|| source_path.parent().unwrap_or(Path::new(".")).to_path_buf());
+        let interpreter = self
+            .project
+            .as_ref()
+            .and_then(|project| project.interpreter.as_ref())
+            .map(|interpreter| interpreter.path.clone());
+        let pytest = rustpy_test::detect_framework(&root, interpreter.as_deref())
+            == rustpy_test::Framework::Pytest;
+        self.generate_methods.session = Some(Session {
+            document: state.doc.identity(),
+            version: state.doc.version(),
+            source,
+            project: self.project.as_ref().map(|project| project.root.clone()),
+            kind: Kind::Tests {
+                source_path,
+                subjects,
+                selected: BTreeSet::new(),
+                pytest,
+            },
+            error: None,
+        });
+    }
+    fn generate_session_current(&self, session: &Session) -> bool {
+        self.active
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|tab| {
+                tab.state.doc.identity() == session.document
+                    && tab.state.doc.version() == session.version
+                    && tab.state.doc.text() == session.source
+                    && !tab.state.doc.is_read_only()
+            })
+            && self.project.as_ref().map(|project| project.root.clone()) == session.project
+    }
+    pub(super) fn apply_generate_selection(&mut self) -> bool {
+        let Some(mut session) = self.generate_methods.session.take() else {
+            return false;
+        };
+        if !self.generate_session_current(&session) {
+            self.set_status("The source changed; reopen Generate");
+            return false;
+        }
+        let result: Result<(), String> = match &mut session.kind {
+            Kind::Members {
+                target,
+                request,
+                fields,
+                inherited,
+                selected,
+            } => {
+                request.fields = fields.iter().cloned().collect();
+                request.inherited = selected
+                    .iter()
+                    .map(|index| inherited[*index].clone())
+                    .collect();
+                let current = self.active.and_then(|i| self.analysis_file(i));
+                let stale = request.inherited.iter().any(|method| {
+                    current
+                        .as_ref()
+                        .and_then(|(db, _)| db.file_for_path(&method.source_path))
+                        .is_none_or(|file| file.text.as_ref() != method.source)
+                });
+                if stale {
+                    Err("An inherited method changed; reopen Generate".into())
+                } else {
+                    generation::generate(target, request).and_then(|edits| {
+                        let i = self.active.unwrap();
+                        if self.tabs[i]
+                            .state
+                            .apply_text_edits(edits, "Generate members")
+                        {
+                            self.focus_editor = true;
+                            Ok(())
+                        } else {
+                            Err("The document refused generation".into())
+                        }
+                    })
+                }
+            }
+            Kind::Tests {
+                source_path,
+                subjects,
+                selected,
+                pytest,
+            } => {
+                let root = session.project.clone().unwrap_or_else(|| {
+                    source_path.parent().unwrap_or(Path::new(".")).to_path_buf()
+                });
+                let chosen = selected
+                    .iter()
+                    .map(|index| subjects[*index].clone())
+                    .collect::<Vec<_>>();
+                generation::test_source(
+                    &rustpy_test::related::import_path(&root, source_path),
+                    &chosen,
+                    *pytest,
+                )
+                .and_then(|source| {
+                    use std::io::Write;
+                    let target = rustpy_test::related::new_test_path(&root, source_path);
+                    if target.exists() {
+                        return Err("The test file already exists; open it instead".into());
+                    }
+                    if let Some(parent) = target.parent() {
+                        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                    }
+                    let mut file = tempfile::NamedTempFile::new_in(
+                        target.parent().ok_or("Test file has no parent")?,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    file.write_all(source.as_bytes())
+                        .and_then(|_| file.as_file().sync_all())
+                        .map_err(|error| error.to_string())?;
+                    file.persist_noclobber(&target)
+                        .map_err(|error| error.to_string())?;
+                    if let Some(project) = &mut self.project {
+                        project.tree.invalidate_all();
+                    }
+                    self.mark_nav_jump();
+                    self.open_file(&target);
+                    Ok(())
+                })
+            }
+        };
+        match result {
+            Ok(()) => {
+                self.set_status("Generation complete");
+                true
+            }
+            Err(error) => {
+                session.error = Some(error);
+                self.generate_methods.session = Some(session);
+                false
+            }
+        }
+    }
+    pub(super) fn generate_methods_keys(&mut self, ctx: &egui::Context) -> bool {
+        if !self.generate_methods.active() {
+            return false;
+        }
+        self.run_panel.launcher.reset_ctrl_gesture();
+        self.search_everywhere_gesture.reset();
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.generate_methods.session = None;
+            self.focus_editor = true;
+        }
+        true
+    }
+    pub(super) fn generate_methods_popup(&mut self, ctx: &egui::Context) {
+        let Some(session) = &mut self.generate_methods.session else {
+            return;
+        };
+        let mut apply = false;
+        let mut cancel = false;
+        egui::Window::new("Generate")
+            .id(egui::Id::new("generate_methods_selection"))
+            .collapsible(false)
+            .resizable(true)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| match &mut session.kind {
+                        Kind::Members {
+                            target,
+                            request,
+                            fields,
+                            inherited,
+                            selected,
+                        } => {
+                            ui.label(format!("Class {}", target.name));
+                            ui.label("Fields");
+                            for field in &target.fields {
+                                let mut checked = fields.contains(&field.name);
+                                if ui.checkbox(&mut checked, &field.name).changed() {
+                                    if checked {
+                                        fields.insert(field.name.clone());
+                                    } else {
+                                        fields.remove(&field.name);
+                                    }
+                                }
+                            }
+                            ui.separator();
+                            ui.checkbox(&mut request.constructor, "Constructor");
+                            for (name, label) in generation::DUNDERS {
+                                let mut checked =
+                                    request.dunders.iter().any(|selected| selected == name);
+                                if ui
+                                    .checkbox(&mut checked, format!("{name} — {label}"))
+                                    .changed()
+                                {
+                                    if checked {
+                                        request.dunders.push((*name).into());
+                                    } else {
+                                        request.dunders.retain(|selected| selected != name);
+                                    }
+                                }
+                            }
+                            ui.checkbox(&mut request.slots, "__slots__");
+                            if target.dataclass {
+                                ui.checkbox(&mut request.post_init, "__post_init__");
+                            }
+                            ui.separator();
+                            let mut property = request.property.is_some();
+                            if ui.checkbox(&mut property, "Property").changed() {
+                                request.property = if property {
+                                    target.fields.iter().find(|field| !field.init_only).map(
+                                        |field| Property {
+                                            field: field.name.clone(),
+                                            getter: true,
+                                            setter: true,
+                                            deleter: false,
+                                        },
+                                    )
+                                } else {
+                                    None
+                                };
+                            }
+                            if let Some(property) = &mut request.property {
+                                egui::ComboBox::from_id_salt("generate_property_field")
+                                    .selected_text(&property.field)
+                                    .show_ui(ui, |ui| {
+                                        for field in
+                                            target.fields.iter().filter(|field| !field.init_only)
+                                        {
+                                            ui.selectable_value(
+                                                &mut property.field,
+                                                field.name.clone(),
+                                                &field.name,
+                                            );
+                                        }
+                                    });
+                                ui.checkbox(&mut property.getter, "Getter");
+                                ui.checkbox(&mut property.setter, "Setter");
+                                ui.checkbox(&mut property.deleter, "Deleter");
+                            }
+                            if !inherited.is_empty() {
+                                ui.separator();
+                                ui.label("Inherited methods");
+                                for (index, method) in inherited.iter().enumerate() {
+                                    let mut checked = selected.contains(&index);
+                                    if ui
+                                        .checkbox(
+                                            &mut checked,
+                                            format!(
+                                                "{} — {}{}",
+                                                method.signature,
+                                                method.owner,
+                                                if method.abstract_ { " (abstract)" } else { "" }
+                                            ),
+                                        )
+                                        .changed()
+                                    {
+                                        if checked {
+                                            selected.insert(index);
+                                        } else {
+                                            selected.remove(&index);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Kind::Tests {
+                            subjects,
+                            selected,
+                            pytest,
+                            ..
+                        } => {
+                            ui.horizontal(|ui| {
+                                ui.radio_value(pytest, true, "pytest");
+                                ui.radio_value(pytest, false, "unittest");
+                            });
+                            ui.label("Functions and methods");
+                            for (index, subject) in subjects.iter().enumerate() {
+                                let mut checked = selected.contains(&index);
+                                if ui.checkbox(&mut checked, &subject.key).changed() {
+                                    if checked {
+                                        selected.insert(index);
+                                    } else {
+                                        selected.remove(&index);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                if let Some(error) = &session.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    apply = ui.button("Generate").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if cancel {
+            self.generate_methods.session = None;
+            self.focus_editor = true;
+        } else if apply {
+            self.apply_generate_selection();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture(source: &str) -> (IdeApp, tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("subject.py");
+        std::fs::write(&path, source).unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_file(&path);
+        app.tabs[0]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::from(
+                (source.find("class ").map(|at| at + 6).unwrap_or(0)) as u32,
+            ))]);
+        (app, dir, path)
+    }
+    #[test]
+    fn actual_generate_selection_applies_selected_fields_once_and_undo_restores_selection() {
+        let source = "class Record:\n    one: int\n    two: str\n    pass\n";
+        let (mut app, _dir, path) = fixture(source);
+        let carets = app.tabs[0].state.selections();
+        app.generate_member("__repr__".into());
+        assert!(app.generate_methods.active());
+        if let Kind::Members { fields, .. } =
+            &mut app.generate_methods.session.as_mut().unwrap().kind
+        {
+            fields.remove("one");
+        }
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.generate_methods_popup(ctx)
+        });
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert!(app.apply_generate_selection());
+        assert!(!app.generate_methods.active());
+        let changed = app.tabs[0].state.doc.text();
+        assert!(changed.contains("two={self.two!r}"));
+        assert!(!changed.contains("one={self.one!r}"));
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert_eq!(app.tabs[0].state.selections(), carets);
+        assert!(app.tabs[0].state.redo());
+        assert_eq!(app.tabs[0].state.doc.text(), changed);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    }
+    #[test]
+    fn stale_source_and_readonly_refuse_actual_generation_without_history() {
+        let source = "class Record:\n    pass\n";
+        let (mut app, _dir, _path) = fixture(source);
+        app.generate_member("__str__".into());
+        assert!(app.generate_methods.active());
+        app.tabs[0]
+            .state
+            .insert_text("x", &crate::editor::EditOptions::default());
+        let changed = app.tabs[0].state.doc.text();
+        assert!(!app.apply_generate_selection());
+        assert_eq!(app.tabs[0].state.doc.text(), changed);
+        app.tabs[0].state.undo();
+        app.tabs[0].state.doc.set_read_only(true);
+        app.generate_member("__str__".into());
+        assert!(!app.generate_methods.active());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+    }
+    #[test]
+    fn create_test_picker_uses_actual_declared_methods_and_framework_without_replacing_source() {
+        let source="class Service:\n    def first(self):\n        pass\n    def second(self):\n        pass\n\ndef utility():\n    pass\n";
+        for pytest in [true, false] {
+            let (mut app, dir, path) = fixture(source);
+            app.open_generate_test_picker(path.clone());
+            if let Kind::Tests {
+                selected,
+                subjects,
+                pytest: framework,
+                ..
+            } = &mut app.generate_methods.session.as_mut().unwrap().kind
+            {
+                *framework = pytest;
+                for (index, subject) in subjects.iter().enumerate() {
+                    if subject.key == "Service.second" || subject.key == "utility" {
+                        selected.insert(index);
+                    }
+                }
+            }
+            assert!(app.apply_generate_selection());
+            let target = rustpy_test::related::new_test_path(dir.path(), &path);
+            let generated = std::fs::read_to_string(&target).unwrap();
+            assert!(generated.contains("def test_second(self):"));
+            assert!(!generated.contains("test_first"));
+            assert!(generated.contains("test_utility"));
+            assert_eq!(generated.contains("unittest.TestCase"), !pytest);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+            assert_eq!(
+                app.tabs[app.active.unwrap()].state.path.as_ref(),
+                Some(&target)
+            );
+        }
+    }
+}

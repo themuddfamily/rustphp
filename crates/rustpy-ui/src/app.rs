@@ -52,6 +52,7 @@ mod file_sync;
 mod file_templates_ui;
 mod find_bar;
 mod font_ui;
+mod generate_methods_ui;
 mod git_ops;
 mod git_workflows;
 mod grammar_policy;
@@ -659,6 +660,7 @@ pub struct IdeApp {
     /// Per-document anchors for breakpoints, bookmarks and sticky highlights.
     document_markers: document_markers::MarkerState,
     /// Alt+/ hippie completion: (prefix start, candidates, next index, doc version).
+    generate_methods: generate_methods_ui::GenerateMethodsUi,
     hippie: Option<(TextSize, Vec<String>, usize, u64)>,
     context_info: Option<(String, f64)>,
     /// Expression candidates for the extract popup.
@@ -890,6 +892,7 @@ impl IdeApp {
             last_edit_location: None,
             last_seen_version: 0,
             document_markers: Default::default(),
+            generate_methods: Default::default(),
             hippie: None,
             context_info: None,
             extract_candidates: Vec::new(),
@@ -4720,220 +4723,73 @@ impl IdeApp {
         ));
     }
 
-    /// Alt+Insert: generate dunder methods / properties for the enclosing class.
+    /// Alt+Insert: choose the kind, then select actual fields and methods.
     fn open_generate(&mut self) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
-            return;
-        };
-        let crumbs = tab.state.breadcrumbs();
-        if !crumbs.iter().any(|(c, _)| !c.ends_with(')')) {
-            self.set_status("Generate: place the caret inside a class");
+        if !self.active.is_some_and(|i| i < self.tabs.len()) {
             return;
         }
         let items = vec![
-            (
-                "__init__".to_string(),
-                "Constructor from annotated class attributes".to_string(),
-            ),
-            (
-                "__repr__".to_string(),
-                "repr() from constructor fields".to_string(),
-            ),
-            ("__str__".to_string(), "str()".to_string()),
-            ("__eq__".to_string(), "Equality (and __hash__)".to_string()),
-            (
-                "__lt__".to_string(),
-                "Ordering (__lt__, __le__, __gt__, __ge__)".to_string(),
-            ),
-            (
-                "property".to_string(),
-                "Property getter/setter for a field".to_string(),
-            ),
-            ("test".to_string(), "Test method".to_string()),
-        ];
+            ("__init__", "Constructor"),
+            ("__repr__", "__repr__"),
+            ("__str__", "__str__"),
+            ("__eq__", "Equality and hash"),
+            ("__lt__", "Ordering"),
+            ("dunders", "Dunder methods"),
+            ("property", "Property"),
+            ("override", "Override or implement methods"),
+            ("__slots__", "__slots__"),
+            ("__post_init__", "Dataclass __post_init__"),
+            ("docstring", "Docstring"),
+            ("copyright", "Copyright header"),
+            ("main", "Main block"),
+            ("test", "Test"),
+        ]
+        .into_iter()
+        .map(|(key, label)| (key.to_string(), label.to_string()))
+        .collect();
         self.choice = Some(ChoicePopup::new(
             ChoiceKind::Generate,
             "Generate".into(),
             items,
         ));
     }
-
     fn generate_member(&mut self, key: String) {
-        use rustpy_syntax::SyntaxKind;
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
-            return;
-        };
-        let caret = tab.state.primary().head();
-        let root = tab.state.syntax().syntax_node();
-        let Some(tok) = root
-            .token_at_offset(caret)
-            .left_biased()
-            .or_else(|| root.token_at_offset(caret).right_biased())
-        else {
-            return;
-        };
-        let Some(class) = tok
-            .parent_ancestors()
-            .find(|n| n.kind() == SyntaxKind::CLASS_DEF)
-        else {
-            return;
-        };
-        let class_text = tab.state.doc.slice(class.text_range());
-        let class_line = tab.state.doc.line_of(class.text_range().start());
-        let class_indent: String = tab
-            .state
-            .doc
-            .line_text(class_line)
-            .chars()
-            .take_while(|c| *c == ' ' || *c == '\t')
-            .collect();
-        let ind = format!("{class_indent}    ");
-        // Fields: `self.x = ...` in the class, else annotated class attributes `x: T`.
-        let mut fields: Vec<String> = Vec::new();
-        for line in class_text.lines() {
-            let t = line.trim();
-            if let Some(rest) = t.strip_prefix("self.") {
-                if let Some(name) = rest
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                    .next()
-                {
-                    if rest[name.len()..].trim_start().starts_with('=')
-                        && !rest[name.len()..].trim_start().starts_with("==")
-                        && !fields.iter().any(|f| f == name)
-                    {
-                        fields.push(name.to_string());
+        match key.as_str() {
+            "docstring" => self.generate_docstring(),
+            "copyright" => self.update_copyright(),
+            "main" => {
+                let Some(i) = self.active.filter(|i| *i < self.tabs.len()) else {
+                    return;
+                };
+                if self.tabs[i].state.doc.is_read_only() {
+                    self.set_status("Cannot generate in a read-only document");
+                    return;
+                }
+                match rustpy_refactor::generation::main_guard(&self.tabs[i].state.doc.text()) {
+                    Ok(edits) => {
+                        if self.tabs[i]
+                            .state
+                            .apply_text_edits(edits, "Generate main block")
+                        {
+                            self.focus_editor = true;
+                        }
                     }
+                    Err(error) => self.set_status(error),
                 }
             }
-        }
-        // Annotated class attributes `x: T [= default]`, from the parsed class body
-        // (docstring lines such as `Note: ...` are not fields).
-        use rustpy_syntax::ast::AstNode;
-        let block = class.children().find(|n| n.kind() == SyntaxKind::BLOCK);
-        let mut annotated: Vec<(String, String, Option<String>)> = Vec::new();
-        for stmt in block.iter().flat_map(|b| b.children()) {
-            let Some(a) = rustpy_syntax::ast::AnnAssignStmt::cast(stmt) else {
-                continue;
-            };
-            let (Some(target), Some(ann)) = (a.target(), a.annotation()) else {
-                continue;
-            };
-            let name = target.syntax().text().to_string();
-            if name.chars().all(rustpy_core::is_ident_continue) {
-                annotated.push((
-                    name,
-                    ann.syntax().text().to_string(),
-                    a.value().map(|v| v.syntax().text().to_string()),
-                ));
-            }
-        }
-        if fields.is_empty() {
-            fields = annotated.iter().map(|(n, _, _)| n.clone()).collect();
-        }
-        let body = match key.as_str() {
-            "__init__" => {
-                let params: Vec<String> = annotated
-                    .iter()
-                    .map(|(n, t, d)| match d {
-                        Some(d) => format!("{n}: {t} = {d}"),
-                        None => format!("{n}: {t}"),
-                    })
-                    .collect();
-                let assigns: Vec<String> = annotated
-                    .iter()
-                    .map(|(n, _, _)| format!("{ind}    self.{n} = {n}"))
-                    .collect();
-                if annotated.is_empty() {
-                    format!("{ind}def __init__(self) -> None:\n{ind}    pass\n")
+            "test" => {
+                if let Some(path) = self
+                    .active
+                    .and_then(|i| self.tabs.get(i))
+                    .and_then(|tab| tab.state.path.clone())
+                {
+                    self.open_generate_test_picker(path);
                 } else {
-                    format!(
-                        "{ind}def __init__(self, {}) -> None:\n{}\n",
-                        params.join(", "),
-                        assigns.join("\n")
-                    )
+                    self.set_status("Save the source file before creating its test");
                 }
             }
-            "__repr__" => {
-                let parts: Vec<String> = fields
-                    .iter()
-                    .map(|f| format!("{f}={{self.{f}!r}}"))
-                    .collect();
-                format!("{ind}def __repr__(self) -> str:\n{ind}    return f\"{{type(self).__name__}}({})\"\n", parts.join(", "))
-            }
-            "__str__" => format!("{ind}def __str__(self) -> str:\n{ind}    return repr(self)\n"),
-            "__eq__" => {
-                let cmp: Vec<String> = fields
-                    .iter()
-                    .map(|f| format!("self.{f} == other.{f}"))
-                    .collect();
-                let hash: Vec<String> = fields.iter().map(|f| format!("self.{f}")).collect();
-                let cmp_expr = if cmp.is_empty() {
-                    "True".to_string()
-                } else {
-                    cmp.join(" and ")
-                };
-                format!("{ind}def __eq__(self, other: object) -> bool:\n{ind}    if not isinstance(other, type(self)):\n{ind}        return NotImplemented\n{ind}    return {cmp_expr}\n\n{ind}def __hash__(self) -> int:\n{ind}    return hash(({}))\n", if hash.is_empty() { "()".to_string() } else { format!("{},", hash.join(", ")) })
-            }
-            "__lt__" => {
-                let key_expr = if fields.is_empty() {
-                    "()".to_string()
-                } else {
-                    format!(
-                        "({},)",
-                        fields
-                            .iter()
-                            .map(|f| format!("self.{f}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                };
-                let other_expr = key_expr.replace("self.", "other.");
-                let mut out = String::new();
-                for (op, name) in [
-                    ("<", "__lt__"),
-                    ("<=", "__le__"),
-                    (">", "__gt__"),
-                    (">=", "__ge__"),
-                ] {
-                    out.push_str(&format!("{ind}def {name}(self, other: object) -> bool:\n{ind}    if not isinstance(other, type(self)):\n{ind}        return NotImplemented\n{ind}    return {key_expr} {op} {other_expr}\n\n"));
-                }
-                out.trim_end_matches('\n').to_string() + "\n"
-            }
-            "property" => {
-                let name = fields.first().cloned().unwrap_or_else(|| "value".into());
-                format!("{ind}@property\n{ind}def {name}(self):\n{ind}    return self._{name}\n\n{ind}@{name}.setter\n{ind}def {name}(self, value) -> None:\n{ind}    self._{name} = value\n")
-            }
-            _ => {
-                format!("{ind}def test_something(self) -> None:\n{ind}    self.assertTrue(True)\n")
-            }
-        };
-        // Insert after the last statement of the class body (the CLASS_DEF node
-        // itself runs up to the next statement's indentation).
-        let body_end = block
-            .as_ref()
-            .and_then(|b| b.children().filter(|n| n.kind().is_statement()).last())
-            .map(|n| n.text_range().end())
-            .unwrap_or(class.text_range().end());
-        let end_line = tab.state.doc.line_of(
-            body_end.max(class.text_range().start() + TextSize::new(1)) - TextSize::new(1),
-        );
-        let insert_at_line = (end_line + 1).max(class_line + 1);
-        let at = if insert_at_line < tab.state.doc.line_count() {
-            tab.state.doc.line_range(insert_at_line).start()
-        } else {
-            tab.state.doc.len()
-        };
-        let needs_nl = at == tab.state.doc.len() && !tab.state.doc.text().ends_with('\n');
-        let text = format!("{}\n{body}", if needs_nl { "\n" } else { "" });
-        let new_caret = at + TextSize::new(text.len() as u32);
-        tab.state.apply(
-            vec![rustpy_text::Edit::insert(at, text)],
-            vec![crate::editor::Caret::at(new_caret)],
-            rustpy_text::EditGroup::Separate,
-            Some("Generate"),
-        );
-        tab.state.last_op = crate::editor::state::LastOp::Other;
-        self.set_status(format!("Generated {key}"));
+            _ => self.open_generate_members(&key),
+        }
     }
 
     /// Alt+Enter: collect quick fixes for problems at the caret (or on its line).
@@ -6833,6 +6689,9 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        if self.generate_methods_keys(ui.ctx()) {
+            return;
+        }
         if self.emmet_ui.active() {
             self.run_panel.launcher.reset_ctrl_gesture();
             self.search_everywhere_gesture.reset();
@@ -12384,6 +12243,7 @@ impl eframe::App for IdeApp {
         self.error_description_ui(&ctx);
         self.draw_choice_popup(&ctx);
         self.live_template_choices_ui(&ctx);
+        self.generate_methods_popup(&ctx);
         self.dialogs(&ctx);
         self.draw_exit_prompt(&ctx);
         self.background_ui(&ctx);
