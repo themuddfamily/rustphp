@@ -183,6 +183,16 @@ fn a_racing_creator_keeps_exact_bytes_and_failed_dialog_keeps_existing_editor() 
     let template = FileTemplate::new("Failed row198", "py", "race", "x=1\n", "");
     let (project, mut app, ctx) = fixture(template);
     app.open_file(&path);
+    let retained_template = rustpy_templates::LiveTemplate::new(
+        "retained",
+        "",
+        "keep $OLD$",
+        &[rustpy_templates::TemplateContext::Any],
+        "test",
+    );
+    app.expand_template(&retained_template, TextRange::empty(TextSize::new(0)), None);
+    let retained_vars = app.template_session.as_ref().unwrap().vars.clone();
+    let retained_owner = app.template_session.as_ref().unwrap().tab_id;
     let index = app.active.unwrap();
     let id = app.tabs[index].state.doc.identity();
     let version = app.tabs[index].state.doc.version();
@@ -198,7 +208,11 @@ fn a_racing_creator_keeps_exact_bytes_and_failed_dialog_keeps_existing_editor() 
         std::fs::read(project.path().join("race.py")).unwrap(),
         b"retained"
     );
-    assert!(app.template_session.is_none());
+    assert_eq!(app.template_session.as_ref().unwrap().vars, retained_vars);
+    assert_eq!(
+        app.template_session.as_ref().unwrap().tab_id,
+        retained_owner
+    );
 }
 
 #[test]
