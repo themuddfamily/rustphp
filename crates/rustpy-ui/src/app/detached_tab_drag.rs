@@ -21,6 +21,15 @@ impl Scene {
         )
     }
 }
+/// All coordinate authority from one actual native viewport input frame.
+#[derive(Clone, Copy)]
+pub(super) struct SourceGeometry {
+    viewport: egui::ViewportId,
+    source_inner: egui::Rect,
+    content_origin: egui::Pos2,
+    current_root_inner: Option<egui::Rect>,
+}
+
 #[derive(Clone, Copy)]
 struct Drag {
     view: egui::Id,
@@ -132,13 +141,16 @@ impl DetachedTabDrag {
     pub(super) fn event(
         &mut self,
         app: &IdeApp,
-        viewport: egui::ViewportId,
-        source_inner: egui::Rect,
-        content_origin: egui::Pos2,
-        current_root_inner: Option<egui::Rect>,
+        geometry: SourceGeometry,
         owner: bool,
         event: &egui::Event,
     ) -> Option<ReturnDrop> {
+        let SourceGeometry {
+            viewport,
+            source_inner,
+            content_origin,
+            current_root_inner,
+        } = geometry;
         let drag = self.drag?;
         let current = app.detached.and_then(|index| app.tabs.get(index));
         if !owner
@@ -371,10 +383,12 @@ impl IdeApp {
             for event in &events {
                 if let Some(drop) = gesture.event(
                     self,
-                    viewport,
-                    source_inner,
-                    ctx.viewport_rect().min,
-                    root_inner,
+                    SourceGeometry {
+                        viewport,
+                        source_inner,
+                        content_origin: ctx.viewport_rect().min,
+                        current_root_inner: root_inner,
+                    },
                     owner,
                     event,
                 ) {
@@ -432,19 +446,23 @@ mod tests {
     ) -> Option<ReturnDrop> {
         gesture.event(
             app,
-            viewport,
-            rect(400.0),
-            egui::Pos2::ZERO,
-            Some(rect(0.0)),
+            SourceGeometry {
+                viewport,
+                source_inner: rect(400.0),
+                content_origin: egui::Pos2::ZERO,
+                current_root_inner: Some(rect(0.0)),
+            },
             owner,
             &egui::Event::PointerMoved(egui::pos2(-350.0, 10.0)),
         );
         gesture.event(
             app,
-            viewport,
-            rect(400.0),
-            egui::Pos2::ZERO,
-            Some(rect(0.0)),
+            SourceGeometry {
+                viewport,
+                source_inner: rect(400.0),
+                content_origin: egui::Pos2::ZERO,
+                current_root_inner: Some(rect(0.0)),
+            },
             owner,
             &egui::Event::PointerButton {
                 pos: egui::pos2(-350.0, 10.0),
@@ -510,20 +528,24 @@ mod tests {
         start(&app, &mut gesture);
         gesture.event(
             &app,
-            viewport,
-            rect(400.0),
-            egui::Pos2::ZERO,
-            Some(rect(20.0)),
+            SourceGeometry {
+                viewport,
+                source_inner: rect(400.0),
+                content_origin: egui::Pos2::ZERO,
+                current_root_inner: Some(rect(20.0)),
+            },
             true,
             &egui::Event::PointerMoved(egui::pos2(-350.0, 10.0)),
         );
         assert!(gesture
             .event(
                 &app,
-                viewport,
-                rect(400.0),
-                egui::Pos2::ZERO,
-                Some(rect(20.0)),
+                SourceGeometry {
+                    viewport,
+                    source_inner: rect(400.0),
+                    content_origin: egui::Pos2::ZERO,
+                    current_root_inner: Some(rect(20.0))
+                },
                 true,
                 &egui::Event::PointerButton {
                     pos: egui::pos2(-350.0, 10.0),
