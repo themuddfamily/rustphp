@@ -76,6 +76,7 @@ impl IdeApp {
             options.max_line_length =
                 super::indent_status::formatter_margin(file_options.right_margin);
             options.indent = file_options.indent_size.max(1);
+            options.continuation_indent = file_options.continuation_indent;
             options.quote = match style.quote_style.as_str() {
                 "double" => rustpy_format::QuoteStyle::Double,
                 "single" => rustpy_format::QuoteStyle::Single,

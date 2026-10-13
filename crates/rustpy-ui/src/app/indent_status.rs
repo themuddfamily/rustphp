@@ -16,6 +16,7 @@ impl IdeApp {
                 opts.page_lines = tab.view.page_lines;
                 let style = &self.settings.code_style;
                 opts.paste_format_options.indent = opts.indent_size.max(1);
+                opts.paste_format_options.continuation_indent = opts.continuation_indent;
                 opts.paste_format_options.max_line_length = formatter_margin(opts.right_margin);
                 opts.paste_format_options.quote = match style.quote_style.as_str() {
                     "double" => rustpy_format::QuoteStyle::Double,

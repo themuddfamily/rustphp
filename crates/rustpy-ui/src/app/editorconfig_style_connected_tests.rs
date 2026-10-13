@@ -174,3 +174,77 @@ fn actual_enter_tab_size_intent_without_config_tab_width_uses_editor_width() {
     assert_eq!(app.tabs[0].state.doc.text(), source);
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }
+
+#[test]
+fn actual_enter_distinguishes_configured_continuation_from_suite_indent() {
+    for (source, spaces) in [
+        ("def f(", 6),
+        ("async def f(", 6),
+        ("value = call(", 2),
+        ("value = [", 2),
+        ("if True:", 2),
+    ] {
+        let (_root, mut app, path) = fixture(
+            source,
+            "root=true\n[*]\nindent_size=2\nij_continuation_indent_size=6\n",
+        );
+        app.tabs[0].state.move_doc_end(false);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        frame(&mut app, &ctx, 0.0, vec![]);
+        frame(
+            &mut app,
+            &ctx,
+            0.1,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let expected = format!("{source}\n{}", " ".repeat(spaces));
+        assert_eq!(app.tabs[0].state.doc.text(), expected, "{source}");
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert!(app.tabs[0].state.redo());
+        assert_eq!(app.tabs[0].state.doc.text(), expected);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    }
+}
+#[test]
+fn actual_paste_and_save_import_continuation_formatting_in_one_undo_transaction() {
+    let source = "pass\n";
+    let (_root, mut app, path) = fixture(
+        source,
+        "root=true\n[*]\nindent_size=2\nij_continuation_indent_size=6\n",
+    );
+    app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
+        TextSize::new(0),
+        TextSize::new(4),
+    )]);
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    frame(&mut app, &ctx, 0.0, vec![]);
+    frame(
+        &mut app,
+        &ctx,
+        0.1,
+        vec![egui::Event::Paste(
+            "def f(alpha,beta,):\n    return alpha".into(),
+        )],
+    );
+    let expected = "def f(\n      alpha,\n      beta,\n):\n  return alpha\n";
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+    assert!(app.tabs[0].state.undo());
+    assert_eq!(app.tabs[0].state.doc.text(), source);
+    assert!(app.tabs[0].state.redo());
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+    app.settings.code_style.format_on_save = true;
+    assert!(app.save_tab(0));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    app.tabs[0].state.doc.set_read_only(true);
+    frame(&mut app, &ctx, 0.2, vec![egui::Event::Paste("BAD".into())]);
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+}
