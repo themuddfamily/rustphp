@@ -1148,14 +1148,10 @@ mod tests {
             ..Default::default()
         };
         // A relative script runs from the working directory (default: the root).
-        assert!(
-            script("main.py", None)
-                .same_target(&RunConfig::for_script(Path::new("/proj/main.py")), root)
-        );
-        assert!(
-            script("../app/main.py", Some("/proj/tools"))
-                .same_target(&script("/proj/app/./main.py", None), root)
-        );
+        assert!(script("main.py", None)
+            .same_target(&RunConfig::for_script(Path::new("/proj/main.py")), root));
+        assert!(script("../app/main.py", Some("/proj/tools"))
+            .same_target(&script("/proj/app/./main.py", None), root));
         assert!(
             !script("main.py", Some("/proj/app")).same_target(&script("/proj/main.py", None), root)
         );
@@ -1170,15 +1166,11 @@ mod tests {
             },
             ..Default::default()
         };
-        assert!(
-            pytest("tests/test_a.py::TestK::test_x", "")
-                .same_target(&pytest("./tests/test_a.py::TestK::test_x", ""), root)
-        );
+        assert!(pytest("tests/test_a.py::TestK::test_x", "")
+            .same_target(&pytest("./tests/test_a.py::TestK::test_x", ""), root));
         assert!(pytest("/proj/tests", "").same_target(&pytest("tests", ""), root));
-        assert!(
-            !pytest("tests/test_a.py::test_x", "")
-                .same_target(&pytest("tests/test_a.py::test_y", ""), root)
-        );
+        assert!(!pytest("tests/test_a.py::test_x", "")
+            .same_target(&pytest("tests/test_a.py::test_y", ""), root));
         // A `-k` / `-m` selection makes it another run (it can deselect the target's tests).
         assert!(!pytest("tests", "slow").same_target(&pytest("tests", ""), root));
         assert!(pytest("tests", "slow").same_target(&pytest("tests", " slow "), root));
@@ -1317,10 +1309,9 @@ mod tests {
         cfg.redirect_input = Some(PathBuf::from("in.txt"));
         assert_eq!(cfg.input_problem(dir.path()), None);
         cfg.redirect_input = Some(PathBuf::from("missing.txt"));
-        assert!(
-            cfg.input_problem(dir.path())
-                .is_some_and(|p| p.contains("missing.txt"))
-        );
+        assert!(cfg
+            .input_problem(dir.path())
+            .is_some_and(|p| p.contains("missing.txt")));
     }
 
     fn script_cfg(name: &str, script: &str, temporary: bool) -> RunConfig {
