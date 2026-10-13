@@ -99,13 +99,27 @@ pub(crate) fn file_contains(path: &Path, needle: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Structured INI header evidence: comments, values and continuations cannot
+/// impersonate a configuration section. Option diagnostics do not erase a real
+/// framework declaration; launching the framework owns configuration errors.
+pub(crate) fn file_has_ini_section(path: &Path, expected: &str) -> bool {
+    let Ok(source) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let parsed = rustpy_syntax::ini::parse(&source, rustpy_syntax::ini::Dialect::ConfigParser);
+    parsed
+        .sections
+        .iter()
+        .any(|section| &source[section.name.clone()] == expected)
+}
+
 /// Config-file evidence that the project is set up for pytest.
 pub fn project_uses_pytest(root: &Path) -> bool {
     root.join("pytest.ini").is_file()
         || root.join("conftest.py").is_file()
         || file_contains(&root.join("pyproject.toml"), "[tool.pytest")
-        || file_contains(&root.join("tox.ini"), "[pytest]")
-        || file_contains(&root.join("setup.cfg"), "[tool:pytest]")
+        || file_has_ini_section(&root.join("tox.ini"), "pytest")
+        || file_has_ini_section(&root.join("setup.cfg"), "tool:pytest")
 }
 
 /// pytest if the project is configured for it or the interpreter can import

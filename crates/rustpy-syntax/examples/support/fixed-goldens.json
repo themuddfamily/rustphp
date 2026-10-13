@@ -1,0 +1,1765 @@
+[
+  {
+    "source": "a = b = 0x2a\ndel a, obj.item\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "a",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                },
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "b",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "Constant",
+                "fields": {
+                  "value": 42,
+                  "kind": null
+                }
+              },
+              "type_comment": null
+            }
+          },
+          {
+            "node": "Delete",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "a",
+                    "ctx": {
+                      "node": "Del",
+                      "fields": {}
+                    }
+                  }
+                },
+                {
+                  "node": "Attribute",
+                  "fields": {
+                    "value": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "obj",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    "attr": "item",
+                    "ctx": {
+                      "node": "Del",
+                      "fields": {}
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "x, [y, *rest] = data\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Tuple",
+                  "fields": {
+                    "elts": [
+                      {
+                        "node": "Name",
+                        "fields": {
+                          "id": "x",
+                          "ctx": {
+                            "node": "Store",
+                            "fields": {}
+                          }
+                        }
+                      },
+                      {
+                        "node": "List",
+                        "fields": {
+                          "elts": [
+                            {
+                              "node": "Name",
+                              "fields": {
+                                "id": "y",
+                                "ctx": {
+                                  "node": "Store",
+                                  "fields": {}
+                                }
+                              }
+                            },
+                            {
+                              "node": "Starred",
+                              "fields": {
+                                "value": {
+                                  "node": "Name",
+                                  "fields": {
+                                    "id": "rest",
+                                    "ctx": {
+                                      "node": "Store",
+                                      "fields": {}
+                                    }
+                                  }
+                                },
+                                "ctx": {
+                                  "node": "Store",
+                                  "fields": {}
+                                }
+                              }
+                            }
+                          ],
+                          "ctx": {
+                            "node": "Store",
+                            "fields": {}
+                          }
+                        }
+                      }
+                    ],
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "Name",
+                "fields": {
+                  "id": "data",
+                  "ctx": {
+                    "node": "Load",
+                    "fields": {}
+                  }
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "text = \"\u03c0\ud83d\ude42\"\nresult = (a + b) * -2\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "text",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "Constant",
+                "fields": {
+                  "value": "\u03c0\ud83d\ude42",
+                  "kind": null
+                }
+              },
+              "type_comment": null
+            }
+          },
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "result",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "BinOp",
+                "fields": {
+                  "left": {
+                    "node": "BinOp",
+                    "fields": {
+                      "left": {
+                        "node": "Name",
+                        "fields": {
+                          "id": "a",
+                          "ctx": {
+                            "node": "Load",
+                            "fields": {}
+                          }
+                        }
+                      },
+                      "op": {
+                        "node": "Add",
+                        "fields": {}
+                      },
+                      "right": {
+                        "node": "Name",
+                        "fields": {
+                          "id": "b",
+                          "ctx": {
+                            "node": "Load",
+                            "fields": {}
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "op": {
+                    "node": "Mult",
+                    "fields": {}
+                  },
+                  "right": {
+                    "node": "UnaryOp",
+                    "fields": {
+                      "op": {
+                        "node": "USub",
+                        "fields": {}
+                      },
+                      "operand": {
+                        "node": "Constant",
+                        "fields": {
+                          "value": 2,
+                          "kind": null
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "if a < b <= c:\n    pass\nelif flag:\n    result = one\nelse:\n    result = two\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "If",
+            "fields": {
+              "test": {
+                "node": "Compare",
+                "fields": {
+                  "left": {
+                    "node": "Name",
+                    "fields": {
+                      "id": "a",
+                      "ctx": {
+                        "node": "Load",
+                        "fields": {}
+                      }
+                    }
+                  },
+                  "ops": [
+                    {
+                      "node": "Lt",
+                      "fields": {}
+                    },
+                    {
+                      "node": "LtE",
+                      "fields": {}
+                    }
+                  ],
+                  "comparators": [
+                    {
+                      "node": "Name",
+                      "fields": {
+                        "id": "b",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    {
+                      "node": "Name",
+                      "fields": {
+                        "id": "c",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "body": [
+                {
+                  "node": "Pass",
+                  "fields": {}
+                }
+              ],
+              "orelse": [
+                {
+                  "node": "If",
+                  "fields": {
+                    "test": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "flag",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    "body": [
+                      {
+                        "node": "Assign",
+                        "fields": {
+                          "targets": [
+                            {
+                              "node": "Name",
+                              "fields": {
+                                "id": "result",
+                                "ctx": {
+                                  "node": "Store",
+                                  "fields": {}
+                                }
+                              }
+                            }
+                          ],
+                          "value": {
+                            "node": "Name",
+                            "fields": {
+                              "id": "one",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          },
+                          "type_comment": null
+                        }
+                      }
+                    ],
+                    "orelse": [
+                      {
+                        "node": "Assign",
+                        "fields": {
+                          "targets": [
+                            {
+                              "node": "Name",
+                              "fields": {
+                                "id": "result",
+                                "ctx": {
+                                  "node": "Store",
+                                  "fields": {}
+                                }
+                              }
+                            }
+                          ],
+                          "value": {
+                            "node": "Name",
+                            "fields": {
+                              "id": "two",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          },
+                          "type_comment": null
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "while active:\n    break\nelse:\n    pass\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "While",
+            "fields": {
+              "test": {
+                "node": "Name",
+                "fields": {
+                  "id": "active",
+                  "ctx": {
+                    "node": "Load",
+                    "fields": {}
+                  }
+                }
+              },
+              "body": [
+                {
+                  "node": "Break",
+                  "fields": {}
+                }
+              ],
+              "orelse": [
+                {
+                  "node": "Pass",
+                  "fields": {}
+                }
+              ]
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "f(x, *args, named=1, **kwargs)\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Expr",
+            "fields": {
+              "value": {
+                "node": "Call",
+                "fields": {
+                  "func": {
+                    "node": "Name",
+                    "fields": {
+                      "id": "f",
+                      "ctx": {
+                        "node": "Load",
+                        "fields": {}
+                      }
+                    }
+                  },
+                  "args": [
+                    {
+                      "node": "Name",
+                      "fields": {
+                        "id": "x",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    {
+                      "node": "Starred",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "args",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    }
+                  ],
+                  "keywords": [
+                    {
+                      "node": "keyword",
+                      "fields": {
+                        "arg": "named",
+                        "value": {
+                          "node": "Constant",
+                          "fields": {
+                            "value": 1,
+                            "kind": null
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "node": "keyword",
+                      "fields": {
+                        "arg": null,
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "kwargs",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "for item in items:\n    result = item\nelse:\n    pass\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "For",
+            "fields": {
+              "target": {
+                "node": "Name",
+                "fields": {
+                  "id": "item",
+                  "ctx": {
+                    "node": "Store",
+                    "fields": {}
+                  }
+                }
+              },
+              "iter": {
+                "node": "Name",
+                "fields": {
+                  "id": "items",
+                  "ctx": {
+                    "node": "Load",
+                    "fields": {}
+                  }
+                }
+              },
+              "body": [
+                {
+                  "node": "Assign",
+                  "fields": {
+                    "targets": [
+                      {
+                        "node": "Name",
+                        "fields": {
+                          "id": "result",
+                          "ctx": {
+                            "node": "Store",
+                            "fields": {}
+                          }
+                        }
+                      }
+                    ],
+                    "value": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "item",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    "type_comment": null
+                  }
+                }
+              ],
+              "orelse": [
+                {
+                  "node": "Pass",
+                  "fields": {}
+                }
+              ],
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "(x): int = 2\nobj.item: int\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "AnnAssign",
+            "fields": {
+              "target": {
+                "node": "Name",
+                "fields": {
+                  "id": "x",
+                  "ctx": {
+                    "node": "Store",
+                    "fields": {}
+                  }
+                }
+              },
+              "annotation": {
+                "node": "Name",
+                "fields": {
+                  "id": "int",
+                  "ctx": {
+                    "node": "Load",
+                    "fields": {}
+                  }
+                }
+              },
+              "value": {
+                "node": "Constant",
+                "fields": {
+                  "value": 2,
+                  "kind": null
+                }
+              },
+              "simple": 0
+            }
+          },
+          {
+            "node": "AnnAssign",
+            "fields": {
+              "target": {
+                "node": "Attribute",
+                "fields": {
+                  "value": {
+                    "node": "Name",
+                    "fields": {
+                      "id": "obj",
+                      "ctx": {
+                        "node": "Load",
+                        "fields": {}
+                      }
+                    }
+                  },
+                  "attr": "item",
+                  "ctx": {
+                    "node": "Store",
+                    "fields": {}
+                  }
+                }
+              },
+              "annotation": {
+                "node": "Name",
+                "fields": {
+                  "id": "int",
+                  "ctx": {
+                    "node": "Load",
+                    "fields": {}
+                  }
+                }
+              },
+              "value": null,
+              "simple": 0
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "lower = u\"\u03c0\ud83d\ude42\"\nupper = U\"\u03c0\ud83d\ude42\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "lower",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "Constant",
+                "fields": {
+                  "value": "\u03c0\ud83d\ude42",
+                  "kind": "u"
+                }
+              },
+              "type_comment": null
+            }
+          },
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "upper",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "Constant",
+                "fields": {
+                  "value": "\u03c0\ud83d\ude42",
+                  "kind": null
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "text = \"\"\"first\r\n\u03c0\ud83d\ude42\rlast\"\"\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "text",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "Constant",
+                "fields": {
+                  "value": "first\n\u03c0\ud83d\ude42\nlast",
+                  "kind": null
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "text = r\"\"\"first\r\n\u03c0\ud83d\ude42\rlast\"\"\"\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Assign",
+            "fields": {
+              "targets": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "text",
+                    "ctx": {
+                      "node": "Store",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "value": {
+                "node": "Constant",
+                "fields": {
+                  "value": "first\n\u03c0\ud83d\ude42\nlast",
+                  "kind": null
+                }
+              },
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "import os.path as path, sys\nfrom ..package.module import one as first, two\nfrom . import item\nfrom package import *\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "Import",
+            "fields": {
+              "names": [
+                {
+                  "node": "alias",
+                  "fields": {
+                    "name": "os.path",
+                    "asname": "path"
+                  }
+                },
+                {
+                  "node": "alias",
+                  "fields": {
+                    "name": "sys",
+                    "asname": null
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "node": "ImportFrom",
+            "fields": {
+              "module": "package.module",
+              "names": [
+                {
+                  "node": "alias",
+                  "fields": {
+                    "name": "one",
+                    "asname": "first"
+                  }
+                },
+                {
+                  "node": "alias",
+                  "fields": {
+                    "name": "two",
+                    "asname": null
+                  }
+                }
+              ],
+              "level": 2
+            }
+          },
+          {
+            "node": "ImportFrom",
+            "fields": {
+              "module": null,
+              "names": [
+                {
+                  "node": "alias",
+                  "fields": {
+                    "name": "item",
+                    "asname": null
+                  }
+                }
+              ],
+              "level": 1
+            }
+          },
+          {
+            "node": "ImportFrom",
+            "fields": {
+              "module": "package",
+              "names": [
+                {
+                  "node": "alias",
+                  "fields": {
+                    "name": "*",
+                    "asname": null
+                  }
+                }
+              ],
+              "level": 0
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "@decorate\n@factory(1, key=2)\ndef fn(a: int, b=1, /, c: str=\"\u03c0\ud83d\ude42\", *items: object, required, optional=None, **kwargs: object) -> int:\n    return a\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "FunctionDef",
+            "fields": {
+              "name": "fn",
+              "args": {
+                "node": "arguments",
+                "fields": {
+                  "posonlyargs": [
+                    {
+                      "node": "arg",
+                      "fields": {
+                        "arg": "a",
+                        "annotation": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "int",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "type_comment": null
+                      }
+                    },
+                    {
+                      "node": "arg",
+                      "fields": {
+                        "arg": "b",
+                        "annotation": null,
+                        "type_comment": null
+                      }
+                    }
+                  ],
+                  "args": [
+                    {
+                      "node": "arg",
+                      "fields": {
+                        "arg": "c",
+                        "annotation": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "str",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "type_comment": null
+                      }
+                    }
+                  ],
+                  "vararg": {
+                    "node": "arg",
+                    "fields": {
+                      "arg": "items",
+                      "annotation": {
+                        "node": "Name",
+                        "fields": {
+                          "id": "object",
+                          "ctx": {
+                            "node": "Load",
+                            "fields": {}
+                          }
+                        }
+                      },
+                      "type_comment": null
+                    }
+                  },
+                  "kwonlyargs": [
+                    {
+                      "node": "arg",
+                      "fields": {
+                        "arg": "required",
+                        "annotation": null,
+                        "type_comment": null
+                      }
+                    },
+                    {
+                      "node": "arg",
+                      "fields": {
+                        "arg": "optional",
+                        "annotation": null,
+                        "type_comment": null
+                      }
+                    }
+                  ],
+                  "kw_defaults": [
+                    null,
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": null,
+                        "kind": null
+                      }
+                    }
+                  ],
+                  "kwarg": {
+                    "node": "arg",
+                    "fields": {
+                      "arg": "kwargs",
+                      "annotation": {
+                        "node": "Name",
+                        "fields": {
+                          "id": "object",
+                          "ctx": {
+                            "node": "Load",
+                            "fields": {}
+                          }
+                        }
+                      },
+                      "type_comment": null
+                    }
+                  },
+                  "defaults": [
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": 1,
+                        "kind": null
+                      }
+                    },
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": "\u03c0\ud83d\ude42",
+                        "kind": null
+                      }
+                    }
+                  ]
+                }
+              },
+              "body": [
+                {
+                  "node": "Return",
+                  "fields": {
+                    "value": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "a",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    }
+                  }
+                }
+              ],
+              "decorator_list": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "decorate",
+                    "ctx": {
+                      "node": "Load",
+                      "fields": {}
+                    }
+                  }
+                },
+                {
+                  "node": "Call",
+                  "fields": {
+                    "func": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "factory",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    "args": [
+                      {
+                        "node": "Constant",
+                        "fields": {
+                          "value": 1,
+                          "kind": null
+                        }
+                      }
+                    ],
+                    "keywords": [
+                      {
+                        "node": "keyword",
+                        "fields": {
+                          "arg": "key",
+                          "value": {
+                            "node": "Constant",
+                            "fields": {
+                              "value": 2,
+                              "kind": null
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "returns": {
+                "node": "Name",
+                "fields": {
+                  "id": "int",
+                  "ctx": {
+                    "node": "Load",
+                    "fields": {}
+                  }
+                }
+              },
+              "type_comment": null,
+              "type_params": []
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "def empty(): pass\ndef kwonly(*, required, optional=1): pass\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "FunctionDef",
+            "fields": {
+              "name": "empty",
+              "args": {
+                "node": "arguments",
+                "fields": {
+                  "posonlyargs": [],
+                  "args": [],
+                  "vararg": null,
+                  "kwonlyargs": [],
+                  "kw_defaults": [],
+                  "kwarg": null,
+                  "defaults": []
+                }
+              },
+              "body": [
+                {
+                  "node": "Pass",
+                  "fields": {}
+                }
+              ],
+              "decorator_list": [],
+              "returns": null,
+              "type_comment": null,
+              "type_params": []
+            }
+          },
+          {
+            "node": "FunctionDef",
+            "fields": {
+              "name": "kwonly",
+              "args": {
+                "node": "arguments",
+                "fields": {
+                  "posonlyargs": [],
+                  "args": [],
+                  "vararg": null,
+                  "kwonlyargs": [
+                    {
+                      "node": "arg",
+                      "fields": {
+                        "arg": "required",
+                        "annotation": null,
+                        "type_comment": null
+                      }
+                    },
+                    {
+                      "node": "arg",
+                      "fields": {
+                        "arg": "optional",
+                        "annotation": null,
+                        "type_comment": null
+                      }
+                    }
+                  ],
+                  "kw_defaults": [
+                    null,
+                    {
+                      "node": "Constant",
+                      "fields": {
+                        "value": 1,
+                        "kind": null
+                      }
+                    }
+                  ],
+                  "kwarg": null,
+                  "defaults": []
+                }
+              },
+              "body": [
+                {
+                  "node": "Pass",
+                  "fields": {}
+                }
+              ],
+              "decorator_list": [],
+              "returns": null,
+              "type_comment": null,
+              "type_params": []
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "@decorate\nasync def fn(value):\n    async with context as target, second:\n        return value\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "AsyncFunctionDef",
+            "fields": {
+              "name": "fn",
+              "args": {
+                "node": "arguments",
+                "fields": {
+                  "posonlyargs": [],
+                  "args": [
+                    {
+                      "node": "arg",
+                      "fields": {
+                        "arg": "value",
+                        "annotation": null,
+                        "type_comment": null
+                      }
+                    }
+                  ],
+                  "vararg": null,
+                  "kwonlyargs": [],
+                  "kw_defaults": [],
+                  "kwarg": null,
+                  "defaults": []
+                }
+              },
+              "body": [
+                {
+                  "node": "AsyncWith",
+                  "fields": {
+                    "items": [
+                      {
+                        "node": "withitem",
+                        "fields": {
+                          "context_expr": {
+                            "node": "Name",
+                            "fields": {
+                              "id": "context",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          },
+                          "optional_vars": {
+                            "node": "Name",
+                            "fields": {
+                              "id": "target",
+                              "ctx": {
+                                "node": "Store",
+                                "fields": {}
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "node": "withitem",
+                        "fields": {
+                          "context_expr": {
+                            "node": "Name",
+                            "fields": {
+                              "id": "second",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          },
+                          "optional_vars": null
+                        }
+                      }
+                    ],
+                    "body": [
+                      {
+                        "node": "Return",
+                        "fields": {
+                          "value": {
+                            "node": "Name",
+                            "fields": {
+                              "id": "value",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "type_comment": null
+                  }
+                }
+              ],
+              "decorator_list": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "decorate",
+                    "ctx": {
+                      "node": "Load",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "returns": null,
+              "type_comment": null,
+              "type_params": []
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "@decorate\nclass Sample(Base, *bases, metaclass=Meta, **options):\n    def method(self):\n        return self.item\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "ClassDef",
+            "fields": {
+              "name": "Sample",
+              "bases": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "Base",
+                    "ctx": {
+                      "node": "Load",
+                      "fields": {}
+                    }
+                  }
+                },
+                {
+                  "node": "Starred",
+                  "fields": {
+                    "value": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "bases",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    "ctx": {
+                      "node": "Load",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "keywords": [
+                {
+                  "node": "keyword",
+                  "fields": {
+                    "arg": "metaclass",
+                    "value": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "Meta",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "node": "keyword",
+                  "fields": {
+                    "arg": null,
+                    "value": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "options",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    }
+                  }
+                }
+              ],
+              "body": [
+                {
+                  "node": "FunctionDef",
+                  "fields": {
+                    "name": "method",
+                    "args": {
+                      "node": "arguments",
+                      "fields": {
+                        "posonlyargs": [],
+                        "args": [
+                          {
+                            "node": "arg",
+                            "fields": {
+                              "arg": "self",
+                              "annotation": null,
+                              "type_comment": null
+                            }
+                          }
+                        ],
+                        "vararg": null,
+                        "kwonlyargs": [],
+                        "kw_defaults": [],
+                        "kwarg": null,
+                        "defaults": []
+                      }
+                    },
+                    "body": [
+                      {
+                        "node": "Return",
+                        "fields": {
+                          "value": {
+                            "node": "Attribute",
+                            "fields": {
+                              "value": {
+                                "node": "Name",
+                                "fields": {
+                                  "id": "self",
+                                  "ctx": {
+                                    "node": "Load",
+                                    "fields": {}
+                                  }
+                                }
+                              },
+                              "attr": "item",
+                              "ctx": {
+                                "node": "Load",
+                                "fields": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "decorator_list": [],
+                    "returns": null,
+                    "type_comment": null,
+                    "type_params": []
+                  }
+                }
+              ],
+              "decorator_list": [
+                {
+                  "node": "Name",
+                  "fields": {
+                    "id": "decorate",
+                    "ctx": {
+                      "node": "Load",
+                      "fields": {}
+                    }
+                  }
+                }
+              ],
+              "type_params": []
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "with context as (left, right), second as obj.item:\n    pass\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "With",
+            "fields": {
+              "items": [
+                {
+                  "node": "withitem",
+                  "fields": {
+                    "context_expr": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "context",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    "optional_vars": {
+                      "node": "Tuple",
+                      "fields": {
+                        "elts": [
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "left",
+                              "ctx": {
+                                "node": "Store",
+                                "fields": {}
+                              }
+                            }
+                          },
+                          {
+                            "node": "Name",
+                            "fields": {
+                              "id": "right",
+                              "ctx": {
+                                "node": "Store",
+                                "fields": {}
+                              }
+                            }
+                          }
+                        ],
+                        "ctx": {
+                          "node": "Store",
+                          "fields": {}
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "node": "withitem",
+                  "fields": {
+                    "context_expr": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "second",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    },
+                    "optional_vars": {
+                      "node": "Attribute",
+                      "fields": {
+                        "value": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "obj",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "attr": "item",
+                        "ctx": {
+                          "node": "Store",
+                          "fields": {}
+                        }
+                      }
+                    }
+                  }
+                }
+              ],
+              "body": [
+                {
+                  "node": "Pass",
+                  "fields": {}
+                }
+              ],
+              "type_comment": null
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  },
+  {
+    "source": "def generic[T: int, *Ts, **P](value: T) -> T:\n    return value\nclass Generic[T]:\n    pass\n",
+    "ast": {
+      "node": "Module",
+      "fields": {
+        "body": [
+          {
+            "node": "FunctionDef",
+            "fields": {
+              "name": "generic",
+              "args": {
+                "node": "arguments",
+                "fields": {
+                  "posonlyargs": [],
+                  "args": [
+                    {
+                      "node": "arg",
+                      "fields": {
+                        "arg": "value",
+                        "annotation": {
+                          "node": "Name",
+                          "fields": {
+                            "id": "T",
+                            "ctx": {
+                              "node": "Load",
+                              "fields": {}
+                            }
+                          }
+                        },
+                        "type_comment": null
+                      }
+                    }
+                  ],
+                  "vararg": null,
+                  "kwonlyargs": [],
+                  "kw_defaults": [],
+                  "kwarg": null,
+                  "defaults": []
+                }
+              },
+              "body": [
+                {
+                  "node": "Return",
+                  "fields": {
+                    "value": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "value",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    }
+                  }
+                }
+              ],
+              "decorator_list": [],
+              "returns": {
+                "node": "Name",
+                "fields": {
+                  "id": "T",
+                  "ctx": {
+                    "node": "Load",
+                    "fields": {}
+                  }
+                }
+              },
+              "type_comment": null,
+              "type_params": [
+                {
+                  "node": "TypeVar",
+                  "fields": {
+                    "name": "T",
+                    "bound": {
+                      "node": "Name",
+                      "fields": {
+                        "id": "int",
+                        "ctx": {
+                          "node": "Load",
+                          "fields": {}
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "node": "TypeVarTuple",
+                  "fields": {
+                    "name": "Ts"
+                  }
+                },
+                {
+                  "node": "ParamSpec",
+                  "fields": {
+                    "name": "P"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "node": "ClassDef",
+            "fields": {
+              "name": "Generic",
+              "bases": [],
+              "keywords": [],
+              "body": [
+                {
+                  "node": "Pass",
+                  "fields": {}
+                }
+              ],
+              "decorator_list": [],
+              "type_params": [
+                {
+                  "node": "TypeVar",
+                  "fields": {
+                    "name": "T",
+                    "bound": null
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "type_ignores": []
+      }
+    }
+  }
+]

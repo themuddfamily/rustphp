@@ -1537,6 +1537,29 @@ mod tests {
                         .is_some_and(|focus| focus.accesskit_id() == *id)
             })
         };
+        let snapshot = |update: &egui::accesskit::TreeUpdate, time: f64, app: &IdeApp| {
+            let focus = ctx.memory(|memory| memory.focused());
+            let focused_node = update
+                .nodes
+                .iter()
+                .find(|(id, _)| focus.is_some_and(|focus| focus.accesskit_id() == *id));
+            let named_tabs: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Tab
+                        && node.label().is_some_and(|label| label.contains("π.py"))
+                })
+                .map(|(id, node)| (*id, node.label().map(str::to_owned)))
+                .collect();
+            format!("time={time} focus={focus:?} focused_node={:?} named_tabs={named_tabs:?} active_view={:?} queued_editor={} keyboard={} tree_focus={} dialog_none={} spacing={:?} interact_size={:?}",
+                focused_node.map(|(id,node)| (*id,node.role(),node.label().map(str::to_owned))),
+                app.active.and_then(|index| app.tabs.get(index)).map(|tab| tab.view.id),
+                app.focus_editor,app.editor_keyboard(),ProjectTree::has_focus(&ctx),
+                matches!(app.dialog,Dialog::None),ctx.style_of(ctx.theme()).spacing.item_spacing,
+                ctx.style_of(ctx.theme()).spacing.interact_size)
+        };
+        let mut focus_snapshots = vec![snapshot(&update, time, &app)];
         for _ in 0..20 {
             if named_tab_focused(&update) {
                 break;
@@ -1548,8 +1571,12 @@ mod tests {
                 time,
                 key(egui::Key::Tab, egui::Modifiers::NONE),
             );
+            focus_snapshots.push(snapshot(&update, time, &app));
         }
         if !named_tab_focused(&update) {
+            for (ordinal, snapshot) in focus_snapshots.iter().enumerate() {
+                eprintln!("PROJECT_TAB_FRAME ordinal={ordinal} {snapshot}");
+            }
             eprintln!(
                 "PROJECT_TAB_FAILURE time={time} focus={:?} accesskit_focus={:?} queued_editor={} editor_keyboard={} active={:?} tree_focus={} dialog_none={}",
                 ctx.memory(|memory| memory.focused()),
@@ -1608,5 +1635,42 @@ mod tests {
         assert_eq!(app.tabs[app.active.unwrap()].state.doc.version(), version);
         assert!(!app.tabs[app.active.unwrap()].state.doc.can_undo());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "π = 1\n");
+    }
+
+    #[test]
+    fn actual_app_theme_styles_each_fresh_context_independently() {
+        fn paint(app: &mut IdeApp, ctx: &egui::Context) {
+            let mut native_frame = eframe::Frame::_new_kittest();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 850.0))),
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(app, ui, &mut native_frame),
+            );
+            output.drop_without_applying_deltas();
+        }
+        let mut first_app = IdeApp::new(Settings::default(), None);
+        let first = egui::Context::default();
+        crate::theme::install_fonts(&first);
+        paint(&mut first_app, &first);
+        let mut second_app = IdeApp::new(Settings::default(), None);
+        let second = egui::Context::default();
+        crate::theme::install_fonts(&second);
+        second.all_styles_mut(|style| {
+            style.spacing.item_spacing = egui::vec2(31.0, 37.0);
+            style.spacing.button_padding = egui::vec2(41.0, 43.0);
+            style.spacing.menu_margin = egui::Margin::same(17);
+        });
+        paint(&mut second_app, &second);
+        let style = second.style_of(second.theme());
+        assert_eq!(
+            style.spacing.item_spacing,
+            egui::vec2(6.0, 4.0),
+            "actual second App frame applies its theme spacing"
+        );
+        assert_eq!(style.spacing.button_padding, egui::vec2(8.0, 3.0));
+        assert_eq!(style.spacing.menu_margin, egui::Margin::same(6));
     }
 }
