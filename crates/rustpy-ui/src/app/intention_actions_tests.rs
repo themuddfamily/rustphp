@@ -122,7 +122,12 @@ fn profile_selection_is_typed_and_same_version_replaced_document_refuses_old_men
     );
     let ctx = egui::Context::default();
     crate::theme::install_fonts(&ctx);
-    let output = ctx.run_ui(egui::RawInput::default(), |_ui| app.settings_window(&ctx));
+    // A new egui Window uses an invisible sizing pass before actual painting.
+    ctx.run_ui(egui::RawInput::default(), |_ui| app.settings_window(&ctx))
+        .drop_without_applying_deltas();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_ui| app.settings_window(&ctx));
+    // Assertions still inspect real shapes; failure must not drop unapplied textures.
+    output.textures_delta.clear();
     assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("PyUnusedImports"))));
     assert!(!app.settings_ui.inspection_request_focus);
     assert!(ctx.memory(|memory| memory.focused().is_some()));
