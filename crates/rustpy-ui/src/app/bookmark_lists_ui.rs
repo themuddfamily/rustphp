@@ -6,6 +6,8 @@ const DEFAULT_LIST: &str = "Default";
 #[derive(Default)]
 pub(super) struct BookmarkListsUi {
     names: Vec<String>,
+    // Default is an implicit UI list in legacy/missing workspace metadata.
+    default_was_persisted: bool,
     selected: String,
     draft: String,
     path_input: String,
@@ -13,6 +15,7 @@ pub(super) struct BookmarkListsUi {
 }
 impl BookmarkListsUi {
     pub(super) fn restore(&mut self, names: Vec<String>) {
+        self.default_was_persisted = names.iter().any(|name| name == DEFAULT_LIST);
         self.names = vec![DEFAULT_LIST.into()];
         for name in names {
             self.insert_name(&name);
@@ -28,7 +31,11 @@ impl BookmarkListsUi {
         }
     }
     pub(super) fn persisted_names(&self) -> Vec<String> {
-        self.names.clone()
+        self.names
+            .iter()
+            .filter(|name| self.default_was_persisted || name.as_str() != DEFAULT_LIST)
+            .cloned()
+            .collect()
     }
     fn insert_name(&mut self, name: &str) -> bool {
         let name = name.trim();
@@ -650,5 +657,68 @@ mod tests {
         let restored: rustpy_settings::Workspace =
             serde_json::from_slice(&serde_json::to_vec(&ws).unwrap()).unwrap();
         assert_eq!(restored, ws);
+    }
+    #[test]
+    fn implicit_default_is_not_a_workspace_edit_but_custom_empty_lists_are() {
+        let mut lists = BookmarkListsUi::default();
+        lists.restore(Vec::new());
+        assert_eq!(lists.selected_name(), DEFAULT_LIST);
+        assert!(lists.persisted_names().is_empty());
+        assert!(lists.insert_name("Empty review"));
+        assert_eq!(lists.persisted_names(), ["Empty review"]);
+        lists.restore(vec![DEFAULT_LIST.into()]);
+        assert_eq!(
+            lists.persisted_names(),
+            [DEFAULT_LIST],
+            "preserve explicitly saved legacy metadata"
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let path = Workspace::path_for(root.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"damaged workspace").unwrap();
+        let mut settings = Settings {
+            confirm_exit: false,
+            ..Default::default()
+        };
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        assert_eq!(app.bookmark_lists.selected_name(), DEFAULT_LIST);
+        app.set_startup_task("Reverted task", true);
+        app.set_startup_task("Reverted task", false);
+        assert!(app
+            .workspace_client
+            .as_ref()
+            .unwrap()
+            .pending
+            .bookmark_lists
+            .is_none());
+        assert!(app
+            .workspace_client
+            .as_ref()
+            .unwrap()
+            .quit_clean_provisional());
+        assert!(matches!(
+            app.prepare_coordinated_quit("implicit-default"),
+            window_lifecycle::QuitProgress::Prepared { .. }
+        ));
+        app.abort_coordinated_quit("implicit-default");
+        assert_eq!(std::fs::read(&path).unwrap(), b"damaged workspace");
+        assert!(app.add_bookmark_list("Actual empty user list"));
+        assert_eq!(
+            app.workspace_client
+                .as_ref()
+                .unwrap()
+                .pending
+                .bookmark_lists
+                .as_ref(),
+            Some(&vec!["Actual empty user list".to_string()])
+        );
+        assert!(!app
+            .workspace_client
+            .as_ref()
+            .unwrap()
+            .quit_clean_provisional());
+        assert_eq!(std::fs::read(&path).unwrap(), b"damaged workspace");
     }
 }
