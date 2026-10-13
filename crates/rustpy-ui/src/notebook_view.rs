@@ -556,7 +556,7 @@ impl NotebookTab {
                                     };
                                     ui.fonts_mut(|f| f.layout_job(job))
                                 };
-                                let te = egui::TextEdit::multiline(&mut self.nb.cells[i].source).id(egui::Id::new(("nb_cell", path, i))).code_editor().desired_width(wrap).desired_rows(1).lock_focus(true).layouter(&mut layouter);
+                                let te = egui::TextEdit::multiline(&mut self.nb.cells[i].source).id(egui::Id::new(("nb_cell", path, i))).code_editor().interactive(self.keys_enabled).desired_width(wrap).desired_rows(1).lock_focus(true).layouter(&mut layouter);
                                 let r = ui.add_enabled(self.keys_enabled, te);
                                 if self.keys_enabled && self.focus_cell == Some(i) {
                                     r.request_focus();
