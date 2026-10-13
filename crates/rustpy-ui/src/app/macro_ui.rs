@@ -563,6 +563,11 @@ mod tests {
         frame(&mut app, &ctx, 0.2, key(modifiers), false).drop_without_applying_deltas();
         assert_eq!(app.tabs[i].state.doc.text(), "παβ");
         app.dialog = Dialog::None;
+        // A modal render really surrenders editor focus. Reacquire through the
+        // actual view before dispatch, whose global shortcut phase runs first.
+        app.focus_editor = true;
+        frame(&mut app, &ctx, 0.25, vec![], false).drop_without_applying_deltas();
+        assert!(ctx.memory(|memory| memory.has_focus(app.tabs[i].view.id)));
         let mut repeated = key(modifiers);
         if let egui::Event::Key { repeat, .. } = &mut repeated[1] {
             *repeat = true;
@@ -590,6 +595,7 @@ mod tests {
         std::fs::set_permissions(&path, read_only).unwrap();
         app.refresh_file_permissions(i);
         assert!(app.tabs[i].state.doc.is_read_only());
+        assert!(ctx.memory(|memory| memory.has_focus(app.tabs[i].view.id)));
         app.focus_editor = true;
         frame(&mut app, &ctx, 0.4, key(modifiers), false).drop_without_applying_deltas();
         std::fs::set_permissions(&path, permissions).unwrap();
