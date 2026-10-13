@@ -96,6 +96,10 @@ impl IdeApp {
             || self.intentions.is_some()
             || self.find_in_files.visible
             || self.coordinated_quit_active()
+            || egui::Popup::is_any_open(ctx)
+            || self.completion.visible
+            || self.quick_doc.is_some()
+            || self.inplace_rename.is_some()
         {
             return;
         }
@@ -293,5 +297,90 @@ mod tests {
         let loaded: rustpy_settings::EditorSettings =
             serde_json::from_str(&serde_json::to_string(&opts).unwrap()).unwrap();
         assert!(loaded.autoscroll_from_source && loaded.autoscroll_to_source);
+    }
+    #[test]
+    fn actual_tree_context_menu_selection_does_not_autoscroll_behind_menu() {
+        let (_dir, mut app, ctx, a, b) = fixture();
+        app.settings.editor.open_in_preview_tab = true;
+        app.settings.editor.autoscroll_to_source = true;
+        app.project.as_mut().unwrap().tree.reveal(&a);
+        let host = app.tabs[app.active.unwrap()].view.id;
+        let version = app.tabs[app.active.unwrap()].state.doc.version();
+        let carets = app.tabs[app.active.unwrap()].state.carets.clone();
+        let mut render = |time, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.global_shortcuts(ui);
+                    app.observe_navigation();
+                    app.autoscroll_from_source();
+                    let keyboard = app.editor_keyboard();
+                    app.project
+                        .as_mut()
+                        .unwrap()
+                        .tree
+                        .ui(ui, &app.theme, &app.keymap, keyboard);
+                    app.autoscroll_to_source(ui.ctx());
+                },
+            )
+        };
+        render(0.0, vec![]).drop_without_applying_deltas();
+        let output = render(0.1, vec![]);
+        let point = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "b_β.py" => {
+                    Some(text.pos + egui::vec2(5.0, 5.0))
+                }
+                _ => None,
+            })
+            .expect("derive pointer from the actual painted filename");
+        output.drop_without_applying_deltas();
+        for (time, pressed) in [(0.2, true), (0.3, false)] {
+            render(
+                time,
+                vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+        render(0.4, vec![]).drop_without_applying_deltas();
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "real secondary click opens the tree context menu"
+        );
+        assert!(ProjectTree::has_focus(&ctx));
+        assert_eq!(
+            app.project.as_ref().unwrap().tree.selected.as_ref(),
+            Some(&b),
+            "actual menu selects its target"
+        );
+        assert_eq!(app.tabs.len(), 1, "must not open a preview behind the menu");
+        let tab = &app.tabs[app.active.unwrap()];
+        assert_eq!(tab.view.id, host);
+        assert_eq!(tab.state.path.as_ref(), Some(&a));
+        assert_eq!(tab.state.doc.text(), "π = 1\n");
+        assert_eq!(tab.state.doc.version(), version);
+        assert_eq!(tab.state.carets, carets);
+        assert!(!tab.preview);
+        assert!(!tab.state.doc.can_undo());
+        assert_eq!(std::fs::read_to_string(a).unwrap(), "π = 1\n");
+        assert_eq!(std::fs::read_to_string(b).unwrap(), "β = 2\n");
     }
 }
