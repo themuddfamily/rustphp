@@ -7,6 +7,67 @@
 use super::*;
 use crate::a11y::Accessible as _;
 
+/// Measure with the actual text format; preserve identifying folder context.
+fn fitted_tab_title(
+    full: &str,
+    identifying: &str,
+    prefix: &str,
+    budget: f32,
+    mut width: impl FnMut(&str) -> f32,
+) -> String {
+    if width(full) <= budget {
+        return full.into();
+    }
+    let compact = format!("{prefix}…/{identifying}");
+    if width(&compact) <= budget {
+        return compact;
+    }
+    let (folders, basename) = identifying.rsplit_once('/').unwrap_or(("", identifying));
+    let folder: Vec<char> = folders.chars().collect();
+    let name: Vec<char> = basename.chars().collect();
+    let mut folder_keep = folder.len();
+    let mut name_keep = name.len();
+    let shorten = |chars: &[char], keep: usize| -> String {
+        if keep == chars.len() {
+            return chars.iter().collect();
+        }
+        let left = keep.div_ceil(2);
+        let right = keep / 2;
+        chars[..left]
+            .iter()
+            .chain(std::iter::once(&'…'))
+            .chain(chars[chars.len() - right..].iter())
+            .collect()
+    };
+    loop {
+        let context = shorten(&folder, folder_keep);
+        let base = shorten(&name, name_keep);
+        let value = if context.is_empty() {
+            format!("{prefix}{base}")
+        } else {
+            format!("{prefix}{base} ‹{context}›")
+        };
+        if width(&value) <= budget {
+            return value;
+        }
+        // Keep both ends of the distinguishing context instead of dropping it.
+        if folder_keep > 2 {
+            folder_keep -= 1;
+            continue;
+        }
+        if name_keep > 2 {
+            name_keep -= 1;
+            continue;
+        }
+        let minimum = format!("{prefix}…");
+        return if width(&minimum) <= budget {
+            minimum
+        } else {
+            String::new()
+        };
+    }
+}
+
 /// Drag-and-drop payload: the dragged tab's editor id.
 #[derive(Clone, Copy)]
 struct TabDrag(egui::Id);
@@ -592,9 +653,38 @@ impl IdeApp {
                     );
                     x += 14.0;
                 }
+                let path_title = tab
+                    .state
+                    .path
+                    .as_ref()
+                    .map(|path| path.display().to_string());
+                let prefix = if self.settings.editor.tabs.show_full_path {
+                    path_title
+                        .as_deref()
+                        .and_then(|path| label.strip_suffix(path))
+                        .unwrap_or("")
+                } else {
+                    label.strip_suffix(&titles[i]).unwrap_or("")
+                };
+                let text_width = (rect.right() - 26.0 - x).max(0.0);
+                let painted_label =
+                    fitted_tab_title(label, &titles[i], prefix, text_width, |text| {
+                        let mut measured = egui::text::LayoutJob::default();
+                        measured.append(
+                            text,
+                            0.0,
+                            egui::text::TextFormat {
+                                font_id: font.clone(),
+                                color,
+                                italics: tab.preview && !modified,
+                                ..Default::default()
+                            },
+                        );
+                        ui.fonts_mut(|fonts| fonts.layout_job(measured)).size().x
+                    });
                 let mut job = egui::text::LayoutJob::default();
                 job.append(
-                    label,
+                    &painted_label,
                     0.0,
                     egui::text::TextFormat {
                         font_id: font.clone(),
