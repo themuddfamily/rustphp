@@ -94,6 +94,47 @@ pub fn expand_with_inputs(
     }
 }
 
+/// Suggestions for a new iteration variable, not aliases for an already
+/// occupied scope binding. A conservative singularization keeps identifiers
+/// intact; collisions receive a suffix rather than shadowing the iterable.
+pub fn suggest_names(iterables: &[String], occupied: &[String]) -> Vec<String> {
+    let mut names = Vec::new();
+    for iterable in iterables.iter().take(32) {
+        let stem = iterable.rsplit('.').next().unwrap_or(iterable);
+        let candidate = if let Some(prefix) = stem.strip_suffix("ies") {
+            format!("{prefix}y")
+        } else if let Some(prefix) = stem
+            .strip_suffix('s')
+            .filter(|prefix| !prefix.is_empty() && !prefix.ends_with('s'))
+        {
+            prefix.to_string()
+        } else {
+            "item".into()
+        };
+        let candidate = unique_name(&candidate, occupied);
+        if !names.contains(&candidate) {
+            names.push(candidate);
+        }
+    }
+    if names.is_empty() {
+        names.push(unique_name("item", occupied));
+    }
+    names
+}
+fn unique_name(stem: &str, occupied: &[String]) -> String {
+    if !occupied.iter().any(|name| name == stem) {
+        return stem.into();
+    }
+    for suffix in 1..=4096 {
+        let candidate = format!("{stem}{suffix}");
+        if !occupied.contains(&candidate) {
+            return candidate;
+        }
+    }
+    // Bounded deterministic fallback remains an editable suggestion.
+    format!("{stem}_item")
+}
+
 pub fn validate(template: &LiveTemplate) -> Result<(), String> {
     if template.abbreviation.is_empty()
         || template.abbreviation.len() > 128
@@ -398,6 +439,25 @@ mod fstring_context_tests {
         assert_eq!(
             context_at("python", nested, nested.find("literal").unwrap() + 2),
             TemplateContext::String
+        );
+    }
+}
+
+#[cfg(test)]
+mod name_suggestion_tests {
+    use super::*;
+    #[test]
+    fn suggestions_do_not_shadow_iterables_or_existing_scope_bindings() {
+        assert_eq!(
+            suggest_names(
+                &["values".into(), "entries".into(), "πs".into()],
+                &["values".into(), "value".into(), "entry".into()]
+            ),
+            vec!["value1", "entry1", "π"]
+        );
+        assert_eq!(
+            suggest_names(&[], &["item".into(), "item1".into()]),
+            vec!["item2"]
         );
     }
 }

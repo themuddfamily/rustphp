@@ -466,7 +466,7 @@ impl IdeApp {
             return Default::default();
         };
         let items = features::complete(&analysis, &file, at);
-        let iterable_variables = items
+        let iterable_variables: Vec<String> = items
             .iter()
             .filter(|item| {
                 matches!(
@@ -489,16 +489,8 @@ impl IdeApp {
             })
             .map(|item| item.label.to_string())
             .collect();
-        let suggested_names = items
-            .iter()
-            .filter(|item| {
-                matches!(
-                    item.kind,
-                    CompletionKind::Variable | CompletionKind::Parameter
-                )
-            })
-            .map(|item| item.label.to_string())
-            .collect();
+        let occupied: Vec<String> = items.iter().map(|item| item.label.to_string()).collect();
+        let suggested_names = management::suggest_names(&iterable_variables, &occupied);
         management::ExpressionInputs {
             completion: items.into_iter().map(|item| item.insert).collect(),
             iterable_variables,
