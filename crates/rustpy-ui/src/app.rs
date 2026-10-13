@@ -100,9 +100,9 @@ mod remotes_dialog;
 mod rename_ui;
 mod run_launch;
 mod save_pipeline;
-mod save_synchronization;
 #[cfg(test)]
 mod save_pipeline_tests;
+mod save_synchronization;
 mod save_ui;
 #[cfg(test)]
 mod scratch_todo_connected_tests;
