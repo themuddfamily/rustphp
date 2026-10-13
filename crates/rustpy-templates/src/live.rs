@@ -21,6 +21,10 @@ pub enum TemplateContext {
     /// Module level.
     Module,
     Comment,
+    String,
+    Html,
+    JavaScript,
+    Django,
     Any,
 }
 
@@ -240,7 +244,7 @@ fn parse_template(template: &str) -> Vec<Piece> {
 
 /// Evaluates a template expression such as `date()`, `className()`,
 /// `capitalize(NAME)` or `"literal"`. Returns `None` when no value is known.
-fn eval_expression(
+pub(crate) fn eval_expression(
     expr: &str,
     ctx: &ExpandContext,
     resolved: &[(String, String)],
@@ -250,7 +254,9 @@ fn eval_expression(
         return None;
     }
     if let Some(lit) = expr.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
-        return Some(lit.to_string());
+        return serde_json::from_str::<String>(expr)
+            .ok()
+            .or_else(|| Some(lit.to_string()));
     }
     if let Some(lit) = expr.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) {
         return Some(lit.to_string());
@@ -346,6 +352,20 @@ fn eval_expression(
             }
             out
         }
+        "enum" => arg(0)?,
+        "regularExpression" => {
+            let value = arg(0)?;
+            let pattern = arg(1)?;
+            let replacement = arg(2)?;
+            if value.len() > 1024 * 1024 || pattern.len() > 4096 {
+                return None;
+            }
+            let regex = regex::RegexBuilder::new(&pattern)
+                .size_limit(1024 * 1024)
+                .build()
+                .ok()?;
+            regex.replace_all(&value, replacement.as_str()).into_owned()
+        }
         "firstWord" => arg(0)?.split_whitespace().next().unwrap_or("").to_string(),
         "escapeString" => arg(0)?.replace('\\', "\\\\").replace('"', "\\\""),
         "lowercaseAndDash" => arg(0)?.to_lowercase().replace([' ', '_'], "-"),
@@ -357,16 +377,21 @@ fn eval_expression(
 }
 
 /// Splits `a, "b, c", d` into top-level arguments.
-fn split_args(s: &str) -> Vec<String> {
+pub(crate) fn split_args(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut depth = 0i32;
     let mut quote: Option<char> = None;
+    let mut escaped = false;
     for c in s.chars() {
         match quote {
             Some(q) => {
                 cur.push(c);
-                if c == q {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == q {
                     quote = None;
                 }
             }
