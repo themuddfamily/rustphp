@@ -372,7 +372,10 @@ mod tests {
         ))
         .is_err());
         let old = LiveTemplate::new("old", "", "", &[TemplateContext::Any], "user");
-        assert_eq!(merge_import(&[old.clone()], &[t.clone()]), vec![old, t]);
+        assert_eq!(
+            merge_import(std::slice::from_ref(&old), std::slice::from_ref(&t)),
+            vec![old, t]
+        );
     }
     #[test]
     fn python_and_web_contexts_do_not_leak_between_strings_comments_and_class_bodies() {
