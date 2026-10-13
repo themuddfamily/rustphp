@@ -831,6 +831,11 @@ impl TestPanel {
         } else {
             (false, false)
         };
+        // Consuming a tree arrow must also cancel egui's queued directional
+        // traversal, so the next menu command still belongs to this row.
+        if left || right {
+            ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+        }
         if !node.children.is_empty() {
             if left {
                 self.collapsed.insert(node.id.clone());

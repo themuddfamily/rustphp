@@ -971,6 +971,11 @@ impl DebugPanel {
         } else {
             (false, false, false, false, false)
         };
+        // egui queues cardinal focus traversal before widgets consume keys.
+        // These arrows belong to this focused row's expansion, not its neighbor.
+        if expand_key || collapse_key {
+            ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+        }
         if edit_key {
             match kind {
                 RowKind::Watch(i) => {
