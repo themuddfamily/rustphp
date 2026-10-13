@@ -199,8 +199,8 @@ fn actual_debugger_tab_focus_expands_unicode_value_and_retires_old_suspension_fo
     frame(&mut app, &ctx, 10.4, key(egui::Key::Enter));
     let after_enter = frame(&mut app, &ctx, 10.5, vec![]);
     let retained = after_enter.nodes.iter().find(|(id, _)| *id == old_row);
-    assert!(retained.is_some(), "Enter retains exact row {old_row:?}; focus={:?}, dialog={:?}, epoch={}, expanded={:?}, nodes={:?}",
-        ctx.memory(|memory| memory.focused()), app.dialog,
+    assert!(retained.is_some(), "Enter retains exact row {old_row:?}; focus={:?}, dialog_none={}, epoch={}, expanded={:?}, nodes={:?}",
+        ctx.memory(|memory| memory.focused()), matches!(app.dialog, Dialog::None),
         app.debug.as_ref().unwrap().stop_epoch, app.debug_panel.expanded,
         after_enter.nodes.iter().map(|(id, node)| (*id, node.label(), node.is_expanded())).collect::<Vec<_>>());
     assert_eq!(retained.unwrap().1.is_expanded(), Some(true));
