@@ -8251,13 +8251,7 @@ impl IdeApp {
         let enabled = active
             && hovered.is_some()
             && self.settings.editor.documentation_on_hover
-            && matches!(self.dialog, Dialog::None)
-            && self.editor_keyboard()
-            && !self.find_in_files.visible
-            && !self.nav.popup_visible()
-            && self.intentions.is_none()
-            && !self.coordinated_quit_active()
-            && !self.completion.visible;
+            && self.documentation_popup_owned(ui);
         self.tick_documentation_hover(ui, i, enabled, self.settings.editor.documentation_delay_ms);
         if active {
             let was_docked = self.documentation.docked;
