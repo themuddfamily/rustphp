@@ -28,7 +28,9 @@ impl IdeApp {
             .iter()
             .find(|t| t.group == group && t.preview && !t.pinned && !t.has_unsaved_changes())
             .map(|t| t.view.id);
+        self.tab_policy.explicit_preview = true;
         self.open_file(&path);
+        self.tab_policy.explicit_preview = false;
         let Some(opened) = self
             .active
             .and_then(|i| self.tabs.get(i))

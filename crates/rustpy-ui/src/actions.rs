@@ -57,6 +57,7 @@ actions! {
     CloseAllButPinned => ("CloseAllUnpinnedEditors", "Close All but Pinned", []),
     CloseTabsToTheLeft => ("CloseAllToTheLeft", "Close Tabs to the Left", []),
     CloseTabsToTheRight => ("CloseAllToTheRight", "Close Tabs to the Right", []),
+    SortTabsByFilename => ("SortTabsByFilename", "Sort Tabs by File Name", []),
     PinActiveTab => ("PinActiveEditorTab", "Pin / Unpin Tab", []),
     ReopenClosedTab => ("ReopenClosedTab", "Reopen Closed Tab", []),
     Settings => ("ShowSettings", "Settings…", ["Ctrl+Alt+S"]),

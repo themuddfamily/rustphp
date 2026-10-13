@@ -163,6 +163,9 @@ mod structural_ui;
 #[cfg(test)]
 mod tab_state_tests;
 mod tab_strip;
+mod tab_policy;
+mod tab_presentation;
+mod tab_policy_settings;
 mod tasks_ui;
 mod textmate_bundles;
 mod tool_stripes;
@@ -608,6 +611,7 @@ pub struct IdeApp {
     tabs: Vec<Tab>,
     active: Option<usize>,
     closed_tabs: Vec<tab_strip::ClosedTab>,
+    tab_policy: tab_policy::TabPolicy,
     zoom: f32,
     find: FindBar,
     dialog: Dialog,
@@ -857,6 +861,7 @@ impl IdeApp {
             tabs: Vec::new(),
             active: None,
             closed_tabs: Vec::new(),
+            tab_policy: Default::default(),
             zoom: 0.0,
             find: FindBar::default(),
             dialog: Dialog::None,
@@ -5093,6 +5098,8 @@ impl IdeApp {
     fn push_tab(&mut self, mut state: EditorState) {
         self.emacs_editing.interrupt();
         self.apply_template_folders(&mut state);
+        self.observe_tab_policy();
+        let previous_editor = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.view.id);
         let id = egui::Id::new(("editor", self.next_tab_id));
         self.next_tab_id += 1;
         let limit = self.settings.editor.tab_limit.max(1);
@@ -5101,11 +5108,9 @@ impl IdeApp {
             .and_then(|i| self.tabs.get(i))
             .map(|t| t.group)
             .unwrap_or(0);
+        if let Some(reuse) = self.reusable_normal_tab() { self.close_tab(reuse); }
         while self.tabs.iter().filter(|t| !t.pinned).count() >= limit {
-            if let Some(i) = self
-                .tabs
-                .iter()
-                .position(|t| !t.pinned && !t.has_unsaved_changes())
+            if let Some(i) = self.tab_lru_candidate()
             {
                 // Closed like any other tab: Reopen Closed Tab brings it back.
                 self.close_tab(i);
@@ -5136,6 +5141,7 @@ impl IdeApp {
             p.tree.reveal(&path);
         }
         self.sync_external_file_watches();
+        self.order_opened_tab(id, previous_editor);
     }
 
     /// Writes a notebook's model into its document (marks the tab modified).
@@ -5466,6 +5472,7 @@ impl IdeApp {
         }
         use Action::*;
         match action {
+            SortTabsByFilename => self.sort_tabs_by_filename(),
             FocusToolWindowControls => self.request_tool_controls_focus(ctx),
             IncreaseLeftToolWidth | DecreaseLeftToolWidth => self.resize_tool_window_keyboard(
                 tool_window_accessibility::ToolDimension::LeftWidth,
@@ -7349,7 +7356,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Window", |ui| {
-                for a in [Action::NextTab, Action::PreviousTab, Action::PinActiveTab, Action::CloseAllButPinned, Action::CloseTabsToTheLeft, Action::CloseTabsToTheRight, Action::SplitVertically, Action::SplitHorizontally, Action::SplitAndMoveRight, Action::SplitAndMoveDown, Action::OpenInOppositeGroup, Action::ChangeSplitOrientation, Action::EnlargeFirstSplit, Action::ShrinkFirstSplit, Action::EqualizeSplits, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::FocusToolWindowControls, Action::IncreaseLeftToolWidth, Action::DecreaseLeftToolWidth, Action::IncreaseBottomToolHeight, Action::DecreaseBottomToolHeight, Action::ToggleToolWindowFloating, Action::ToggleToolWindowMaximized, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab, Action::ShowBackgroundTasks] {
+                for a in [Action::NextTab, Action::PreviousTab, Action::PinActiveTab, Action::SortTabsByFilename, Action::CloseAllButPinned, Action::CloseTabsToTheLeft, Action::CloseTabsToTheRight, Action::SplitVertically, Action::SplitHorizontally, Action::SplitAndMoveRight, Action::SplitAndMoveDown, Action::OpenInOppositeGroup, Action::ChangeSplitOrientation, Action::EnlargeFirstSplit, Action::ShrinkFirstSplit, Action::EqualizeSplits, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::FocusToolWindowControls, Action::IncreaseLeftToolWidth, Action::DecreaseLeftToolWidth, Action::IncreaseBottomToolHeight, Action::DecreaseBottomToolHeight, Action::ToggleToolWindowFloating, Action::ToggleToolWindowMaximized, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab, Action::ShowBackgroundTasks] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -7722,9 +7729,12 @@ impl IdeApp {
 
     /// One editor group: its tab strip plus the editor of its active tab.
     fn group_area(&mut self, ui: &mut egui::Ui, group: u8) {
+        self.tab_policy_group_area(ui, group);
+    }
+
+    fn group_editor_area(&mut self, ui: &mut egui::Ui, group: u8) {
         self.reconcile_document_markers();
         let theme = self.theme.clone();
-        self.tab_bar(ui, group);
         let Some(i) = self.group_active_tab(group) else {
             let rect = ui.available_rect_before_wrap();
             ui.painter()

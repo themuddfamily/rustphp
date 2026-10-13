@@ -2048,6 +2048,7 @@ impl IdeApp {
             "Highlight usages of element at caret",
         );
         ui.heading("Editor Tabs");
+        super::tab_policy_settings::show(ui, &mut e.tabs);
         ui.horizontal(|ui| {
             ui.label("Tab limit");
             ui.add(egui::Slider::new(&mut e.tab_limit, 1..=50));

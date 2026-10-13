@@ -437,13 +437,6 @@ impl IdeApp {
         let menu_available = self.line_actions_owner_available(ui.ctx());
         let theme = self.theme.clone();
         let bar_h = 30.0;
-        let (bar_rect, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), bar_h), Sense::hover());
-        ui.painter().rect_filled(bar_rect, 0.0, theme.tab_bar_bg);
-        ui.painter().line_segment(
-            [bar_rect.left_bottom(), bar_rect.right_bottom()],
-            Stroke::new(1.0, theme.border),
-        );
         let font = egui::FontId::proportional(13.0);
         let titles = unique_titles(
             &self
@@ -460,11 +453,12 @@ impl IdeApp {
             .enumerate()
             .filter(|(_, t)| t.group == group)
             .map(|(i, t)| {
+                let title = self.tab_policy_title(i, &titles[i]);
                 let modified = t.state.doc.is_modified();
                 let label = if modified && self.settings.editor.mark_modified_tabs_with_asterisk {
-                    format!("*{}", titles[i])
+                    format!("*{title}")
                 } else {
-                    titles[i].clone()
+                    title
                 };
                 let text_w = ui
                     .fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), theme.text))
@@ -473,8 +467,18 @@ impl IdeApp {
                 (i, label, text_w + 40.0 + if t.pinned { 14.0 } else { 0.0 })
             })
             .collect();
+        let side = tab_presentation::vertical(self.settings.editor.tabs.placement);
+        let wrapped = self.settings.editor.tabs.multiple_rows && !side;
+        let widths: Vec<_> = members.iter().map(|m| m.2).collect();
+        let rows = tab_presentation::wrapped_rows(ui.available_width(), &widths);
+        let height = if side { ui.available_height() } else if wrapped {
+            (rows as f32 * bar_h).min(if self.settings.editor.tabs.placement == rustpy_settings::tab_policy::TabPlacement::Bottom { ui.available_height().max(bar_h) } else { (ui.available_height() - 80.0).max(bar_h) })
+        } else { bar_h };
+        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        ui.painter().rect_filled(bar_rect, 0.0, theme.tab_bar_bg);
+        ui.painter().line_segment([bar_rect.left_bottom(), bar_rect.right_bottom()], Stroke::new(1.0, theme.border));
         let total: f32 = members.iter().map(|m| m.2).sum();
-        let overflow = total > bar_rect.width();
+        let overflow = !side && !wrapped && total > bar_rect.width();
         let list_w = if overflow { 30.0 } else { 0.0 };
         let strip_rect = Rect::from_min_max(
             bar_rect.min,
@@ -495,17 +499,17 @@ impl IdeApp {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(strip_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                .layout(if side { egui::Layout::top_down(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(wrapped) }),
         );
         child.style_mut().always_scroll_the_only_direction = true;
-        let scroll = egui::ScrollArea::horizontal()
+        let scroll = (if side || wrapped { egui::ScrollArea::vertical() } else { egui::ScrollArea::horizontal() })
             .id_salt(("tab_strip", group))
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 for (i, label, w) in &members {
-                    let (i, w) = (*i, *w);
+                    let (i, w) = (*i, if side { strip_rect.width() } else if wrapped { w.min(strip_rect.width()) } else { *w });
                     let tab = &self.tabs[i];
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, bar_h), Sense::hover());
                     // Ids follow the editor (not the position) so a drag survives reordering.
@@ -520,6 +524,7 @@ impl IdeApp {
                         resp.scroll_to_me(None);
                     }
                     let modified = tab.state.doc.is_modified();
+                    let scope_bg = self.tab_scope_color(i);
                     let bg = if active {
                         theme.tab_active_bg
                     } else if resp.hovered() {
@@ -528,7 +533,7 @@ impl IdeApp {
                         theme.tab_bar_bg
                     };
                     let painter = ui.painter();
-                    painter.rect_filled(rect, 0.0, bg);
+                    painter.rect_filled(rect, 0.0, bg); if let Some(color) = scope_bg { painter.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.left() + 3.0, rect.bottom())), 0.0, color); }
                     if active {
                         painter.rect_filled(
                             Rect::from_min_max(
@@ -600,25 +605,23 @@ impl IdeApp {
                         if drag.0 != tab.view.id {
                             let after = ui
                                 .input(|inp| inp.pointer.hover_pos())
-                                .is_some_and(|p| p.x > rect.center().x);
+                                .is_some_and(|p| if side { p.y > rect.center().y } else { p.x > rect.center().x });
                             let x = if after {
                                 rect.right() - 1.0
                             } else {
                                 rect.left() + 1.0
                             };
-                            ui.painter().line_segment(
-                                [
-                                    Pos2::new(x, rect.top() + 3.0),
-                                    Pos2::new(x, rect.bottom() - 3.0),
-                                ],
-                                Stroke::new(2.0, theme.tab_underline),
-                            );
+                            let marker = if side {
+                                let y = if after { rect.bottom() - 1.0 } else { rect.top() + 1.0 };
+                                [Pos2::new(rect.left() + 3.0, y), Pos2::new(rect.right() - 3.0, y)]
+                            } else { [Pos2::new(x, rect.top() + 3.0), Pos2::new(x, rect.bottom() - 3.0)] };
+                            ui.painter().line_segment(marker, Stroke::new(2.0, theme.tab_underline));
                         }
                     }
                     if let Some(drag) = resp.dnd_release_payload::<TabDrag>() {
                         let after = ui
                             .input(|inp| inp.pointer.interact_pos())
-                            .is_some_and(|p| p.x > rect.center().x);
+                            .is_some_and(|p| if side { p.y > rect.center().y } else { p.x > rect.center().x });
                         events.push(TabEvent::Move {
                             id: drag.0,
                             target: Some(i),
@@ -694,7 +697,7 @@ impl IdeApp {
             .iter()
             .map(|(_, r)| r.right())
             .fold(strip_rect.left(), f32::max);
-        if dragging && end_x < strip_rect.right() - 1.0 {
+        if !side && !wrapped && dragging && end_x < strip_rect.right() - 1.0 {
             let rest = Rect::from_min_max(Pos2::new(end_x, strip_rect.top()), strip_rect.max);
             let resp = ui.interact(rest, ui.id().with(("tab_strip_end", group)), Sense::hover());
             if let Some(drag) = resp.dnd_release_payload::<TabDrag>() {
@@ -710,7 +713,7 @@ impl IdeApp {
         let visible = scroll.inner_rect;
         let hidden: Vec<usize> = rects
             .iter()
-            .filter(|(_, r)| r.left() < visible.left() - 0.5 || r.right() > visible.right() + 0.5)
+            .filter(|(_, r)| r.left() < visible.left() - 0.5 || r.right() > visible.right() + 0.5 || r.top() < visible.top() - 0.5 || r.bottom() > visible.bottom() + 0.5)
             .map(|(i, _)| *i)
             .collect();
         if overflow {
@@ -742,6 +745,11 @@ impl IdeApp {
                 .icon_hint("Show hidden tabs");
         }
         let ctx = ui.ctx().clone();
+        if ctx.input(|input| input.pointer.any_released() && input.pointer.interact_pos().is_some_and(|position| !ctx.content_rect().contains(position))) {
+            if let Some(payload) = egui::DragAndDrop::take_payload::<TabDrag>(&ctx) {
+                self.detach_dragged_tab(payload.0, &ctx);
+            }
+        }
         // Indices refer to the tabs as drawn: apply index-changing events last.
         events.sort_by_key(|e| {
             matches!(

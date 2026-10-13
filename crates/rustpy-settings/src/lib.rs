@@ -11,6 +11,7 @@ pub mod macro_shortcuts;
 pub mod network;
 pub mod persist;
 pub mod save_synchronization;
+pub mod tab_policy;
 pub mod tasks;
 pub mod todo;
 pub mod ui_themes;
@@ -218,6 +219,7 @@ pub struct EditorSettings {
     pub fold_docstrings_by_default: bool,
     pub mouse_wheel_zoom: bool,
     pub tab_limit: usize,
+    pub tabs: tab_policy::TabPolicySettings,
     pub mark_modified_tabs_with_asterisk: bool,
     pub open_in_preview_tab: bool,
     pub autoscroll_from_source: bool,
@@ -349,6 +351,7 @@ impl Default for EditorSettings {
             fold_docstrings_by_default: false,
             mouse_wheel_zoom: true,
             tab_limit: 10,
+            tabs: Default::default(),
             mark_modified_tabs_with_asterisk: true,
             open_in_preview_tab: false,
             autoscroll_from_source: false,
