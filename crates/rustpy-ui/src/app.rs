@@ -7085,6 +7085,7 @@ impl IdeApp {
             if matches!(action, Action::Escape)
                 && !self.find.visible
                 && !matches!(self.dialog, Dialog::None)
+                && !egui::Popup::is_any_open(ui.ctx())
             {
                 self.dialog = Dialog::None;
                 // Like Cancel: the editor gets the keyboard back.

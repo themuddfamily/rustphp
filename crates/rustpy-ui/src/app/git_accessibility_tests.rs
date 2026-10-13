@@ -123,6 +123,8 @@ fn actual_local_and_remote_branch_menus_are_keyboard_reachable_and_current_owner
         );
     }
     frame(&mut f, key(egui::Key::Escape, egui::Modifiers::NONE), false);
+    assert!(matches!(f.app.dialog, Dialog::Branches), "Escape closes only the branch menu owner");
+    assert!(!egui::Popup::is_any_open(&f.ctx));
     tab_to(&mut f, "origin/β-remote");
     let update = open_menu(&mut f);
     for label in [
@@ -139,6 +141,8 @@ fn actual_local_and_remote_branch_menus_are_keyboard_reachable_and_current_owner
         );
     }
     frame(&mut f, key(egui::Key::Escape, egui::Modifiers::NONE), false);
+    assert!(matches!(f.app.dialog, Dialog::Branches), "Escape closes only the branch menu owner");
+    assert!(!egui::Popup::is_any_open(&f.ctx));
     tab_to(&mut f, "origin/β-remote");
     f.app.handle_action(Action::Settings, &f.ctx);
     frame(
