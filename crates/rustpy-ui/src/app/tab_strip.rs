@@ -876,9 +876,10 @@ mod tests {
                     egui::CentralPanel::default().show(ui, |ui| app.tab_bar(ui, 0));
                 },
             );
+            let shapes = output.shapes.clone();
+            output.drop_without_applying_deltas();
             for name in names {
-                let painted = output
-                    .shapes
+                let painted = shapes
                     .iter()
                     .filter_map(|shape| match &shape.shape {
                         egui::Shape::Text(text) if text.galley.text().contains(name) => {
@@ -898,7 +899,6 @@ mod tests {
                     "filename galley must fit its visible clip: {name}"
                 );
             }
-            output.drop_without_applying_deltas();
         }
     }
 
@@ -933,10 +933,11 @@ mod tests {
                 egui::CentralPanel::default().show(ui, |ui| app.tab_bar(ui, 0));
             },
         );
-        for folder in ["alpha_π", "beta_β"] {
-            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(folder) && text.galley.text().contains("same.py") && shape.clip_rect.contains_rect(Rect::from_min_size(text.pos,text.galley.size())))), "duplicate folder identity must remain visible: {folder}");
-        }
+        let shapes = output.shapes.clone();
         output.drop_without_applying_deltas();
+        for folder in ["alpha_π", "beta_β"] {
+            assert!(shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(folder) && text.galley.text().contains("same.py") && shape.clip_rect.contains_rect(Rect::from_min_size(text.pos,text.galley.size())))), "duplicate folder identity must remain visible: {folder}");
+        }
     }
 
     #[test]
