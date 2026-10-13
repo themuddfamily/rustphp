@@ -138,3 +138,57 @@ fn exclusive_python_package_creation_preserves_existing_initializer_and_refuses_
     );
     assert!(create_python_package(root.path(), "../escape").is_err());
 }
+
+#[test]
+fn actual_project_catalog_tracks_successful_save_and_queued_external_template_event() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = IdeApp::new(Settings::default(), Some(root.path().to_owned()));
+    let names = |app: &IdeApp| {
+        app.project
+            .as_ref()
+            .unwrap()
+            .tree
+            .new_template_groups_for_test()
+            .iter()
+            .flat_map(|(_, names)| names.iter().cloned())
+            .collect::<Vec<_>>()
+    };
+    assert!(names(&app).contains(&"TypeScript File".to_owned()));
+    let stored = ft::TemplateStore {
+        templates: vec![FileTemplate::new(
+            "Saved project",
+            "txt",
+            "saved",
+            "saved",
+            "",
+        )],
+        includes: vec![],
+    };
+    ft::save_store(&ft::project_store_path(root.path()), &stored).unwrap();
+    app.refresh_project_new_if_changed();
+    assert!(names(&app).contains(&"Saved project".to_owned()));
+    // External writer deliberately bypasses save_store's process generation.
+    let external = ft::TemplateStore {
+        templates: vec![FileTemplate::new(
+            "External π",
+            "txt",
+            "external",
+            "external",
+            "",
+        )],
+        includes: vec![],
+    };
+    let path = ft::project_store_path(root.path());
+    std::fs::write(&path, serde_json::to_vec(&external).unwrap()).unwrap();
+    let (tx, rx) = crossbeam_channel::bounded(4);
+    app.fs_events = Some(rx);
+    tx.send(Ok(notify::Event::new(notify::EventKind::Modify(
+        notify::event::ModifyKind::Data(notify::event::DataChange::Content),
+    ))
+    .add_path(path)))
+        .unwrap();
+    app.poll_fs_events(1.0);
+    assert!(app.fs_events.as_ref().unwrap().is_empty());
+    assert!(names(&app).contains(&"External π".to_owned()));
+    assert!(!names(&app).contains(&"Saved project".to_owned()));
+}

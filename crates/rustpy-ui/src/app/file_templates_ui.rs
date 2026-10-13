@@ -74,7 +74,7 @@ impl FileTemplatesPage {
         Schemes {
             shown: scheme_set(self.scope, ide, proj.as_ref()),
             default: scheme_set(Scope::Ide, ide, None),
-            effective: TemplateSet::merged(ide, proj.as_ref()),
+            effective: project_new_ui::generation_defaults(TemplateSet::merged(ide, proj.as_ref())),
         }
     }
 }
@@ -85,8 +85,8 @@ impl FileTemplatesPage {
 /// user's own. The Project scheme is what this project gets.
 fn scheme_set(scope: Scope, ide: &TemplateStore, project: Option<&TemplateStore>) -> TemplateSet {
     match scope {
-        Scope::Ide => TemplateSet::merged(ide, None),
-        Scope::Project => TemplateSet::merged(ide, project),
+        Scope::Ide => project_new_ui::generation_defaults(TemplateSet::merged(ide, None)),
+        Scope::Project => project_new_ui::generation_defaults(TemplateSet::merged(ide, project)),
     }
 }
 
@@ -423,10 +423,14 @@ fn create_prepared_file(
 
 impl IdeApp {
     fn template_set(&self) -> TemplateSet {
-        ft::load(
+        project_new_ui::generation_templates(
             &Settings::config_dir(),
             self.project.as_ref().map(|p| p.root.as_path()),
         )
+    }
+
+    pub(super) fn invalidate_file_template_page(&mut self) {
+        self.settings_ui.file_templates.cache = None;
     }
 
     /// New › <template> (or New › File for an empty `template`) in `dir`.

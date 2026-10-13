@@ -32,7 +32,7 @@ impl IdeApp {
     }
     pub(super) fn sync_external_file_watches(&mut self) {
         use notify::Watcher;
-        let wanted: std::collections::HashSet<PathBuf> = self
+        let mut wanted: std::collections::HashSet<PathBuf> = self
             .tabs
             .iter()
             .filter_map(|t| t.state.path.as_ref())
@@ -51,6 +51,19 @@ impl IdeApp {
             })
             .map(Path::to_path_buf)
             .collect();
+        if let Some(parent) = self.template_watch_parent().filter(|parent| {
+            !self
+                .project
+                .as_ref()
+                .is_some_and(|project| parent.starts_with(&project.root))
+                && !self
+                    .project_index
+                    .watched_roots
+                    .iter()
+                    .any(|root| parent.starts_with(root))
+        }) {
+            wanted.insert(parent);
+        }
         if let Some(watcher) = &mut self.fs_watcher {
             for parent in self.external_watches.difference(&wanted) {
                 if !self.project_index.watched_roots.contains(parent)
@@ -126,6 +139,7 @@ impl IdeApp {
         let mut open_paths = Vec::new();
         let mut rescan = self.fs_overflow.swap(false, Ordering::AcqRel);
         let mut packages_changed = false;
+        let mut templates_changed = false;
         if let Some(rx) = &self.fs_events {
             // A fixed drain budget keeps the UI responsive during event storms.
             for _ in 0..1024 {
@@ -146,6 +160,7 @@ impl IdeApp {
                         self.project_index.note_project_file(&event.paths);
                         self.project_index.note_fs_event(&event.kind);
                         for path in event.paths {
+                            templates_changed |= self.is_template_store_event(&path);
                             open_paths.push(rustpy_core::vfs::normalize_path(&path));
                             if path.components().any(|c| {
                                 matches!(
@@ -168,6 +183,9 @@ impl IdeApp {
                     }
                 }
             }
+        }
+        if templates_changed || rescan {
+            self.project_template_store_changed();
         }
         if packages_changed {
             self.packages_changed();

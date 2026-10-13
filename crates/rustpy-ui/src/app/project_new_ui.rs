@@ -97,6 +97,40 @@ impl IdeApp {
         if let Some(project) = &mut self.project {
             project.tree.set_new_template_groups(template_groups(&set));
         }
+        self.project_new_generation = ft::generation();
+        self.sync_external_file_watches();
+    }
+
+    pub(super) fn refresh_project_new_if_changed(&mut self) {
+        if self.project_new_generation != ft::generation() {
+            self.refresh_project_new_catalog();
+        }
+    }
+
+    pub(super) fn project_template_store_changed(&mut self) {
+        self.invalidate_file_template_page();
+        self.refresh_project_new_catalog();
+    }
+
+    pub(super) fn is_template_store_event(&self, path: &Path) -> bool {
+        let path = rustpy_core::vfs::normalize_path(path);
+        let mut stores = vec![ft::ide_store_path(&Settings::config_dir())];
+        if let Some(project) = &self.project {
+            stores.push(ft::project_store_path(&project.root));
+        }
+        stores.into_iter().any(|store| {
+            let store = rustpy_core::vfs::normalize_path(&store);
+            path == store || (store.starts_with(&path) && path.is_dir())
+        })
+    }
+
+    pub(super) fn template_watch_parent(&self) -> Option<PathBuf> {
+        let store = ft::ide_store_path(&Settings::config_dir());
+        store
+            .parent()?
+            .ancestors()
+            .find(|path| path.is_dir())
+            .map(Path::to_owned)
     }
 
     pub(super) fn project_new_template(&mut self, dir: PathBuf, name: String) {

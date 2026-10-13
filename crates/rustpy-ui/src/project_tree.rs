@@ -252,6 +252,11 @@ impl ProjectTree {
         self.new_template_groups = groups;
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_template_groups_for_test(&self) -> &[(String, Vec<String>)] {
+        &self.new_template_groups
+    }
+
     fn marks(&self, kind: RootKind) -> &HashSet<PathBuf> {
         match kind {
             RootKind::Sources => &self.source_roots,

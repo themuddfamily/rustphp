@@ -85,6 +85,7 @@ mod plugins_ui;
 mod project_dialogs;
 mod project_index;
 mod project_line_separators;
+mod project_new_ui;
 mod project_open;
 mod project_problems;
 mod project_setup;
@@ -743,6 +744,7 @@ pub struct IdeApp {
     annotate_enabled: bool,
     /// Action to run on the next frame (from popups that cannot call `handle_action`).
     pending_action: Option<Action>,
+    project_new_generation: u64,
     markdown_mode: MarkdownMode,
     /// New Project setup in progress (environment, requirements, Django project).
     pending_venv: Option<Box<project_setup::ProjectSetup>>,
@@ -940,6 +942,7 @@ impl IdeApp {
             blame: None,
             annotate_enabled: false,
             pending_action: None,
+            project_new_generation: u64::MAX,
             pending_venv: None,
             markdown_mode: MarkdownMode::default(),
             todo_items: Vec::new(),
@@ -1078,6 +1081,7 @@ impl IdeApp {
             git_refreshed: -100.0,
             git_branch: None,
         });
+        self.refresh_project_new_catalog();
         self.settings.add_recent_project(&root);
         let _ = self.settings.save();
         self.start_fs_watcher(&root);
@@ -10191,12 +10195,7 @@ impl IdeApp {
                             }
                         }
                         "directory" => std::fs::create_dir_all(dir.join(&name)).map(|_| None),
-                        "package" => {
-                            let p = dir.join(&name);
-                            std::fs::create_dir_all(&p)
-                                .and_then(|_| std::fs::write(p.join("__init__.py"), ""))
-                                .map(|_| Some(p.join("__init__.py")))
-                        }
+                        "package" => project_new_ui::create_python_package(&dir, &name).map(Some),
                         _ => {
                             let file_name = crate::plugin_host::file_name_for(&name, kind)
                                 .unwrap_or_else(|| ensure_extension(&name, kind));
@@ -11959,6 +11958,7 @@ impl eframe::App for IdeApp {
         let now_t = ctx.input(|i| i.time);
         let previous_fs_dirty = self.fs_dirty_since;
         self.poll_fs_events(now_t);
+        self.refresh_project_new_if_changed();
         if self.fs_dirty_since != previous_fs_dirty {
             if let Some(index) = self.active {
                 self.refresh_file_permissions(index);
@@ -12235,6 +12235,11 @@ impl eframe::App for IdeApp {
                                 t.preview = false;
                             }
                         }
+                        Some(TreeAction::NewFromTemplate(dir, name)) => {
+                            self.project_new_template(dir, name)
+                        }
+                        Some(TreeAction::EditFileTemplates) => self.project_edit_templates(),
+                        Some(TreeAction::NewDataSource(dir)) => self.project_new_data_source(&dir),
                         Some(TreeAction::NewFile(dir, kind)) => {
                             self.dialog = Dialog::NewFileKind {
                                 dir,
