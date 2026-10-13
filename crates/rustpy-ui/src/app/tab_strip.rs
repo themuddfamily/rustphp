@@ -807,12 +807,13 @@ impl IdeApp {
                 .icon_hint("Show hidden tabs");
         }
         let ctx = ui.ctx().clone();
+        let content_rect = ctx.content_rect();
         if ctx.input(|input| {
             input.pointer.any_released()
                 && input
                     .pointer
                     .interact_pos()
-                    .is_some_and(|position| !ctx.content_rect().contains(position))
+                    .is_some_and(|position| !content_rect.contains(position))
         }) {
             if let Some(payload) = egui::DragAndDrop::take_payload::<TabDrag>(&ctx) {
                 self.detach_dragged_tab(payload.0, &ctx);
