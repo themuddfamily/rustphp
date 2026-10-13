@@ -211,6 +211,10 @@ mod tests {
     }
     fn command(key: egui::Key) -> Vec<egui::Event> {
         let modifiers = egui::Modifiers::CTRL | egui::Modifiers::ALT;
+        key_events(key, modifiers)
+    }
+
+    fn key_events(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
         vec![
             egui::Event::ModifiersChanged(modifiers),
             egui::Event::Key {
@@ -228,6 +232,101 @@ mod tests {
                 modifiers,
             },
         ]
+    }
+
+    #[test]
+    fn actual_panel_resize_handles_have_names_and_keyboard_adjustment() {
+        let (root, mut app, ctx) = fixture();
+        let identity = app.tabs[0].state.doc.identity();
+        let version = app.tabs[0].state.doc.version();
+        let original = std::fs::read(root.path().join("π.py")).unwrap();
+        frame(
+            &mut app,
+            &ctx,
+            0.2,
+            key_events(egui::Key::Num1, egui::Modifiers::ALT),
+        );
+        frame(&mut app, &ctx, 0.3, vec![]);
+        assert!(ProjectTree::has_focus(&ctx));
+        let mut time = 0.4;
+        for (panel, label, orientation, increase, decrease, dimension) in [
+            (
+                "project_panel",
+                "Left tool window width",
+                egui::accesskit::Orientation::Vertical,
+                egui::Key::ArrowRight,
+                egui::Key::ArrowLeft,
+                ToolDimension::LeftWidth,
+            ),
+            (
+                "bottom_tools",
+                "Bottom tool window height",
+                egui::accesskit::Orientation::Horizontal,
+                egui::Key::ArrowUp,
+                egui::Key::ArrowDown,
+                ToolDimension::BottomHeight,
+            ),
+        ] {
+            let handle = egui::Id::new(panel).with("__resize");
+            let mut reached = false;
+            for _ in 0..32 {
+                let update = frame(
+                    &mut app,
+                    &ctx,
+                    time,
+                    key_events(egui::Key::Tab, egui::Modifiers::NONE),
+                );
+                time += 0.1;
+                if ctx.memory(|memory| memory.focused()) == Some(handle) {
+                    let node = update
+                        .nodes
+                        .iter()
+                        .find(|(id, _)| *id == handle.accesskit_id())
+                        .map(|(_, node)| node)
+                        .expect("actual focused resize handle is exposed");
+                    assert_eq!(update.focus, handle.accesskit_id());
+                    assert_eq!(node.role(), egui::accesskit::Role::Splitter);
+                    assert_eq!(node.label(), Some(label));
+                    assert_eq!(node.orientation(), Some(orientation));
+                    assert!(node.description().unwrap().contains("arrow keys"));
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "real Tab traversal must reach {panel} resize handle");
+            let size = |app: &IdeApp| match dimension {
+                ToolDimension::LeftWidth => app.layout.left_width,
+                ToolDimension::BottomHeight => app.layout.bottom_height,
+            };
+            let before = size(&app);
+            frame(
+                &mut app,
+                &ctx,
+                time,
+                key_events(increase, egui::Modifiers::NONE),
+            );
+            time += 0.1;
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(handle));
+            assert!((size(&app) - before - 40.0).abs() < 2.0);
+            let persisted = egui::PanelState::load(&ctx, egui::Id::new(panel)).unwrap();
+            let persisted_size = match dimension {
+                ToolDimension::LeftWidth => persisted.outer_rect.width(),
+                ToolDimension::BottomHeight => persisted.outer_rect.height(),
+            };
+            assert!((persisted_size - size(&app)).abs() < 2.0);
+            frame(
+                &mut app,
+                &ctx,
+                time,
+                key_events(decrease, egui::Modifiers::NONE),
+            );
+            time += 0.1;
+            assert!((size(&app) - before).abs() < 2.0);
+        }
+        assert_eq!(app.tabs[0].state.doc.identity(), identity);
+        assert_eq!(app.tabs[0].state.doc.version(), version);
+        assert!(!app.tabs[0].state.doc.can_undo());
+        assert_eq!(std::fs::read(root.path().join("π.py")).unwrap(), original);
     }
 
     #[test]
