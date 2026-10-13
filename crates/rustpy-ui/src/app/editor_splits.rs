@@ -413,7 +413,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.text(), "value = 'π🙂'\n");
     }
     fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
-        let _ = ctx.run_ui(
+        let output = ctx.run_ui(
             egui::RawInput {
                 time: Some(time),
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -428,6 +428,7 @@ mod tests {
                 egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
             },
         );
+        output.drop_without_applying_deltas();
     }
 
     #[test]
