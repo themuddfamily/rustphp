@@ -10,6 +10,7 @@ pub mod editorconfig;
 pub mod macro_shortcuts;
 pub mod network;
 pub mod persist;
+pub mod save_synchronization;
 pub mod tasks;
 pub mod todo;
 pub mod ui_themes;
@@ -653,6 +654,7 @@ pub struct Settings {
     pub keymap_overrides: Vec<(String, ShortcutOverrides)>,
     pub inspections: InspectionSettings,
     pub terminal: TerminalSettings,
+    pub save_synchronization: save_synchronization::SaveSynchronizationSettings,
     pub vcs: VcsSettings,
     /// Appearance & Behavior › System Settings › Updates.
     pub updates: UpdateSettings,
