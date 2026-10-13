@@ -356,7 +356,10 @@ mod tests {
         std::fs::write(&path, "def π():\n    return 1\n").unwrap();
         let mut settings = Settings::default();
         settings.completion.show_as_you_type = false;
+        settings.trust_project(root.path());
         let mut app = IdeApp::new(settings, Some(root.path().into()));
+        assert!(matches!(app.dialog, Dialog::None));
+        assert!(app.editor_keyboard());
         app.open_file(&path);
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
