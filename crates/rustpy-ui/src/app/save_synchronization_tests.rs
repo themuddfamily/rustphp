@@ -329,7 +329,7 @@ fn consumed_real_view_navigation_resets_idle_before_the_post_view_tick() {
         .state
         .set_carets(vec![crate::editor::Caret::at(end)]);
     fixture.app.focus_editor = true;
-    fn actual_frame(fixture: &mut Fixture, time: f64, events: Vec<egui::Event>, consumed: bool) {
+    fn actual_frame(fixture: &mut Fixture, time: f64, mut events: Vec<egui::Event>, consumed: bool) {
         let modifiers = events
             .iter()
             .find_map(|event| match event {
@@ -337,8 +337,8 @@ fn consumed_real_view_navigation_resets_idle_before_the_post_view_tick() {
                 _ => None,
             })
             .unwrap_or_default();
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
         let mut raw = egui::RawInput {
-            modifiers,
             time: Some(time),
             focused: true,
             events,
