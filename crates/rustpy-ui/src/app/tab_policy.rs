@@ -340,19 +340,21 @@ mod tests {
     #[test]
     fn scoped_colors_use_component_boundaries_and_most_specific_scope() {
         use rustpy_settings::tab_policy::TabFileColor;
-        let mut policy = TabPolicySettings::default();
-        policy.file_colors = vec![
-            TabFileColor {
-                name: "Source".into(),
-                directory: "src".into(),
-                rgb: [1, 2, 3],
-            },
-            TabFileColor {
-                name: "Tests".into(),
-                directory: "src/tests".into(),
-                rgb: [4, 5, 6],
-            },
-        ];
+        let policy = TabPolicySettings {
+            file_colors: vec![
+                TabFileColor {
+                    name: "Source".into(),
+                    directory: "src".into(),
+                    rgb: [1, 2, 3],
+                },
+                TabFileColor {
+                    name: "Tests".into(),
+                    directory: "src/tests".into(),
+                    rgb: [4, 5, 6],
+                },
+            ],
+            ..Default::default()
+        };
         assert_eq!(
             scope_color(&policy, Some(Path::new("/p")), Path::new("/p/src2/a.py")),
             None
