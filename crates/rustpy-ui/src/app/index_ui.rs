@@ -91,7 +91,8 @@ fn project_import_inputs(
         analysis.resolver.search_paths.clone(),
         analysis.resolver.python_version,
     )
-    .with_platform(&analysis.resolver.platform);
+    .with_platform(&analysis.resolver.platform)
+    .with_excluded(analysis.resolver.excluded_paths().iter().cloned());
     let snapshot = Analysis::new(resolver);
     snapshot.set_runtime_types((*analysis.runtime_types()).clone());
     let mut files = scope

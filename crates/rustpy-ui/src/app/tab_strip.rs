@@ -950,6 +950,10 @@ impl IdeApp {
 }
 
 #[cfg(test)]
+#[path = "project_tab_interleaved_tests.rs"]
+mod interleaved_project_tab_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

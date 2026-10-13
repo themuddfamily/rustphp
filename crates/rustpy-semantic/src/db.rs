@@ -948,9 +948,12 @@ impl Analysis {
                     Some(f) => self.fresh(f, false),
                     None => self.file(id),
                 } {
-                    return Some(f);
+                    if !self.resolver.is_excluded(&f.path) {
+                        return Some(f);
+                    }
                 }
-                // The file is gone: resolve the name again.
+                // Gone or excluded from imports: resolve the name again. Explicit
+                // file_for_path/editor ownership remains available.
                 self.files.write().by_module.remove(name);
             }
             None => {}

@@ -1590,7 +1590,10 @@ impl IdeApp {
         let roots = p.tree.import_roots();
         // Stub `sys.version_info` / `sys.platform` branches follow the interpreter;
         // source and content roots apply even without one.
-        let analysis = Analysis::new(code_insight::resolver_for(roots, p.interpreter.as_ref()));
+        let analysis = Analysis::new(
+            code_insight::resolver_for(roots, p.interpreter.as_ref())
+                .with_excluded(p.tree.excluded.iter().cloned()),
+        );
         // Re-sync open files into the new database.
         let analysis = Arc::new(analysis);
         for tab in &mut self.tabs {

@@ -66,6 +66,8 @@ pub struct ModuleResolver {
     pub roots: Vec<PathBuf>,
     /// Interpreter search paths (site-packages, …).
     pub search_paths: Vec<PathBuf>,
+    excluded: Vec<PathBuf>,
+    excluded_library_roots: Vec<PathBuf>,
     pub python_version: typeshed::PyVersion,
     /// `sys.platform` of the target interpreter (the host's by default).
     pub platform: String,
@@ -86,6 +88,8 @@ impl ModuleResolver {
         Self {
             roots,
             search_paths,
+            excluded: Vec::new(),
+            excluded_library_roots: Vec::new(),
             python_version,
             platform: crate::static_cond::host_platform().to_string(),
             cache: RwLock::new(FxHashMap::default()),
@@ -108,7 +112,9 @@ impl ModuleResolver {
             self.search_paths.clone(),
             self.python_version,
         )
-        .with_platform(&self.platform);
+        .with_platform(&self.platform)
+        .with_excluded(self.excluded.clone());
+        frozen.excluded_library_roots = self.excluded_library_roots.clone();
         let mut answers = self.cache.read().clone();
         let catalogue: Vec<_> = catalogue.collect();
         let paths: std::collections::HashSet<_> =
@@ -150,6 +156,50 @@ impl ModuleResolver {
             self.platform = platform.to_string();
         }
         self
+    }
+
+    /// Excluded project folders affect imports/indexing, not explicit editor opens.
+    pub fn with_excluded(mut self, paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        assert!(
+            !self.frozen,
+            "cannot change exclusions of a frozen resolver"
+        );
+        self.excluded = paths
+            .into_iter()
+            .map(|p| rustpy_core::vfs::normalize_path(&p))
+            .collect();
+        self.excluded.sort();
+        self.excluded.dedup();
+        // Interpreter roots explicitly attached inside excluded project containers
+        // retain their independent library role. Capture this before freezing.
+        self.excluded_library_roots = self
+            .search_paths
+            .iter()
+            .map(|p| rustpy_core::vfs::normalize_path(p))
+            .collect();
+        self.invalidate();
+        self
+    }
+
+    pub fn excluded_paths(&self) -> &[PathBuf] {
+        &self.excluded
+    }
+
+    pub fn is_excluded(&self, path: &Path) -> bool {
+        // Frozen inputs and exclusions were normalized during capture. Do not
+        // let later filesystem/symlink changes alter that captured authority.
+        let path = if self.frozen {
+            path.to_path_buf()
+        } else {
+            rustpy_core::vfs::normalize_path(path)
+        };
+        self.excluded.iter().any(|excluded| {
+            path.starts_with(excluded)
+                && !self
+                    .excluded_library_roots
+                    .iter()
+                    .any(|library| library.starts_with(excluded) && path.starts_with(library))
+        })
     }
 
     /// The environment version/platform branches of stubs are evaluated in.
@@ -200,10 +250,13 @@ impl ModuleResolver {
             "builtins" | "typing" | "typing_extensions" | "_typeshed" | "collections" | "abc"
         );
         if !protected {
-            for root in &self.roots {
-                if let Some(src) = self.resolve_in_dir(root, &parts) {
-                    return Some(src);
-                }
+            // A regular project parent owns its children even if a requested
+            // child is absent. Namespace portions defer to later regular packages.
+            if self
+                .locate(&self.roots, &parts[..1])
+                .is_some_and(|(source, _)| !matches!(source, ModuleSource::Namespace(_)))
+            {
+                return self.locate(&self.roots, &parts).map(|(source, _)| source);
             }
         }
         // The typed stdlib stubs win over the interpreter's untyped sources
@@ -228,17 +281,13 @@ impl ModuleResolver {
                 }
             }
         }
-        let dirs: Vec<&PathBuf> = if protected {
-            self.roots.iter().chain(self.search_paths.iter()).collect()
-        } else {
-            self.search_paths.iter().collect()
-        };
-        for root in dirs {
-            if let Some(src) = self.resolve_in_dir(root, &parts) {
-                return Some(src);
-            }
-        }
-        None
+        let dirs: Vec<PathBuf> = self
+            .roots
+            .iter()
+            .chain(self.search_paths.iter())
+            .cloned()
+            .collect();
+        self.locate(&dirs, &parts).map(|(source, _)| source)
     }
 
     /// The Python source of `name` in the interpreter's search paths only
@@ -253,56 +302,83 @@ impl ModuleResolver {
             return source;
         }
         let parts: Vec<&str> = name.split('.').collect();
-        for root in &self.search_paths {
-            if let Some(ModuleSource::File { path, .. }) = self.resolve_in_dir(root, &parts) {
-                if path.extension().and_then(|e| e.to_str()) == Some("py") {
-                    return Some(path);
-                }
-                // A `.pyi` beside the source: use the source.
-                let py = path.with_extension("py");
-                if py.is_file() {
-                    return Some(py);
-                }
-            }
+        let (ModuleSource::File { path, .. }, _) = self.locate(&self.search_paths, &parts)? else {
+            return None;
+        };
+        if path.extension().and_then(|e| e.to_str()) == Some("py") {
+            return Some(path);
         }
-        None
+        let py = path.with_extension("py");
+        (py.is_file() && !self.is_excluded(&py)).then_some(py)
     }
 
     fn resolve_in_dir(&self, root: &Path, parts: &[&str]) -> Option<ModuleSource> {
-        let mut dir = root.to_path_buf();
-        for (i, part) in parts.iter().enumerate() {
-            let last = i + 1 == parts.len();
-            let pkg_dir = dir.join(part);
-            if last {
-                for (file, is_package) in [
-                    (pkg_dir.join("__init__.pyi"), true),
-                    (pkg_dir.join("__init__.py"), true),
-                    (dir.join(format!("{part}.pyi")), false),
-                    (dir.join(format!("{part}.py")), false),
-                ] {
-                    if file.is_file() {
-                        return Some(ModuleSource::File {
-                            path: file,
-                            is_package,
-                        });
+        self.locate(&[root.to_path_buf()], parts)
+            .map(|(source, _)| source)
+    }
+
+    /// Carry the selected parent's real search locations down every dotted
+    /// component. Namespace portions accumulate; any regular package/module
+    /// wins over those portions, with the original directory ordering retained.
+    fn locate(&self, roots: &[PathBuf], parts: &[&str]) -> Option<(ModuleSource, Vec<PathBuf>)> {
+        let mut locations: Vec<_> = roots
+            .iter()
+            .filter(|p| !self.is_excluded(p))
+            .cloned()
+            .collect();
+        let mut result = None;
+        for (index, part) in parts.iter().enumerate() {
+            let last = index + 1 == parts.len();
+            let mut namespaces = Vec::new();
+            let mut concrete = None;
+            for dir in &locations {
+                match self.direct_child(dir, part) {
+                    Some(ModuleSource::Namespace(path)) => namespaces.push(path),
+                    Some(source) => {
+                        concrete = Some(source);
+                        break;
                     }
+                    None => {}
                 }
-                // A compiled module wins over a namespace directory of the same name
-                // (the import system only falls back to namespace directories).
-                if let Some(bin) = self.binary_in(&dir, part) {
-                    return Some(ModuleSource::Binary(bin));
-                }
-                if pkg_dir.is_dir() {
-                    return Some(ModuleSource::Namespace(pkg_dir));
-                }
-                return None;
             }
-            if !pkg_dir.is_dir() {
-                return None;
+            if let Some(source) = concrete {
+                locations = match &source {
+                    ModuleSource::File {
+                        path,
+                        is_package: true,
+                    } => vec![path.parent()?.to_path_buf()],
+                    _ if !last => return None,
+                    _ => Vec::new(),
+                };
+                result = Some(source);
+            } else {
+                result = Some(ModuleSource::Namespace(namespaces.first()?.clone()));
+                locations = namespaces;
             }
-            dir = pkg_dir;
         }
-        None
+        Some((result?, locations))
+    }
+
+    fn direct_child(&self, dir: &Path, part: &str) -> Option<ModuleSource> {
+        let pkg_dir = dir.join(part);
+        for (file, is_package) in [
+            (pkg_dir.join("__init__.pyi"), true),
+            (pkg_dir.join("__init__.py"), true),
+            (dir.join(format!("{part}.pyi")), false),
+            (dir.join(format!("{part}.py")), false),
+        ] {
+            if !self.is_excluded(&file) && file.is_file() {
+                return Some(ModuleSource::File {
+                    path: file,
+                    is_package,
+                });
+            }
+        }
+        if let Some(bin) = self.binary_in(dir, part).filter(|p| !self.is_excluded(p)) {
+            return Some(ModuleSource::Binary(bin));
+        }
+        (!self.is_excluded(&pkg_dir) && pkg_dir.is_dir())
+            .then_some(ModuleSource::Namespace(pkg_dir))
     }
 
     /// The compiled extension module `name` in `dir` (`name.so`,
@@ -340,10 +416,13 @@ impl ModuleResolver {
         level: usize,
         module: &str,
     ) -> Option<ModuleSource> {
+        if self.is_excluded(from_file) {
+            return None;
+        }
         if level == 0 {
             return self.resolve(module);
         }
-        if self.frozen {
+        if self.frozen || self.module_name_of(from_file).is_some() {
             let base = self.module_name_of(from_file)?;
             let mut parts: Vec<_> = base.split('.').collect();
             if from_file.file_stem().and_then(|s| s.to_str()) != Some("__init__") {
@@ -358,6 +437,9 @@ impl ModuleResolver {
             return self.resolve(&parts.join("."));
         }
         let dir = Self::relative_package_dir(from_file, level)?;
+        if self.is_excluded(&dir) {
+            return None;
+        }
         if module.is_empty() {
             for init in ["__init__.pyi", "__init__.py"] {
                 let p = dir.join(init);
@@ -395,6 +477,9 @@ impl ModuleResolver {
     /// `<pkg>-stubs` directories are named after `<pkg>`. When no root gives
     /// a valid name, the first containing root is used as before.
     pub fn module_name_of(&self, file: &Path) -> Option<String> {
+        if self.is_excluded(file) {
+            return None;
+        }
         let mut best: Option<(usize, Vec<String>)> = None;
         let mut fallback: Option<Vec<String>> = None;
         for root in self.roots.iter().chain(self.search_paths.iter()) {
@@ -440,8 +525,10 @@ impl ModuleResolver {
             return self
                 .cache
                 .read()
-                .keys()
-                .filter_map(|name| name.strip_prefix(&prefix))
+                .iter()
+                .filter_map(|(name, source)| {
+                    source.as_ref().and_then(|_| name.strip_prefix(&prefix))
+                })
                 .filter(|name| !name.contains('.'))
                 .map(str::to_owned)
                 .collect();
@@ -469,7 +556,20 @@ impl ModuleResolver {
                 is_package: false, ..
             })
             | Some(ModuleSource::Binary(_)) => {}
-            Some(ModuleSource::Namespace(dir)) => out.extend(list_dir_modules(&dir)),
+            Some(ModuleSource::Namespace(_)) => {
+                let roots: Vec<_> = self
+                    .roots
+                    .iter()
+                    .chain(self.search_paths.iter())
+                    .cloned()
+                    .collect();
+                let parts: Vec<_> = package.split('.').collect();
+                if let Some((_, locations)) = self.locate(&roots, &parts) {
+                    for dir in locations {
+                        out.extend(list_dir_modules(&dir));
+                    }
+                }
+            }
             Some(ModuleSource::Stub(name)) => {
                 let prefix = format!("{name}.");
                 for m in typeshed::all_modules() {
@@ -482,6 +582,7 @@ impl ModuleResolver {
             }
             None => {}
         }
+        out.retain(|name| self.resolve(&format!("{package}.{name}")).is_some());
         out.sort();
         out.dedup();
         out
@@ -493,9 +594,9 @@ impl ModuleResolver {
             return self
                 .cache
                 .read()
-                .keys()
-                .filter(|name| !name.contains('.'))
-                .cloned()
+                .iter()
+                .filter(|(name, source)| source.is_some() && !name.contains('.'))
+                .map(|(name, _)| name.clone())
                 .collect();
         }
         let mut out: Vec<String> = Vec::new();
@@ -509,6 +610,7 @@ impl ModuleResolver {
                 })
                 .map(str::to_owned),
         );
+        out.retain(|name| self.resolve(name).is_some());
         out.sort();
         out.dedup();
         out
@@ -877,5 +979,66 @@ mod tests {
         assert_eq!(r.resolve("late"), None, "cached");
         r.invalidate();
         assert!(matches!(r.resolve("late"), Some(ModuleSource::Binary(_))));
+    }
+}
+
+#[cfg(test)]
+mod frozen_exclusion_policy_tests {
+    use super::*;
+    #[test]
+    #[should_panic(expected = "cannot change exclusions of a frozen resolver")]
+    fn frozen_policy_builder_refuses_change_before_cached_answers_can_be_reused() {
+        let root = tempdir::TempDir::new("frozen-exclusions").unwrap();
+        let file = root.path().join("visible.py");
+        std::fs::write(&file, "value = 1\n").unwrap();
+        let resolver = ModuleResolver::new(vec![root.path().to_path_buf()], vec![], (3, 12));
+        assert!(resolver.resolve("visible").is_some());
+        let frozen = resolver
+            .frozen_catalogue(
+                std::iter::once(("visible".to_owned(), file.clone())),
+                &rustpy_core::CancellationToken::new(),
+            )
+            .unwrap();
+        assert!(
+            frozen.resolve("visible").is_some(),
+            "actual frozen cached success exists before refusal"
+        );
+        let _ = frozen.with_excluded([file]);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn frozen_exclusion_identity_does_not_follow_later_symlink_retarget() {
+        let root = tempdir::TempDir::new("frozen-exclusions").unwrap();
+        let excluded = root.path().join("excluded");
+        let moved = root.path().join("original-moved");
+        let other = root.path().join("other");
+        std::fs::create_dir(&excluded).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let captured = excluded.join("hidden.py");
+        std::fs::write(&captured, "value = 1\n").unwrap();
+        std::fs::write(other.join("hidden.py"), "different = 2\n").unwrap();
+        let resolver = ModuleResolver::new(vec![root.path().to_path_buf()], vec![], (3, 12))
+            .with_excluded([excluded.clone()]);
+        let frozen = resolver
+            .frozen_catalogue(
+                std::iter::once(("excluded.hidden".to_owned(), captured.clone())),
+                &rustpy_core::CancellationToken::new(),
+            )
+            .unwrap();
+        assert!(frozen.is_excluded(&captured));
+        std::fs::rename(&excluded, &moved).unwrap();
+        std::os::unix::fs::symlink(&other, &excluded).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&captured).unwrap(),
+            "different = 2\n",
+            "retarget is actual, not simulated"
+        );
+        assert!(
+            frozen.is_excluded(&captured),
+            "frozen exclusion compares captured path without live canonicalization"
+        );
+        assert!(frozen.module_name_of(&captured).is_none());
+        assert!(frozen.resolve("excluded.hidden").is_none());
+        assert!(frozen.resolve_relative(&captured, 1, "").is_none());
     }
 }

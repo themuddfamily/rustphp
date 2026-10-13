@@ -403,3 +403,100 @@ mod tests {
         assert_eq!(rename_fix_target(&fixes, at("return"), line_of), None);
     }
 }
+
+#[cfg(test)]
+mod excluded_project_import_regression {
+    use super::*;
+    #[test]
+    fn actual_project_exclusion_survives_open_editor() {
+        let root = tempfile::tempdir().unwrap();
+        let excluded = root.path().join("vendor");
+        std::fs::create_dir_all(&excluded).unwrap();
+        let file = excluded.join("hidden.py");
+        std::fs::write(&file, "value = 1\n").unwrap();
+        std::fs::write(root.path().join("main.py"), "import vendor.hidden\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_project(root.path());
+        app.project
+            .as_mut()
+            .expect("actual project opened")
+            .tree
+            .excluded
+            .insert(excluded);
+        app.apply_interpreter_paths();
+        app.open_file(&file);
+        let project = app.project.as_ref().unwrap();
+        assert!(
+            project.analysis.module("vendor.hidden").is_none(),
+            "editor-open excluded source must not become an import"
+        );
+        assert!(project.analysis.resolver.resolve("vendor.hidden").is_none());
+        assert!(
+            project.analysis.file_for_path(&file).is_some(),
+            "exclusion must not prohibit explicit editor ownership"
+        );
+        assert!(app
+            .tabs
+            .iter()
+            .any(|tab| tab.state.path.as_deref() == Some(file.as_path())));
+    }
+}
+
+#[cfg(test)]
+mod selected_interpreter_excluded_container_regression {
+    use super::*;
+    #[test]
+    fn actual_project_exclusion_does_not_hide_selected_interpreter_dependency() {
+        let root = tempfile::tempdir().unwrap();
+        let venv = root.path().join(".venv");
+        let site = venv.join("lib/python3.12/site-packages");
+        let library = site.join("dependency");
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::create_dir(root.path().join("vendor")).unwrap();
+        let api = library.join("api.py");
+        std::fs::write(library.join("__init__.py"), "").unwrap();
+        std::fs::write(&api, "value = 1\n").unwrap();
+        std::fs::write(root.path().join("vendor/hidden.py"), "value = 2\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_project(root.path());
+        let project = app.project.as_mut().expect("actual project opened");
+        project.tree.excluded.insert(venv.clone());
+        project.tree.excluded.insert(root.path().join("vendor"));
+        project.interpreter = Some(Interpreter {
+            path: venv.join("bin/python"),
+            version: "3.12.0".into(),
+            prefix: venv,
+            sys_path: vec![root.path().to_path_buf(), site],
+            is_venv: true,
+            platform: "linux".into(),
+            kind: "fixture".into(),
+        });
+        app.apply_interpreter_paths();
+        app.open_file(&api);
+        let project = app.project.as_ref().unwrap();
+        assert!(project.analysis.module("dependency.api").is_some());
+        assert_eq!(
+            project.analysis.resolver.resolve_source("dependency.api"),
+            Some(api.clone())
+        );
+        assert_eq!(
+            project.analysis.resolver.module_name_of(&api).as_deref(),
+            Some("dependency.api")
+        );
+        assert!(project
+            .analysis
+            .resolver
+            .top_level_modules()
+            .contains(&"dependency".into()));
+        assert!(project
+            .analysis
+            .resolver
+            .submodules("dependency")
+            .contains(&"api".into()));
+        assert!(project.analysis.module("vendor.hidden").is_none());
+        assert!(app
+            .tabs
+            .iter()
+            .any(|tab| tab.state.path.as_deref() == Some(api.as_path())));
+    }
+}
