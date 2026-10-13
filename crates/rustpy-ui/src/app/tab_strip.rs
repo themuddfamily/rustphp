@@ -1262,6 +1262,24 @@ mod tests {
                 time,
                 key(egui::Key::Tab, egui::Modifiers::NONE),
             );
+            eprintln!(
+                "PROJECT_TAB_TRACE time={time} focus={:?} accesskit_focus={:?} queued_editor={} editor_keyboard={} active={:?} tree_focus={} dialog_none={}",
+                ctx.memory(|memory| memory.focused()),
+                update.focus,
+                app.focus_editor,
+                app.editor_keyboard(),
+                app.active,
+                ProjectTree::has_focus(&ctx),
+                matches!(app.dialog, Dialog::None),
+            );
+            for (id, node) in &update.nodes {
+                eprintln!(
+                    "PROJECT_TAB_NODE time={time} id={id:?} role={:?} label={:?} value={:?}",
+                    node.role(),
+                    node.label(),
+                    node.value()
+                );
+            }
         }
         assert!(
             named_tab_focused(&update),
