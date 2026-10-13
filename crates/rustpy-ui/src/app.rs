@@ -17,6 +17,9 @@ use rustpy_syntax::ast::AstNode;
 mod a11y_ui;
 mod analysis_jobs;
 mod background;
+mod bookmark_lists_ui;
+#[cfg(test)]
+mod bookmark_shortcuts_connected_tests;
 mod bottom_dock;
 mod choice_popup;
 mod cli_requests;
@@ -67,9 +70,6 @@ mod navigation_bar;
 mod navigation_scroll_tests;
 mod netsec_ui;
 mod notify_ui;
-mod bookmark_lists_ui;
-#[cfg(test)]
-mod bookmark_shortcuts_connected_tests;
 mod param_info;
 #[cfg(test)]
 mod parameter_info_connected_tests;
@@ -4263,11 +4263,9 @@ impl IdeApp {
             return;
         };
         let line = tab.state.doc.line_of(tab.state.primary().head()) + 1;
-        if let Some(pos) = self
-            .bookmarks
-            .iter()
-            .position(|b| b.kind == rustpy_settings::BookmarkKind::Line && b.path == path && b.line == line)
-        {
+        if let Some(pos) = self.bookmarks.iter().position(|b| {
+            b.kind == rustpy_settings::BookmarkKind::Line && b.path == path && b.line == line
+        }) {
             self.bookmarks.remove(pos);
             self.set_status("Bookmark removed");
         } else {
