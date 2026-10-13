@@ -8,17 +8,14 @@ fn category_preferences_select_actual_rules_and_fixes() {
     let text = "i think the the answer could of helped alot , today. then we exit.";
     let all = policy::check(text, Context::Prose, Policy::default());
     for category in Category::ALL {
-        assert!(
-            all.iter()
-                .any(|i| policy::rule_category(i.rule) == Some(category))
-        );
+        assert!(all
+            .iter()
+            .any(|i| policy::rule_category(i.rule) == Some(category)));
         let selected = Policy::from_preferences("en-US", [category.key()]).unwrap();
         let filtered = policy::check(text, Context::Prose, selected);
-        assert!(
-            filtered
-                .iter()
-                .all(|i| policy::rule_category(i.rule) != Some(category))
-        );
+        assert!(filtered
+            .iter()
+            .all(|i| policy::rule_category(i.rule) != Some(category)));
         assert_eq!(
             filtered.len(),
             all.iter()

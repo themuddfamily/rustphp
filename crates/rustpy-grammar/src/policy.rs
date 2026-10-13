@@ -3,8 +3,8 @@
 
 use crate::Issue;
 use rustpy_syntax::{
-    SyntaxKind,
     ast::{self, AstNode},
+    SyntaxKind,
 };
 use std::{error::Error, fmt};
 

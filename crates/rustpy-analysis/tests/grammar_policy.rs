@@ -49,8 +49,8 @@ fn actual_analyzer_filters_policy_and_limits_strings_to_real_docstrings() {
     assert_eq!(grammar.len(), 1);
     assert_eq!(grammar[0].fixes[0].edits[0].1, "a lot");
     cancel.cancel();
-    assert!(
-        file_analysis::analyze_python_with_grammar_policy(&db, &file, &options, &cancel, policy)
-            .is_err()
-    );
+    assert!(file_analysis::analyze_python_with_grammar_policy(
+        &db, &file, &options, &cancel, policy
+    )
+    .is_err());
 }
