@@ -431,7 +431,10 @@ mod tests {
             0.5,
             key_events(egui::Key::F, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
         );
-        assert!(app.find_in_files.visible, "real shortcut opens Find in Files");
+        assert!(
+            app.find_in_files.visible,
+            "real shortcut opens Find in Files"
+        );
         let width = app.layout.left_width;
         let document = app.tabs[0].state.doc.text();
         frame(
