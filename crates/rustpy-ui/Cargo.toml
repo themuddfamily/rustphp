@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "RustPy IDE: ui"
 
 [dependencies]
+tempfile.workspace = true
 rustpy-project.workspace = true
 rustpy-core.workspace = true
 rustpy-text.workspace = true
@@ -71,7 +72,6 @@ fontdb = "0.24"
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-tempfile.workspace = true
 which.workspace = true
 
 # Finder "open documents" events (src/macos_open.rs).
