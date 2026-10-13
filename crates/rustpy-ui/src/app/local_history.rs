@@ -621,3 +621,7 @@ impl IdeApp {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "markdown_intentions_tests.rs"]
+mod markdown_intentions_tests;
