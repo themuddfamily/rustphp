@@ -8154,6 +8154,7 @@ impl IdeApp {
             self.go_to_declaration(off);
             return;
         }
+        self.draw_source_intentions(ui, i);
         if self.tabs[i].state.language != Language::Python || self.project.is_none() {
             return;
         }
@@ -8237,23 +8238,6 @@ impl IdeApp {
         if active && self.param_info.is_some() {
             if let Some(rect) = caret_rect {
                 self.draw_parameter_info_with_cycle(ui, rect);
-            }
-        }
-        // Fixes hold absolute offsets: typing, moving the caret or switching
-        // editors makes them stale, so the popup closes.
-        if self.intentions.is_some()
-            && self.intentions_at
-                != Some((
-                    self.tabs[i].view.id,
-                    self.tabs[i].state.doc.version(),
-                    self.tabs[i].state.primary().head(),
-                ))
-        {
-            self.intentions = None;
-        }
-        if let Some((fixes, selected)) = self.intentions.clone() {
-            if let Some(rect) = caret_rect {
-                self.draw_intentions(ui, rect, &fixes, selected);
             }
         }
         if let Some((text, since)) = self.context_info.clone() {
