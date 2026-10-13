@@ -151,6 +151,8 @@ mod signature_ui;
 mod smartkeys_tests;
 mod string_paste_prompt;
 #[cfg(test)]
+mod stub_edit_connected_tests;
+#[cfg(test)]
 mod svg_preview_connected_tests;
 mod svg_preview_ui;
 #[cfg(test)]
