@@ -55,11 +55,18 @@ fn edit_and_context_menu_actions_are_all_handled() {
         "ui.menu_button(\"Edit\"",
         "ui.menu_button(\"View\"",
     );
-    actions.extend(actions_in(
+    let context_actions = actions_in(
         view_src,
-        "resp.context_menu(",
+        "crate::a11y::bound_keyboard_context_menu(&resp,",
         "// Drag-and-drop",
-    ));
+    );
+    assert!(
+        context_actions.contains(&Action::Cut)
+            && context_actions.contains(&Action::Paste)
+            && context_actions.contains(&Action::PasteSimple),
+        "the actual authority-bound editor menu is inspected: {context_actions:?}"
+    );
+    actions.extend(context_actions);
     let missing: Vec<Action> = actions
         .into_iter()
         .filter(|a| !view::is_editor_action(*a) && !handled.contains(&format!("{a:?}")))

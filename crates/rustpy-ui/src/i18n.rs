@@ -403,9 +403,12 @@ mod tests {
     /// The editor context menu's closure up to its first item (`run(ui, …)`): where its `ui`
     /// has to become a `LocalizedUi` for the submenus to be translated.
     fn context_menu_prologue(view: &str) -> &str {
-        let body = &view[view
-            .find(".context_menu(|ui| {")
-            .expect("the editor context menu")..];
+        let menu = &view[view
+            .find("crate::a11y::bound_keyboard_context_menu(")
+            .expect("the authority-bound editor context menu")..];
+        let body = &menu[menu
+            .find(".show(|ui| {")
+            .expect("the editor context menu's actual popup closure")..];
         &body[..body
             .find("run(ui, ")
             .expect("the context menu adds its items with run(ui, …)")]
@@ -415,9 +418,16 @@ mod tests {
     fn the_context_menu_check_reads_the_whole_prologue() {
         // Main's has_cells line, merged in before the wrapper, pushed it past the 300 characters
         // the check used to read.
-        let long = format!(".context_menu(|ui| {{\n    let has_cells = {};\n    let ui = &mut crate::i18n::LocalizedUi::new(ui);\n    let mut run = |ui: &mut egui::Ui, a: Action| {{}};\n    run(ui, Action::Cut);\n", "x".repeat(400));
+        let long = format!("crate::a11y::bound_keyboard_context_menu(&resp, cfg.keyboard, authority).show(|ui| {{\n    let has_cells = {};\n    let ui = &mut crate::i18n::LocalizedUi::new(ui);\n    let mut run = |ui: &mut egui::Ui, a: Action| {{}};\n    run(ui, Action::Cut);\n", "x".repeat(400));
         assert!(context_menu_prologue(&long).contains("LocalizedUi::new(ui)"));
-        let late = ".context_menu(|ui| {\n    run(ui, Action::Cut);\n    let ui = &mut crate::i18n::LocalizedUi::new(ui);\n";
+        let unrelated = format!(
+            "other.show(|ui| {{ let ui = LocalizedUi::new(ui); run(ui, Action::Copy); }});\n{long}"
+        );
+        assert!(
+            context_menu_prologue(&unrelated).contains("has_cells"),
+            "the prologue comes from the actual bound menu, not an unrelated popup"
+        );
+        let late = "crate::a11y::bound_keyboard_context_menu(&resp, cfg.keyboard, authority).show(|ui| {\n    run(ui, Action::Cut);\n    let ui = &mut crate::i18n::LocalizedUi::new(ui);\n";
         assert!(
             !context_menu_prologue(late).contains("LocalizedUi::new(ui)"),
             "a wrapper after the first item does not count"
