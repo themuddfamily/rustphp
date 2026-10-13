@@ -363,6 +363,8 @@ fn consumed_real_view_navigation_resets_idle_before_the_post_view_tick() {
     actual_frame(&mut fixture, 0., vec![], false);
     actual_frame(&mut fixture, 0.1, vec![], false);
     let version = fixture.app.tabs[0].state.doc.version();
+    // The View intentionally retains plain navigation keys; Ctrl+Left is
+    // an actually consumed editor chord and still changes no document revision.
     actual_frame(
         &mut fixture,
         1.1,
@@ -371,7 +373,7 @@ fn consumed_real_view_navigation_resets_idle_before_the_post_view_tick() {
             physical_key: Some(egui::Key::ArrowLeft),
             pressed: true,
             repeat: false,
-            modifiers: egui::Modifiers::NONE,
+            modifiers: egui::Modifiers::CTRL,
         }],
         true,
     );
@@ -386,7 +388,7 @@ fn consumed_real_view_navigation_resets_idle_before_the_post_view_tick() {
             physical_key: Some(egui::Key::ArrowLeft),
             pressed: false,
             repeat: false,
-            modifiers: egui::Modifiers::NONE,
+            modifiers: egui::Modifiers::CTRL,
         }],
         false,
     );
