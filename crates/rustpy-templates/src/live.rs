@@ -368,8 +368,7 @@ pub(crate) fn eval_expression(
             let mut end = 0;
             for captures in regex.captures_iter(&value) {
                 let matched = captures.get(0)?;
-                let mut replaced = String::new();
-                captures.expand(&replacement, &mut replaced);
+                let replaced = bounded_capture_expansion(&captures, &replacement, 1024 * 1024)?;
                 if out
                     .len()
                     .saturating_add(matched.start() - end)
@@ -396,6 +395,66 @@ pub(crate) fn eval_expression(
         _ => return None,
     };
     Some(value)
+}
+
+/// Expand Rust-regex replacement syntax without ever allocating beyond the
+/// configured output ceiling, including repeated references to a large capture.
+fn bounded_capture_expansion(
+    captures: &regex::Captures<'_>,
+    replacement: &str,
+    limit: usize,
+) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = replacement;
+    while let Some(dollar) = rest.find('$') {
+        let literal = &rest[..dollar];
+        if out.len().saturating_add(literal.len()) > limit {
+            return None;
+        }
+        out.push_str(literal);
+        rest = &rest[dollar + 1..];
+        if let Some(after) = rest.strip_prefix('$') {
+            if out.len() == limit {
+                return None;
+            }
+            out.push('$');
+            rest = after;
+            continue;
+        }
+        let parsed = if let Some(braced) = rest.strip_prefix('{') {
+            braced.find('}').map(|end| (&braced[..end], end + 2))
+        } else {
+            let end = rest
+                .bytes()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                .count();
+            (end > 0).then_some((&rest[..end], end))
+        };
+        if let Some((name, consumed)) = parsed {
+            let capture = name
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| captures.get(index))
+                .or_else(|| captures.name(name));
+            if let Some(capture) = capture {
+                if out.len().saturating_add(capture.as_str().len()) > limit {
+                    return None;
+                }
+                out.push_str(capture.as_str());
+            }
+            rest = &rest[consumed..];
+        } else {
+            if out.len() == limit {
+                return None;
+            }
+            out.push('$');
+        }
+    }
+    if out.len().saturating_add(rest.len()) > limit {
+        return None;
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 /// Splits `a, "b, c", d` into top-level arguments.
@@ -1147,5 +1206,44 @@ mod tests {
     fn java_date_patterns() {
         assert_eq!(java_to_strftime("yyyy-MM-dd HH:mm"), "%Y-%m-%d %H:%M");
         assert_eq!(java_to_strftime("d/M/yy"), "%-d/%-m/%y");
+    }
+}
+
+#[cfg(test)]
+mod bounded_regex_tests {
+    use super::*;
+    #[test]
+    fn repeated_large_capture_is_rejected_before_materializing_expanded_match() {
+        let value = "x".repeat(600_000);
+        let regex = regex::Regex::new("(.*)").unwrap();
+        let captures = regex.captures(&value).unwrap();
+        assert!(bounded_capture_expansion(&captures, "$1$1", 1024 * 1024).is_none());
+        assert_eq!(
+            bounded_capture_expansion(&captures, "$1", 1024 * 1024)
+                .unwrap()
+                .len(),
+            600_000
+        );
+    }
+    #[test]
+    fn bounded_replacement_matches_rust_regex_literal_capture_and_missing_group_rules() {
+        let regex = regex::Regex::new("(?P<word>π)(x)").unwrap();
+        let captures = regex.captures("πx").unwrap();
+        for replacement in [
+            "$0/$1/${word}/$$/$missing/$1tail",
+            "${2}字$",
+            "a${missing}b",
+            "${}x",
+            "$!",
+            "${word",
+        ] {
+            let mut expected = String::new();
+            captures.expand(replacement, &mut expected);
+            assert_eq!(
+                bounded_capture_expansion(&captures, replacement, 100).unwrap(),
+                expected,
+                "{replacement}"
+            );
+        }
     }
 }

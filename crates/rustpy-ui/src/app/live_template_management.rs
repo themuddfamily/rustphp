@@ -15,7 +15,9 @@ pub(super) struct LiveTemplateManagement {
     loaded: bool,
     pub choices: Vec<management::VariableChoices>,
     pub choice_tab: Option<egui::Id>,
+    pub dynamic_variables: Vec<(String, String)>,
     choice_index: usize,
+    choice_variable: Option<String>,
 }
 
 impl LiveTemplateManagement {
@@ -395,6 +397,64 @@ mod tests {
 }
 
 impl IdeApp {
+    pub(super) fn reset_live_template_choices(&mut self) {
+        self.live_template_management.choices.clear();
+        self.live_template_management.dynamic_variables.clear();
+        self.live_template_management.choice_index = 0;
+        self.live_template_management.choice_variable = None;
+    }
+    /// Refresh at explicit expansion/Tab-stop transitions using the inserted
+    /// source and selected variable offset, never during popup painting.
+    pub(super) fn refresh_live_template_choices(&mut self) {
+        let (Some(session), Some(i)) = (&self.template_session, self.active) else {
+            return;
+        };
+        let Some((name, ranges)) = session.vars.get(session.idx) else {
+            return;
+        };
+        let Some((_, expression)) = self
+            .live_template_management
+            .dynamic_variables
+            .iter()
+            .find(|(variable, _)| variable == name)
+        else {
+            return;
+        };
+        let name = name.clone();
+        let expression = expression.clone();
+        let inputs = self.live_template_inputs(i, ranges[0].start());
+        let values = if expression == "complete()" {
+            inputs.completion
+        } else {
+            inputs.iterable_variables
+        };
+        let mut seen = std::collections::HashSet::new();
+        let values: Vec<_> = values
+            .into_iter()
+            .filter(|value| seen.insert(value.clone()))
+            .take(256)
+            .collect();
+        self.live_template_management
+            .choices
+            .retain(|choice| choice.name != name);
+        if !values.is_empty() {
+            self.live_template_management
+                .choices
+                .push(management::VariableChoices { name, values });
+        }
+        self.sync_live_template_choice_index();
+    }
+    fn sync_live_template_choice_index(&mut self) {
+        let name = self
+            .template_session
+            .as_ref()
+            .and_then(|session| session.vars.get(session.idx))
+            .map(|(name, _)| name.clone());
+        if self.live_template_management.choice_variable != name {
+            self.live_template_management.choice_variable = name;
+            self.live_template_management.choice_index = 0;
+        }
+    }
     /// Snapshot semantic suggestions only when the user requests expansion.
     /// No completion query or filesystem work runs while painting the chooser.
     pub(super) fn live_template_inputs(
@@ -450,6 +510,10 @@ impl IdeApp {
             self.live_template_management.choices.clear();
             return false;
         }
+        if !self.parameter_info_keyboard(ui) {
+            return false;
+        }
+        self.sync_live_template_choice_index();
         let Some(i) = self.active else {
             return false;
         };
@@ -485,7 +549,16 @@ impl IdeApp {
         handled
     }
     fn live_template_choice_owned(&self) -> bool {
-        if !self.editor_keyboard() || !matches!(self.dialog, Dialog::None) {
+        if !self.editor_keyboard()
+            || !matches!(self.dialog, Dialog::None)
+            || self.completion.visible
+            || self.intentions.is_some()
+            || self.quick_doc.is_some()
+            || self.find_in_files.visible
+            || self.nav.popup_visible()
+            || self.inplace_rename.is_some()
+            || self.coordinated_quit_active()
+        {
             return false;
         }
         let (Some(session), Some(i)) = (&self.template_session, self.active) else {
@@ -510,7 +583,12 @@ impl IdeApp {
             .map(|choice| choice.values.clone())
     }
     pub(super) fn live_template_choices_ui(&mut self, ctx: &egui::Context) {
-        if !self.live_template_choice_owned() {
+        self.sync_live_template_choice_index();
+        let focused = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|tab| ctx.memory(|memory| memory.has_focus(tab.view.id)));
+        if !focused || egui::Popup::is_any_open(ctx) || !self.live_template_choice_owned() {
             return;
         }
         let Some(values) = self.current_live_template_values() else {
@@ -605,7 +683,7 @@ impl IdeApp {
         editor_focused: bool,
     ) -> bool {
         if !editor_focused
-            || !self.editor_keyboard()
+            || !self.parameter_info_keyboard(ui)
             || self.completion.visible
             || self.template_session.is_some()
             || self.choice.is_some()
@@ -640,7 +718,12 @@ impl IdeApp {
 #[cfg(test)]
 mod connected_tests {
     use super::*;
-    fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+    pub(super) fn frame(
+        app: &mut IdeApp,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) {
         ctx.run_ui(
             egui::RawInput {
                 time: Some(time),
@@ -660,7 +743,7 @@ mod connected_tests {
         )
         .drop_without_applying_deltas();
     }
-    fn key(key: egui::Key) -> Vec<egui::Event> {
+    pub(super) fn key(key: egui::Key) -> Vec<egui::Event> {
         vec![
             egui::Event::Key {
                 key,
@@ -678,7 +761,7 @@ mod connected_tests {
             },
         ]
     }
-    fn fixture(source: &str) -> (IdeApp, egui::Context) {
+    pub(super) fn fixture(source: &str) -> (IdeApp, egui::Context) {
         let mut app = IdeApp::new(Settings::default(), None);
         app.push_tab(EditorState::from_text(source, Language::Python));
         let ctx = egui::Context::default();
@@ -850,4 +933,136 @@ fn update_store(path: &Path, update: impl FnOnce(&mut Vec<LiveTemplate>)) -> Res
     }
     drop(lock);
     result
+}
+
+#[cfg(test)]
+mod ownership_regression_tests {
+    use super::connected_tests::{fixture, frame, key};
+    use super::*;
+    fn enum_template() -> LiveTemplate {
+        LiveTemplate::new("choose", "", "$V$$END$", &[TemplateContext::Module], "Team")
+            .with_variables(vec![TemplateVariable::new(
+                "V",
+                "enum(\"one\", \"two\")",
+                "",
+            )])
+    }
+    #[test]
+    fn actual_intention_popup_enter_applies_fix_instead_of_configured_template_trigger() {
+        let (mut app, ctx) = fixture("choose");
+        app.live_template_management.expand_key = ExpandKey::Enter;
+        app.templates = vec![enum_template()];
+        let range = TextRange::new(TextSize::new(0), TextSize::of("choose"));
+        app.tabs[0].state.semantic_version = Some(app.tabs[0].state.doc.version());
+        app.tabs[0].state.quick_fixes = vec![(
+            range,
+            vec![QuickFix {
+                title: "Use fixed value".into(),
+                edits: vec![(range, "fixed".into())],
+            }],
+        )];
+        app.handle_action(Action::ShowIntentionActions, &ctx);
+        assert!(app.intentions.is_some());
+        frame(&mut app, &ctx, 0.1, vec![]);
+        frame(&mut app, &ctx, 0.2, key(egui::Key::Enter));
+        assert_eq!(app.tabs[0].state.doc.text(), "fixed");
+        assert!(app.template_session.is_none());
+        assert!(app.intentions.is_none());
+    }
+    #[test]
+    fn new_expansion_and_new_variable_reset_previous_cancelled_choice_index() {
+        let (mut app, ctx) = fixture("choose");
+        app.templates = vec![enum_template()];
+        app.live_template_management.expand_key = ExpandKey::Tab;
+        frame(&mut app, &ctx, 0.1, key(egui::Key::Tab));
+        frame(&mut app, &ctx, 0.2, key(egui::Key::ArrowDown));
+        assert_eq!(app.live_template_management.choice_index, 1);
+        frame(&mut app, &ctx, 0.3, key(egui::Key::Escape));
+        assert!(app.tabs[0].state.undo());
+        app.template_session = None;
+        app.tabs[0]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::of("choose"))]);
+        frame(&mut app, &ctx, 0.4, key(egui::Key::Tab));
+        assert_eq!(app.live_template_management.choice_index, 0);
+        assert_eq!(app.tabs[0].state.doc.text(), "one");
+        frame(&mut app, &ctx, 0.5, key(egui::Key::Enter));
+        assert_eq!(app.tabs[0].state.doc.text(), "one");
+    }
+    #[test]
+    fn current_completion_widget_keeps_its_arrow_keys_when_template_choices_exist() {
+        let (mut app, ctx) = fixture("choose");
+        app.templates = vec![enum_template()];
+        app.live_template_management.expand_key = ExpandKey::Tab;
+        frame(&mut app, &ctx, 0.1, key(egui::Key::Tab));
+        app.completion.visible = true;
+        app.completion.selected = 0;
+        app.completion.items = vec![
+            CompletionItem {
+                label: "first".into(),
+                kind: CompletionKind::Variable,
+                detail: String::new(),
+                insert: "first".into(),
+                caret_offset: None,
+                priority: 0,
+            },
+            CompletionItem {
+                label: "second".into(),
+                kind: CompletionKind::Variable,
+                detail: String::new(),
+                insert: "second".into(),
+                caret_offset: None,
+                priority: 0,
+            },
+        ];
+        frame(&mut app, &ctx, 0.2, key(egui::Key::ArrowDown));
+        assert_eq!(app.completion.selected, 1);
+        assert_eq!(app.tabs[0].state.doc.text(), "one");
+        assert!(app.live_template_management.choices.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod actual_semantic_choice_tests {
+    use super::*;
+    #[test]
+    fn complete_queries_inserted_member_context_and_iterable_queries_current_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("main.py");
+        let source = "word = 'text'\nvalues = [1, 2]\nmember\n";
+        std::fs::write(&file, source).unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_project(dir.path());
+        app.open_file(&file);
+        let i = app.active.unwrap();
+        let start = TextSize::new(source.find("member").unwrap() as u32);
+        let range = TextRange::new(start, start + TextSize::new(6));
+        app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(range.end())]);
+        let template = LiveTemplate::new(
+            "member",
+            "",
+            "word.$MEMBER$$END$",
+            &[TemplateContext::Module],
+            "Team",
+        )
+        .with_variables(vec![TemplateVariable::new("MEMBER", "complete()", "")]);
+        app.expand_template(&template, range, None);
+        assert!(app.template_session.is_some());
+        let choices = app
+            .live_template_management
+            .choices
+            .iter()
+            .find(|choice| choice.name == "MEMBER")
+            .unwrap();
+        assert!(choices
+            .values
+            .iter()
+            .any(|value| value.starts_with("upper")));
+        assert!(!choices.values.iter().any(|value| value == "values"));
+        let inputs = app.live_template_inputs(i, start);
+        assert!(inputs.iterable_variables.contains(&"values".into()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), source);
+    }
 }

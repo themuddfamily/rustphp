@@ -219,7 +219,10 @@ pub fn context_at(language: &str, source: &str, offset: usize) -> TemplateContex
         if token.kind() == K::COMMENT {
             return TemplateContext::Comment;
         }
-        if token.kind() == K::STRING {
+        if matches!(
+            token.kind(),
+            K::STRING | K::FSTRING_MIDDLE | K::TSTRING_MIDDLE
+        ) {
             return TemplateContext::String;
         }
     }
@@ -369,6 +372,32 @@ mod tests {
         assert_eq!(
             live::expand(&invalid, &ExpandContext::default()).text,
             "fallback"
+        );
+    }
+}
+
+#[cfg(test)]
+mod fstring_context_tests {
+    use super::*;
+    #[test]
+    fn fstring_literal_and_replacement_expression_have_distinct_real_cst_contexts() {
+        let source = "value = f'custom {calculate(1)} tail'";
+        assert_eq!(
+            context_at("python", source, source.find("custom").unwrap() + 2),
+            TemplateContext::String
+        );
+        assert_eq!(
+            context_at("python", source, source.find("calculate").unwrap() + 3),
+            TemplateContext::Expression
+        );
+        assert_eq!(
+            context_at("python", source, source.find("tail").unwrap() + 2),
+            TemplateContext::String
+        );
+        let nested = "f\"{'literal'}\"";
+        assert_eq!(
+            context_at("python", nested, nested.find("literal").unwrap() + 2),
+            TemplateContext::String
         );
     }
 }

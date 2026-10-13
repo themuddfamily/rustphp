@@ -2906,9 +2906,11 @@ impl IdeApp {
     fn expand_template(&mut self, t: &LiveTemplate, replace: TextRange, selection: Option<String>) {
         let Some(i) = self.active else { return };
         let ctx = self.expand_context(i, replace.start(), selection);
-        let inputs = self.live_template_inputs(i, replace.start());
+        let mut inputs = self.live_template_inputs(i, replace.start());
+        // complete() is queried at its inserted stop, which may follow a member-access dot.
+        inputs.completion.clear();
         let choices = templates::management::expand_with_inputs(t, &ctx, &inputs).choices;
-        self.live_template_management.choices.clear();
+        self.reset_live_template_choices();
         let tab = &mut self.tabs[i];
         let placement = if tab.state.has_virtual_padding() {
             let mut placement = None;
@@ -2944,6 +2946,22 @@ impl IdeApp {
         tab.state.last_op = crate::editor::state::LastOp::Other;
         self.live_template_management.choice_tab = Some(tab.view.id);
         self.live_template_management.choices = choices;
+        self.live_template_management.dynamic_variables = t
+            .variables
+            .iter()
+            .filter(|variable| {
+                matches!(
+                    variable.expression.trim(),
+                    "complete()" | "pyIterableVariable()"
+                )
+            })
+            .map(|variable| {
+                (
+                    variable.name.clone(),
+                    variable.expression.trim().to_string(),
+                )
+            })
+            .collect();
         self.template_session = if vars.is_empty() {
             None
         } else {
@@ -2956,6 +2974,7 @@ impl IdeApp {
             })
         };
         self.focus_editor = true;
+        self.refresh_live_template_choices();
     }
 
     fn apply_postfix(&mut self, key: &str, dot_off: usize) {
@@ -4048,6 +4067,7 @@ impl IdeApp {
             tab.state.set_carets(vec![crate::editor::Caret::at(end)]);
             self.template_session = None;
         }
+        self.refresh_live_template_choices();
     }
 
     fn open_surround_with(&mut self) {
