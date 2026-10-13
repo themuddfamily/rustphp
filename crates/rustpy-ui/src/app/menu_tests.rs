@@ -62,8 +62,8 @@ fn edit_and_context_menu_actions_are_all_handled() {
     );
     assert!(
         context_actions.contains(&Action::Cut)
-            && context_actions.contains(&Action::Paste)
-            && context_actions.contains(&Action::PasteSimple),
+            && context_actions.contains(&Action::Copy)
+            && context_actions.contains(&Action::Paste),
         "the actual authority-bound editor menu is inspected: {context_actions:?}"
     );
     actions.extend(context_actions);
