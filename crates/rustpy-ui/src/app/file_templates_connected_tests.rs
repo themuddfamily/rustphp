@@ -48,7 +48,7 @@ fn fixture(template: FileTemplate) -> (tempfile::TempDir, IdeApp, egui::Context)
     )
     .unwrap();
     let mut settings = Settings::default();
-    settings.editor.completion = false;
+    settings.completion.show_as_you_type = false;
     let app = IdeApp::new(settings, Some(root.path().to_owned()));
     let ctx = egui::Context::default();
     crate::theme::install_fonts(&ctx);
