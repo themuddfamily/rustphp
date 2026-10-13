@@ -2879,6 +2879,17 @@ mod tests {
     }
 
     #[test]
+    fn move_nested_function_keeps_attached_comment_decorator_and_inline_trivia() {
+        let src = "def outer():\n    # helper documentation π🙂\n    @decorate\n    def helper():\n        return 1  # result\n    return helper()\n";
+        let (_, file) = setup(src);
+        let result = move_to_top_level(&file, at(src, "helper():")).unwrap();
+        let output = try_apply_edits(src, &result.edits).unwrap();
+        assert_eq!(output, "def outer():\n    return helper()\n\n\n# helper documentation π🙂\n@decorate\ndef helper():\n    return 1  # result\n");
+        assert_eq!(slice(&output, result.rename_ranges[0]), "helper");
+        assert!(rustpy_syntax::parse(&output).ok());
+    }
+
+    #[test]
     fn expression_candidates_lists_enclosing_expressions() {
         let src = "y = f(a.b + 1)\n";
         let (_, f) = setup(src);
