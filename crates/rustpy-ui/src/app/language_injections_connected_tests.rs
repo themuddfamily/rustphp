@@ -227,3 +227,72 @@ fn actual_stale_picker_readonly_fragment_and_file_reference_use_captured_host() 
     assert_eq!(app.tabs[i].state.doc.text(), source);
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }
+
+#[test]
+fn picker_refuses_caret_retarget_without_any_source_edit() {
+    let source = "first = 'SELECT 1'\nsecond = 'SELECT 2'";
+    let (_root, mut app, ctx, _) = fixture(source);
+    let i = app.active.unwrap();
+    app.tabs[i].state.go_to_line(1, Some(10));
+    let version = app.tabs[i].state.doc.version();
+    app.handle_action(Action::InjectLanguage, &ctx);
+    frame(&mut app, &ctx, 0.04, vec![]).drop_without_applying_deltas();
+    app.tabs[i].state.go_to_line(2, Some(11));
+    frame(&mut app, &ctx, 0.06, vec![]).drop_without_applying_deltas();
+    assert!(!app.injection_ui.active());
+    assert!(app.tabs[i].state.current_injection().is_none());
+    assert_eq!(app.tabs[i].state.doc.version(), version);
+    assert_eq!(app.tabs[i].state.doc.text(), source);
+    assert!(!app.tabs[i].state.doc.can_undo());
+}
+
+#[test]
+fn actual_fragment_context_menu_paste_targets_separate_editor_only() {
+    let source = "# language=json\npayload = '{}'";
+    let (_root, mut app, ctx, _) = fixture(source);
+    let i = app.active.unwrap();
+    app.tabs[i].state.go_to_line(2, Some(12));
+    app.handle_action(Action::EditInjectedFragment, &ctx);
+    frame(&mut app, &ctx, 0.04, vec![]).drop_without_applying_deltas();
+    let out = frame(&mut app, &ctx, 0.06, vec![]);
+    let pos = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "{}" => Some(t.pos + Vec2::new(3.0, 3.0)),
+            _ => None,
+        })
+        .expect("actual separate editor text must be rendered");
+    out.drop_without_applying_deltas();
+    app.clipboard_history = vec!["{\"context\": 3}".into()];
+    for (time, pressed) in [(0.08, true), (0.10, false)] {
+        frame(
+            &mut app,
+            &ctx,
+            time,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+    }
+    let out = frame(&mut app, &ctx, 0.12, vec![]);
+    let paste = text_rect(&out, Action::Paste.text());
+    out.drop_without_applying_deltas();
+    click(&mut app, &ctx, 0.14, paste);
+    assert_eq!(app.tabs[i].state.doc.text(), source);
+    let InjectionUi::Fragment { editor, .. } = &app.injection_ui else {
+        panic!("fragment remains open")
+    };
+    assert!(
+        editor.doc.text().contains("\"context\": 3"),
+        "actual returned context Paste must reach fragment"
+    );
+    assert!(!app.tabs[i].state.doc.can_undo());
+}

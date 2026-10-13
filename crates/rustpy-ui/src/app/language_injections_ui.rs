@@ -9,6 +9,7 @@ pub(super) struct Owner {
     version: u64,
     path: Option<PathBuf>,
     view: egui::Id,
+    caret: TextSize,
 }
 #[derive(Default)]
 pub(super) enum InjectionUi {
@@ -37,6 +38,7 @@ impl IdeApp {
             version: tab.state.doc.version(),
             path: tab.state.path.clone(),
             view: tab.view.id,
+            caret: tab.state.primary().head(),
         })
     }
     fn injection_owner_index(&self, owner: &Owner) -> Option<usize> {
@@ -46,6 +48,7 @@ impl IdeApp {
                     && owner.version == t.state.doc.version()
                     && owner.path == t.state.path
                     && owner.view == t.view.id
+                    && owner.caret == t.state.primary().head()
             })
         })
     }
@@ -227,6 +230,50 @@ impl IdeApp {
             Err(e) => self.set_status(e),
         }
     }
+    fn injected_fragment_events(
+        &mut self,
+        ctx: &egui::Context,
+        editor: &mut EditorState,
+        events: &[ViewEvent],
+    ) {
+        self.record_clipboard_events(events);
+        for event in events {
+            match event {
+                ViewEvent::Action(Action::Paste) => {
+                    if let Some(text) = self.clipboard_text() {
+                        if text.len() <= 128 * 1024 {
+                            editor.paste_payload(
+                                &text,
+                                self.clipboard_payload.as_ref(),
+                                &crate::editor::EditOptions::default(),
+                            );
+                        } else {
+                            self.set_status("Injected fragment clipboard exceeds 128 KiB");
+                        }
+                    } else {
+                        self.set_status("The clipboard is empty");
+                    }
+                }
+                ViewEvent::Action(action @ (Action::Copy | Action::Cut)) => {
+                    let payload = editor.copy_payload();
+                    let text = if *action == Action::Cut {
+                        editor.cut()
+                    } else {
+                        editor.copy_text()
+                    };
+                    if !text.is_empty() {
+                        ctx.copy_text(text.clone());
+                        self.remember_copied(text);
+                        self.clipboard_payload = Some(payload);
+                    }
+                }
+                ViewEvent::Action(_) | ViewEvent::LargePaste(_) | ViewEvent::StringPaste(_) => {
+                    self.set_status("This action is unavailable in the injected fragment editor")
+                }
+                _ => {}
+            }
+        }
+    }
     pub(super) fn injection_dialog(&mut self, ctx: &egui::Context) {
         let current = std::mem::take(&mut self.injection_ui);
         let mut keep = None;
@@ -298,7 +345,8 @@ impl IdeApp {
                 egui::Window::new(format!("Edit injected fragment — {}",fragment.injection().language.name())).default_size(Vec2::new(720.0,480.0)).show(ctx,|ui|{
                     ui.label("Apply changes the original string as one undo step; Cancel leaves it unchanged.");
                     let opts=crate::editor::EditOptions::default();let cfg=crate::editor::view::ViewConfig {scheme:&self.scheme,theme:&self.theme,settings:&self.settings.editor,opts:&opts,keymap:&self.keymap,font_size:self.settings.editor.font_size,search_highlights:&[],request_focus:!view.focused,run_lines:&[],line_changes:&[],breakpoints:&[],exec_line:None,inline_values:&[],bookmarks:&[],gutter_markers:&[],gutter_quick_fixes:&[],code_vision:None,annotations:None,coverage:&[],keyboard:true};
-                    ui.allocate_ui(Vec2::new(ui.available_width(),320.0),|ui|{let _=crate::editor::view::show(ui,&mut editor,&mut view,&cfg);});
+                    let events = ui.allocate_ui(Vec2::new(ui.available_width(),320.0),|ui|crate::editor::view::show(ui,&mut editor,&mut view,&cfg)).inner;
+                    self.injected_fragment_events(ctx, &mut editor, &events);
                     ui.horizontal(|ui|{if ui.add_enabled(!editor.doc.is_read_only(),egui::Button::new("Apply")).clicked(){apply=Some(editor.doc.text());}if ui.button("Cancel").clicked(){cancelled=true;}});
                 });
                 if let Some(text) = apply {
