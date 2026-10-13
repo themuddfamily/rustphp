@@ -37,6 +37,7 @@ pub enum TreeAction {
     NewPackage(PathBuf),
     Rename(PathBuf),
     Delete(PathBuf),
+    CompareFile(PathBuf),
     CopyPath(PathBuf),
     CopyReference(PathBuf),
     /// Run a script, a test file or the tests of a directory.
@@ -73,6 +74,7 @@ pub enum TreeKey {
     PageDown,
     /// Enter: open the file in the editor, or expand/collapse a folder.
     Open,
+    Compare,
     Delete,
     Rename,
     Escape,
@@ -84,9 +86,14 @@ impl TreeKey {
     /// the chord to: Rename and Safe Delete act on the selected file.
     pub fn from_key(key: Key, mods: Modifiers, action: Option<Action>) -> Option<TreeKey> {
         match action {
+            Some(Action::CompareFiles) => return Some(TreeKey::Compare),
             Some(Action::Rename) => return Some(TreeKey::Rename),
             Some(Action::SafeDelete) => return Some(TreeKey::Delete),
             _ => {}
+        }
+        if key == Key::D && (mods.ctrl || mods.command || mods.mac_cmd) && !mods.alt && !mods.shift
+        {
+            return Some(TreeKey::Compare);
         }
         if mods.ctrl || mods.alt || mods.command || mods.mac_cmd {
             return None;
@@ -536,6 +543,10 @@ impl ProjectTree {
                     self.expanded.insert(row.path.clone());
                 }
             }
+            TreeKey::Compare if !row.is_dir => {
+                return Some(TreeAction::CompareFile(row.path.clone()))
+            }
+            TreeKey::Compare => {}
             TreeKey::Delete if !row.is_root => return Some(TreeAction::Delete(row.path.clone())),
             TreeKey::Rename if !row.is_root => return Some(TreeAction::Rename(row.path.clone())),
             TreeKey::Escape => return Some(TreeAction::FocusEditor),
@@ -755,6 +766,10 @@ impl ProjectTree {
                 ui.close();
             }
             ui.separator();
+            if !entry.is_dir && ui.button("Compare with…").clicked() {
+                *action = Some(TreeAction::CompareFile(entry.path.clone()));
+                ui.close();
+            }
             copy_target_menu(ui, entry, action);
         }
         if ui.button("Reveal in File Manager").clicked() {
@@ -1689,5 +1704,28 @@ mod tests {
             root_kind_color(RootKind::Sources, &theme),
             root_kind_color(RootKind::Tests, &theme)
         );
+    }
+    #[test]
+    fn compare_chord_captures_selected_file_and_refuses_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("π file.py");
+        std::fs::write(&file, "x=1\n").unwrap();
+        let mut tree = ProjectTree::new(root.path().to_owned());
+        tree.selected = Some(file.clone());
+        let mods = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        assert_eq!(
+            TreeKey::from_key(Key::D, mods, None),
+            Some(TreeKey::Compare)
+        );
+        assert_eq!(
+            tree.key(TreeKey::Compare),
+            Some(TreeAction::CompareFile(file))
+        );
+        tree.selected = Some(root.path().to_owned());
+        assert_eq!(tree.key(TreeKey::Compare), None);
     }
 }
