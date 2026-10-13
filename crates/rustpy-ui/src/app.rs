@@ -67,6 +67,9 @@ mod navigation_bar;
 mod navigation_scroll_tests;
 mod netsec_ui;
 mod notify_ui;
+mod bookmark_lists_ui;
+#[cfg(test)]
+mod bookmark_shortcuts_connected_tests;
 mod param_info;
 #[cfg(test)]
 mod parameter_info_connected_tests;
@@ -302,6 +305,8 @@ struct Bookmark {
     line: usize,
     mnemonic: Option<char>,
     description: String,
+    kind: rustpy_settings::BookmarkKind,
+    list: String,
 }
 
 /// Generic list popup at the caret or centred (Surround With, Insert Live
@@ -636,6 +641,7 @@ pub struct IdeApp {
     pending_copy: Option<String>,
     recent_files: Vec<PathBuf>,
     bookmarks: Vec<Bookmark>,
+    bookmark_lists: bookmark_lists_ui::BookmarkListsUi,
     /// `(path, offset)` of the last text change.
     last_edit_location: Option<(PathBuf, TextSize)>,
     last_seen_version: u64,
@@ -863,6 +869,7 @@ impl IdeApp {
             pending_copy: None,
             recent_files: Vec::new(),
             bookmarks: Vec::new(),
+            bookmark_lists: Default::default(),
             last_edit_location: None,
             last_seen_version: 0,
             document_markers: Default::default(),
@@ -1081,8 +1088,11 @@ impl IdeApp {
                 line: b.line,
                 mnemonic: b.mnemonic,
                 description: b.description.clone(),
+                kind: b.kind,
+                list: b.list.clone(),
             })
             .collect();
+        self.restore_bookmark_lists(ws.bookmark_lists.clone());
         if let Some((model, ignored)) = prepared_model {
             self.install_prepared_project_structure(&root, model, &ignored);
         } else {
@@ -4115,6 +4125,7 @@ impl IdeApp {
         };
         // Bookmarks, Quick List, Copy Path, … also work with no editor open.
         let active = self.active;
+        let is_bookmark_choice = matches!(choice.kind, ChoiceKind::Bookmarks);
         match choice.kind {
             ChoiceKind::Surround => {
                 let Some(i) = active else { return };
@@ -4191,16 +4202,8 @@ impl IdeApp {
                 self.pending_copy = Some(value);
             }
             ChoiceKind::Bookmarks => {
-                if let Some(b) = self.bookmarks.get(idx).cloned() {
-                    self.mark_nav_jump();
-                    self.open_file(&b.path);
-                    if let Some(tab) = self
-                        .opened_editor_index(&b.path)
-                        .and_then(|i| self.tabs.get_mut(i))
-                    {
-                        tab.view.cancel_session_restore();
-                        tab.state.go_to_line(b.line, None);
-                    }
+                if let Some(bookmark) = self.bookmarks.get(idx).cloned() {
+                    self.open_bookmark_target(&bookmark);
                 }
             }
             ChoiceKind::Generate => self.generate_member(key.clone()),
@@ -4246,7 +4249,9 @@ impl IdeApp {
                 self.pending_action = Some(action);
             }
         }
-        self.focus_editor = true;
+        if !is_bookmark_choice {
+            self.focus_editor = true;
+        }
     }
 
     fn toggle_bookmark(&mut self, mnemonic: Option<char>) {
@@ -4261,7 +4266,7 @@ impl IdeApp {
         if let Some(pos) = self
             .bookmarks
             .iter()
-            .position(|b| b.path == path && b.line == line)
+            .position(|b| b.kind == rustpy_settings::BookmarkKind::Line && b.path == path && b.line == line)
         {
             self.bookmarks.remove(pos);
             self.set_status("Bookmark removed");
@@ -4274,6 +4279,8 @@ impl IdeApp {
                 line,
                 mnemonic,
                 description: String::new(),
+                kind: rustpy_settings::BookmarkKind::Line,
+                list: self.bookmark_lists.selected_name(),
             });
             self.set_status("Bookmark added (F11 toggles, Shift+F11 lists)");
         }
@@ -4285,7 +4292,7 @@ impl IdeApp {
         let Some(path) = path else { return Vec::new() };
         self.bookmarks
             .iter()
-            .filter(|b| b.path == path)
+            .filter(|b| b.kind == rustpy_settings::BookmarkKind::Line && b.path == path)
             .map(|b| (b.line.saturating_sub(1), b.mnemonic))
             .collect()
     }
@@ -4309,7 +4316,8 @@ impl IdeApp {
                         .map(|m| m.to_string())
                         .unwrap_or_else(|| "•".into()),
                     format!(
-                        "{}:{}  {}",
+                        "[{}] {}:{}  {}",
+                        bookmark_lists_ui::list_name(b),
                         b.path.strip_prefix(&root).unwrap_or(&b.path).display(),
                         b.line,
                         b.description
@@ -4354,108 +4362,12 @@ impl IdeApp {
             }
             None => 0,
         };
-        let b = sorted[idx].clone();
-        self.mark_nav_jump();
-        self.open_file(&b.path);
-        if let Some(tab) = self
-            .opened_editor_index(&b.path)
-            .and_then(|i| self.tabs.get_mut(i))
-        {
-            tab.view.cancel_session_restore();
-            tab.state.go_to_line(b.line, None);
-        }
+        let bookmark = sorted[idx].clone();
+        self.open_bookmark_target(&bookmark);
     }
 
     fn bookmarks_view(&mut self, ui: &mut egui::Ui) {
-        let theme = self.theme.clone();
-        let root = self
-            .project
-            .as_ref()
-            .map(|p| p.root.clone())
-            .unwrap_or_default();
-        if self.bookmarks.is_empty() {
-            ui.label(egui::RichText::new("No bookmarks. Press F11 in the editor to bookmark a line, Ctrl+F11 for a mnemonic bookmark.").color(theme.text_dim));
-            return;
-        }
-        let mut open: Option<(PathBuf, usize)> = None;
-        let mut remove: Option<usize> = None;
-        let mut edit: Option<usize> = None;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let mut last_path: Option<PathBuf> = None;
-                let mut sorted: Vec<(usize, Bookmark)> =
-                    self.bookmarks.iter().cloned().enumerate().collect();
-                sorted.sort_by_key(|(_, b)| (b.path.clone(), b.line));
-                for (i, b) in sorted {
-                    if last_path.as_ref() != Some(&b.path) {
-                        ui.label(
-                            egui::RichText::new(
-                                b.path
-                                    .strip_prefix(&root)
-                                    .unwrap_or(&b.path)
-                                    .display()
-                                    .to_string(),
-                            )
-                            .color(theme.text_dim)
-                            .small(),
-                        );
-                        last_path = Some(b.path.clone());
-                    }
-                    ui.horizontal(|ui| {
-                        ui.add_space(8.0);
-                        let tag = b
-                            .mnemonic
-                            .map(|m| format!("[{m}]"))
-                            .unwrap_or_else(|| "●".into());
-                        ui.label(egui::RichText::new(tag).color(theme.accent));
-                        let text = if b.description.is_empty() {
-                            format!("line {}", b.line)
-                        } else {
-                            format!("line {}: {}", b.line, b.description)
-                        };
-                        if ui
-                            .add(
-                                egui::Label::new(egui::RichText::new(text).color(theme.text))
-                                    .sense(Sense::click()),
-                            )
-                            .clicked()
-                        {
-                            open = Some((b.path.clone(), b.line));
-                        }
-                        if ui
-                            .small_button("…")
-                            .on_hover_text("Edit description")
-                            .clicked()
-                        {
-                            edit = Some(i);
-                        }
-                        if ui.small_button("×").on_hover_text("Remove").clicked() {
-                            remove = Some(i);
-                        }
-                    });
-                }
-            });
-        if let Some((p, l)) = open {
-            self.mark_nav_jump();
-            self.open_file(&p);
-            if let Some(tab) = self
-                .opened_editor_index(&p)
-                .and_then(|i| self.tabs.get_mut(i))
-            {
-                tab.view.cancel_session_restore();
-                tab.state.go_to_line(l, None);
-            }
-            self.focus_editor = true;
-        }
-        if let Some(i) = remove {
-            self.bookmarks.remove(i);
-            self.save_workspace();
-        }
-        if let Some(i) = edit {
-            let text = self.bookmarks[i].description.clone();
-            self.dialog = Dialog::BookmarkDescription { index: i, text };
-        }
+        self.bookmark_lists_view(ui);
     }
 
     /// Ctrl+Shift+Enter: close brackets, add the missing `:` and start the body line.
@@ -5586,8 +5498,11 @@ impl IdeApp {
                     line: b.line,
                     mnemonic: b.mnemonic,
                     description: b.description.clone(),
+                    kind: b.kind,
+                    list: b.list.clone(),
                 })
                 .collect(),
+            bookmark_lists: self.bookmark_lists.persisted_names(),
             // The project structure lives in project.json; listed here only until that file exists.
             source_roots: if legacy_roots {
                 p.tree.source_roots.iter().cloned().collect()
@@ -5643,6 +5558,10 @@ impl IdeApp {
         self.bg.freeze.note_action(action.text());
         self.learn_observe(action);
         self.macro_record_action(action);
+        if let Some(digit) = action.bookmark_digit() {
+            self.go_to_numbered_bookmark(digit);
+            return;
+        }
         use Action::*;
         match action {
             EmacsKillLine
@@ -7120,6 +7039,9 @@ impl IdeApp {
             let Some(action) = self.keymap.lookup_key(key, physical_key, mods) else {
                 continue;
             };
+            if action.bookmark_digit().is_some() && !self.parameter_info_keyboard(ui) {
+                continue; // Numbered bookmarks belong to the focused editor.
+            }
             if Self::is_emacs_action(action) {
                 if editor_focused && self.emacs_keyboard_owned() {
                     if ui.input_mut(|input| input.consume_key(mods, key)) {
