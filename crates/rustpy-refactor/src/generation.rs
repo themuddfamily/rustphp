@@ -89,7 +89,7 @@ pub const DUNDERS: &[(&str, &str)] = &[
 
 impl ClassTarget {
     pub fn capture(source: &str, root: &SyntaxNode, offset: TextSize) -> Result<Self, String> {
-        if source.len() > 1024 * 1024 || root.text().to_string() != source {
+        if source.len() > 1024 * 1024 || root.text() != source {
             return Err("Class source is unavailable or too large".into());
         }
         let class =
@@ -492,7 +492,7 @@ pub fn generate(target: &ClassTarget, request: &Request) -> Result<Vec<Edit>, St
                         args.keywords().any(|arg| {
                             arg.name_text() == "slots"
                                 && arg.value().is_some_and(|value| {
-                                    value.syntax().text().to_string() == "True"
+                                    value.syntax().text() == "True"
                                 })
                         })
                     })
@@ -1072,9 +1072,7 @@ pub fn main_guard(source: &str) -> Result<Vec<Edit>, String> {
     {
         return Err("A main guard already exists".into());
     }
-    let prefix = if source.is_empty() {
-        ""
-    } else if source.ends_with("\n\n") {
+    let prefix = if source.is_empty() || source.ends_with("\n\n") {
         ""
     } else if source.ends_with('\n') {
         "\n"
