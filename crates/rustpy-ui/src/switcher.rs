@@ -303,6 +303,8 @@ pub struct RecentFilesPopup {
     reveal_selection: bool,
     #[cfg(test)]
     last_scroll: Option<(Rect, Vec2)>,
+    #[cfg(test)]
+    last_selected_row: Option<Rect>,
     filter_key: Option<(String, bool)>,
     focus: bool,
     fresh: bool,
@@ -522,6 +524,10 @@ impl RecentFilesPopup {
                                                 !self.tools_active && row == self.selected,
                                                 theme,
                                             );
+                                            #[cfg(test)]
+                                            if !self.tools_active && row == self.selected {
+                                                self.last_selected_row = Some(resp.rect);
+                                            }
                                             if !self.tools_active && row == self.selected && self.reveal_selection {
                                                 resp.scroll_to_me(None);
                                             }
@@ -1518,7 +1524,7 @@ mod recent_scroll_tests {
             egui::Event::PointerMoved(clip.center()),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, 300.0),
+                delta: egui::vec2(0.0, clip.height() + 300.0),
                 modifiers: Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
             },
@@ -1557,6 +1563,12 @@ mod recent_scroll_tests {
             (moved.y - idle.y).abs() < 1.0,
             "idle must preserve manual browsing"
         );
+        let row = popup.last_selected_row.unwrap();
+        let actual_clip = popup.last_scroll.unwrap().0;
+        assert!(
+            row.min.y >= actual_clip.max.y || row.max.y <= actual_clip.min.y,
+            "manual browsing must place the selected row offscreen: row={row:?}, clip={actual_clip:?}"
+        );
         let previous_selection = popup.selected;
         frame(&ctx, &theme, 4.1, key(Key::ArrowDown), || {
             popup.ui(&ctx, &theme, &[]);
@@ -1574,6 +1586,12 @@ mod recent_scroll_tests {
             "next keyboard selection reveals again: moved={moved:?}, revealed={:?}, selection={}",
             popup.last_scroll.unwrap().1,
             popup.selected,
+        );
+        let row = popup.last_selected_row.unwrap();
+        let actual_clip = popup.last_scroll.unwrap().0;
+        assert!(
+            row.min.y >= actual_clip.min.y && row.max.y <= actual_clip.max.y,
+            "keyboard selection must actually be visible: row={row:?}, clip={actual_clip:?}"
         );
     }
     #[test]
