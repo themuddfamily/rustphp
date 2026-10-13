@@ -5259,6 +5259,7 @@ impl IdeApp {
             && matches!(self.dialog, Dialog::None)
             && self.choice.is_none()
             && !self.everywhere.visible
+            && !self.nav.popup_visible()
             && !self.git_panel.branch_popup
             && self.layout.exit_prompt.is_none()
     }
