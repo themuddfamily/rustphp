@@ -7820,7 +7820,8 @@ impl IdeApp {
             let (gutter_markers, gutter_quick_fixes) = self.gutter_view_inputs(i);
             let focused_now;
             let clipboard_events;
-            let keyboard = self.editor_keyboard();
+            // A queued activation belongs to the active instance, not retained passive focus.
+            let keyboard = self.editor_keyboard() && !self.focus_editor;
             {
                 let scheme = &self.scheme;
                 let settings = &self.settings.editor;
@@ -7929,7 +7930,9 @@ impl IdeApp {
         let keymap = self.keymap.clone();
         // Also with the find bar open: opening a file or jumping to a declaration
         // focuses the editor (the bar's query field cancels this when it takes focus).
-        let request_focus = std::mem::take(&mut self.focus_editor);
+        let request_focus = self.active == Some(i)
+            && self.editor_keyboard()
+            && std::mem::take(&mut self.focus_editor);
         let run_lines = self.run_lines(i);
         let tab_path = self.tabs[i].state.path.clone();
         let bp_lines = self.breakpoint_lines(tab_path.as_deref());
