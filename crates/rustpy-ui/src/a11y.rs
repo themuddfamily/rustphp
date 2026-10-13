@@ -100,6 +100,18 @@ pub fn tree(ctx: &egui::Context, id: egui::Id, label: &str, active: Option<egui:
     });
 }
 
+/// A stable non-focusable polite live region, linked to its actual owner.
+pub fn announce(ctx: &egui::Context, owner: egui::Id, text: &str) {
+    let id = owner.with("announcement");
+    ctx.accesskit_node_builder(owner, |node| node.push_child(id.accesskit_id()));
+    ctx.accesskit_node_builder(id, |node| {
+        node.set_role(Role::Status);
+        node.set_label(text);
+        node.set_live(egui::accesskit::Live::Polite);
+        node.set_live_atomic();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

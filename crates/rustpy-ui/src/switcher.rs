@@ -191,7 +191,12 @@ fn place_label(place: &PlaceEntry) -> String {
 }
 fn named_row(response: &egui::Response, label: String, selected: bool) {
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            true,
+            selected,
+            label.clone(),
+        )
     });
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.clear_toggled();
