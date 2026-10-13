@@ -192,3 +192,31 @@ fn pinned_ctrl_q_does_not_consume_search_everywhere_escape_or_lose_documentation
     assert!(app.documentation.pinned);
     assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), source);
 }
+
+#[test]
+fn pinned_ctrl_q_leaves_escape_for_actual_find_bar_and_preserves_content() {
+    let (_root, mut app, ctx, source) = fixture();
+    app.handle_action(Action::QuickDocumentation, &ctx);
+    app.documentation.pinned = true;
+    let signature = app.quick_doc.as_ref().unwrap().signature.clone();
+    let i = app.active.unwrap();
+    let version = app.tabs[i].state.doc.version();
+    app.handle_action(Action::Find, &ctx);
+    assert!(app.find.visible);
+    frame(&mut app, &ctx, 0.1, vec![]);
+    frame(
+        &mut app,
+        &ctx,
+        0.2,
+        key(egui::Key::Escape, egui::Modifiers::NONE),
+    );
+    assert!(
+        !app.find.visible,
+        "actual editor find_bar must receive Escape and close"
+    );
+    assert_eq!(app.quick_doc.as_ref().unwrap().signature, signature);
+    assert!(app.documentation.pinned);
+    assert_eq!(app.tabs[i].state.doc.text(), source);
+    assert_eq!(app.tabs[i].state.doc.version(), version);
+    assert_eq!(app.tabs[i].state.doc.undo_label(), None);
+}

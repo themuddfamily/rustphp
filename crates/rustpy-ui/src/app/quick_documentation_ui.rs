@@ -452,6 +452,7 @@ impl IdeApp {
     /// Pin preserves content, not permission to steal another popup's Escape.
     pub(super) fn documentation_popup_owned(&self, ui: &egui::Ui) -> bool {
         self.editor_keyboard()
+            && !self.find.visible
             && !self.find_in_files.visible
             && !self.nav.popup_visible()
             && self.intentions.is_none()
