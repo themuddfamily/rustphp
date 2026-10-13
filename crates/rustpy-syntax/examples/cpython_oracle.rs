@@ -1,21 +1,24 @@
 //! Proposed examples/cpython_ast.rs; exporter is independent of Python at runtime.
 #[path = "support/cpython_ast.rs"]
 mod cpython_ast;
+#[path = "support/source_decode.rs"]
+mod source_decode;
 fn main() {
     let path = std::env::args_os().nth(1).expect("source path");
     let bytes = std::fs::read(path).expect("source read");
-    let text = match std::str::from_utf8(&bytes) {
-        Ok(text) => text.strip_prefix('\u{feff}').unwrap_or(text),
-        Err(_) => {
-            eprintln!("Unsupported source encoding: independent cookie decoder required");
+    let text = match source_decode::decode(&bytes) {
+        Ok(text) => text,
+        Err(source_decode::DecodeError::Invalid(message)) => {
+            eprintln!("Invalid source: {message}");
+            println!("{}", serde_json::json!({"accepted":false}));
+            return;
+        }
+        Err(source_decode::DecodeError::Unsupported(message)) => {
+            eprintln!("Unsupported: {message}");
             std::process::exit(2);
         }
     };
-    if text.lines().take(2).any(|line| line.contains("coding")) {
-        eprintln!("Unsupported encoding-cookie handling: independent source decoder required");
-        std::process::exit(2);
-    }
-    match cpython_ast::export(text) {
+    match cpython_ast::export(&text) {
         Ok(Some(ast)) => println!("{}", serde_json::json!({"accepted":true,"ast":ast})),
         Ok(None) => println!("{}", serde_json::json!({"accepted":false})),
         Err(error) => {

@@ -9,7 +9,10 @@ pub mod reparse;
 pub mod rst;
 pub mod syntax_kind;
 pub mod template;
+pub mod template_builtin;
 pub mod template_expression;
+pub mod template_final_tags;
+pub mod template_statement;
 pub mod yaml;
 
 pub use lexer::{tokenize, Token};

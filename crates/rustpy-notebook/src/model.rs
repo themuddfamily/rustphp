@@ -873,6 +873,24 @@ impl Formatter for JupyterFormatter {
     fn write_f64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
         writer.write_all(python_float_repr(value).as_bytes())
     }
+
+    fn write_number_str<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        value: &str,
+    ) -> io::Result<()> {
+        // serde_json's arbitrary_precision feature sends Numbers through this
+        // path, including floats. Keep integer text exact; apply our existing
+        // Python spelling only to finite floating-point values.
+        if value.contains(['.', 'e', 'E']) {
+            if let Ok(number) = value.parse::<f64>() {
+                if number.is_finite() {
+                    return self.write_f64(writer, number);
+                }
+            }
+        }
+        writer.write_all(value.as_bytes())
+    }
 }
 
 /// Python's `repr()` of a finite float (what `json.dumps` writes): the shortest digits that read
@@ -1134,6 +1152,29 @@ mod tests {
                 .contains("\"floats\": [\n   1e-05,\n   100.0,\n   0.5,\n   -3,\n   1e+16\n  ]"),
             "{nb}"
         );
+    }
+
+    #[test]
+    fn rendered_number_callback_preserves_large_integers_and_signed_zero() {
+        let mut formatter = JupyterFormatter(PrettyFormatter::with_indent(b" "));
+        for (input, expected) in [
+            (
+                "184467440737095516170123456789",
+                "184467440737095516170123456789",
+            ),
+            (
+                "-184467440737095516170123456789",
+                "-184467440737095516170123456789",
+            ),
+            ("0.00001", "1e-05"),
+            ("-0.0", "-0.0"),
+            ("5E-324", "5e-324"),
+            ("1e400", "1e400"),
+        ] {
+            let mut output = Vec::new();
+            formatter.write_number_str(&mut output, input).unwrap();
+            assert_eq!(String::from_utf8(output).unwrap(), expected);
+        }
     }
 
     #[test]

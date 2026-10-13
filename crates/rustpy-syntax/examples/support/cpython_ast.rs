@@ -1,6 +1,10 @@
 //! Independent CST mapping. Unsupported is a hard exporter error, never a null AST.
 use rustpy_syntax::{ast::*, parse, SyntaxKind, SyntaxNode};
 use serde_json::{json, Value};
+#[path = "literals.rs"]
+mod literals;
+#[path = "unicode15_ident.rs"]
+mod unicode15_ident;
 
 #[derive(Debug)]
 pub struct Unsupported(pub String);
@@ -18,13 +22,7 @@ fn unsupported(n: &SyntaxNode) -> Unsupported {
     Unsupported(format!("Unmapped {:?} at {:?}", n.kind(), n.text_range()))
 }
 fn name(text: String) -> Result<String> {
-    // CPython NFKC-normalizes identifiers. Do not silently claim raw Unicode equality.
-    if text.is_empty() || !text.is_ascii() {
-        return Err(Unsupported(
-            "Identifier requires independent NFKC normalization".into(),
-        ));
-    }
-    Ok(text)
+    literals::identifier(&text)
 }
 pub fn export(source: &str) -> Result<Option<Value>> {
     let parsed = parse(source);
@@ -32,6 +30,17 @@ pub fn export(source: &str) -> Result<Option<Value>> {
         return Ok(None);
     }
     let root = parsed.syntax_node();
+    for token in root
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+    {
+        if (token.kind() == SyntaxKind::IDENT && !unicode15_ident::identifier(token.text()))
+            || (token.kind() == SyntaxKind::INT_NUMBER
+                && literals::decimal_limit_exceeded(token.text()))
+        {
+            return Ok(None);
+        }
+    }
     let module = missing(Module::cast(root.clone()), "Module")?;
     // Ensure typed filtering cannot silently omit an unrecognized top-level node.
     for child in root.children() {
@@ -365,13 +374,236 @@ fn statement(stmt: Stmt) -> Result<Value> {
                 json!({"body":body(s.body())?,"handlers":handlers,"orelse":otherwise(s.else_clause())?,"finalbody":finalbody}),
             )
         }
+        Stmt::Match(s) => node(
+            "Match",
+            json!({"subject":required(s.subject(),"Load")?,"cases":s.cases().map(|case|Ok(node("match_case",json!({"pattern":pattern(&missing(case.pattern(),"case pattern")?)?,"guard":optional(case.guard())?,"body":body(case.body())?})))).collect::<Result<Vec<_>>>()?}),
+        ),
         Stmt::TypeAlias(s) => node(
             "TypeAlias",
             json!({"name":node("Name",json!({"id":name(missing(s.name(),"typealias name")?.text().to_owned())?,"ctx":empty("Store")})),"type_params":type_parameters(child::<TypeParamList>(s.syntax()))?,"value":required(s.value(),"Load")?}),
         ),
-        other => return Err(unsupported(other.syntax())),
     })
 }
+// Pattern wrappers carry direct tokens unlike ordinary expression nodes.
+// Walk their actual children in source order; never reconstruct a Python AST
+// by calling Python or silently omit an unrecognized pattern family.
+fn pattern_child(n: &SyntaxNode) -> Result<SyntaxNode> {
+    let mut children = n.children().filter(|c| c.kind().is_pattern());
+    let first = missing(children.next(), "nested pattern")?;
+    if children.next().is_some() {
+        return Err(Unsupported("Expected one nested pattern".into()));
+    }
+    Ok(first)
+}
+fn direct_tokens(n: &SyntaxNode) -> Vec<rustpy_syntax::SyntaxToken> {
+    n.children_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect()
+}
+fn pattern_name(n: &SyntaxNode) -> Result<String> {
+    name(
+        missing(token(n, SyntaxKind::IDENT), "pattern name")?
+            .text()
+            .to_owned(),
+    )
+}
+fn dotted_value(tokens: &[rustpy_syntax::SyntaxToken]) -> Result<Value> {
+    if tokens.is_empty() || tokens.len() % 2 == 0 {
+        return Err(Unsupported("Malformed dotted pattern value".into()));
+    }
+    let mut value = Value::Null;
+    for (i, token) in tokens.iter().enumerate() {
+        if i % 2 == 1 {
+            if token.kind() != SyntaxKind::DOT {
+                return Err(Unsupported("Expected pattern attribute separator".into()));
+            }
+        } else {
+            if token.kind() != SyntaxKind::IDENT {
+                return Err(Unsupported("Expected pattern attribute name".into()));
+            }
+            let id = name(token.text().to_owned())?;
+            value = if i == 0 {
+                node("Name", json!({"id":id,"ctx":empty("Load")}))
+            } else {
+                node(
+                    "Attribute",
+                    json!({"value":value,"attr":id,"ctx":empty("Load")}),
+                )
+            };
+        }
+    }
+    Ok(value)
+}
+fn pattern_value(n: &SyntaxNode, mapping_key: bool) -> Result<Value> {
+    let mut tokens = Vec::new();
+    let mut expr = None;
+    for element in n.children_with_tokens() {
+        if let Some(token) = element.as_token() {
+            if mapping_key && token.kind() == SyntaxKind::COLON {
+                break;
+            }
+            if !token.kind().is_trivia() {
+                tokens.push(token.clone());
+            }
+        } else if let Some(child) = element.as_node() {
+            if expr.is_some() {
+                return Err(Unsupported("Multiple pattern value expressions".into()));
+            }
+            expr = Some(missing(
+                Expr::cast(child.clone()),
+                "pattern literal expression",
+            )?);
+        }
+    }
+    if let Some(expr) = expr {
+        if !tokens.is_empty() {
+            return Err(Unsupported(
+                "Mixed pattern literal and direct tokens".into(),
+            ));
+        }
+        return expression(expr, "Load");
+    }
+    if tokens
+        .first()
+        .is_some_and(|t| t.kind() == SyntaxKind::IDENT)
+    {
+        return dotted_value(&tokens);
+    }
+    let negative = tokens
+        .first()
+        .is_some_and(|t| t.kind() == SyntaxKind::MINUS);
+    let number = &tokens[usize::from(negative)..];
+    if number.len() == 3
+        && matches!(number[1].kind(), SyntaxKind::PLUS | SyntaxKind::MINUS)
+        && number[2].kind() == SyntaxKind::COMPLEX_NUMBER
+    {
+        let real = match number[0].kind() {
+            SyntaxKind::INT_NUMBER => literals::integer(number[0].text())?,
+            SyntaxKind::FLOAT_NUMBER => literals::float(number[0].text(), false)?,
+            _ => return Err(unsupported(n)),
+        };
+        let left = node("Constant", json!({"value":real,"kind":null}));
+        let left = if negative {
+            node("UnaryOp", json!({"op":empty("USub"),"operand":left}))
+        } else {
+            left
+        };
+        let right = node(
+            "Constant",
+            json!({"value":literals::float(number[2].text(),true)?,"kind":null}),
+        );
+        return Ok(node(
+            "BinOp",
+            json!({"left":left,"op":empty(if number[1].kind()==SyntaxKind::PLUS{"Add"}else{"Sub"}),"right":right}),
+        ));
+    }
+    if number.len() != 1 {
+        return Err(Unsupported(
+            "Complex/signed pattern literal not mapped".into(),
+        ));
+    }
+    let token = &number[0];
+    let value = match token.kind() {
+        SyntaxKind::TRUE_KW if !negative => json!(true),
+        SyntaxKind::FALSE_KW if !negative => json!(false),
+        SyntaxKind::NONE_KW if !negative => Value::Null,
+        SyntaxKind::INT_NUMBER => literals::integer(token.text())?,
+        SyntaxKind::FLOAT_NUMBER => literals::float(token.text(), false)?,
+        SyntaxKind::COMPLEX_NUMBER => literals::float(token.text(), true)?,
+        _ => return Err(unsupported(n)),
+    };
+    let constant = node("Constant", json!({"value":value,"kind":null}));
+    Ok(if negative {
+        node("UnaryOp", json!({"op":empty("USub"),"operand":constant}))
+    } else {
+        constant
+    })
+}
+fn pattern(n: &SyntaxNode) -> Result<Value> {
+    use SyntaxKind::*;
+    Ok(match n.kind() {
+        MATCH_CAPTURE_PATTERN => node("MatchAs", json!({"pattern":null,"name":pattern_name(n)?})),
+        MATCH_WILDCARD_PATTERN => node("MatchAs", json!({"pattern":null,"name":null})),
+        MATCH_SINGLETON_PATTERN => node(
+            "MatchSingleton",
+            json!({"value":match direct_tokens(n).first().map(|t|t.kind()) {
+                Some(NONE_KW)=>Value::Null, Some(TRUE_KW)=>json!(true), Some(FALSE_KW)=>json!(false), _=>return Err(unsupported(n))
+            }}),
+        ),
+        MATCH_VALUE_PATTERN => node("MatchValue", json!({"value":pattern_value(n,false)?})),
+        MATCH_GROUP_PATTERN => pattern(&pattern_child(n)?)?,
+        MATCH_AS_PATTERN => node(
+            "MatchAs",
+            json!({"pattern":pattern(&pattern_child(n)?)?,"name":pattern_name(n)?}),
+        ),
+        MATCH_STAR_PATTERN => node(
+            "MatchStar",
+            json!({"name":if token(n,UNDERSCORE_KW).is_some(){Value::Null}else{json!(pattern_name(n)?)}}),
+        ),
+        MATCH_SEQUENCE_PATTERN | MATCH_OR_PATTERN => {
+            let patterns = n
+                .children()
+                .map(|child| pattern(&child))
+                .collect::<Result<Vec<_>>>()?;
+            if n.kind() == MATCH_OR_PATTERN && patterns.len() < 2 {
+                return Err(Unsupported("OR pattern cardinality".into()));
+            }
+            node(
+                if n.kind() == MATCH_OR_PATTERN {
+                    "MatchOr"
+                } else {
+                    "MatchSequence"
+                },
+                json!({"patterns":patterns}),
+            )
+        }
+        MATCH_MAPPING_PATTERN => {
+            let (mut keys, mut patterns, mut rest) = (Vec::new(), Vec::new(), None);
+            for child in n.children() {
+                match child.kind() {
+                    MATCH_MAPPING_ITEM if rest.is_none() => {
+                        keys.push(pattern_value(&child, true)?);
+                        patterns.push(pattern(&pattern_child(&child)?)?);
+                    }
+                    MATCH_MAPPING_REST if rest.is_none() => rest = Some(pattern_name(&child)?),
+                    _ => return Err(unsupported(&child)),
+                }
+            }
+            node(
+                "MatchMapping",
+                json!({"keys":keys,"patterns":patterns,"rest":rest}),
+            )
+        }
+        MATCH_CLASS_PATTERN => {
+            let tokens = direct_tokens(n);
+            let end = missing(
+                tokens.iter().position(|t| t.kind() == L_PAREN),
+                "class pattern delimiter",
+            )?;
+            let cls = dotted_value(&tokens[..end])?;
+            let (mut patterns, mut attrs, mut kw_patterns) = (Vec::new(), Vec::new(), Vec::new());
+            for child in n.children() {
+                match child.kind() {
+                    MATCH_CLASS_ARG if attrs.is_empty() => {
+                        patterns.push(pattern(&pattern_child(&child)?)?)
+                    }
+                    MATCH_KEYWORD_PATTERN => {
+                        attrs.push(pattern_name(&child)?);
+                        kw_patterns.push(pattern(&pattern_child(&child)?)?);
+                    }
+                    _ => return Err(unsupported(&child)),
+                }
+            }
+            node(
+                "MatchClass",
+                json!({"cls":cls,"patterns":patterns,"kwd_attrs":attrs,"kwd_patterns":kw_patterns}),
+            )
+        }
+        _ => return Err(unsupported(n)),
+    })
+}
+
 fn operator(text: &str) -> Result<Value> {
     let kind = match text {
         "+" => "Add",
@@ -391,6 +623,37 @@ fn operator(text: &str) -> Result<Value> {
     };
     Ok(empty(kind))
 }
+fn concat_strings(expr: ConcatStringExpr) -> Result<literals::Decoded> {
+    let mut result = None;
+    for part in expr.parts() {
+        let value = match part {
+            Expr::String(s) => literals::string(&s.raw_text())?,
+            other => return Err(unsupported(other.syntax())),
+        };
+        result = Some(match result {
+            None => value,
+            Some(previous) => literals::append(previous, value)?,
+        });
+    }
+    missing(result, "concatenated strings")
+}
+fn subscript_index(index: SyntaxNode) -> Result<Value> {
+    if index.kind() == SyntaxKind::SLICE_LIST {
+        let elts = index
+            .children()
+            .map(|child| expression(missing(Expr::cast(child), "slice-list item")?, "Load"))
+            .collect::<Result<Vec<_>>>()?;
+        return Ok(node("Tuple", json!({"elts":elts,"ctx":empty("Load")})));
+    }
+    let expr = missing(Expr::cast(index), "subscript expression")?;
+    let value = expression(expr.clone(), "Load")?;
+    if matches!(expr.unparen(), Expr::Star(_)) {
+        Ok(node("Tuple", json!({"elts":[value],"ctx":empty("Load")})))
+    } else {
+        Ok(value)
+    }
+}
+
 fn expression(expr: Expr, ctx: &str) -> Result<Value> {
     let expr = expr.unparen();
     if ctx != "Load"
@@ -422,7 +685,7 @@ fn expression(expr: Expr, ctx: &str) -> Result<Value> {
         ),
         Expr::Subscript(e) => node(
             "Subscript",
-            json!({"value":required(e.object(),"Load")?,"slice":required(e.index_expr(),"Load")?,"ctx":empty(ctx)}),
+            json!({"value":required(e.object(),"Load")?,"slice":subscript_index(missing(e.index(),"subscript index")?)?,"ctx":empty(ctx)}),
         ),
         Expr::Star(e) => node(
             "Starred",
@@ -435,46 +698,18 @@ fn expression(expr: Expr, ctx: &str) -> Result<Value> {
                 SyntaxKind::FALSE_KW => json!(false),
                 SyntaxKind::NONE_KW => Value::Null,
                 SyntaxKind::ELLIPSIS => json!({"literal_type":"ellipsis","repr":"Ellipsis"}),
-                SyntaxKind::INT_NUMBER => {
-                    let text = token.text().replace('_', "");
-                    let (radix, digits) = if text.starts_with("0x") || text.starts_with("0X") {
-                        (16, &text[2..])
-                    } else if text.starts_with("0o") || text.starts_with("0O") {
-                        (8, &text[2..])
-                    } else if text.starts_with("0b") || text.starts_with("0B") {
-                        (2, &text[2..])
-                    } else {
-                        (10, text.as_str())
-                    };
-                    json!(i64::from_str_radix(digits, radix).map_err(|_| Unsupported(
-                        "Integer requires arbitrary precision exporter".into()
-                    ))?)
-                }
+                SyntaxKind::INT_NUMBER => literals::integer(token.text())?,
+                SyntaxKind::FLOAT_NUMBER => literals::float(token.text(), false)?,
+                SyntaxKind::COMPLEX_NUMBER => literals::float(token.text(), true)?,
                 _ => return Err(unsupported(e.syntax())),
             };
             node("Constant", json!({"value":value,"kind":null}))
         }
-        Expr::String(e) => {
-            // Current typed decoder does not fully implement named Unicode escapes.
-            // Keep all escape semantics unsupported until independently complete.
-            if e.is_bytes() || e.raw_text().contains('\\') {
-                return Err(Unsupported(
-                    "Bytes/escaped string decoding not mapped".into(),
-                ));
-            }
-            let original_prefix: String = e
-                .raw_text()
-                .chars()
-                .take_while(|c| c.is_ascii_alphabetic())
-                .collect();
-            // CPython retains kind only for original lowercase u, not uppercase U.
-            // Physical universal newlines are normalized even inside raw/triple strings.
-            let value = e.value().replace("\r\n", "\n").replace('\r', "\n");
-            node(
-                "Constant",
-                json!({"value":value,"kind":if original_prefix=="u"{json!("u")}else{Value::Null}}),
-            )
-        }
+        Expr::String(e) => node(
+            "Constant",
+            literals::constant(literals::string(&e.raw_text())?),
+        ),
+        Expr::ConcatString(e) => node("Constant", literals::constant(concat_strings(e)?)),
         Expr::BoolOp(e) => {
             // Parser conjunction/disjunction already collect one flat syntactic chain.
             // Explicit parentheses create PAREN_EXPR and must retain nested BoolOps.
@@ -639,6 +874,19 @@ fn expression(expr: Expr, ctx: &str) -> Result<Value> {
 mod tests {
     use super::*;
     #[test]
+    fn primary_rejected_identifier_and_decimal_admission() {
+        let fixtures: Value = serde_json::from_str(include_str!("rejected-goldens.json")).unwrap();
+        for fixture in fixtures["fixtures"].as_array().unwrap() {
+            assert!(
+                export(fixture["source"].as_str().unwrap())
+                    .unwrap()
+                    .is_none(),
+                "{}",
+                fixture["reason"]
+            );
+        }
+    }
+    #[test]
     fn independent_fixed_cpython_goldens_preserve_context_and_statement_structure() {
         let fixtures: Value = serde_json::from_str(include_str!("fixed-goldens.json")).unwrap();
         for fixture in fixtures.as_array().unwrap() {
@@ -655,11 +903,11 @@ mod tests {
     #[test]
     fn unsupported_semantics_are_errors_not_fabricated_null_fields() {
         for source in [
-            "match x:\n    case _: pass",
-            "x = 1.2",
-            "x = b'bytes'",
+            "match x:\n    case '\\ud800': pass",
+            "x = '\\ud800'",
+            "x = '\\U00110000'",
             "x = '\\N{SNOWMAN}'",
-            "K = 1",
+            "x = f'{value!r}'",
             "x = f'{value}'",
         ] {
             assert!(export(source).is_err(), "{source}");

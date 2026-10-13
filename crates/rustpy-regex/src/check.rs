@@ -1,6 +1,6 @@
 //! Validation of Python regular expressions on top of the tokenizer.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use rustpy_core::TextRange;
 
@@ -31,24 +31,26 @@ pub fn check(pattern: &str, verbose: bool) -> Vec<RegexError> {
     };
 
     // Collect defined group names / count numbered groups (in order).
-    let mut names: HashSet<String> = HashSet::new();
+    let mut names: HashMap<&str, usize> = HashMap::new();
     let mut group_count = 0usize;
     for (i, t) in tokens.iter().enumerate() {
         if t.kind == RegexTokenKind::GroupOpen {
             let s = text(pattern, t);
-            if s == "(" {
-                group_count += 1;
-            } else if (s == "(?P<" || s == "(?<")
-                && tokens
-                    .get(i + 1)
-                    .is_some_and(|n| n.kind == RegexTokenKind::GroupName)
+            if s == "("
+                || ((s == "(?P<" || s == "(?<")
+                    && tokens
+                        .get(i + 1)
+                        .is_some_and(|n| n.kind == RegexTokenKind::GroupName))
             {
                 group_count += 1;
-                names.insert(text(pattern, &tokens[i + 1]).to_string());
             }
         }
     }
 
+    // Numeric conditions can reference later captures, unlike ordinary backreferences.
+    let mut seen_groups = 0usize;
+    let mut open_groups: Vec<Option<usize>> = Vec::new();
+    let mut in_class = false;
     let mut prev_atom = false; // something a quantifier may apply to
     let mut prev_quantifier = false;
     for (i, t) in tokens.iter().enumerate() {
@@ -110,14 +112,39 @@ pub fn check(pattern: &str, verbose: bool) -> Vec<RegexError> {
             }
             RegexTokenKind::CharClass => {
                 // The closing `]` makes the class an atom.
+                in_class = s != "]";
                 prev_atom = s == "]";
                 prev_quantifier = false;
             }
             RegexTokenKind::GroupClose => {
+                open_groups.pop();
                 prev_atom = true;
                 prev_quantifier = false;
             }
-            RegexTokenKind::GroupOpen | RegexTokenKind::Alternation => {
+            RegexTokenKind::GroupOpen => {
+                // Named openers are split into opener/name/">" tokens; only the
+                // initial token owns a stack entry. Conditional ")" is also a fragment.
+                if s.starts_with('(') {
+                    let capture = if s == "(" || s == "(?P<" || s == "(?<" {
+                        seen_groups += 1;
+                        if s != "(" {
+                            if let Some(name) = tokens
+                                .get(i + 1)
+                                .filter(|t| t.kind == RegexTokenKind::GroupName)
+                            {
+                                names.insert(text(pattern, name), seen_groups);
+                            }
+                        }
+                        Some(seen_groups)
+                    } else {
+                        None
+                    };
+                    open_groups.push(capture);
+                }
+                prev_atom = false;
+                prev_quantifier = false;
+            }
+            RegexTokenKind::Alternation => {
                 prev_atom = false;
                 prev_quantifier = false;
             }
@@ -134,12 +161,28 @@ pub fn check(pattern: &str, verbose: bool) -> Vec<RegexError> {
                     .unwrap_or("");
                 let is_reference = prev == "(?P=" || prev == "\\g<" || prev == "(?(";
                 if is_reference {
-                    if let Ok(n) = s.parse::<usize>() {
-                        if n == 0 || n > group_count {
+                    let conditional = prev == "(?(";
+                    let reference = if let Ok(n) = s.parse::<usize>() {
+                        if n == 0
+                            || n > if conditional {
+                                group_count
+                            } else {
+                                seen_groups
+                            }
+                        {
                             push(&mut errors, t, format!("invalid group reference {n}"));
+                            None
+                        } else {
+                            Some(n)
                         }
-                    } else if !names.contains(s) {
+                    } else if let Some(&n) = names.get(s) {
+                        Some(n)
+                    } else {
                         push(&mut errors, t, format!("unknown group name '{s}'"));
+                        None
+                    };
+                    if !conditional && reference.is_some_and(|n| open_groups.contains(&Some(n))) {
+                        push(&mut errors, t, "cannot refer to an open group".into());
                     }
                 } else if s.is_empty()
                     || !s.chars().enumerate().all(|(k, c)| {
@@ -159,10 +202,13 @@ pub fn check(pattern: &str, verbose: bool) -> Vec<RegexError> {
                     !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()) && !r.starts_with('0')
                 }) {
                     if let Ok(n) = num.parse::<usize>() {
-                        if n > group_count
-                            && !(num.len() == 3 && num.chars().all(|c| ('0'..='7').contains(&c)))
-                        {
-                            push(&mut errors, t, format!("invalid group reference {n}"));
+                        let octal = num.len() == 3 && num.chars().all(|c| ('0'..='7').contains(&c));
+                        if !in_class && !octal {
+                            if n > seen_groups {
+                                push(&mut errors, t, format!("invalid group reference {n}"));
+                            } else if open_groups.contains(&Some(n)) {
+                                push(&mut errors, t, "cannot refer to an open group".into());
+                            }
                         }
                     }
                 }
@@ -335,5 +381,52 @@ mod tests {
     fn verbose_patterns() {
         assert!(check("(?P<a> \\d+ )  # digits\n \\s* (?P=a)", true).is_empty());
         assert_eq!(check("a b *", true).len(), 0);
+    }
+    #[test]
+    fn ordinary_references_require_an_earlier_closed_capture() {
+        for (pattern, message) in [
+            (r"\1(a)", "invalid group reference 1"),
+            (r"(a\1)", "cannot refer to an open group"),
+            (r"(?P=x)(?P<x>a)", "unknown group name 'x'"),
+            (r"(?P<x>(?P=x))", "cannot refer to an open group"),
+            (r"((a)\1)", "cannot refer to an open group"),
+        ] {
+            assert_eq!(msgs(pattern), vec![message], "{pattern}");
+        }
+        for pattern in [
+            r"(a)\1",
+            r"(?P<x>a)(?P=x)",
+            r"((a)\2)",
+            r"(?:a)(b)\1",
+            r"(?i:(a))\1",
+            r"(?P<x>a)\g<x>",
+        ] {
+            assert!(msgs(pattern).is_empty(), "{pattern}");
+        }
+    }
+    #[test]
+    fn conditionals_classes_octal_and_verbose_keep_their_distinct_authority() {
+        for pattern in [
+            r"(?(1)a|b)(x)",
+            r"(?P<x>(?(x)a|b))",
+            r"[\1](a)",
+            r"\111(a)",
+            r"\01",
+            r"(a)\\1",
+        ] {
+            assert!(msgs(pattern).is_empty(), "{pattern}");
+        }
+        assert_eq!(msgs(r"(?(x)a|b)(?P<x>x)"), vec!["unknown group name 'x'"]);
+        assert!(check("(?P<x>π) # 🙂\n(?P=x)", true).is_empty());
+    }
+    #[test]
+    fn unicode_reference_error_range_is_the_actual_reference() {
+        let pattern = r"π🙂\1(a)";
+        let errors = check(pattern, false);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            &pattern[usize::from(errors[0].range.start())..usize::from(errors[0].range.end())],
+            r"\1"
+        );
     }
 }

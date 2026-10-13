@@ -32,6 +32,8 @@ pub enum Error {
     UnclosedDelimiter,
     EmptyConstruct,
     InvalidExpression,
+    InvalidStatement,
+    InvalidBuiltin,
     UnexpectedEnd,
     MismatchedEnd,
     InvalidBranch,
@@ -121,6 +123,18 @@ fn closing(src: &str, start: usize, kind: u8) -> Option<usize> {
     }
     None
 }
+/// Default tag-token boundary (Jinja allows call(...), unlike Django).
+pub(crate) fn statement_tag(source: &str, dialect: Dialect) -> &str {
+    if dialect == Dialect::Django {
+        return source.split_whitespace().next().unwrap_or("");
+    }
+    let length = source
+        .chars()
+        .take_while(|c| *c == '_' || unicode_ident::is_xid_continue(*c))
+        .map(char::len_utf8)
+        .sum::<usize>();
+    &source[..length]
+}
 fn unquoted_equals(body: &str) -> bool {
     let mut quote = None;
     let mut escaped = false;
@@ -184,6 +198,9 @@ fn opener(tag: &str, body: &str, dialect: Dialect) -> bool {
                 | "spaceless"
                 | "comment"
                 | "verbatim"
+                | "language"
+                | "localtime"
+                | "timezone"
                 | "ifchanged"
                 | "ifequal"
                 | "ifnotequal"
@@ -200,7 +217,8 @@ fn branch(tag: &str, open: &str, dialect: Dialect) -> bool {
                 || open == "for" && dialect == Dialect::Jinja
         }
         "empty" => open == "for" && dialect == Dialect::Django,
-        "pluralize" => matches!(open, "trans" | "blocktrans" | "blocktranslate"),
+        "pluralize" => dialect == Dialect::Jinja && open == "trans",
+        "plural" => dialect == Dialect::Django && matches!(open, "blocktrans" | "blocktranslate"),
         _ => false,
     }
 }
@@ -227,6 +245,20 @@ pub fn parse(src: &str, dialect: Dialect) -> Document<'_> {
             let mut found = None;
             while let Some(p) = src[cursor..].find("{%") {
                 let at = cursor + p;
+                // Django's lexer compares the entire trimmed closing contents with
+                // "end" + opening contents, including opaque suffix spacing.
+                if dialect == Dialect::Django && *tag == "verbatim" {
+                    if let Some(close) = src[at + 2..].find("%}") {
+                        let contents = src[at + 2..at + 2 + close].trim();
+                        let suffix = name.unwrap_or("");
+                        if contents == format!("endverbatim{suffix}") {
+                            found = Some(at);
+                            break;
+                        }
+                    }
+                    cursor = at + 2;
+                    continue;
+                }
                 let mut j = at + 2;
                 if dialect == Dialect::Jinja
                     && src
@@ -367,7 +399,7 @@ pub fn parse(src: &str, dialect: Dialect) -> Document<'_> {
                     crate::template_expression::Context::Output,
                 ))
             } else if kind == b'%' {
-                let tag = body.split_whitespace().next().unwrap_or("");
+                let tag = statement_tag(body, dialect);
                 if matches!(tag, "if" | "elif") {
                     let tail = &body[tag.len()..];
                     let expression = tail.trim_start();
@@ -393,10 +425,38 @@ pub fn parse(src: &str, dialect: Dialect) -> Document<'_> {
             }
         }
         if kind == b'%' && finish.is_some() {
+            let final_tags = crate::template_final_tags::validate(&src[content.clone()], dialect);
+            for diagnostic in final_tags.diagnostics {
+                doc.diagnostics.push(Diagnostic {
+                    range: content.start + diagnostic.range.start
+                        ..content.start + diagnostic.range.end,
+                    error: Error::InvalidBuiltin,
+                });
+            }
+            for diagnostic in
+                crate::template_builtin::validate(&src[content.clone()], dialect).diagnostics
+            {
+                doc.diagnostics.push(Diagnostic {
+                    range: content.start + diagnostic.range.start
+                        ..content.start + diagnostic.range.end,
+                    error: Error::InvalidBuiltin,
+                });
+            }
+        }
+        if kind == b'%' && finish.is_some() {
+            let statement = crate::template_statement::validate(&src[content.clone()], dialect);
+            for diagnostic in statement.diagnostics {
+                doc.diagnostics.push(Diagnostic {
+                    range: content.start + diagnostic.range.start
+                        ..content.start + diagnostic.range.end,
+                    error: Error::InvalidStatement,
+                });
+            }
+        }
+        if kind == b'%' && finish.is_some() {
             let body = &src[content.clone()];
-            let mut words = body.split_whitespace();
-            let tag = words.next().unwrap_or("");
-            let name = words.next();
+            let tag = statement_tag(body, dialect);
+            let name = body[tag.len()..].split_whitespace().next();
             if let Some(wanted) = tag
                 .strip_prefix("end")
                 .filter(|wanted| opener(wanted, "", dialect))
@@ -416,7 +476,14 @@ pub fn parse(src: &str, dialect: Dialect) -> Document<'_> {
                         });
                     }
                     let (b, open, oldname, _) = stack.pop().unwrap();
-                    if open == "block" && name.is_some() && name != oldname {
+                    let invalid_block_end = open == "block"
+                        && if dialect == Dialect::Django {
+                            body != "endblock"
+                                && oldname.is_none_or(|name| body != format!("endblock {name}"))
+                        } else {
+                            name.is_some() && name != oldname
+                        };
+                    if invalid_block_end {
                         doc.diagnostics.push(Diagnostic {
                             range: start..end,
                             error: Error::NamedEndMismatch,
@@ -429,7 +496,7 @@ pub fn parse(src: &str, dialect: Dialect) -> Document<'_> {
                         error: Error::UnexpectedEnd,
                     });
                 }
-            } else if matches!(tag, "elif" | "else" | "empty" | "pluralize") {
+            } else if matches!(tag, "elif" | "else" | "empty" | "pluralize" | "plural") {
                 if let Some((b, open, _, final_branch)) = stack.last_mut() {
                     if branch(tag, open, dialect) && !*final_branch {
                         doc.blocks[*b].branches.push(index);
@@ -459,7 +526,9 @@ pub fn parse(src: &str, dialect: Dialect) -> Document<'_> {
                 stack.push((
                     b,
                     tag,
-                    if matches!(tag, "block" | "verbatim") {
+                    if tag == "verbatim" {
+                        Some(&body[tag.len()..])
+                    } else if tag == "block" {
                         name
                     } else {
                         None
@@ -474,6 +543,14 @@ pub fn parse(src: &str, dialect: Dialect) -> Document<'_> {
         doc.diagnostics.push(Diagnostic {
             range: doc.regions[doc.blocks[b].opener].range.clone(),
             error: Error::UnclosedBlock,
+        });
+    }
+    for diagnostic in
+        crate::template_builtin::validate_document(src, &doc.regions, &doc.blocks, dialect)
+    {
+        doc.diagnostics.push(Diagnostic {
+            range: diagnostic.range,
+            error: Error::InvalidBuiltin,
         });
     }
     doc

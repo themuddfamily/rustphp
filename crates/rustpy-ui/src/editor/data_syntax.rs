@@ -241,6 +241,44 @@ mod tests {
     use super::*;
     use rustpy_text::{Edit, EditGroup};
     #[test]
+    fn template_statement_errors_follow_real_file_edit_and_undo() {
+        let source = "{% for π in rows %}🙂{% endfor %}";
+        let mut state = EditorState::new(
+            Document::new(source),
+            Some(PathBuf::from("templates/list.j2")),
+        );
+        assert_eq!(state.language, Language::Template);
+        assert!(state.diagnostics().is_empty());
+        let offset = TextSize::new(source.find("in rows").unwrap() as u32);
+        assert!(state.apply(
+            vec![Edit::delete(TextRange::new(
+                offset,
+                offset + TextSize::new(3)
+            ))],
+            vec![Caret::at(offset)],
+            EditGroup::Separate,
+            Some("remove loop clause")
+        ));
+        let version = state.doc.version();
+        let errors = state.diagnostics();
+        assert!(errors
+            .iter()
+            .any(|d| { d.code.as_str() == "template-syntax" && d.message == "InvalidStatement" }));
+        assert_eq!(state.doc.version(), version);
+        assert!(state.data_syntax_current());
+        for error in errors {
+            assert!(state
+                .doc
+                .text()
+                .get(usize::from(error.range.start())..usize::from(error.range.end()))
+                .is_some());
+        }
+        assert!(state.undo());
+        assert_eq!(state.doc.text(), source);
+        assert!(state.diagnostics().is_empty());
+        assert!(!state.doc.can_undo());
+    }
+    #[test]
     fn combining_mark_rst_title_width_hint_is_not_a_strong_syntax_error() {
         let source = "e\u{301}\n=\n";
         let mut state = EditorState::from_text(source, Language::Rst);

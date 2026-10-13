@@ -586,4 +586,34 @@ mod tests {
         );
         assert!(problems[1].fixes.is_empty());
     }
+    #[test]
+    fn injected_forward_and_open_references_have_precise_source_diagnostics() {
+        let source = "import re\nre.compile(r'π🙂\\1(a)')\nre.compile(r'(?P<x>(?P=x))')\nre.compile(r'(a)\\1')\n";
+        let problems = run(
+            "/analysis-service-fixture/refs.py",
+            source,
+            StubSupplementPolicy::Include,
+            DictionaryActionPolicy::ReplacementsOnly,
+            false,
+            false,
+        );
+        let regex: Vec<_> = problems
+            .iter()
+            .filter(|p| p.diagnostic.code == "PyRegex")
+            .collect();
+        assert_eq!(regex.len(), 2);
+        let slices: Vec<_> = regex
+            .iter()
+            .map(|p| {
+                &source
+                    [usize::from(p.diagnostic.range.start())..usize::from(p.diagnostic.range.end())]
+            })
+            .collect();
+        assert_eq!(slices, vec![r"\1", "x"]);
+        assert!(regex[0]
+            .diagnostic
+            .message
+            .contains("invalid group reference"));
+        assert!(regex[1].diagnostic.message.contains("open group"));
+    }
 }
