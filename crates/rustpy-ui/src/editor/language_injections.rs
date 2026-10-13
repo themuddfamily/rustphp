@@ -54,11 +54,15 @@ pub(crate) struct Injection {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Temporary {
+    path: Option<std::path::PathBuf>,
     document: DocumentId,
     version: u64,
-    pub injection: Injection,
+    injection: Injection,
 }
 impl Temporary {
+    pub fn injection(&self) -> &Injection {
+        &self.injection
+    }
     pub fn new(
         state: &EditorState,
         parse: &Parse,
@@ -69,13 +73,16 @@ impl Temporary {
         let injection = target(&source, parse, caret, language)
             .ok_or("Caret must be in a complete plain Python string")?;
         Ok(Self {
+            path: state.path.clone(),
             document: state.doc.identity(),
             version: state.doc.version(),
             injection,
         })
     }
     pub fn current(&self, state: &EditorState) -> bool {
-        self.document == state.doc.identity() && self.version == state.doc.version()
+        self.document == state.doc.identity()
+            && self.version == state.doc.version()
+            && self.path == state.path
     }
 }
 fn plain(source: &str, string: &ast::StringExpr, language: Language) -> Option<Injection> {
@@ -244,6 +251,9 @@ pub(crate) fn highlights(source: &str, injection: &Injection) -> Vec<Span> {
         .bytes()
         .take_while(u8::is_ascii_alphabetic)
         .any(|byte| matches!(byte, b'r' | b'R'));
+    if !valid_decoding(raw, is_raw) {
+        return vec![];
+    }
     let (decoded, map) = decoded_map(raw, is_raw);
     let spans = if injection.language == Language::Regex {
         rustpy_regex::tokenize(&decoded, injection.verbose)
@@ -280,6 +290,45 @@ pub(crate) fn highlights(source: &str, injection: &Injection) -> Vec<Span> {
         })
         .collect()
 }
+/// Rust UTF8 strings cannot represent Python surrogate escapes. Refuse invalid
+/// or unsupported decoding instead of replacing the host value on edited apply.
+fn valid_decoding(raw: &str, is_raw: bool) -> bool {
+    if is_raw {
+        return raw.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 0;
+    }
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            continue;
+        }
+        let Some(code) = chars.next() else {
+            return false;
+        };
+        if code == 'N' {
+            return false;
+        }
+        let digits = match code {
+            'x' => 2,
+            'u' => 4,
+            'U' => 8,
+            _ => 0,
+        };
+        if digits != 0 {
+            let mut scalar = 0u32;
+            for _ in 0..digits {
+                let Some(digit) = chars.next().and_then(|c| c.to_digit(16)) else {
+                    return false;
+                };
+                scalar = scalar * 16 + digit;
+            }
+            if char::from_u32(scalar).is_none() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Each decoded UTF8 byte maps to the complete host spelling that produced it.
 fn decoded_map(raw: &str, is_raw: bool) -> (String, Vec<(usize, usize)>) {
     let mut decoded = String::new();
@@ -337,13 +386,17 @@ fn decoded_map(raw: &str, is_raw: bool) -> (String, Vec<(usize, usize)>) {
 
 #[derive(Clone)]
 pub(crate) struct Fragment {
+    path: Option<std::path::PathBuf>,
     document: DocumentId,
     version: u64,
-    pub injection: Injection,
+    injection: Injection,
     original: String,
     pub text: String,
 }
 impl Fragment {
+    pub fn injection(&self) -> &Injection {
+        &self.injection
+    }
     pub fn open(state: &EditorState, injection: Injection) -> Result<Self, String> {
         let source = state.doc.text();
         let parse = rustpy_syntax::parse(&source);
@@ -369,11 +422,14 @@ impl Fragment {
         let raw = source
             .get(usize::from(injection.content.start())..usize::from(injection.content.end()))
             .ok_or("Stale injected content")?;
-        if !is_raw && raw.contains("\\N{") {
-            return Err("Named Unicode escapes are not supported by the fragment editor".into());
+        if !valid_decoding(raw, is_raw) {
+            return Err(
+                "Invalid, surrogate or named Unicode escapes cannot be edited safely".into(),
+            );
         }
         let text = decoded_map(raw, is_raw).0;
         Ok(Self {
+            path: state.path.clone(),
             document: state.doc.identity(),
             version: state.doc.version(),
             injection,
@@ -383,7 +439,10 @@ impl Fragment {
     }
     /// Apply one host edit. Stale identity/version and read-only refusal never modify source.
     pub fn apply(&self, state: &mut EditorState) -> Result<bool, String> {
-        if state.doc.identity() != self.document || state.doc.version() != self.version {
+        if state.doc.identity() != self.document
+            || state.doc.version() != self.version
+            || state.path != self.path
+        {
             return Err("Injected fragment changed; reopen it".into());
         }
         if state.doc.is_read_only() {
@@ -598,5 +657,46 @@ mod tests {
         let text = "x='''\n# language=json\nnot a directive\n'''\ny='not injected'";
         let editor = state(text);
         assert!(discover(text, &rustpy_syntax::parse(text), None, &editor).is_empty());
+    }
+    #[test]
+    fn malformed_and_non_scalar_escapes_refuse_fragment_edit_without_lossy_replacement() {
+        for raw in [
+            r"\x1",
+            r"\uD800",
+            r"\U00110000",
+            r"\N{LATIN CAPITAL LETTER A}",
+        ] {
+            assert!(!valid_decoding(raw, false));
+            let source = format!("x='{raw}'");
+            let editor = state(&source);
+            if let Some(i) = target(
+                &source,
+                &rustpy_syntax::parse(&source),
+                TextSize::new(3),
+                Language::Json,
+            ) {
+                assert!(Fragment::open(&editor, i.clone()).is_err());
+                assert!(highlights(&source, &i).is_empty());
+            }
+            assert_eq!(editor.doc.text(), source);
+            assert!(!editor.doc.can_undo());
+        }
+        assert!(valid_decoding(r"\u03c0\x41\012", false));
+        assert!(valid_decoding(r"\uD800", true));
+    }
+    #[test]
+    fn captured_fragment_and_temporary_path_cannot_follow_renamed_host() {
+        let mut editor = state("x='{}'");
+        editor.path = Some(std::path::PathBuf::from("before.py"));
+        let parse = rustpy_syntax::parse(&editor.doc.text());
+        let temp = Temporary::new(&editor, &parse, TextSize::new(3), Language::Json).unwrap();
+        let mut fragment = Fragment::open(&editor, temp.injection().clone()).unwrap();
+        fragment.text = "[]".into();
+        editor.path = Some(std::path::PathBuf::from("after.py"));
+        assert!(!temp.current(&editor));
+        assert!(fragment.apply(&mut editor).is_err());
+        assert_eq!(editor.doc.text(), "x='{}'");
+        assert!(!editor.doc.can_undo());
+        assert_eq!(fragment.injection().content, temp.injection().content);
     }
 }
