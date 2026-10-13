@@ -27,6 +27,12 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
         |ui| {
             app.global_shortcuts(ui);
             app.dialogs(ui.ctx());
+            let keyboard = app.editor_keyboard();
+            egui::SidePanel::left("bookmark-fixture-project").show(ui.ctx(), |ui| {
+                if let Some(project) = app.project.as_mut() {
+                    let _ = project.tree.ui(ui, &app.theme, &app.keymap, keyboard);
+                }
+            });
             egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
         },
     )
