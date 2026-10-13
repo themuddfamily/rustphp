@@ -664,8 +664,23 @@ impl IdeApp {
             templates.push(custom.clone());
         }
         if let Some(i) = self.active {
-            let context = self.template_context(i);
-            templates.retain(|t| t.applies_in(context));
+            let tab = &self.tabs[i];
+            let selection = tab.state.primary().sel.range();
+            let language = match tab.state.language {
+                Language::Python => "python",
+                Language::Cython => "cython",
+                Language::Html => "html",
+                Language::JavaScript => "javascript",
+                Language::Template => "django",
+                _ => "other",
+            };
+            let contexts = templates::management::selection_contexts(
+                language,
+                &tab.state.doc.text(),
+                usize::from(selection.start()),
+                usize::from(selection.end()),
+            );
+            templates.retain(|t| contexts.iter().any(|context| t.applies_in(*context)));
         }
         templates
     }
@@ -820,6 +835,34 @@ mod connected_tests {
         assert!(app.live_template_management.choices.is_empty());
         assert!(app.tabs[0].state.undo());
         assert_eq!(app.tabs[0].state.doc.text(), "α = α");
+    }
+    #[test]
+    fn surround_selection_context_is_direction_independent_at_eof_and_keeps_custom_guards() {
+        for (source, abbreviation) in [("print('π🙂')\nkeep()", "if"), ("π + value", "(")] {
+            let (mut app, ctx) = fixture(source);
+            app.templates.push(LiveTemplate::new(
+                "only_comment",
+                "",
+                "$SELECTION$",
+                &[TemplateContext::Comment],
+                "Team",
+            ));
+            for reversed in [false, true] {
+                let end = TextSize::of(source);
+                app.tabs[0].state.set_carets(vec![if reversed {
+                    crate::editor::Caret::new(end, TextSize::new(0))
+                } else {
+                    crate::editor::Caret::new(TextSize::new(0), end)
+                }]);
+                app.handle_action(Action::SurroundWith, &ctx);
+                let choices = &app.choice.as_ref().unwrap().items;
+                assert!(choices.iter().any(|(key, _)| key == abbreviation));
+                assert!(!choices.iter().any(|(key, _)| key == "only_comment"));
+                assert_eq!(app.tabs[0].state.doc.text(), source);
+                assert!(!app.tabs[0].state.doc.can_undo());
+                app.choice = None;
+            }
+        }
     }
     #[test]
     fn user_surround_definition_uses_existing_actual_choice_and_undo_pipeline() {

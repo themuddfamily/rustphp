@@ -293,10 +293,81 @@ pub fn context_at(language: &str, source: &str, offset: usize) -> TemplateContex
     }
 }
 
+/// A surround operation belongs to the selected source, not the final caret
+/// token. A complete expression may also be a complete expression statement;
+/// both legitimate catalogues remain available without granting string/comment
+/// templates to ordinary code.
+pub fn selection_contexts(
+    language: &str,
+    source: &str,
+    start: usize,
+    end: usize,
+) -> Vec<TemplateContext> {
+    use rustpy_syntax::{SyntaxKind as K, TextSize};
+    let start = start.min(source.len());
+    let end = end.min(source.len());
+    if start >= end || !source.is_char_boundary(start) || !source.is_char_boundary(end) {
+        return vec![context_at(language, source, end)];
+    }
+    let context = context_at(language, source, start);
+    if !matches!(language, "python" | "cython") {
+        return vec![context];
+    }
+    let parsed = rustpy_syntax::parse(source);
+    let root = parsed.syntax_node();
+    let range =
+        rustpy_syntax::TextRange::new(TextSize::from(start as u32), TextSize::from(end as u32));
+    if let Some(token) = root.token_at_offset(range.start()).right_biased() {
+        if token.kind() == K::COMMENT {
+            return vec![TemplateContext::Comment];
+        }
+        if matches!(
+            token.kind(),
+            K::STRING | K::FSTRING_MIDDLE | K::TSTRING_MIDDLE
+        ) && range.start() > token.text_range().start()
+        {
+            return vec![TemplateContext::String];
+        }
+    }
+    let mut contexts = vec![context];
+    if root
+        .descendants()
+        .any(|node| node.kind().is_expression() && node.text_range() == range)
+        && !contexts.contains(&TemplateContext::Expression)
+    {
+        contexts.push(TemplateContext::Expression);
+    }
+    contexts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::TemplateVariable;
+    #[test]
+    fn surround_context_uses_selected_statement_start_and_actual_expression_range() {
+        let statements = "print('π🙂')\nkeep()";
+        assert_eq!(
+            selection_contexts("python", statements, 0, statements.len()),
+            vec![TemplateContext::Module]
+        );
+        let expression = "π + value";
+        assert!(
+            selection_contexts("python", expression, 0, expression.len())
+                .contains(&TemplateContext::Expression)
+        );
+        let comment = "# custom";
+        assert_eq!(
+            selection_contexts("python", comment, 0, comment.len()),
+            vec![TemplateContext::Comment]
+        );
+        let string = "value = 'custom'";
+        let start = string.find("custom").unwrap();
+        assert_eq!(
+            selection_contexts("python", string, start, start + 6),
+            vec![TemplateContext::String]
+        );
+    }
     #[test]
     fn real_expansion_choices_mirror_unicode_and_resolve_later_variables() {
         let t = LiveTemplate::new(
