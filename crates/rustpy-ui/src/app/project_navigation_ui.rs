@@ -148,9 +148,15 @@ mod tests {
         let b = dir.path().join("b_β.py");
         std::fs::write(&a, "π = 1\n").unwrap();
         std::fs::write(&b, "β = 2\n").unwrap();
-        let mut app = IdeApp::new(Settings::default(), None);
-        app.safe_mode = true;
+        let mut settings = Settings::default();
+        settings.trust_project(dir.path());
+        let mut app = IdeApp::new(settings, None);
         app.open_project(dir.path());
+        assert!(matches!(app.dialog, Dialog::None));
+        assert!(
+            app.editor_keyboard(),
+            "settled project must allow the real tree owner"
+        );
         app.open_file(&a);
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
@@ -172,6 +178,7 @@ mod tests {
         ctx.run_ui(
             egui::RawInput {
                 time: Some(time),
+                focused: true,
                 events,
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -311,6 +318,7 @@ mod tests {
             ctx.run_ui(
                 egui::RawInput {
                     time: Some(time),
+                    focused: true,
                     events,
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
