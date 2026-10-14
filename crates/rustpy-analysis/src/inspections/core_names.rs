@@ -888,6 +888,15 @@ impl Unbound<'_, '_> {
                         return None;
                     }
                 }
+                if let Some(target) = a.target() {
+                    if !self.operation_completes(
+                        &target,
+                        rustpy_semantic::flow::OperationKind::Inplace,
+                        &mut cur,
+                    ) {
+                        return None;
+                    }
+                }
                 if let Some(ast::Expr::Name(n)) = a.target() {
                     self.assign(&n.name_text(), &mut cur);
                 }
@@ -957,7 +966,11 @@ impl Unbound<'_, '_> {
                     match &t {
                         ast::Expr::Name(n) => self.unassign(&n.name_text(), &mut cur),
                         other => {
-                            if !self.expr(other.syntax(), &mut cur) {
+                            if !self.target_operation(
+                                other,
+                                rustpy_semantic::flow::OperationKind::Delete,
+                                &mut cur,
+                            ) {
                                 return None;
                             }
                         }
@@ -966,7 +979,7 @@ impl Unbound<'_, '_> {
             }
             ast::Stmt::Assert(assertion) => {
                 if let Some(test) = assertion.test() {
-                    if !self.expr(test.syntax(), &mut cur) {
+                    if !self.truth_expr(&test, &mut cur) {
                         return None;
                     }
                 }
@@ -1128,7 +1141,7 @@ impl Unbound<'_, '_> {
 
     fn if_stmt(&mut self, i: &ast::IfStmt, mut cur: Vec<bool>) -> Flow {
         if let Some(c) = i.condition() {
-            if !self.expr(c.syntax(), &mut cur) {
+            if !self.truth_expr(&c, &mut cur) {
                 return None;
             }
         }
@@ -1146,7 +1159,7 @@ impl Unbound<'_, '_> {
         }
         for e in i.elif_clauses() {
             if let Some(c) = e.condition() {
-                if !self.expr(c.syntax(), &mut cur) {
+                if !self.truth_expr(&c, &mut cur) {
                     return out;
                 }
             }
@@ -1170,7 +1183,7 @@ impl Unbound<'_, '_> {
 
     fn while_stmt(&mut self, w: &ast::WhileStmt, mut cur: Vec<bool>) -> Flow {
         if let Some(c) = w.condition() {
-            if !self.expr(c.syntax(), &mut cur) {
+            if !self.truth_expr(&c, &mut cur) {
                 return None;
             }
         }
@@ -1318,6 +1331,13 @@ impl Unbound<'_, '_> {
     fn for_stmt(&mut self, f: &ast::ForStmt, mut cur: Vec<bool>) -> Flow {
         if let Some(iterator) = f.iter() {
             if !self.expr(iterator.syntax(), &mut cur) {
+                return None;
+            }
+            if !self.operation_completes(
+                &iterator,
+                rustpy_semantic::flow::OperationKind::IteratorAcquisition,
+                &mut cur,
+            ) {
                 return None;
             }
             if statically_empty(&iterator) {
@@ -1472,7 +1492,7 @@ impl Unbound<'_, '_> {
                     && (case.guard().is_none() || static_truth(case.guard()) == Some(true));
             }
             if let Some(g) = case.guard() {
-                if !self.expr(g.syntax(), &mut cin) {
+                if !self.truth_expr(&g, &mut cin) {
                     if pattern_irrefutable {
                         return out;
                     }
@@ -1569,6 +1589,44 @@ impl Unbound<'_, '_> {
         }
     }
 
+    fn operation_completes(
+        &mut self,
+        expression: &ast::Expr,
+        kind: rustpy_semantic::flow::OperationKind,
+        state: &mut [bool],
+    ) -> bool {
+        if self.inf.operation_terminates(self.file, expression, kind) {
+            merge_completion(&mut self.abrupt, ExitReason::Raise, state.to_vec());
+            false
+        } else {
+            true
+        }
+    }
+
+    fn truth_expr(&mut self, expression: &ast::Expr, state: &mut Vec<bool>) -> bool {
+        self.expr(expression.syntax(), state)
+            && self.operation_completes(
+                expression,
+                rustpy_semantic::flow::OperationKind::Truth,
+                state,
+            )
+    }
+
+    fn target_operation(
+        &mut self,
+        target: &ast::Expr,
+        kind: rustpy_semantic::flow::OperationKind,
+        state: &mut Vec<bool>,
+    ) -> bool {
+        let operands_complete = match target.clone().unparen() {
+            ast::Expr::Attribute(_) | ast::Expr::Subscript(_) => {
+                self.annotation_target(target, state)
+            }
+            other => self.expr(other.syntax(), state),
+        };
+        operands_complete && self.operation_completes(target, kind, state)
+    }
+
     fn target(&mut self, target: &ast::Expr, state: &mut Vec<bool>) -> bool {
         match target.clone().unparen() {
             ast::Expr::Name(name) => {
@@ -1584,7 +1642,9 @@ impl Unbound<'_, '_> {
                 list.elements().all(|element| self.target(&element, state))
             }
             ast::Expr::Star(star) => star.expr().is_none_or(|inner| self.target(&inner, state)),
-            other => self.expr(other.syntax(), state),
+            other => {
+                self.target_operation(&other, rustpy_semantic::flow::OperationKind::Store, state)
+            }
         }
     }
 
@@ -1699,6 +1759,9 @@ impl Unbound<'_, '_> {
                 merge_completion(&mut self.abrupt, ExitReason::Raise, state.clone());
                 !self.is_no_return_call(&ast::Expr::Await(awaited))
             }
+            SyntaxKind::NOT_EXPR => ast::NotExpr::cast(node.clone())
+                .and_then(|operation| operation.operand())
+                .is_none_or(|operand| self.truth_expr(&operand, state)),
             SyntaxKind::BOOL_OP_EXPR => {
                 let Some(operation) = ast::BoolOpExpr::cast(node.clone()) else {
                     return true;
@@ -1712,6 +1775,13 @@ impl Unbound<'_, '_> {
                     }
                     if operands.peek().is_none() {
                         return self.normal_state(state, meet(finished, Some(continuing)));
+                    }
+                    if !self.operation_completes(
+                        &operand,
+                        rustpy_semantic::flow::OperationKind::Truth,
+                        &mut continuing,
+                    ) {
+                        return self.normal_state(state, finished);
                     }
                     match static_truth(Some(operand)) {
                         Some(truth) if truth == operation.is_or() => {
@@ -1735,7 +1805,7 @@ impl Unbound<'_, '_> {
                     return true;
                 };
                 if let Some(condition) = conditional.condition() {
-                    if !self.expr(condition.syntax(), state) {
+                    if !self.truth_expr(&condition, state) {
                         return false;
                     }
                 }
@@ -1831,7 +1901,13 @@ impl Unbound<'_, '_> {
                 {
                     merge_completion(&mut self.abrupt, ExitReason::Raise, state.clone());
                 }
-                true
+                ast::Expr::cast(node.clone()).is_none_or(|expression| {
+                    self.operation_completes(
+                        &expression,
+                        rustpy_semantic::flow::OperationKind::Value,
+                        state,
+                    )
+                })
             }
         }
     }
@@ -1904,7 +1980,7 @@ impl Unbound<'_, '_> {
                 }
             }
             for condition in clause.conditions() {
-                if !self.expr(condition.syntax(), &mut entered) {
+                if !self.truth_expr(&condition, &mut entered) {
                     normal = false;
                     break;
                 }

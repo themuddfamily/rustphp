@@ -188,6 +188,29 @@ pub(super) fn supervised(
     deadline: Duration,
     output_limit: u64,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
+    supervised_observed(command, cancel, deadline, output_limit, |_| {})
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn supervised_with_owned_pid(
+    command: &mut Command,
+    cancel: &CancellationToken,
+    deadline: Duration,
+    output_limit: u64,
+    pid: &mut Option<u32>,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    supervised_observed(command, cancel, deadline, output_limit, |owned| {
+        *pid = Some(owned)
+    })
+}
+
+fn supervised_observed(
+    command: &mut Command,
+    cancel: &CancellationToken,
+    deadline: Duration,
+    output_limit: u64,
+    on_spawn: impl FnOnce(u32),
+) -> Result<(Vec<u8>, Vec<u8>)> {
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -197,6 +220,8 @@ pub(super) fn supervised(
     let stdout = child.0.as_mut().unwrap().stdout.take().unwrap();
     let stderr = child.0.as_mut().unwrap().stderr.take().unwrap();
     let start = Instant::now();
+    // Observation does not wait for child user code or postpone the deadline.
+    on_spawn(child.0.as_ref().unwrap().id());
     let mut drains = Drains::new(
         [Pipe::Out(stdout), Pipe::Err(stderr)],
         output_limit,

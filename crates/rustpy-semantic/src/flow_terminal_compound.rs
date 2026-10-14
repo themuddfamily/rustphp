@@ -24,9 +24,6 @@ impl Walker<'_> {
             return None;
         };
         if name.name_text() != "super"
-            || call
-                .arg_list()
-                .is_some_and(|args| args.args().next().is_some())
             || self.file.scopes.resolve(self.scope, "super").is_some()
             || self.authority.retired_members.contains("super")
         {
@@ -81,6 +78,42 @@ impl Walker<'_> {
         {
             return None;
         }
+        let arguments: Vec<_> = call
+            .arg_list()
+            .into_iter()
+            .flat_map(|args| args.args())
+            .take(3)
+            .collect();
+        if !arguments.is_empty() {
+            let [ast::AnyArg::Positional(first), ast::AnyArg::Positional(second)] =
+                arguments.as_slice()
+            else {
+                return None;
+            };
+            let ast::Expr::Name(class_name) = first.expr()?.unparen() else {
+                return None;
+            };
+            let ast::Expr::Name(instance_name) = second.expr()?.unparen() else {
+                return None;
+            };
+            if instance_name.name_text() != receiver.text() {
+                return None;
+            }
+            let class_ids = self.value_binding_ids(
+                self.file,
+                self.scope,
+                &class_name,
+                call.text_range().start(),
+            )?;
+            if class_ids.len() != 1 {
+                return None;
+            }
+            let (file, actual_class) =
+                self.class_from_binding(self.file, class_ids[0], None, &mut FxHashSet::default())?;
+            if file.id != self.file.id || actual_class.text_range() != class.text_range() {
+                return None;
+            }
+        }
         let mro = self.class_mro(self.file, class, &mut FxHashSet::default(), &mut 0)?;
         if mro.iter().any(|class| {
             !class.intrinsic
@@ -103,9 +136,32 @@ impl Walker<'_> {
         member: &str,
         state: &State,
     ) -> Option<Contract> {
+        if self.authority.retired_members.contains(member) {
+            return None;
+        }
+        let mro = self.initialized_field_mro(field, state, 0)?;
+        if !self.inert_context_initializer(&mro) {
+            return None;
+        }
+        self.mro_method_contract(&mro, member, &mut FxHashSet::default())
+    }
+    fn initialized_field_mro<'a>(
+        &'a self,
+        field: &ast::AttributeExpr,
+        state: &State,
+        depth: usize,
+    ) -> Option<Vec<KnownClass<'a>>> {
+        if depth >= 4 {
+            return None;
+        }
         let field_name = field.attr_text();
         let object = field.object()?.unparen();
-        let (mro, _) = self.context_mro(&object, state)?;
+        let mro = match object {
+            ast::Expr::Attribute(ref previous) => {
+                self.initialized_field_mro(previous, state, depth + 1)?
+            }
+            _ => self.context_mro(&object, state)?.0,
+        };
         if ["__setattr__", "__delattr__"].iter().any(|name| {
             self.authority.retired_members.contains(*name)
                 || mro.iter().any(|class| {
@@ -245,9 +301,130 @@ impl Walker<'_> {
         let (file, class) =
             self.class_from_binding(initializer.file, ids[0], None, &mut FxHashSet::default())?;
         let inner_mro = self.class_mro(file, class.clone(), &mut FxHashSet::default(), &mut 0)?;
-        if !self.inert_context_initializer(&inner_mro) {
+        if inner_mro.iter().any(|class| {
+            !class.intrinsic
+                && !class
+                    .file
+                    .scopes
+                    .bindings_in(class.scope, "__new__")
+                    .is_empty()
+        }) {
             return None;
         }
-        self.receiver_method_contract(file, class, member, true)
+        Some(inner_mro)
+    }
+    pub(super) fn builtin_property_decorator(
+        &self,
+        file: &FileInfo,
+        scope: ScopeId,
+        function: &ast::FuncDef,
+    ) -> bool {
+        let decorators: Vec<_> = function.decorators().take(2).collect();
+        let [decorator] = decorators.as_slice() else {
+            return false;
+        };
+        let Some(ast::Expr::Name(name)) = decorator.expr().map(ast::Expr::unparen) else {
+            return false;
+        };
+        if name.name_text() != "property"
+            || file.scopes.resolve(scope, "property").is_some()
+            || self.authority.retired_members.contains("property")
+        {
+            return false;
+        }
+        let mut current = Some(scope);
+        while let Some(id) = current {
+            let info = file.scopes.scope(id);
+            if !info.star_imports.is_empty() {
+                return false;
+            }
+            current = info.parent;
+        }
+        true
+    }
+    pub(in super::super::super) fn property_getter_terminal(
+        &self,
+        attribute: &ast::AttributeExpr,
+        state: &State,
+    ) -> bool {
+        self.property_result_contract(attribute, state, false)
+            .is_some_and(|contract| matches!(contract, Contract::Sync))
+    }
+    pub(in super::super) fn property_callable_contract(
+        &self,
+        attribute: &ast::AttributeExpr,
+        state: &State,
+    ) -> Option<Contract> {
+        self.property_result_contract(attribute, state, true)
+    }
+    fn property_result_contract(
+        &self,
+        attribute: &ast::AttributeExpr,
+        state: &State,
+        called: bool,
+    ) -> Option<Contract> {
+        let member = attribute.attr_text();
+        if self.authority.retired_members.contains(member.as_str()) {
+            return None;
+        }
+        let object = attribute.object()?.unparen();
+        // No receiver evaluation callbacks or unknown descriptor chain in this proof.
+        if !matches!(object, ast::Expr::Name(_)) {
+            return None;
+        }
+        let (mro, _) = self.context_mro(&object, state)?;
+        for class in mro {
+            if class.intrinsic {
+                continue;
+            }
+            let ids = class.file.scopes.bindings_in(class.scope, &member);
+            if ids.is_empty() {
+                continue;
+            }
+            if ids.len() != 1 {
+                return None;
+            }
+            let binding = class.file.scopes.binding(ids[0]);
+            if !matches!(binding.kind, BindingKind::Function) {
+                return None;
+            }
+            let function = node_at(
+                &class.file.parse.syntax_node(),
+                binding.node_range,
+                SyntaxKind::FUNC_DEF,
+            )
+            .and_then(ast::FuncDef::cast)?;
+            if !self.builtin_property_decorator(class.file, class.scope, &function)
+                || function.is_async()
+                || function.syntax().descendants().any(|node| {
+                    matches!(
+                        node.kind(),
+                        SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR
+                    )
+                })
+            {
+                return None;
+            }
+            let annotation = function.return_annotation()?;
+            return if called {
+                self.callable_annotation_contract(
+                    class.file,
+                    binding.scope,
+                    annotation,
+                    &mut FxHashSet::default(),
+                    0,
+                    binding.range.start(),
+                )
+            } else {
+                self.canonical_type_symbol(
+                    class.file,
+                    binding.scope,
+                    &annotation,
+                    &["Never", "NoReturn"],
+                )
+                .then_some(Contract::Sync)
+            };
+        }
+        None
     }
 }

@@ -252,15 +252,50 @@ mod tests {
     #[test]
     fn owned_timeout_kills_and_reaps_child() {
         let (_dir, mut cmd, pid) = child("echo $$ > \"$1\"; while :; do :; done");
-        assert!(supervised(
+        let mut owned = None;
+        let result = portable_child::supervised_with_owned_pid(
             &mut cmd,
             &CancellationToken::new(),
             Duration::from_millis(100),
             MAX_OUTPUT,
-        )
-        .is_err());
-        absent(&pid);
+            &mut owned,
+        );
+        assert!(result.is_err());
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("timeout"), "{error:#}");
+        let owned = owned.expect("fixture must spawn the actual owned child");
+        // The OS-owned identity exists before the script can publish its PID.
+        // Timeout may retire that process before its first echo finishes.
+        match fs::read_to_string(&pid) {
+            Ok(published) => assert_eq!(published.trim().parse::<u32>().unwrap(), owned),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("unexpected PID observation failure: {error}"),
+        }
+        assert!(!PathBuf::from(format!("/proc/{owned}")).exists());
     }
+    #[test]
+    fn timeout_before_pid_publication_still_proves_exact_owned_child_retirement() {
+        // This child deliberately never publishes a PID file. Observation must
+        // therefore prove OS ownership and retirement without script cooperation.
+        let (_dir, mut cmd, pid) = child("while :; do :; done");
+        let mut owned = None;
+        let result = portable_child::supervised_with_owned_pid(
+            &mut cmd,
+            &CancellationToken::new(),
+            Duration::from_millis(100),
+            MAX_OUTPUT,
+            &mut owned,
+        );
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("timeout"), "{error:#}");
+        let owned = owned.expect("prepublication fixture must spawn an actual child");
+        assert_eq!(
+            fs::read_to_string(&pid).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(!PathBuf::from(format!("/proc/{owned}")).exists());
+    }
+
     #[test]
     fn output_limit_kills_and_reaps_child() {
         let (_dir, mut cmd, pid) = child(

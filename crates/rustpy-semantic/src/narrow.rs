@@ -100,6 +100,25 @@ impl Inferer<'_> {
             .contains(&call.syntax().text_range())
     }
 
+    /// A phase-specific operation proved terminal by captured semantic flow.
+    /// This query reuses immutable-source/epoch cache authority and never infers
+    /// a type or executes the receiver's body. Missing/unknown points are false.
+    pub fn operation_terminates(
+        &self,
+        file: &FileInfo,
+        expression: &ast::Expr,
+        kind: flow::OperationKind,
+    ) -> bool {
+        let expression = expression.clone().unparen();
+        let range = expression.syntax().text_range();
+        let Some(scope) = flow::flow_scope(file, file.scopes.scope_at(range.start())) else {
+            return false;
+        };
+        self.scope_flow(file, scope)
+            .terminal_operations
+            .contains(&flow::OperationPoint { range, kind })
+    }
+
     /// Current database-aware reaching definitions, using this Inferer's
     /// bounded immutable-source/epoch flow cache. None means possibly unbound.
     pub fn reaching_bindings(

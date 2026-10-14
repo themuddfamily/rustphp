@@ -663,7 +663,7 @@ fn declared_methods_refuse_changed_descriptors_and_receivers() {
         } else {
             ""
         };
-        declared_contract_tail(&format!("from typing import NoReturn\n{prefix}class C:\n    @{decorator}\n    def stop(self)->NoReturn:\n        raise RuntimeError\ndef f():\n    c=C()\n    marker=1\n    c.stop()\n    marker\n"), &[], true);
+        declared_contract_tail(&format!("from typing import NoReturn\n{prefix}class C:\n    @{decorator}\n    def stop(self)->NoReturn:\n        raise RuntimeError\ndef f():\n    c=C()\n    marker=1\n    c.stop()\n    marker\n"), &[], decorator != "property");
     }
     for body in [
         "    c=C()\n    c.stop=lambda:None\n",

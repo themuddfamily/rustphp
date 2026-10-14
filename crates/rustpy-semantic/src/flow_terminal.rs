@@ -896,6 +896,9 @@ impl Walker<'_> {
             ast::Expr::Attribute(attr) => match attr.object().map(ast::Expr::unparen) {
                 Some(ast::Expr::Name(name)) => {
                     self.terminal_name(&name.name_text(), st, Some(&attr.attr_text()), awaited)
+                        || self
+                            .property_callable_contract(&attr, st)
+                            .is_some_and(|contract| contract.terminates(awaited))
                 }
                 Some(ast::Expr::Call(call)) => self
                     .inline_receiver_member_contract(&call, &attr.attr_text(), st)

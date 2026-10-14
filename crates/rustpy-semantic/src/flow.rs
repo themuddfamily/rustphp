@@ -48,6 +48,23 @@ pub struct Reach {
     pub preds: Vec<Pred>,
 }
 
+/// Runtime operation phase at an expression point. A truth test is not a
+/// value read; store/delete do not invoke the final target's getter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OperationKind {
+    Value,
+    Truth,
+    Store,
+    Delete,
+    Inplace,
+    IteratorAcquisition,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OperationPoint {
+    pub range: TextRange,
+    pub kind: OperationKind,
+}
+
 /// Result of analysing one scope.
 #[derive(Clone, Debug, Default)]
 pub struct FlowInfo {
@@ -58,6 +75,8 @@ pub struct FlowInfo {
     pub targets: FxHashMap<TextSize, BindingId>,
     /// Expression statements proven terminal under this query's authority.
     pub terminal_calls: FxHashSet<TextRange>,
+    /// Operations proven terminal on every visited execution at this phase.
+    pub terminal_operations: FxHashSet<OperationPoint>,
     /// Name-read points with captured ordinary exit/quit builtin provenance.
     pub builtin_refs: FxHashSet<TextSize>,
     pub contexts: FxHashMap<TextRange, ContextContract>,
@@ -318,6 +337,7 @@ struct Walker<'a> {
     scope: ScopeId,
     authority: terminal::Authority,
     nonterminal_calls: FxHashSet<TextRange>,
+    nonterminal_operations: FxHashSet<OperationPoint>,
     /// Private acquisition-time returned value modes: factory-await then callback-await.
     factory_results: FxHashMap<TextRange, [[bool; 2]; 2]>,
     acquired_awaited_calls: FxHashMap<TextRange, bool>,
@@ -363,6 +383,7 @@ impl<'a> Walker<'a> {
             scope,
             authority,
             nonterminal_calls: FxHashSet::default(),
+            nonterminal_operations: FxHashSet::default(),
             factory_results: FxHashMap::default(),
             acquired_awaited_calls: FxHashMap::default(),
             is_class: sc.kind == ScopeKind::Class,
@@ -634,6 +655,14 @@ impl<'a> Walker<'a> {
                 self.record_context(point, contract);
             }
             self.info.targets.extend(body.info.targets);
+            self.nonterminal_operations
+                .extend(body.nonterminal_operations);
+            self.info
+                .terminal_operations
+                .extend(body.info.terminal_operations);
+            self.info
+                .terminal_operations
+                .retain(|point| !self.nonterminal_operations.contains(point));
             self.nonterminal_calls.extend(body.nonterminal_calls);
             self.info.terminal_calls.extend(body.info.terminal_calls);
             self.info
@@ -937,8 +966,14 @@ impl<'a> Walker<'a> {
                 if let Some(t) = a.target() {
                     self.visit(t.syntax(), &mut st)?;
                 }
+                let captured_target = st.clone();
                 if let Some(v) = a.value() {
                     self.visit(v.syntax(), &mut st)?;
+                }
+                if let (Some(target), Some(operator)) = (a.target(), a.op()) {
+                    let terminal =
+                        self.implicit_inplace_terminal(&target, operator.kind(), &captured_target);
+                    self.complete_operation(&target, OperationKind::Inplace, terminal, &mut st)?;
                 }
                 if let Some(ast::Expr::Name(n)) = a.target() {
                     if let Some(tok) = n.name_token() {
@@ -957,7 +992,7 @@ impl<'a> Walker<'a> {
                     } else if !matches!(t.clone().unparen(), ast::Expr::Name(_)) {
                         // Annotation-only declarations do not store a value.
                         // Expression targets still evaluate their object/index.
-                        self.visit(t.syntax(), &mut st)?;
+                        self.target_operands(&t, &mut st)?;
                     }
                 }
                 if !self.deferred_annotations
@@ -1020,7 +1055,7 @@ impl<'a> Walker<'a> {
             ast::Stmt::Assert(a) => {
                 let test = a.test();
                 if let Some(t) = &test {
-                    self.visit(t.syntax(), &mut st)?;
+                    self.visit_truth(t, &mut st)?;
                 }
                 match test {
                     Some(t) if is_constant(&t) == Some(false) => {
@@ -1156,6 +1191,65 @@ impl<'a> Walker<'a> {
         }
     }
 
+    fn complete_operation(
+        &mut self,
+        expression: &ast::Expr,
+        kind: OperationKind,
+        terminal: bool,
+        state: &mut State,
+    ) -> Option<()> {
+        self.record_operation(expression, kind, terminal);
+        self.complete_implicit(terminal, state)
+    }
+    fn complete_implicit(&mut self, terminal: bool, state: &mut State) -> Option<()> {
+        if terminal {
+            self.exception_point(state);
+            self.emit_exit(ExitReason::Raise, state.clone());
+            None
+        } else {
+            Some(())
+        }
+    }
+    fn complete_truth(&mut self, expression: &ast::Expr, state: &mut State) -> Option<()> {
+        self.complete_operation(
+            expression,
+            OperationKind::Truth,
+            self.implicit_truth_terminal(expression, state),
+            state,
+        )
+    }
+    fn visit_truth(&mut self, expression: &ast::Expr, state: &mut State) -> Option<()> {
+        self.visit(expression.syntax(), state)?;
+        self.complete_truth(expression, state)
+    }
+    fn target_operands(
+        &mut self,
+        target: &ast::Expr,
+        state: &mut State,
+    ) -> Option<Option<(ast::Expr, State)>> {
+        match target.clone().unparen() {
+            ast::Expr::Attribute(attribute) => {
+                let object = attribute.object()?;
+                self.visit(object.syntax(), state)?;
+                Some(Some((object, state.clone())))
+            }
+            ast::Expr::Subscript(subscript) => {
+                let object = subscript.object()?;
+                self.visit(object.syntax(), state)?;
+                let captured = state.clone();
+                if let Some(index) = subscript.index() {
+                    self.visit(&index, state)?;
+                }
+                Some(Some((object, captured)))
+            }
+            ast::Expr::Name(_) => Some(None),
+            expression => {
+                self.visit(expression.syntax(), state)?;
+                Some(None)
+            }
+        }
+    }
+
     fn target(&mut self, t: &ast::Expr, st: &mut State) -> Option<()> {
         match t {
             ast::Expr::Name(n) => {
@@ -1183,9 +1277,22 @@ impl<'a> Walker<'a> {
                     self.target(&i, st)?;
                 }
             }
-            // Attribute / subscript targets read their object and index.
+            // Store evaluates object/index, never the item's/getter's READ.
             other => {
-                self.visit(other.syntax(), st)?;
+                let terminal = self.target_operands(other, st)?;
+                let slot = match other.clone().unparen() {
+                    ast::Expr::Attribute(_) => "__setattr__",
+                    ast::Expr::Subscript(_) => "__setitem__",
+                    _ => "",
+                };
+                self.complete_operation(
+                    other,
+                    OperationKind::Store,
+                    terminal.is_some_and(|(receiver, captured)| {
+                        self.implicit_slot_terminal(&receiver, slot, &captured)
+                    }),
+                    st,
+                )?;
             }
         }
         Some(())
@@ -1230,7 +1337,20 @@ impl<'a> Walker<'a> {
                 }
             }
             other => {
-                self.visit(other.syntax(), st)?;
+                let receiver = self.target_operands(other, st)?;
+                let slot = match other.clone().unparen() {
+                    ast::Expr::Attribute(_) => "__delattr__",
+                    ast::Expr::Subscript(_) => "__delitem__",
+                    _ => "",
+                };
+                self.complete_operation(
+                    other,
+                    OperationKind::Delete,
+                    receiver.is_some_and(|(receiver, captured)| {
+                        self.implicit_slot_terminal(&receiver, slot, &captured)
+                    }),
+                    st,
+                )?;
             }
         }
         Some(())
@@ -1249,7 +1369,7 @@ impl<'a> Walker<'a> {
                 if is_constant(c).is_none() {
                     self.exception_point(&incoming);
                 }
-                if self.visit(c.syntax(), &mut incoming).is_none() {
+                if self.visit_truth(c, &mut incoming).is_none() {
                     break;
                 }
             }
@@ -1281,7 +1401,7 @@ impl<'a> Walker<'a> {
         if truth == Some(false) {
             let mut exit = st;
             if let Some(c) = &cond {
-                self.visit(c.syntax(), &mut exit)?;
+                self.visit_truth(c, &mut exit)?;
                 self.narrow(&mut exit, c, false);
             }
             return match w.else_clause() {
@@ -1305,7 +1425,7 @@ impl<'a> Walker<'a> {
                 if is_constant(c).is_none() {
                     self.exception_point(&h);
                 }
-                if self.visit(c.syntax(), &mut h).is_none() {
+                if self.visit_truth(c, &mut h).is_none() {
                     return self.merge(last.breaks.into_iter().map(Some).collect());
                 }
             }
@@ -1528,6 +1648,14 @@ impl<'a> Walker<'a> {
     fn for_stmt(&mut self, f: &ast::ForStmt, mut st: State) -> Option<State> {
         if let Some(it) = f.iter() {
             self.visit(it.syntax(), &mut st)?;
+            if !f.is_async() {
+                self.complete_operation(
+                    &it,
+                    OperationKind::IteratorAcquisition,
+                    self.implicit_slot_terminal(&it, "__iter__", &st),
+                    &mut st,
+                )?;
+            }
             if statically_empty_iterable(&it) {
                 return match f.else_clause() {
                     Some(clause) => self.block(clause.body(), Some(st)),
@@ -1888,6 +2016,57 @@ impl<'a> Walker<'a> {
                     return None;
                 }
             }
+            SyntaxKind::NOT_EXPR => {
+                let expression = ast::NotExpr::cast(node.clone())?;
+                let operand = expression.operand()?;
+                self.visit(operand.syntax(), st)?;
+                let terminal = self.implicit_truth_terminal(&operand, st);
+                self.record_operation(&ast::Expr::Not(expression), OperationKind::Value, terminal);
+                self.complete_truth(&operand, st)?;
+            }
+            SyntaxKind::UNARY_EXPR => {
+                let unary = ast::UnaryExpr::cast(node.clone())?;
+                let operand = unary.operand()?;
+                self.visit(operand.syntax(), st)?;
+                let slot = match unary.op()?.kind() {
+                    SyntaxKind::MINUS => "__neg__",
+                    SyntaxKind::PLUS => "__pos__",
+                    SyntaxKind::TILDE => "__invert__",
+                    SyntaxKind::NOT_KW => {
+                        let terminal = self.implicit_truth_terminal(&operand, st);
+                        self.record_operation(
+                            &ast::Expr::Unary(unary),
+                            OperationKind::Value,
+                            terminal,
+                        );
+                        self.complete_truth(&operand, st)?;
+                        return Some(());
+                    }
+                    _ => "",
+                };
+                self.complete_operation(
+                    &ast::Expr::Unary(unary),
+                    OperationKind::Value,
+                    self.implicit_slot_terminal(&operand, slot, st),
+                    st,
+                )?;
+            }
+            SyntaxKind::SUBSCRIPT_EXPR => {
+                let subscript = ast::SubscriptExpr::cast(node.clone())?;
+                let object = subscript.object()?;
+                self.visit(object.syntax(), st)?;
+                let captured = st.clone();
+                let terminal = self.implicit_slot_terminal(&object, "__getitem__", &captured);
+                if let Some(index) = subscript.index() {
+                    self.visit(&index, st)?;
+                }
+                self.complete_operation(
+                    &ast::Expr::Subscript(subscript),
+                    OperationKind::Value,
+                    terminal,
+                    st,
+                )?;
+            }
             SyntaxKind::BOOL_OP_EXPR => {
                 let boolean = ast::BoolOpExpr::cast(node.clone())?;
                 let mut operands = boolean.operands();
@@ -1896,6 +2075,10 @@ impl<'a> Walker<'a> {
                 let mut previous = first;
                 let mut skipped = Vec::new();
                 for next in operands {
+                    if self.complete_truth(&previous, st).is_none() {
+                        *st = self.merge(skipped)?;
+                        return Some(());
+                    }
                     let truth = is_constant(&previous);
                     let continue_when = !boolean.is_or();
                     if truth == Some(!continue_when) {
@@ -1918,7 +2101,7 @@ impl<'a> Walker<'a> {
             SyntaxKind::CONDITIONAL_EXPR => {
                 let conditional = ast::ConditionalExpr::cast(node.clone())?;
                 let condition = conditional.condition()?;
-                self.visit(condition.syntax(), st)?;
+                self.visit_truth(&condition, st)?;
                 let mut ends = Vec::new();
                 for (take, arm) in [
                     (true, conditional.true_expr()),
@@ -1997,24 +2180,41 @@ impl<'a> Walker<'a> {
                     return None;
                 }
             }
+            SyntaxKind::ATTRIBUTE_EXPR => {
+                let attribute = ast::AttributeExpr::cast(node.clone())?;
+                let terminal = self.property_getter_terminal(&attribute, st);
+                if let Some(object) = attribute.object() {
+                    self.visit(object.syntax(), st)?;
+                }
+                let expression = ast::Expr::Attribute(attribute);
+                self.record_invocation(&expression, terminal);
+                if terminal {
+                    self.emit_exit(ExitReason::Raise, st.clone());
+                    return None;
+                }
+            }
             SyntaxKind::AWAIT_EXPR => {
                 let await_expression = ast::AwaitExpr::cast(node.clone())?;
                 let expression = ast::Expr::Await(await_expression.clone());
+                let declared_operand = await_expression
+                    .expr()
+                    .is_some_and(|inner| self.declared_await_operand_terminal(&inner, st));
                 if let Some(inner) = await_expression.expr() {
                     self.visit(inner.syntax(), st)?;
                 }
                 // The inner call stores its callable mode before evaluating its
                 // own arguments. Use that capture after evaluation, never re-resolve.
-                let terminal = await_expression
-                    .expr()
-                    .map(ast::Expr::unparen)
-                    .and_then(|inner| match inner {
-                        ast::Expr::Call(call) => {
-                            self.acquired_awaited_calls.get(&call.text_range()).copied()
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or(false);
+                let terminal = declared_operand
+                    || await_expression
+                        .expr()
+                        .map(ast::Expr::unparen)
+                        .and_then(|inner| match inner {
+                            ast::Expr::Call(call) => {
+                                self.acquired_awaited_calls.get(&call.text_range()).copied()
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or(false);
                 self.record_invocation(&expression, terminal);
                 if terminal {
                     self.emit_exit(ExitReason::Raise, st.clone());
@@ -2036,7 +2236,23 @@ impl<'a> Walker<'a> {
         Some(())
     }
 
+    fn record_operation(&mut self, expression: &ast::Expr, kind: OperationKind, terminal: bool) {
+        if !self.record_reads {
+            return;
+        }
+        let point = OperationPoint {
+            range: expression.clone().unparen().syntax().text_range(),
+            kind,
+        };
+        if terminal && !self.nonterminal_operations.contains(&point) {
+            self.info.terminal_operations.insert(point);
+        } else {
+            self.nonterminal_operations.insert(point);
+            self.info.terminal_operations.remove(&point);
+        }
+    }
     fn record_invocation(&mut self, expression: &ast::Expr, terminal: bool) {
+        self.record_operation(expression, OperationKind::Value, terminal);
         if !self.record_reads {
             return;
         }

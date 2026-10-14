@@ -1,6 +1,12 @@
 //! Bounded declared callable contracts; no inference, VM or body execution.
 use super::*;
 
+#[path = "flow_terminal_implicit.rs"]
+mod implicit_slots;
+
+#[path = "flow_terminal_await_values.rs"]
+mod await_values;
+
 #[path = "flow_terminal_operators.rs"]
 mod operator_values;
 
@@ -1606,6 +1612,7 @@ impl Walker<'_> {
                         && self
                             .builtin_method_decorator(file, scope, &function)
                             .is_none()
+                        && !self.builtin_property_decorator(file, scope, &function)
                         && !self.overload_declaration(file, &function, scope)
                     {
                         return None;

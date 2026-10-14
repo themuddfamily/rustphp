@@ -1,5 +1,9 @@
 //! Expected types are a scoped query input, never a context-free cache fact.
 use super::*;
+#[path = "contextual_constructor.rs"]
+mod contextual_constructor;
+#[path = "expected_overloads.rs"]
+mod overload_context;
 use rustc_hash::FxHashSet;
 use std::cell::Cell;
 #[derive(Default)]
@@ -100,8 +104,8 @@ impl Inferer<'_> {
                     }
                 }
                 let (position, keyword) = target?;
-                let signature =
-                    self.context_signature(&self.type_of_expr(file, &call.callee()?))?;
+                let callee = self.type_of_expr(file, &call.callee()?);
+                let signature = self.parent_context_call_signature(file, &call, &callee)?;
                 let parameter = if let Some(position) = position {
                     parameter_at_position(&signature, position)
                 } else {
@@ -321,15 +325,11 @@ impl Inferer<'_> {
         expected: &Type,
         depth: usize,
     ) -> Option<Type> {
-        // Existing overload selection and class/metaclass dispatch are not guessed
-        // from expected return values. These remain on their maintained path.
+        // Selection precedes expected return solving and uses the maintained
+        // ordinary argument matcher. Classes keep their normal dispatch path.
         let callee = self.type_of_expr(file, &call.callee()?);
-        let signature = self.context_signature(&callee)?;
-        if !bounded_context_type(&Type::Function(signature.clone()), 0, &mut 512, &mut false) {
-            return None;
-        }
-        if signature.params.len() > 32 {
-            return None;
+        if let Type::Class(class, arguments) = &callee {
+            return self.contextual_constructor(file, call, class, arguments, expected);
         }
         let arguments: Vec<_> = call.arg_list()?.args().take(33).collect();
         if arguments.len() > 32
@@ -340,6 +340,16 @@ impl Inferer<'_> {
             return None;
         }
         let (ordinary_pos, ordinary_kw) = self.call_args(file, call);
+        let signature = if let Type::Overloaded(signatures) = &callee {
+            self.unique_context_overload(signatures, &ordinary_pos, &ordinary_kw)?
+        } else {
+            self.context_signature(&callee)?
+        };
+        if !bounded_context_type(&Type::Function(signature.clone()), 0, &mut 512, &mut false)
+            || signature.params.len() > 32
+        {
+            return None;
+        }
         let mut known = FxHashMap::default();
         self.solve_typevars(&signature.params, &ordinary_pos, &ordinary_kw, &mut known);
         self.contextual_return_solutions(&signature.ret, expected, &mut known);
@@ -370,6 +380,12 @@ impl Inferer<'_> {
                 ast::AnyArg::Positional(_) => pos.push(actual),
                 ast::AnyArg::Keyword(k) => kw.push((SmolStr::new(k.name_text()), actual)),
                 _ => return None,
+            }
+        }
+        if let Type::Overloaded(signatures) = &callee {
+            let selected = self.select_overload(signatures, &pos, &kw);
+            if !Arc::ptr_eq(&selected, &signature) || !self.arguments_fit(&selected, &pos, &kw) {
+                return None;
             }
         }
         let mut substitutions = FxHashMap::default();

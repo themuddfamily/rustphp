@@ -15,6 +15,7 @@ use crate::db::{Analysis, FileInfo};
 use crate::scope::{BindingId, BindingKind, ScopeId, ScopeKind};
 use crate::types::{ClassRef, FunctionRef, LiteralValue, Param, ParamKind, Signature, Type};
 
+mod class_decorators;
 mod constructor_result;
 mod dataclass_members;
 mod expected_context;
@@ -660,13 +661,13 @@ impl<'a> Inferer<'a> {
                     }
                 }
             }
-            BindingKind::Class => Type::Class(
+            BindingKind::Class => self.decorated_class_binding(
+                file,
                 ClassRef {
                     file: file.id,
                     range: b.node_range,
                     name: b.name.clone(),
                 },
-                Vec::new(),
             ),
             BindingKind::Function => {
                 let root = file.parse.syntax_node();
