@@ -1,0 +1,685 @@
+use super::*;
+use crate::db::Analysis;
+
+fn tail(src: &str, project_modules: &[(&str, &str)], visited: bool) {
+    let directory = tempdir::TempDir::new("rustpy-terminal-authority").unwrap();
+    let path = directory.path().join("main.py");
+    std::fs::write(&path, src).unwrap();
+    for (name, source) in project_modules {
+        std::fs::write(directory.path().join(format!("{name}.py")), source).unwrap();
+    }
+    let db = Analysis::for_project(directory.path());
+    for module in ["sys", "os", "typing", "typing_extensions"] {
+        let _ = db.module(module);
+    }
+    let snapshot = db
+        .snapshot(
+            std::slice::from_ref(&path),
+            &rustpy_core::CancellationToken::new(),
+        )
+        .unwrap();
+    let db = snapshot.analysis();
+    let file = db.file_for_path(&path).unwrap();
+    let reference = file
+        .scopes
+        .references
+        .iter()
+        .find(|r| r.name == "marker" && !r.is_write)
+        .unwrap();
+    let scope = flow_scope(&file, reference.scope).unwrap();
+    let flow = flow_of_with_db(db, &file, scope);
+    assert_eq!(
+        flow.refs.contains_key(&reference.range.start()),
+        visited,
+        "{src}"
+    );
+    if visited {
+        let reaches = &flow.refs[&reference.range.start()];
+        assert_eq!(reaches.len(), 1);
+        assert_eq!(
+            file.scopes.binding(reaches[0].binding.unwrap()).name,
+            "marker"
+        );
+    }
+}
+
+#[test]
+fn captured_import_aliases_terminate_but_rebound_or_mixed_bindings_do_not() {
+    tail(
+        "def f():\n    import sys as system\n    marker=1\n    system.exit()\n    marker\n",
+        &[],
+        false,
+    );
+    tail(
+        "def f():\n    from os import abort as stop\n    marker=1\n    stop()\n    marker\n",
+        &[],
+        false,
+    );
+    tail("def f(fake, flag):\n    import sys\n    if flag:\n        sys=fake\n    marker=1\n    sys.exit()\n    marker\n", &[], true);
+}
+
+#[test]
+fn project_modules_with_standard_names_do_not_grant_terminal_authority() {
+    tail(
+        "import sys\ndef f():\n    marker=1\n    sys.exit()\n    marker\n",
+        &[("sys", "def exit():\n    return None\n")],
+        true,
+    );
+    tail(
+        "import os\ndef f():\n    marker=1\n    os.abort()\n    marker\n",
+        &[("os", "def abort():\n    return None\n")],
+        true,
+    );
+}
+
+#[test]
+fn local_annotated_terminal_functions_require_actual_typing_authority() {
+    for annotation in ["NoReturn", "Never"] {
+        tail(&format!("from typing import {annotation}\ndef stop() -> {annotation}:\n    raise RuntimeError()\ndef f():\n    marker=1\n    stop()\n    marker\n"), &[], false);
+    }
+    tail("from typing import NoReturn\nasync def stop() -> NoReturn:\n    raise RuntimeError()\ndef f():\n    marker=1\n    stop()\n    marker\n", &[], true);
+    tail("NoReturn=object()\ndef stop() -> NoReturn:\n    return None\ndef f():\n    marker=1\n    stop()\n    marker\n", &[], true);
+    tail("from typing import NoReturn\ndef deco(f):\n    return lambda: None\n@deco\ndef stop() -> NoReturn:\n    raise RuntimeError()\ndef f():\n    marker=1\n    stop()\n    marker\n", &[], true);
+}
+
+#[test]
+fn file_only_is_conservative_but_actual_live_consumer_proves_canonical_calls() {
+    let db = Analysis::for_project(std::path::Path::new("/proj"));
+    let id = db.set_file_text(
+        std::path::Path::new("/proj/main.py"),
+        "import sys\nmarker=1\nsys.exit()\nmarker\n",
+    );
+    let file = db.file(id).unwrap();
+    let reference = file
+        .scopes
+        .references
+        .iter()
+        .find(|r| r.name == "marker" && !r.is_write)
+        .unwrap();
+    assert!(flow_of(&file, ScopeId(0))
+        .refs
+        .contains_key(&reference.range.start()));
+    assert!(!flow_of_with_db(&db, &file, ScopeId(0))
+        .refs
+        .contains_key(&reference.range.start()));
+    let inferer = crate::infer::Inferer::new(&db);
+    let first = inferer.scope_flow(&file, ScopeId(0));
+    let again = inferer.scope_flow(&file, ScopeId(0));
+    assert!(Arc::ptr_eq(&first, &again));
+    assert!(!again.refs.contains_key(&reference.range.start()));
+    let call = file
+        .parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .next()
+        .unwrap();
+    assert!(inferer.call_terminates(&file, &ast::Expr::Call(call)));
+}
+
+#[test]
+fn ordinary_module_member_writes_and_conditional_imports_are_unknown() {
+    for mutation in [
+        "sys.exit=lambda: None",
+        "alias.exit=lambda: None",
+        "del sys.exit",
+        "sys.exit += callback",
+        "sys.exit: object=lambda: None",
+    ] {
+        tail(
+            &format!("import sys\nalias=sys\n{mutation}\nmarker=1\nsys.exit()\nmarker\n"),
+            &[],
+            true,
+        );
+    }
+    tail("def f(flag):\n    if flag:\n        import sys\n    marker=1\n    sys.exit()\n    marker\n", &[], true);
+}
+
+#[test]
+fn live_dependency_edit_retires_cache_while_frozen_world_retains_its_proof() {
+    let directory = tempdir::TempDir::new("rustpy-terminal-live-capture").unwrap();
+    let path = directory.path().join("main.py");
+    let source = "import sys\nmarker=1\nsys.exit()\nmarker\n";
+    std::fs::write(&path, source).unwrap();
+    let db = Analysis::for_project(directory.path());
+    let file = db.file_for_path(&path).unwrap();
+    let inferer = crate::infer::Inferer::new(&db);
+    let initial = inferer.scope_flow(&file, ScopeId(0));
+    let cached = inferer.scope_flow(&file, ScopeId(0));
+    assert!(Arc::ptr_eq(&initial, &cached));
+    let reference = file
+        .scopes
+        .references
+        .iter()
+        .find(|r| r.name == "marker" && !r.is_write)
+        .unwrap();
+    assert!(!initial.refs.contains_key(&reference.range.start()));
+    assert!(db.module("sys").unwrap().path.starts_with("<typeshed>"));
+    let frozen = db
+        .snapshot(
+            std::slice::from_ref(&path),
+            &rustpy_core::CancellationToken::new(),
+        )
+        .unwrap();
+    let frozen_file = frozen.analysis().file(file.id).unwrap();
+    let frozen_inferer = crate::infer::Inferer::new(frozen.analysis());
+    assert!(!frozen_inferer
+        .scope_flow(&frozen_file, ScopeId(0))
+        .refs
+        .contains_key(&reference.range.start()));
+    let shadow = directory.path().join("sys.py");
+    std::fs::write(&shadow, "def exit():\n    return None\n").unwrap();
+    let epoch = db.revision_excluding(&path);
+    db.invalidate_modules();
+    assert_ne!(db.revision_excluding(&path), epoch);
+    assert_eq!(db.module("sys").unwrap().path, shadow);
+    let changed = inferer.scope_flow(&file, ScopeId(0));
+    assert!(!Arc::ptr_eq(&changed, &cached));
+    assert!(changed.refs.contains_key(&reference.range.start()));
+    assert!(!frozen_inferer
+        .scope_flow(&frozen_file, ScopeId(0))
+        .refs
+        .contains_key(&reference.range.start()));
+    // A changed source with the same FileId must not inherit cached flow.
+    let id = db.set_file_text(&path, "import sys\nmarker=2\nsys.exit()\nmarker\n");
+    assert_eq!(id, file.id);
+    let newer = db.file(id).unwrap();
+    let newer_reference = newer
+        .scopes
+        .references
+        .iter()
+        .find(|r| r.name == "marker" && !r.is_write)
+        .unwrap();
+    assert!(inferer
+        .scope_flow(&newer, ScopeId(0))
+        .refs
+        .contains_key(&newer_reference.range.start()));
+    assert!(flow_of_with_db(frozen.analysis(), &newer, ScopeId(0))
+        .refs
+        .contains_key(&newer_reference.range.start()));
+}
+
+#[test]
+fn repeated_call_point_is_terminal_only_when_every_reachable_visit_proves_it() {
+    let db = Analysis::for_project(std::path::Path::new("/proj"));
+    let source = "def f(fake, flag, values):\n    import sys\n    for item in values:\n        if flag:\n            sys=fake\n            continue\n        sys.exit()\n        marker=1\n        marker\n";
+    let id = db.set_file_text(std::path::Path::new("/proj/main.py"), source);
+    let file = db.file(id).unwrap();
+    let call = file
+        .parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .next()
+        .unwrap();
+    let scope = flow_scope(
+        &file,
+        file.scopes.scope_at(call.syntax().text_range().start()),
+    )
+    .unwrap();
+    let info = flow_of_with_db(&db, &file, scope);
+    let sys_load = file
+        .scopes
+        .references
+        .iter()
+        .find(|r| r.name == "sys" && !r.is_write)
+        .unwrap();
+    let reaches = &info.refs[&sys_load.range.start()];
+    assert!(reaches
+        .iter()
+        .any(|reach| reach.binding.is_some_and(|id| matches!(
+            file.scopes.binding(id).kind,
+            crate::scope::BindingKind::Import(_)
+        ))));
+    assert!(reaches
+        .iter()
+        .any(|reach| reach.binding.is_some_and(|id| matches!(
+            file.scopes.binding(id).kind,
+            crate::scope::BindingKind::Assignment
+        ))));
+    let marker = file
+        .scopes
+        .references
+        .iter()
+        .find(|r| r.name == "marker" && !r.is_write)
+        .unwrap();
+    assert!(info.refs.contains_key(&marker.range.start()));
+    assert!(!info.terminal_calls.contains(&call.syntax().text_range()));
+    assert!(!crate::infer::Inferer::new(&db).call_terminates(&file, &ast::Expr::Call(call)));
+}
+
+fn declared_contract_tail(source: &str, modules: &[(&str, &str)], visited: bool) {
+    let directory = tempdir::TempDir::new("rustpy-declared-terminal-contract").unwrap();
+    let path = directory.path().join("main.py");
+    std::fs::write(&path, source).unwrap();
+    for (name, body) in modules {
+        std::fs::write(directory.path().join(format!("{name}.py")), body).unwrap();
+    }
+    let db = Analysis::for_project(directory.path());
+    let file = db.file_for_path(&path).unwrap();
+    let reference = file
+        .scopes
+        .references
+        .iter()
+        .find(|reference| reference.name == "marker" && !reference.is_write)
+        .unwrap();
+    let scope = flow_scope(&file, reference.scope).unwrap();
+    let info = flow_of_with_db(&db, &file, scope);
+    assert_eq!(
+        info.refs.contains_key(&reference.range.start()),
+        visited,
+        "{source}"
+    );
+}
+
+#[test]
+fn imported_declared_contracts_and_static_aliases_drop_tail() {
+    let module =
+        "from typing import NoReturn\ndef stop() -> NoReturn:\n    raise RuntimeError\nhalt=stop\n";
+    for source in [
+        "from stops import stop\ndef f():\n    marker=1\n    stop()\n    marker\n",
+        "import stops as service\ndef f():\n    marker=1\n    service.stop()\n    marker\n",
+        "from stops import halt\ndef f():\n    marker=1\n    halt()\n    marker\n",
+        "from stops import stop\ndef f():\n    halt=stop\n    stop=lambda:None\n    marker=1\n    halt()\n    marker\n",
+    ] {
+        declared_contract_tail(source, &[("stops", module)], false);
+    }
+}
+
+#[test]
+fn assigned_contract_aliases_are_cycle_and_rebinding_aware() {
+    let prefix = "from typing import Never\ndef stop() -> Never:\n    raise RuntimeError\n";
+    for (body, visited) in [
+        ("    halt=stop\n    alias=halt\n    marker=1\n    alias()\n    marker\n", false),
+        ("    halt=stop\n    halt=lambda:None\n    marker=1\n    halt()\n    marker\n", true),
+        ("    halt=stop\n    if flag:\n        halt=lambda:None\n    marker=1\n    halt()\n    marker\n", true),
+    ] {
+        declared_contract_tail(&format!("{prefix}def f(flag):\n{body}"), &[], visited);
+    }
+    declared_contract_tail(
+        "from cycle import halt\ndef f():\n    marker=1\n    halt()\n    marker\n",
+        &[("cycle", "halt=alias\nalias=halt\n")],
+        true,
+    );
+}
+
+#[test]
+fn awaited_async_contract_terminates_but_unawaited_or_decorated_does_not() {
+    let module = "from typing import Never\nasync def stop() -> Never:\n    raise RuntimeError\n";
+    for (expression, visited) in [
+        ("await stop()", false),
+        ("stop()", true),
+        ("((await stop()))", false),
+    ] {
+        declared_contract_tail(&format!("from stops import stop\nasync def f():\n    marker=1\n    {expression}\n    marker\n"),
+            &[("stops", module)], visited);
+    }
+    declared_contract_tail("from typing import Never\nasync def stop() -> Never:\n    raise RuntimeError\nasync def f():\n    alias=stop\n    marker=1\n    await alias()\n    marker\n", &[], false);
+    declared_contract_tail("from stops import stop\ndef f():\n    marker=1\n    stop()\n    marker\n",
+        &[("stops", "from typing import Never\ndef decorate(f):\n    return lambda:None\n@decorate\ndef stop() -> Never:\n    raise RuntimeError\n")], true);
+}
+
+#[test]
+fn parenthesized_canonical_call_retains_terminal_point_authority() {
+    declared_contract_tail(
+        "import sys\ndef f():\n    marker=1\n    ((sys.exit()))\n    marker\n",
+        &[],
+        false,
+    );
+}
+
+#[test]
+fn declared_project_dependency_edit_retires_cached_proof_but_not_frozen_world() {
+    let directory = tempdir::TempDir::new("rustpy-declared-contract-edit").unwrap();
+    let path = directory.path().join("main.py");
+    let dependency = directory.path().join("stops.py");
+    std::fs::write(&path, "from stops import stop\nmarker=1\nstop()\nmarker\n").unwrap();
+    std::fs::write(
+        &dependency,
+        "from typing import Never\ndef stop() -> Never:\n    raise RuntimeError\n",
+    )
+    .unwrap();
+    let db = Analysis::for_project(directory.path());
+    let file = db.file_for_path(&path).unwrap();
+    let inferer = crate::infer::Inferer::new(&db);
+    let reference = file
+        .scopes
+        .references
+        .iter()
+        .find(|reference| reference.name == "marker" && !reference.is_write)
+        .unwrap();
+    let before = inferer.scope_flow(&file, ScopeId(0));
+    assert!(!before.refs.contains_key(&reference.range.start()));
+    assert!(Arc::ptr_eq(&before, &inferer.scope_flow(&file, ScopeId(0))));
+    let frozen = db
+        .snapshot(
+            std::slice::from_ref(&path),
+            &rustpy_core::CancellationToken::new(),
+        )
+        .unwrap();
+    let old_file = frozen.analysis().file(file.id).unwrap();
+    db.set_file_text(&dependency, "def stop():\n    return None\n");
+    let after = inferer.scope_flow(&file, ScopeId(0));
+    assert!(!Arc::ptr_eq(&before, &after));
+    assert!(after.refs.contains_key(&reference.range.start()));
+    assert!(!crate::infer::Inferer::new(frozen.analysis())
+        .scope_flow(&old_file, ScopeId(0))
+        .refs
+        .contains_key(&reference.range.start()));
+}
+#[test]
+fn relative_project_contract_imports_are_captured_with_actual_package_context() {
+    let directory = tempdir::TempDir::new("rustpy-terminal-relative-contract").unwrap();
+    let package = directory.path().join("pkg");
+    std::fs::create_dir(&package).unwrap();
+    std::fs::write(package.join("__init__.py"), "").unwrap();
+    std::fs::write(
+        package.join("stops.py"),
+        "from typing import Never\ndef stop() -> Never:\n    raise RuntimeError\n",
+    )
+    .unwrap();
+    let path = package.join("consumer.py");
+    std::fs::write(
+        &path,
+        "from .stops import stop\ndef f():\n    marker=1\n    stop()\n    marker\n",
+    )
+    .unwrap();
+    let db = Analysis::for_project(directory.path());
+    let file = db.file_for_path(&path).unwrap();
+    let reference = file
+        .scopes
+        .references
+        .iter()
+        .find(|reference| reference.name == "marker" && !reference.is_write)
+        .unwrap();
+    let scope = flow_scope(&file, reference.scope).unwrap();
+    assert!(!flow_of_with_db(&db, &file, scope)
+        .refs
+        .contains_key(&reference.range.start()));
+}
+
+#[test]
+fn import_dependency_budget_exhaustion_is_conservative_and_alias_cycles_terminate() {
+    let directory = tempdir::TempDir::new("rustpy-terminal-contract-budget").unwrap();
+    for index in 0..40 {
+        let source = if index == 39 {
+            "from typing import Never\ndef stop() -> Never:\n    raise RuntimeError\n".to_owned()
+        } else {
+            format!("from dep{} import stop\n", index + 1)
+        };
+        std::fs::write(directory.path().join(format!("dep{index}.py")), source).unwrap();
+    }
+    let path = directory.path().join("main.py");
+    std::fs::write(&path, "from dep0 import stop\nmarker=1\nstop()\nmarker\n").unwrap();
+    let db = Analysis::for_project(directory.path());
+    let file = db.file_for_path(&path).unwrap();
+    let reference = file
+        .scopes
+        .references
+        .iter()
+        .find(|reference| reference.name == "marker" && !reference.is_write)
+        .unwrap();
+    assert!(flow_of_with_db(&db, &file, ScopeId(0))
+        .refs
+        .contains_key(&reference.range.start()));
+    declared_contract_tail(
+        "from cycle_a import stop\ndef f():\n    marker=1\n    stop()\n    marker\n",
+        &[
+            ("cycle_a", "from cycle_b import stop\n"),
+            ("cycle_b", "from cycle_a import stop\n"),
+        ],
+        true,
+    );
+}
+
+#[test]
+fn oversized_declared_dependency_remains_unknown_without_losing_canonical_control() {
+    let mut module = "# padding\n".repeat(420_000);
+    module.push_str("from typing import Never\ndef stop() -> Never:\n    raise RuntimeError\n");
+    assert!(module.len() > 4 * 1024 * 1024);
+    declared_contract_tail(
+        "from oversized import stop\ndef f():\n    marker=1\n    stop()\n    marker\n",
+        &[("oversized", &module)],
+        true,
+    );
+    declared_contract_tail("import sys\nfrom oversized import stop\ndef f():\n    marker=1\n    sys.exit()\n    marker\n", &[("oversized", &module)], false);
+}
+#[test]
+fn imported_callable_is_captured_before_its_local_name_is_rebound() {
+    declared_contract_tail(
+        "def f():\n    from stops import stop\n    halt=stop\n    stop=lambda:None\n    marker=1\n    halt()\n    marker\n",
+        &[("stops", "from typing import NoReturn\ndef stop() -> NoReturn:\n    raise RuntimeError\n")],
+        false,
+    );
+}
+
+#[test]
+fn terminal_invocation_uses_callee_captured_before_argument_walrus() {
+    declared_contract_tail(
+        "from typing import Never\ndef stop(value=None) -> Never:\n    raise RuntimeError\ndef f():\n    local=stop\n    marker=1\n    local(local:=lambda:None)\n    marker\n",
+        &[],
+        false,
+    );
+    declared_contract_tail(
+        "from typing import Never\ndef stop(value=None) -> Never:\n    raise RuntimeError\ndef f():\n    local=lambda value:None\n    marker=1\n    local(local:=stop)\n    marker\n",
+        &[],
+        true,
+    );
+}
+#[test]
+fn implicit_decorator_application_uses_captured_genuine_callable_contract() {
+    declared_contract_tail("from typing import Never\ndef die(function) -> Never:\n    raise RuntimeError\n@die\ndef decorated():\n    pass\nmarker=1\nmarker\n", &[], false);
+    declared_contract_tail("from typing import Never\nasync def die(function) -> Never:\n    raise RuntimeError\n@die\ndef decorated():\n    pass\nmarker=1\nmarker\n", &[], true);
+}
+
+#[test]
+fn declared_generator_contract_does_not_terminate_at_creation() {
+    declared_contract_tail("from typing import Never\ndef stop() -> Never:\n    yield 1\ndef f():\n    marker=1\n    stop()\n    marker\n", &[], true);
+    declared_contract_tail("from typing import Never\ndef stop() -> Never:\n    def nested():\n        yield 1\n    raise RuntimeError\ndef f():\n    marker=1\n    stop()\n    marker\n", &[], false);
+    declared_contract_tail("from typing import Never\ndef stop() -> Never:\n    nested=lambda:(yield 1)\n    raise RuntimeError\ndef f():\n    marker=1\n    stop()\n    marker\n", &[], false);
+}
+#[test]
+fn ordinary_unshadowed_builtin_callable_alias_preserves_terminal_authority() {
+    for builtin in ["exit", "quit"] {
+        declared_contract_tail(
+            &format!("def f():\n    halt={builtin}\n    marker=1\n    halt()\n    marker\n"),
+            &[],
+            false,
+        );
+    }
+}
+
+#[test]
+fn custom_class_namespace_does_not_fabricate_builtin_callable_alias() {
+    declared_contract_tail(
+        "class Meta(type):\n    @classmethod\n    def __prepare__(mcls, name, bases):\n        return {'exit': lambda:None}\nclass Container(metaclass=Meta):\n    halt=exit\n    marker=1\n    halt()\n    marker\n",
+        &[],
+        true,
+    );
+}
+#[test]
+fn canonical_callable_declarations_preserve_reaching_rebindings() {
+    for (body, visited) in [
+        ("    marker=1\n    stop()\n    marker\n", false),
+        (
+            "    stop=lambda:None\n    marker=1\n    stop()\n    marker\n",
+            true,
+        ),
+    ] {
+        declared_contract_tail(&format!("from typing import Callable as Callback, Never as Bottom\ndef f(stop: Callback[[], Bottom]):\n{body}"), &[], visited);
+    }
+    declared_contract_tail("import typing as t\ndef f(factory):\n    stop: t.Callable[..., t.NoReturn]=factory()\n    marker=1\n    stop()\n    marker\n", &[], false);
+    declared_contract_tail("import typing as t\ndef f(factory):\n    stop: t.Callable[..., t.NoReturn]=factory()\n    stop=lambda:None\n    marker=1\n    stop()\n    marker\n", &[], true);
+    declared_contract_tail("from typing import Callable\nclass NoReturn:\n    pass\ndef f(stop:Callable[[],NoReturn]):\n    marker=1\n    stop()\n    marker\n", &[], true);
+}
+
+#[test]
+fn intrinsic_new_constructor_and_inherited_slots_follow_c3() {
+    declared_contract_tail("from typing import Never\nclass C(object):\n    def __init__(self)->Never:\n        raise RuntimeError\ndef f():\n    marker=1\n    C()\n    marker\n", &[], false);
+    declared_contract_tail("from typing import Never\nclass Base:\n    def __new__(cls)->Never:\n        raise RuntimeError\nclass Child(Base):\n    pass\ndef f():\n    marker=1\n    Child()\n    marker\n", &[], false);
+    declared_contract_tail("from typing import Never\nclass Base:\n    def __call__(self)->Never:\n        raise RuntimeError\nclass Child(Base):\n    pass\ndef f():\n    stop=Child()\n    marker=1\n    stop()\n    marker\n", &[], false);
+    declared_contract_tail("from typing import Never\nclass Normal:\n    def __call__(self):\n        return None\nclass NeverBase:\n    def __call__(self)->Never:\n        raise RuntimeError\nclass Child(Normal,NeverBase):\n    pass\ndef f():\n    stop=Child()\n    marker=1\n    stop()\n    marker\n", &[], true);
+}
+
+#[test]
+fn imported_class_alias_and_async_callable_only_terminate_when_awaited() {
+    let module = "from typing import Never\nclass C:\n    async def __call__(self)->Never:\n        raise RuntimeError\n";
+    for (expression, visited) in [("stop()", true), ("await stop()", false)] {
+        declared_contract_tail(&format!("import callbacks as cb\nasync def f():\n    Class=cb.C\n    stop=Class()\n    marker=1\n    {expression}\n    marker\n"), &[("callbacks", module)], visited);
+    }
+}
+
+#[test]
+fn unknown_class_dispatch_never_borrows_an_inherited_terminal_slot() {
+    for class in [
+        "class Meta(type):\n    def __call__(cls):\n        return lambda:None\nclass C(metaclass=Meta):\n    def __call__(self)->Never:\n        raise RuntimeError\n",
+        "class C:\n    def __new__(cls):\n        return lambda:None\n    def __call__(self)->Never:\n        raise RuntimeError\n",
+        "class C:\n    def __getattribute__(self,name):\n        return lambda:None\n    def __call__(self)->Never:\n        raise RuntimeError\n",
+        "class C:\n    @property\n    def __call__(self)->Never:\n        raise RuntimeError\n",
+    ] {
+        declared_contract_tail(&format!("from typing import Never\n{class}def f():\n    stop=C()\n    marker=1\n    stop()\n    marker\n"), &[], true);
+    }
+    declared_contract_tail("from typing import Never\nclass C:\n    def __call__(self)->Never:\n        raise RuntimeError\nC.__call__=lambda self:None\ndef f():\n    stop=C()\n    marker=1\n    stop()\n    marker\n", &[], true);
+    declared_contract_tail("from typing import Never\nclass C:\n    def __new__(cls):\n        return lambda:None\n    def __init__(self)->Never:\n        raise RuntimeError\ndef f():\n    marker=1\n    C()\n    marker\n", &[], true);
+}
+
+#[test]
+fn typed_awaitable_callable_creation_is_normal_and_awaited_result_is_terminal() {
+    for result in ["Awaitable[NoReturn]", "Coroutine[Any,Any,NoReturn]"] {
+        for (expression, visited) in [("stop()", true), ("await stop()", false)] {
+            declared_contract_tail(&format!("from typing import Callable, Awaitable, Coroutine, Any, NoReturn\nasync def f(stop:Callable[[],{result}]):\n    marker=1\n    {expression}\n    marker\n"), &[], visited);
+        }
+    }
+    declared_contract_tail("from typing import Callable, Awaitable\nclass NoReturn:\n    pass\nasync def f(stop:Callable[[],Awaitable[NoReturn]]):\n    marker=1\n    await stop()\n    marker\n", &[], true);
+}
+#[test]
+fn over_limit_intrinsic_base_arguments_do_not_form_a_terminal_class_proof() {
+    let bases = std::iter::repeat_n("object", 1000)
+        .collect::<Vec<_>>()
+        .join(",");
+    declared_contract_tail(&format!("from typing import Never\nclass C({bases}):\n    def __call__(self)->Never:\n        raise RuntimeError\ndef f():\n    stop=C()\n    marker=1\n    stop()\n    marker\n"), &[], true);
+}
+
+#[test]
+fn callable_annotation_aliases_and_quotes_preserve_unknown_authority() {
+    for prefix in [
+        "from typing import Callable, NoReturn\nStop=Callable[[],NoReturn]\nAlias=Stop\n",
+        "from typing import Callable, NoReturn\nStop=\"Callable[[],NoReturn]\"\n",
+    ] {
+        declared_contract_tail(
+            &format!("{prefix}def f(stop:Stop):\n    marker=1\n    stop()\n    marker\n"),
+            &[],
+            false,
+        );
+    }
+    for prefix in [
+        "from typing import Callable, NoReturn\nStop=Callable[[],NoReturn]\nStop=int\n",
+        "from typing import Callable, NoReturn\nif flag:\n    Stop=Callable[[],NoReturn]\n",
+        "from typing import Callable, NoReturn\nStop=Later\nLater=Callable[[],NoReturn]\n",
+        "from typing import Callable, NoReturn\nStop=Other\nOther=Stop\n",
+    ] {
+        declared_contract_tail(
+            &format!("{prefix}def f(stop:Stop):\n    marker=1\n    stop()\n    marker\n"),
+            &[],
+            true,
+        );
+    }
+    for annotation in [
+        "\"Callable[[],NoReturn] garbage\"",
+        "b\"Callable[[],NoReturn]\"",
+        "\"Callable[[], int]\"",
+    ] {
+        declared_contract_tail(&format!("from typing import Callable, NoReturn\ndef f(stop:{annotation}):\n    marker=1\n    stop()\n    marker\n"), &[], true);
+    }
+}
+
+#[test]
+fn paramspec_contract_requires_canonical_static_declaration() {
+    for (prefix, visited) in [
+        ("from typing import Callable, NoReturn, ParamSpec\nP=ParamSpec('P')\n", false),
+        ("from typing import Callable, NoReturn\ndef ParamSpec(name):\n    return object()\nP=ParamSpec('P')\n", true),
+        ("from typing import Callable, NoReturn, ParamSpec\nP=ParamSpec('P')\nP=object()\n", true),
+        ("from typing import Callable, NoReturn, ParamSpec\nif flag:\n    P=ParamSpec('P')\n", true),
+    ] {
+        declared_contract_tail(&format!("{prefix}def f(stop:Callable[P,NoReturn]):\n    marker=1\n    stop()\n    marker\n"), &[], visited);
+    }
+}
+
+#[test]
+fn eager_unknown_class_mapping_does_not_reuse_lexical_annotation_heads() {
+    let mapping = "class Hint:\n    def __class_getitem__(cls,item):\n        return object\nclass Meta(type):\n    @classmethod\n    def __prepare__(mcls,name,bases):\n        return {'Callable':Hint}\n";
+    for (future, header, annotation, visited) in [
+        (
+            "",
+            "class C(metaclass=Meta):",
+            "Callable[[],NoReturn]",
+            true,
+        ),
+        ("", "class C:", "Callable[[],NoReturn]", false),
+        (
+            "",
+            "class C(metaclass=Meta):",
+            "\"Callable[[],NoReturn]\"",
+            false,
+        ),
+        (
+            "from __future__ import annotations\n",
+            "class C(metaclass=Meta):",
+            "Callable[[],NoReturn]",
+            false,
+        ),
+        (
+            "from .__future__ import annotations\n",
+            "class C(metaclass=Meta):",
+            "Callable[[],NoReturn]",
+            true,
+        ),
+    ] {
+        declared_contract_tail(&format!("{future}from typing import Callable, NoReturn\n{mapping}{header}\n    def f(self,stop:{annotation}):\n        marker=1\n        stop()\n        marker\n"), &[], visited);
+    }
+}
+
+#[test]
+fn declared_method_receivers_preserve_mro_and_async_creation() {
+    let classes="from typing import NoReturn\nclass Base:\n    def stop(self)->NoReturn:\n        raise RuntimeError\nclass C(Base):\n    pass\n";
+    declared_contract_tail(
+        &format!("{classes}def f():\n    c=C()\n    marker=1\n    c.stop()\n    marker\n"),
+        &[],
+        false,
+    );
+    for (call, visited) in [("c.stop()", true), ("await c.stop()", false)] {
+        declared_contract_tail(&format!("from typing import NoReturn\nclass C:\n    async def stop(self)->NoReturn:\n        raise RuntimeError\nasync def f():\n    c=C()\n    marker=1\n    {call}\n    marker\n"), &[], visited);
+    }
+    declared_contract_tail("from typing import NoReturn\nclass Base:\n    def stop(self)->NoReturn:\n        raise RuntimeError\nclass C(Base):\n    def stop(self):\n        return None\ndef f():\n    c=C()\n    marker=1\n    c.stop()\n    marker\n", &[], true);
+}
+
+#[test]
+fn declared_methods_refuse_changed_descriptors_and_receivers() {
+    for decorator in ["property", "wrapper", "staticmethod"] {
+        let prefix = if decorator == "staticmethod" {
+            "def staticmethod(fn):\n    return lambda:None\n"
+        } else if decorator == "wrapper" {
+            "def wrapper(fn):\n    return lambda:None\n"
+        } else {
+            ""
+        };
+        declared_contract_tail(&format!("from typing import NoReturn\n{prefix}class C:\n    @{decorator}\n    def stop(self)->NoReturn:\n        raise RuntimeError\ndef f():\n    c=C()\n    marker=1\n    c.stop()\n    marker\n"), &[], true);
+    }
+    for body in [
+        "    c=C()\n    c.stop=lambda:None\n",
+        "    c=C()\n    c=object()\n",
+    ] {
+        declared_contract_tail(&format!("from typing import NoReturn\nclass C:\n    def stop(self)->NoReturn:\n        raise RuntimeError\ndef f():\n{body}    marker=1\n    c.stop()\n    marker\n"), &[], true);
+    }
+    declared_contract_tail("from typing import NoReturn\nclass C:\n    def __new__(cls):\n        return object()\n    def stop(self)->NoReturn:\n        raise RuntimeError\ndef f():\n    c=C()\n    marker=1\n    c.stop()\n    marker\n", &[], true);
+}
+
+#[test]
+fn typed_and_inline_method_receivers_preserve_unknown_authority() {
+    for source in [
+        "from typing import NoReturn\nclass C:\n    def stop(self)->NoReturn:\n        raise RuntimeError\ndef f(c:C):\n    c=object()\n    marker=1\n    c.stop()\n    marker\n",
+        "from typing import NoReturn\nclass C:\n    def __new__(cls):\n        return object()\n    def stop(self)->NoReturn:\n        raise RuntimeError\ndef f():\n    marker=1\n    C().stop()\n    marker\n",
+        "from typing import NoReturn\nclass C:\n    def stop(self)->NoReturn:\n        raise RuntimeError\ndef f():\n    C=lambda:object()\n    marker=1\n    C().stop()\n    marker\n",
+        "from typing import NoReturn\nclass C:\n    def stop(self)->NoReturn:\n        raise RuntimeError\ndef f():\n    c=C()\n    halt=c.stop\n    halt=lambda:None\n    marker=1\n    halt()\n    marker\n",
+    ] { declared_contract_tail(source,&[],true); }
+}

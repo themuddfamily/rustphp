@@ -8,6 +8,7 @@
 //! awaited (`PyAsyncCall`).
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use rustpy_core::{Severity, TextRange, TextSize};
@@ -44,6 +45,37 @@ pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
 /// `raise`, `break`, `continue` or a call that never returns).
 type Flow = Option<Vec<bool>>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ExitReason {
+    Break(TextSize),
+    Continue(TextSize),
+    Return,
+    Raise,
+}
+
+fn merge_completion(
+    channels: &mut HashMap<ExitReason, Vec<bool>>,
+    reason: ExitReason,
+    state: Vec<bool>,
+) {
+    if let Some(previous) = channels.get_mut(&reason) {
+        for (previous, current) in previous.iter_mut().zip(state) {
+            *previous &= current;
+        }
+    } else {
+        channels.insert(reason, state);
+    }
+}
+
+fn merge_completions(
+    into: &mut HashMap<ExitReason, Vec<bool>>,
+    from: HashMap<ExitReason, Vec<bool>>,
+) {
+    for (reason, state) in from {
+        merge_completion(into, reason, state);
+    }
+}
+
 fn meet(a: Flow, b: Flow) -> Flow {
     match (a, b) {
         (None, x) | (x, None) => x,
@@ -51,46 +83,33 @@ fn meet(a: Flow, b: Flow) -> Flow {
     }
 }
 
-/// Calls that never return although their stubs may not say so.
-const NO_RETURN_CALLS: &[&str] = &[
-    "sys.exit",
-    "exit",
-    "quit",
-    "os._exit",
-    "os.abort",
-    "pytest.fail",
-    "pytest.skip",
-    "pytest.exit",
-    "pytest.xfail",
-    "self.fail",
-    "self.skipTest",
-    "assert_never",
-    "typing.assert_never",
-    "typing_extensions.assert_never",
-];
-
 /// Functions known to never return, by definition (file, range).
 type ExitCache = std::cell::RefCell<HashMap<(rustpy_core::FileId, TextRange), bool>>;
+type MemberMutationCache =
+    std::cell::RefCell<HashMap<rustpy_core::FileId, (Arc<FileInfo>, HashSet<SmolStr>)>>;
 
 struct Unbound<'a, 'b> {
     inf: &'b Inferer<'a>,
     file: &'b Arc<FileInfo>,
     locals: HashMap<SmolStr, usize>,
-    /// Break states of the enclosing loops.
-    loops: Vec<Vec<Vec<bool>>>,
-    /// Per enclosing `try`: the meet of the states at the points where an
-    /// exception may leave its body (where its handlers start), and of the
-    /// parts its `finally` covers.
-    raises: Vec<Flow>,
+    /// Lexical loop targets; finally may contain additional nested loops.
+    loops: Vec<TextSize>,
+    /// Finite completion channels, merged only by reason and exact loop target.
+    abrupt: HashMap<ExitReason, Vec<bool>>,
     /// Off while a block is analysed a second time (`finally`).
     report: bool,
     reports: Vec<(TextRange, SmolStr)>,
     /// Nesting of "does this called function ever return?" analyses.
     depth: usize,
     /// Whether calls are inferred to find the ones that never return (beyond
-    /// [`NO_RETURN_CALLS`]); costly, so only when a cheap pass found problems.
+    /// proven cheap terminal candidates); costly, so only when a cheap pass found problems.
     infer_exits: bool,
     exits: &'b ExitCache,
+    member_cache: &'b MemberMutationCache,
+    mutated_terminal_members: HashSet<SmolStr>,
+    annotated_functions: HashSet<SmolStr>,
+    comprehension_bound: Vec<HashSet<String>>,
+    class_outer_locals: Vec<HashMap<SmolStr, usize>>,
 }
 
 /// Definite assignment of the locals of every function: a read of a local
@@ -98,6 +117,9 @@ struct Unbound<'a, 'b> {
 fn unbound_locals(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, sink: &mut Sink) {
     let mut seen: HashSet<TextRange> = HashSet::new();
     let exits = ExitCache::default();
+    let member_cache = MemberMutationCache::default();
+    let mutated_terminal_members = mutated_terminal_members(root);
+    let annotated_functions = annotated_function_names(root);
     for f in root.descendants().filter_map(ast::FuncDef::cast) {
         let Some(scope) = file.scopes.scope_for_node(f.syntax().text_range()) else {
             continue;
@@ -146,12 +168,17 @@ fn unbound_locals(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, si
                 file,
                 locals: locals.clone(),
                 loops: Vec::new(),
-                raises: Vec::new(),
+                abrupt: HashMap::new(),
                 report: true,
                 reports: Vec::new(),
                 depth: 0,
                 infer_exits,
                 exits: &exits,
+                member_cache: &member_cache,
+                mutated_terminal_members: mutated_terminal_members.clone(),
+                annotated_functions: annotated_functions.clone(),
+                comprehension_bound: Vec::new(),
+                class_outer_locals: Vec::new(),
             };
             // The function ends after its body: whether the last statement returns does not matter.
             a.block(Some(body.clone()), Some(state.clone()), false);
@@ -180,18 +207,137 @@ fn nested_nonlocals(file: &FileInfo, scope: ScopeId) -> HashSet<SmolStr> {
     let mut stack: Vec<ScopeId> = file.scopes.scope(scope).children.clone();
     while let Some(s) = stack.pop() {
         let sc = file.scopes.scope(s);
-        out.extend(sc.nonlocals.iter().cloned());
+        // Class suites execute now; their explicit nonlocal stores/deletes are
+        // projected during this walk. Deferred function writes stay conservative.
+        if sc.kind != ScopeKind::Class {
+            out.extend(sc.nonlocals.iter().cloned());
+        }
         stack.extend(sc.children.iter().copied());
     }
     out
 }
 
 /// `Some(true)` / `Some(false)` for conditions that are constant (`while True:`, `if 0:`).
-fn static_truth(cond: Option<ast::Expr>) -> Option<bool> {
-    let text = cond?.syntax().text().to_string();
-    match text.trim() {
-        "True" | "1" => Some(true),
-        "False" | "0" | "None" => Some(false),
+fn literal_integer(expression: &ast::Expr, depth: usize) -> Option<i128> {
+    if depth > 4 {
+        return None;
+    }
+    match expression.clone().unparen() {
+        ast::Expr::Literal(literal) => {
+            let token = literal.token()?;
+            match token.text() {
+                "True" => return Some(1),
+                "False" => return Some(0),
+                _ => {}
+            }
+            if token.kind() != SyntaxKind::INT_NUMBER || token.text().len() > 128 {
+                return None;
+            }
+            let text = token.text().replace('_', "");
+            let (radix, digits) = if let Some(digits) =
+                text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"))
+            {
+                (16, digits)
+            } else if let Some(digits) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O"))
+            {
+                (8, digits)
+            } else if let Some(digits) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B"))
+            {
+                (2, digits)
+            } else {
+                (10, text.as_str())
+            };
+            i128::from_str_radix(digits, radix).ok()
+        }
+        ast::Expr::Unary(unary) => {
+            let value = literal_integer(&unary.operand()?, depth + 1)?;
+            match unary.op()?.text() {
+                "+" => Some(value),
+                "-" => value.checked_neg(),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+// Classify only built-in numeric literals and their safe unary operations.
+// No operator is invoked and no user operand is assumed non-raising.
+fn literal_numeric_kind(expression: &ast::Expr, depth: usize) -> Option<bool> {
+    if depth >= 64 {
+        return None;
+    }
+    match expression.clone().unparen() {
+        ast::Expr::Literal(literal) => {
+            let token = literal.token()?;
+            match token.kind() {
+                SyntaxKind::INT_NUMBER => Some(true),
+                SyntaxKind::FLOAT_NUMBER | SyntaxKind::COMPLEX_NUMBER => Some(false),
+                _ if matches!(token.text(), "True" | "False") => Some(true),
+                _ => None,
+            }
+        }
+        ast::Expr::Unary(unary) => {
+            let integral = literal_numeric_kind(&unary.operand()?, depth + 1)?;
+            match unary.op()?.text() {
+                "+" | "-" => Some(integral),
+                "~" if integral => Some(true),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn constant_comparison(left: &ast::Expr, operator: &str, right: &ast::Expr) -> Option<bool> {
+    let (left, right) = (literal_integer(left, 0)?, literal_integer(right, 0)?);
+    Some(match operator {
+        "==" => left == right,
+        "!=" => left != right,
+        "<" => left < right,
+        "<=" => left <= right,
+        ">" => left > right,
+        ">=" => left >= right,
+        _ => return None,
+    })
+}
+fn statically_empty(expression: &ast::Expr) -> bool {
+    match expression.clone().unparen() {
+        ast::Expr::Tuple(tuple) => tuple.elements().next().is_none(),
+        ast::Expr::List(list) => list.elements().next().is_none(),
+        ast::Expr::Set(set) => set.elements().next().is_none(),
+        ast::Expr::Dict(dict) => dict.items().next().is_none() && dict.unpacks().next().is_none(),
+        ast::Expr::String(string) => {
+            usize::from(string.syntax().text_range().len()) <= 1024 && string.value().is_empty()
+        }
+        _ => false,
+    }
+}
+
+fn static_truth(condition: Option<ast::Expr>) -> Option<bool> {
+    static_truth_at(condition, 0)
+}
+
+fn static_truth_at(condition: Option<ast::Expr>, depth: usize) -> Option<bool> {
+    if depth >= 64 {
+        return None;
+    }
+    let condition = condition?.unparen();
+    if let Some(integer) = literal_integer(&condition, 0) {
+        return Some(integer != 0);
+    }
+    if statically_empty(&condition) {
+        return Some(false);
+    }
+    match condition {
+        ast::Expr::Literal(literal)
+            if literal.token().is_some_and(|token| token.text() == "None") =>
+        {
+            Some(false)
+        }
+        ast::Expr::Not(not) => static_truth_at(not.operand(), depth + 1).map(|truth| !truth),
+        ast::Expr::String(string) if usize::from(string.syntax().text_range().len()) <= 1024 => {
+            Some(!string.value().is_empty())
+        }
         _ => None,
     }
 }
@@ -221,12 +367,34 @@ fn is_constant(e: &SyntaxNode) -> bool {
     }
 }
 
-/// Whether an exception may leave `s` (or `s` jumps out of the block, which
-/// also passes through `finally`): everything but `pass`, declarations and
-/// names bound to constants.
+/// Whether evaluating the operation may raise before its stores complete.
+/// Abrupt return/break/continue are separate channels, never caught exceptions.
 fn may_raise(s: &ast::Stmt) -> bool {
     match s {
-        ast::Stmt::Pass(_) | ast::Stmt::Global(_) | ast::Stmt::Nonlocal(_) => false,
+        ast::Stmt::Pass(_)
+        | ast::Stmt::Global(_)
+        | ast::Stmt::Nonlocal(_)
+        | ast::Stmt::Break(_)
+        | ast::Stmt::Continue(_)
+        | ast::Stmt::Try(_) => false,
+        ast::Stmt::Return(statement) => statement
+            .value()
+            .is_some_and(|value| !is_constant(value.syntax())),
+        ast::Stmt::If(statement) => statement
+            .condition()
+            .is_some_and(|value| !is_constant(value.syntax())),
+        ast::Stmt::While(statement) => statement
+            .condition()
+            .is_some_and(|value| !is_constant(value.syntax())),
+        ast::Stmt::For(statement) => {
+            !(matches!(statement.target(), Some(ast::Expr::Name(_)))
+                && statement.iter().is_some_and(|iterator| {
+                    matches!(
+                        iterator.syntax().kind(),
+                        SyntaxKind::TUPLE_EXPR | SyntaxKind::LIST_EXPR
+                    ) && is_constant(iterator.syntax())
+                }))
+        }
         ast::Stmt::Assign(a) => {
             !(a.targets().iter().all(|t| matches!(t, ast::Expr::Name(_)))
                 && a.value().is_some_and(|v| is_constant(v.syntax())))
@@ -240,7 +408,7 @@ fn may_raise(s: &ast::Stmt) -> bool {
     }
 }
 
-/// Last names of the [`NO_RETURN_CALLS`] (a cheap first check).
+/// Cheap candidate names; spelling alone is never termination authority.
 const NO_RETURN_NAMES: &[&str] = &[
     "exit",
     "quit",
@@ -253,33 +421,353 @@ const NO_RETURN_NAMES: &[&str] = &[
     "assert_never",
 ];
 
-/// `sys.exit()`, `os._exit()`, `pytest.fail()`, …: known by name never to return.
-fn is_no_return_call(e: &ast::Expr) -> bool {
-    let ast::Expr::Call(call) = e else {
+/// Select only likely terminal calls for the inexpensive signature check.
+fn is_terminal_candidate(e: &ast::Expr, annotated_functions: &HashSet<SmolStr>) -> bool {
+    let ast::Expr::Call(call) = e.clone().unparen() else {
         return false;
     };
     let Some(callee) = call.callee() else {
         return false;
     };
-    let last = match &callee {
+    let last = match &callee.unparen() {
         ast::Expr::Name(n) => n.name_text(),
         ast::Expr::Attribute(a) => a.attr_text(),
         _ => return false,
     };
-    if !NO_RETURN_NAMES.contains(&last.as_str()) {
+    if !NO_RETURN_NAMES.contains(&last.as_str()) && !annotated_functions.contains(last.as_str()) {
         return false;
     }
-    let text: String = callee
-        .syntax()
-        .text()
-        .to_string()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    NO_RETURN_CALLS.contains(&text.as_str())
+    true
+}
+
+/// Conservatively retire a stub-member fallback when any explicit store or
+/// delete can replace that member. Semantic reaching-call proofs remain separate.
+fn irrefutable_pattern(pattern: &SyntaxNode) -> bool {
+    match pattern.kind() {
+        SyntaxKind::MATCH_WILDCARD_PATTERN | SyntaxKind::MATCH_CAPTURE_PATTERN => true,
+        SyntaxKind::MATCH_AS_PATTERN | SyntaxKind::MATCH_GROUP_PATTERN => pattern
+            .children()
+            .find(|child| !ast::Expr::can_cast(child.kind()))
+            .is_some_and(|child| irrefutable_pattern(&child)),
+        SyntaxKind::MATCH_OR_PATTERN => pattern.children().any(|child| irrefutable_pattern(&child)),
+        _ => false,
+    }
+}
+
+fn capture_only_pattern(pattern: &SyntaxNode) -> bool {
+    match pattern.kind() {
+        SyntaxKind::MATCH_WILDCARD_PATTERN | SyntaxKind::MATCH_CAPTURE_PATTERN => true,
+        SyntaxKind::MATCH_AS_PATTERN | SyntaxKind::MATCH_GROUP_PATTERN => {
+            pattern.children().next().is_some()
+                && pattern.children().all(|child| capture_only_pattern(&child))
+        }
+        _ => false,
+    }
+}
+
+fn annotated_function_names(root: &SyntaxNode) -> HashSet<SmolStr> {
+    root.descendants()
+        .filter_map(ast::FuncDef::cast)
+        .filter(|function| function.return_annotation().is_some())
+        .map(|function| SmolStr::new(function.name_text()))
+        .collect()
+}
+
+fn mutated_terminal_members(root: &SyntaxNode) -> HashSet<SmolStr> {
+    let mut members = HashSet::new();
+    for statement in root.descendants().filter_map(ast::Stmt::cast) {
+        let targets: Vec<ast::Expr> = match statement {
+            ast::Stmt::Assign(a) => a.targets(),
+            ast::Stmt::AnnAssign(a) if a.value().is_some() => a.target().into_iter().collect(),
+            ast::Stmt::AugAssign(a) => a.target().into_iter().collect(),
+            ast::Stmt::Del(a) => a.targets(),
+            _ => continue,
+        };
+        for target in targets {
+            for attribute in target
+                .syntax()
+                .descendants()
+                .filter_map(ast::AttributeExpr::cast)
+            {
+                members.insert(attribute.attr_text().into());
+            }
+        }
+    }
+    members
 }
 
 impl Unbound<'_, '_> {
+    fn inferred_terminal_member_retired(&self, callee: &ast::Expr) -> bool {
+        matches!(callee.clone().unparen(), ast::Expr::Attribute(attribute)
+            if self.mutated_terminal_members.contains(attribute.attr_text().as_str()))
+    }
+
+    // A reflected method signature cannot prove lookup authority when a class
+    // decorator replaces the class or an instance lookup hook replaces members.
+    fn terminal_receiver_is_static(&self, callee: &ast::Expr) -> bool {
+        let ast::Expr::Attribute(attribute) = callee.clone().unparen() else {
+            return true;
+        };
+        let Some(object) = attribute.object() else {
+            return false;
+        };
+        let receiver = self.inf.type_of_expr(self.file, &object);
+        let Some(class) = receiver.class_ref() else {
+            // Module functions retain their separate canonical import proof.
+            return !matches!(
+                self.inf.type_of_expr(self.file, callee),
+                Type::BoundMethod(_, _)
+            );
+        };
+        let instance = !matches!(receiver, Type::Class(_, _));
+        let intrinsic_object = self.inf.builtin_class("object").filter(|object| {
+            self.inf.db.file(object.file).is_some_and(|file| {
+                file.is_stub && file.path == Path::new("<typeshed>/builtins.pyi")
+            })
+        });
+        self.inf.mro(class).iter().all(|base| {
+            // Bundled object has a typing-only @disjoint_base decorator. Its
+            // intrinsic lookup/construction is not a user class transformation.
+            if intrinsic_object.as_ref() == Some(base) {
+                return true;
+            }
+            self.inf.class_info(base).is_some_and(|info| {
+                info.decorators.is_empty()
+                    && !info.keywords.iter().any(|(name, _)| name == "metaclass")
+                    && (!instance
+                        || (!info.members.contains_key("__getattribute__")
+                            && !info.members.contains_key("__getattr__")
+                            && !info.members.contains_key("__new__")))
+            })
+        })
+    }
+
+    fn containing_classes_are_static(function: &ast::FuncDef) -> bool {
+        function
+            .syntax()
+            .ancestors()
+            .filter_map(ast::ClassDef::cast)
+            .all(|class| {
+                class.decorators().next().is_none()
+                    && class.arguments().is_none_or(|arguments| {
+                        !arguments.keywords().any(|keyword| {
+                            keyword
+                                .name()
+                                .is_some_and(|name| name.text() == "metaclass")
+                        })
+                    })
+            })
+    }
+
+    fn decorator_terminates(&self, decorator: &ast::Expr) -> bool {
+        if self.inferred_terminal_member_retired(decorator)
+            || !self.terminal_receiver_is_static(decorator)
+        {
+            return false;
+        }
+        // The implicit invocation receives the newly created definition. Only
+        // an actual undecorated synchronous canonical Never declaration proves
+        // that invocation terminal; evaluating the decorator expression is separate.
+        match self.inf.type_of_expr(self.file, decorator) {
+            Type::Function(signature) | Type::BoundMethod(signature, _) => {
+                !signature.is_async
+                    && matches!(signature.ret, Type::Never)
+                    && self.canonical_never_signature(&signature)
+            }
+            _ => false,
+        }
+    }
+
+    fn annotations_deferred(&self) -> bool {
+        self.file
+            .parse
+            .syntax_node()
+            .children()
+            .filter_map(ast::ImportFromStmt::cast)
+            .any(|import| {
+                import.module_path() == "__future__"
+                    && import.aliases().any(|alias| alias.name() == "annotations")
+            })
+    }
+
+    fn is_no_return_call(&self, expression: &ast::Expr) -> bool {
+        let expression = expression.clone().unparen();
+        if !matches!(expression, ast::Expr::Call(_) | ast::Expr::Await(_)) {
+            return false;
+        }
+        // This proof is produced at the exact statement using semantic reaching
+        // bindings and captured canonical import authority, not source spelling.
+        if self.inf.call_terminates(self.file, &expression) {
+            return true;
+        }
+        // Scope flow is cached by the Inferer; only candidate signatures require
+        // inference. A genuine named NoReturn call need not be the last statement.
+        if !is_terminal_candidate(&expression, &self.annotated_functions) {
+            return false;
+        }
+        let ast::Expr::Call(call) = expression else {
+            return false;
+        };
+        let Some(callee) = call.callee() else {
+            return false;
+        };
+        if self.inferred_terminal_member_retired(&callee)
+            || !self.terminal_receiver_is_static(&callee)
+        {
+            return false;
+        }
+        // Live canonical sys/os stubs and genuine typed methods remain useful.
+        // Do not recursively inspect function bodies in this cheap candidate path.
+        match self.inf.type_of_expr(self.file, &callee) {
+            Type::Function(signature) | Type::BoundMethod(signature, _) => {
+                !signature.is_async
+                    && matches!(signature.ret, Type::Never)
+                    && self.canonical_never_signature(&signature)
+            }
+            _ => false,
+        }
+    }
+
+    fn canonical_never_definition(&self, definition: rustpy_semantic::infer::Definition) -> bool {
+        let definition = self.inf.follow_imports(definition);
+        let Some(module) = definition.file.module_name.as_deref() else {
+            return false;
+        };
+        matches!(module, "typing" | "typing_extensions")
+            && matches!(definition.binding().name.as_str(), "Never" | "NoReturn")
+            && definition.file.is_stub
+            && definition.file.path == Path::new(&format!("<typeshed>/{module}.pyi"))
+            && self
+                .inf
+                .db
+                .module(module)
+                .is_some_and(|current| Arc::ptr_eq(&current, &definition.file))
+    }
+
+    fn file_member_mutations(&self, file: &Arc<FileInfo>) -> HashSet<SmolStr> {
+        let mut cache = self.member_cache.borrow_mut();
+        let entry = cache.entry(file.id).or_insert_with(|| {
+            (
+                file.clone(),
+                mutated_terminal_members(&file.parse.syntax_node()),
+            )
+        });
+        if !Arc::ptr_eq(&entry.0, file) {
+            *entry = (
+                file.clone(),
+                mutated_terminal_members(&file.parse.syntax_node()),
+            );
+        }
+        entry.1.clone()
+    }
+
+    fn canonical_never_signature(&self, signature: &rustpy_semantic::types::Signature) -> bool {
+        let Some(definition) = &signature.def else {
+            return false;
+        };
+        let Some(file) = self.inf.db.file(definition.file) else {
+            return false;
+        };
+        let Some(function) = func_def_with_range(&file.parse.syntax_node(), definition.range)
+        else {
+            return false;
+        };
+        if function.is_async()
+            || function.decorators().next().is_some()
+            || !Self::containing_classes_are_static(&function)
+        {
+            return false;
+        }
+        let Some(annotation) = function.return_annotation().map(ast::Expr::unparen) else {
+            return false;
+        };
+        // Annotation member stores can invalidate even an unchanged bundled
+        // declaration. Inspect the defining file, including imported functions.
+        let annotation_members = self.file_member_mutations(&file);
+        if annotation_members.contains("Never") || annotation_members.contains("NoReturn") {
+            return false;
+        }
+        match annotation {
+            ast::Expr::Name(name) => {
+                let scope = file
+                    .scopes
+                    .reference_at(name.syntax().text_range().start())
+                    .map(|reference| reference.scope)
+                    .unwrap_or_else(|| file.scopes.scope_at(name.syntax().text_range().start()));
+                file.scopes
+                    .resolve(scope, &name.name_text())
+                    .is_some_and(|bindings| {
+                        !bindings.is_empty()
+                            && bindings.iter().all(|binding| {
+                                self.canonical_never_definition(
+                                    rustpy_semantic::infer::Definition {
+                                        file: file.clone(),
+                                        binding: *binding,
+                                    },
+                                )
+                            })
+                    })
+            }
+            ast::Expr::Attribute(attribute) => {
+                let Some(ast::Expr::Name(name)) = attribute.object().map(ast::Expr::unparen) else {
+                    return false;
+                };
+                let scope = file
+                    .scopes
+                    .reference_at(name.syntax().text_range().start())
+                    .map(|reference| reference.scope)
+                    .unwrap_or_else(|| file.scopes.scope_at(name.syntax().text_range().start()));
+                if !file
+                    .scopes
+                    .resolve(scope, &name.name_text())
+                    .is_some_and(|bindings| {
+                        !bindings.is_empty()
+                            && bindings.iter().all(|binding| {
+                                matches!(file.scopes.binding(*binding).kind, BindingKind::Import(_))
+                            })
+                    })
+                {
+                    return false;
+                }
+                let Type::Module(module) = self.inf.type_of_expr(&file, &ast::Expr::Name(name))
+                else {
+                    return false;
+                };
+                self.inf
+                    .db
+                    .file(module)
+                    .and_then(|module| {
+                        self.inf
+                            .resolve_in_module(&module, &attribute.attr_text(), 0)
+                    })
+                    .is_some_and(|definition| self.canonical_never_definition(definition))
+            }
+            _ => false,
+        }
+    }
+
+    fn operation_may_raise(&self, statement: &ast::Stmt, _state: &[bool]) -> bool {
+        // Expression evaluators own their actual operation points. Do not add
+        // a fictitious pre-RHS exception before earlier arguments/walrus stores.
+        !matches!(
+            statement,
+            ast::Stmt::Expr(_)
+                | ast::Stmt::Assign(_)
+                | ast::Stmt::AugAssign(_)
+                | ast::Stmt::AnnAssign(_)
+                | ast::Stmt::Return(_)
+                | ast::Stmt::Raise(_)
+                | ast::Stmt::Assert(_)
+                | ast::Stmt::If(_)
+                | ast::Stmt::While(_)
+                | ast::Stmt::For(_)
+                | ast::Stmt::With(_)
+                | ast::Stmt::Match(_)
+                | ast::Stmt::FuncDef(_)
+                | ast::Stmt::ClassDef(_)
+        ) && may_raise(statement)
+    }
+
     fn assign(&self, name: &str, st: &mut [bool]) {
         if let Some(i) = self.locals.get(name) {
             st[*i] = true;
@@ -322,13 +810,14 @@ impl Unbound<'_, '_> {
             // can change the outcome: some local is still unassigned, or this
             // is the "does it ever return?" analysis of a called function.
             let last = stmts.peek().is_none();
-            if is_no_return_call(&x)
+            if self.is_no_return_call(&x)
                 || (self.infer_exits
                     && last
                     && tail
                     && (self.depth > 0 || cur.contains(&false))
                     && self.never_returns(&x))
             {
+                merge_completion(&mut self.abrupt, ExitReason::Raise, cur.clone());
                 return None;
             }
         }
@@ -337,83 +826,127 @@ impl Unbound<'_, '_> {
 
     fn stmt(&mut self, s: &ast::Stmt, st: Flow) -> Flow {
         let mut cur = st?;
-        // An exception here leaves the enclosing `try` bodies in this state.
-        if !self.raises.is_empty() && may_raise(s) {
-            for r in &mut self.raises {
-                *r = meet(r.take(), Some(cur.clone()));
-            }
+        // Preserve the state BEFORE the operation can fail. Compound try owns
+        // its own predecessors, rather than fabricating an exception at entry.
+        if self.operation_may_raise(s, &cur) {
+            merge_completion(&mut self.abrupt, ExitReason::Raise, cur.clone());
         }
         match s {
             ast::Stmt::Expr(e) => {
                 if let Some(x) = e.expr() {
-                    self.expr(x.syntax(), &mut cur);
+                    if !self.expr(x.syntax(), &mut cur) {
+                        return None;
+                    }
                 }
             }
             ast::Stmt::Assign(a) => {
                 if let Some(v) = a.value() {
-                    self.expr(v.syntax(), &mut cur);
+                    if !self.expr(v.syntax(), &mut cur) {
+                        return None;
+                    }
                 }
                 for t in a.targets() {
-                    self.target(&t, &mut cur);
+                    if !self.target(&t, &mut cur) {
+                        return None;
+                    }
                 }
             }
             ast::Stmt::AugAssign(a) => {
                 if let Some(t) = a.target() {
-                    self.expr(t.syntax(), &mut cur);
+                    if !self.expr(t.syntax(), &mut cur) {
+                        return None;
+                    }
                 }
                 if let Some(v) = a.value() {
-                    self.expr(v.syntax(), &mut cur);
+                    if !self.expr(v.syntax(), &mut cur) {
+                        return None;
+                    }
                 }
                 if let Some(ast::Expr::Name(n)) = a.target() {
                     self.assign(&n.name_text(), &mut cur);
                 }
             }
-            ast::Stmt::AnnAssign(a) => {
-                // Annotations of local variables are not evaluated.
-                match (a.value(), a.target()) {
-                    (Some(v), Some(t)) => {
-                        self.expr(v.syntax(), &mut cur);
-                        self.target(&t, &mut cur);
+            ast::Stmt::AnnAssign(assignment) => {
+                // Local annotations do not evaluate; without a RHS a name,
+                // including a parenthesized one, is not loaded or stored.
+                if let Some(value) = assignment.value() {
+                    if !self.expr(value.syntax(), &mut cur) {
+                        return None;
                     }
-                    (None, Some(t)) if !matches!(t, ast::Expr::Name(_)) => {
-                        self.expr(t.syntax(), &mut cur)
+                    if let Some(target) = assignment.target() {
+                        if !self.target(&target, &mut cur) {
+                            return None;
+                        }
                     }
-                    _ => {}
+                } else if let Some(target) = assignment.target() {
+                    if !self.annotation_target(&target, &mut cur) {
+                        return None;
+                    }
                 }
             }
             ast::Stmt::Return(r) => {
                 if let Some(v) = r.value() {
-                    self.expr(v.syntax(), &mut cur);
+                    if !self.expr(v.syntax(), &mut cur) {
+                        return None;
+                    }
                 }
+                merge_completion(&mut self.abrupt, ExitReason::Return, cur);
                 return None;
             }
             ast::Stmt::Raise(r) => {
                 for e in [r.exception(), r.cause()].into_iter().flatten() {
-                    self.expr(e.syntax(), &mut cur);
+                    if !self.expr(e.syntax(), &mut cur) {
+                        return None;
+                    }
                 }
+                merge_completion(&mut self.abrupt, ExitReason::Raise, cur);
                 return None;
             }
             ast::Stmt::Break(_) => {
-                if let Some(l) = self.loops.last_mut() {
-                    l.push(cur);
+                if let Some(target) = self.loops.last().copied() {
+                    merge_completion(&mut self.abrupt, ExitReason::Break(target), cur);
                 }
                 return None;
             }
-            ast::Stmt::Continue(_) => return None,
+            ast::Stmt::Continue(_) => {
+                if let Some(target) = self.loops.last().copied() {
+                    merge_completion(&mut self.abrupt, ExitReason::Continue(target), cur);
+                }
+                return None;
+            }
             ast::Stmt::Pass(_) | ast::Stmt::Global(_) | ast::Stmt::Nonlocal(_) => {}
             ast::Stmt::Del(d) => {
                 for t in d.targets() {
                     match &t {
                         ast::Expr::Name(n) => self.unassign(&n.name_text(), &mut cur),
-                        other => self.expr(other.syntax(), &mut cur),
+                        other => {
+                            if !self.expr(other.syntax(), &mut cur) {
+                                return None;
+                            }
+                        }
                     }
                 }
             }
-            ast::Stmt::Assert(a) => {
-                for e in [a.test(), a.message()].into_iter().flatten() {
-                    self.expr(e.syntax(), &mut cur);
+            ast::Stmt::Assert(assertion) => {
+                if let Some(test) = assertion.test() {
+                    if !self.expr(test.syntax(), &mut cur) {
+                        return None;
+                    }
                 }
-                if static_truth(a.test()) == Some(false) {
+                let truth = static_truth(assertion.test());
+                if truth != Some(true) {
+                    let mut failure = cur.clone();
+                    if truth.is_none() {
+                        merge_completion(&mut self.abrupt, ExitReason::Raise, failure.clone());
+                    }
+                    if assertion
+                        .message()
+                        .is_none_or(|message| self.expr(message.syntax(), &mut failure))
+                    {
+                        merge_completion(&mut self.abrupt, ExitReason::Raise, failure);
+                    }
+                }
+                if truth == Some(false) {
                     return None;
                 }
             }
@@ -438,35 +971,126 @@ impl Unbound<'_, '_> {
             ast::Stmt::With(w) => {
                 for item in w.items() {
                     if let Some(c) = item.context_expr() {
-                        self.expr(c.syntax(), &mut cur);
+                        if !self.expr(c.syntax(), &mut cur) {
+                            return None;
+                        }
                     }
+                    merge_completion(&mut self.abrupt, ExitReason::Raise, cur.clone());
                     if let Some(t) = item.target() {
-                        self.target(&t, &mut cur);
+                        if !self.target(&t, &mut cur) {
+                            return None;
+                        }
                     }
                 }
                 return self.block(w.body(), Some(cur), true);
             }
             ast::Stmt::FuncDef(f) => {
-                for d in f.decorators().filter_map(|d| d.expr()) {
-                    self.expr(d.syntax(), &mut cur);
+                let decorators: Vec<_> = f
+                    .decorators()
+                    .filter_map(|decorator| decorator.expr())
+                    .collect();
+                // Capture decorators before defaults/annotations can rebind their names.
+                let terminal_decorators: Vec<_> = decorators
+                    .iter()
+                    .map(|decorator| self.decorator_terminates(decorator))
+                    .collect();
+                for decorator in &decorators {
+                    if !self.expr(decorator.syntax(), &mut cur) {
+                        return None;
+                    }
                 }
-                for p in f
+                let parameters: Vec<_> = f
                     .params()
                     .into_iter()
-                    .flat_map(|p| p.params().collect::<Vec<_>>())
-                {
-                    if let Some(d) = p.default() {
-                        self.expr(d.syntax(), &mut cur);
+                    .flat_map(|parameters| parameters.params().collect::<Vec<_>>())
+                    .collect();
+                for parameter in &parameters {
+                    if let Some(default) = parameter.default() {
+                        if !self.expr(default.syntax(), &mut cur) {
+                            return None;
+                        }
+                    }
+                }
+                if !self.annotations_deferred() {
+                    for parameter in &parameters {
+                        if let Some(annotation) = parameter.annotation() {
+                            if !self.expr(annotation.syntax(), &mut cur) {
+                                return None;
+                            }
+                        }
+                    }
+                    if let Some(annotation) = f.return_annotation() {
+                        if !self.expr(annotation.syntax(), &mut cur) {
+                            return None;
+                        }
+                    }
+                }
+                // PEP 695 bounds/defaults remain lazy; do not descend type_params.
+                for terminal in terminal_decorators.into_iter().rev() {
+                    merge_completion(&mut self.abrupt, ExitReason::Raise, cur.clone());
+                    if terminal {
+                        return None;
                     }
                 }
                 self.assign(&f.name_text(), &mut cur);
             }
             ast::Stmt::ClassDef(c) => {
-                for d in c.decorators().filter_map(|d| d.expr()) {
-                    self.expr(d.syntax(), &mut cur);
+                let decorators: Vec<_> = c
+                    .decorators()
+                    .filter_map(|decorator| decorator.expr())
+                    .collect();
+                let terminal_decorators: Vec<_> = decorators
+                    .iter()
+                    .map(|decorator| self.decorator_terminates(decorator))
+                    .collect();
+                for decorator in &decorators {
+                    if !self.expr(decorator.syntax(), &mut cur) {
+                        return None;
+                    }
                 }
-                if let Some(args) = c.arguments() {
-                    self.expr(args.syntax(), &mut cur);
+                if let Some(arguments) = c.arguments() {
+                    if !self.expr(arguments.syntax(), &mut cur) {
+                        return None;
+                    }
+                }
+                // Class namespace stores do not STORE_FAST into the enclosing
+                // function. Keep stable state indices and temporarily restrict
+                // its name map to cells the class actually addresses externally.
+                let saved_locals = self.locals.clone();
+                // Nested class suites skip every enclosing class namespace.
+                // Start from the original function-cell map, not its outer
+                // class-filtered view, then apply THIS class's name roles.
+                if let Some(lexical_locals) = self.class_outer_locals.first() {
+                    self.locals = lexical_locals.clone();
+                }
+                if let Some(scope) = self.file.scopes.scope_for_node(c.text_range()) {
+                    let class_scope = self.file.scopes.scope(scope);
+                    self.locals.retain(|name, _| {
+                        !class_scope.globals.contains(name)
+                            && (!class_scope.bindings.contains_key(name)
+                                || class_scope.nonlocals.contains(name))
+                    });
+                    for name in &class_scope.nonlocals {
+                        if let Some(index) = self
+                            .class_outer_locals
+                            .iter()
+                            .find_map(|outer| outer.get(name))
+                            .copied()
+                        {
+                            self.locals.insert(name.clone(), index);
+                        }
+                    }
+                }
+                self.class_outer_locals.push(saved_locals.clone());
+                let normal = self.block(c.body(), Some(cur), false);
+                self.class_outer_locals.pop();
+                self.locals = saved_locals;
+                cur = normal?;
+                for terminal in terminal_decorators.into_iter().rev() {
+                    merge_completion(&mut self.abrupt, ExitReason::Raise, cur.clone());
+                    if terminal {
+                        return None;
+                    }
                 }
                 self.assign(&c.name_text(), &mut cur);
             }
@@ -482,9 +1106,14 @@ impl Unbound<'_, '_> {
 
     fn if_stmt(&mut self, i: &ast::IfStmt, mut cur: Vec<bool>) -> Flow {
         if let Some(c) = i.condition() {
-            self.expr(c.syntax(), &mut cur);
+            if !self.expr(c.syntax(), &mut cur) {
+                return None;
+            }
         }
         let truth = static_truth(i.condition());
+        if truth.is_none() {
+            merge_completion(&mut self.abrupt, ExitReason::Raise, cur.clone());
+        }
         let mut out: Flow = if truth == Some(false) {
             None
         } else {
@@ -495,10 +1124,20 @@ impl Unbound<'_, '_> {
         }
         for e in i.elif_clauses() {
             if let Some(c) = e.condition() {
-                self.expr(c.syntax(), &mut cur);
+                if !self.expr(c.syntax(), &mut cur) {
+                    return out;
+                }
             }
-            let o = self.block(e.body(), Some(cur.clone()), true);
-            out = meet(out, o);
+            let truth = static_truth(e.condition());
+            if truth.is_none() {
+                merge_completion(&mut self.abrupt, ExitReason::Raise, cur.clone());
+            }
+            if truth != Some(false) {
+                out = meet(out, self.block(e.body(), Some(cur.clone()), true));
+            }
+            if truth == Some(true) {
+                return out;
+            }
         }
         let rest = match i.else_clause() {
             Some(e) => self.block(e.body(), Some(cur), true),
@@ -509,116 +1148,204 @@ impl Unbound<'_, '_> {
 
     fn while_stmt(&mut self, w: &ast::WhileStmt, mut cur: Vec<bool>) -> Flow {
         if let Some(c) = w.condition() {
-            self.expr(c.syntax(), &mut cur);
+            if !self.expr(c.syntax(), &mut cur) {
+                return None;
+            }
         }
-        let infinite = static_truth(w.condition()) == Some(true);
-        self.loops.push(Vec::new());
+        let truth = static_truth(w.condition());
+        if truth.is_none() {
+            merge_completion(&mut self.abrupt, ExitReason::Raise, cur.clone());
+        }
+        if truth == Some(false) {
+            return match w.else_clause() {
+                Some(clause) => self.block(clause.body(), Some(cur), true),
+                None => Some(cur),
+            };
+        }
+        let target = w.syntax().text_range().start();
+        self.loops.push(target);
         self.block(w.body(), Some(cur.clone()), true);
-        let breaks = self.loops.pop().unwrap_or_default();
-        // The loop ends normally when the condition fails, possibly before the
-        // first iteration: assignments in the body may not have happened.
-        let mut out: Flow = if infinite {
+        self.loops.pop();
+        let breaks = self.abrupt.remove(&ExitReason::Break(target));
+        self.abrupt.remove(&ExitReason::Continue(target));
+        // Preserve the existing bounded loop precision: unknown conditions may
+        // fail before the first iteration, while literal True has no normal exit.
+        let normal = if truth == Some(true) {
             None
         } else {
             match w.else_clause() {
-                Some(e) => self.block(e.body(), Some(cur), true),
+                Some(clause) => self.block(clause.body(), Some(cur), true),
                 None => Some(cur),
             }
         };
-        for b in breaks {
-            out = meet(out, Some(b));
-        }
-        out
+        meet(normal, breaks)
     }
 
     fn for_stmt(&mut self, f: &ast::ForStmt, mut cur: Vec<bool>) -> Flow {
-        if let Some(it) = f.iter() {
-            self.expr(it.syntax(), &mut cur);
+        if let Some(iterator) = f.iter() {
+            if !self.expr(iterator.syntax(), &mut cur) {
+                return None;
+            }
+            if !matches!(iterator.unparen(), ast::Expr::Tuple(_) | ast::Expr::List(_)) {
+                merge_completion(&mut self.abrupt, ExitReason::Raise, cur.clone());
+            }
         }
         let mut body_in = cur.clone();
-        if let Some(t) = f.target() {
-            self.target(&t, &mut body_in);
-        }
-        self.loops.push(Vec::new());
-        self.block(f.body(), Some(body_in), true);
-        let breaks = self.loops.pop().unwrap_or_default();
-        // An empty iterable skips the body (and leaves the target unassigned).
-        let mut out = match f.else_clause() {
-            Some(e) => self.block(e.body(), Some(cur), true),
+        let target_normal = f
+            .target()
+            .is_none_or(|target| self.target(&target, &mut body_in));
+        let target = f.syntax().text_range().start();
+        self.loops.push(target);
+        self.block(f.body(), target_normal.then_some(body_in), true);
+        self.loops.pop();
+        let breaks = self.abrupt.remove(&ExitReason::Break(target));
+        self.abrupt.remove(&ExitReason::Continue(target));
+        // An empty iterable retains the existing conservative zero-iteration path.
+        let normal = match f.else_clause() {
+            Some(clause) => self.block(clause.body(), Some(cur), true),
             None => Some(cur),
         };
-        for b in breaks {
-            out = meet(out, Some(b));
-        }
-        out
+        meet(normal, breaks)
     }
 
     fn try_stmt(&mut self, t: &ast::TryStmt, cur: Vec<bool>) -> Flow {
-        let fin = t.finally_clause();
-        // `finally` also runs after an exception in the body, a handler or `else`.
-        if fin.is_some() {
-            self.raises.push(None);
-        }
-        // Handlers start in the state of some point of the body that may raise
-        // (`i = -1` as its first statement is assigned in every handler).
-        self.raises.push(None);
-        let body_out = self.block(t.body(), Some(cur), true);
-        let handler_in = self.raises.pop().flatten();
+        // Isolate this try's actual exits. Outer pending branches retain ownership.
+        let outer = std::mem::take(&mut self.abrupt);
+        let body_normal = self.block(t.body(), Some(cur), true);
+        let mut body_exits = std::mem::take(&mut self.abrupt);
+        let exception_in = body_exits.remove(&ExitReason::Raise);
         let mut normal = match t.else_clause() {
-            Some(e) => self.block(e.body(), body_out, true),
-            None => body_out,
+            Some(clause) => self.block(clause.body(), body_normal, true),
+            None => body_normal,
         };
-        for h in t.except_clauses() {
-            // Nothing in the body can raise: the handlers are unreachable.
-            let Some(mut hin) = handler_in.clone() else {
+        let mut exits = std::mem::take(&mut self.abrupt);
+        merge_completions(&mut exits, body_exits);
+        let mut catches_all = false;
+        for handler in t.except_clauses() {
+            let Some(mut input) = exception_in.clone() else {
                 break;
             };
-            if let Some(ty) = h.exception_type() {
-                self.expr(ty.syntax(), &mut hin);
+            if let Some(exception_type) = handler.exception_type() {
+                if !self.expr(exception_type.syntax(), &mut input) {
+                    merge_completions(&mut exits, std::mem::take(&mut self.abrupt));
+                    catches_all = true; // dispatch itself abruptly consumed remaining exceptions
+                    break;
+                }
+                merge_completion(&mut exits, ExitReason::Raise, input.clone());
+            } else {
+                catches_all = true;
             }
-            if let Some(n) = h.name() {
-                self.assign(n.text(), &mut hin);
+            if let Some(name) = handler.name() {
+                self.assign(name.text(), &mut input);
             }
-            let mut hout = self.block(h.body(), Some(hin), true);
-            // `except E as e:` deletes `e` when the handler ends.
-            if let (Some(n), Some(o)) = (h.name(), hout.as_mut()) {
-                self.unassign(n.text(), o);
+            let mut output = self.block(handler.body(), Some(input), true);
+            let mut handler_exits = std::mem::take(&mut self.abrupt);
+            // Exception targets are deleted on every kind of handler completion.
+            if let Some(name) = handler.name() {
+                if let Some(state) = &mut output {
+                    self.unassign(name.text(), state);
+                }
+                for state in handler_exits.values_mut() {
+                    self.unassign(name.text(), state);
+                }
             }
-            normal = meet(normal, hout);
+            normal = meet(normal, output);
+            merge_completions(&mut exits, handler_exits);
+            if catches_all {
+                break;
+            }
         }
-        let Some(fin) = fin else { return normal };
-        let raised = self.raises.pop().flatten();
-        // Check the reads of `finally` against every state it may start in,
-        // then compute the normal outcome quietly.
-        if let Some(any) = meet(raised, normal.clone()) {
-            self.block(fin.body(), Some(any), true);
+        // Unknown typed matching never promises that every exception is caught.
+        if !catches_all {
+            if let Some(input) = exception_in {
+                merge_completion(&mut exits, ExitReason::Raise, input);
+            }
         }
-        let report = std::mem::replace(&mut self.report, false);
-        let out = self.block(fin.body(), normal, true);
-        self.report = report;
-        out
+        let Some(finally) = t.finally_clause() else {
+            self.abrupt = outer;
+            merge_completions(&mut self.abrupt, exits);
+            return normal;
+        };
+        let mut entries: Vec<_> = exits
+            .into_iter()
+            .map(|(reason, state)| (Some(reason), state))
+            .collect();
+        if let Some(state) = normal {
+            entries.push((None, state));
+        }
+        let all_inputs = entries
+            .iter()
+            .fold(None, |merged, (_, state)| meet(merged, Some(state.clone())));
+        let original_report = std::mem::replace(&mut self.report, false);
+        let mut normal_out = None;
+        let mut transformed = HashMap::new();
+        for (reason, state) in entries {
+            self.abrupt.clear();
+            let output = self.block(finally.body(), Some(state), true);
+            merge_completions(&mut transformed, std::mem::take(&mut self.abrupt));
+            if let Some(output) = output {
+                if let Some(reason) = reason {
+                    merge_completion(&mut transformed, reason, output);
+                } else {
+                    normal_out = meet(normal_out, Some(output));
+                }
+            }
+        }
+        self.report = original_report;
+        // One diagnostic walk observes all actual entry states, without emitting
+        // duplicate reports or leaking its artificial completion channels.
+        self.abrupt.clear();
+        if original_report {
+            self.block(finally.body(), all_inputs, true);
+        }
+        self.abrupt = outer;
+        merge_completions(&mut self.abrupt, transformed);
+        normal_out
     }
 
     fn match_stmt(&mut self, m: &ast::MatchStmt, mut cur: Vec<bool>) -> Flow {
         if let Some(s) = m.subject() {
-            self.expr(s.syntax(), &mut cur);
+            if !self.expr(s.syntax(), &mut cur) {
+                return None;
+            }
         }
         let mut out: Flow = None;
         let mut exhaustive = false;
         for case in m.cases() {
             let mut cin = cur.clone();
+            let mut pattern_irrefutable = false;
             if let Some(p) = case.pattern() {
+                if !capture_only_pattern(&p) {
+                    merge_completion(&mut self.abrupt, ExitReason::Raise, cin.clone());
+                }
                 self.pattern(&p, &mut cin);
-                exhaustive = case.guard().is_none()
-                    && matches!(
-                        p.kind(),
-                        SyntaxKind::MATCH_WILDCARD_PATTERN | SyntaxKind::MATCH_CAPTURE_PATTERN
-                    );
+                pattern_irrefutable = irrefutable_pattern(&p);
+                exhaustive = pattern_irrefutable
+                    && (case.guard().is_none() || static_truth(case.guard()) == Some(true));
             }
             if let Some(g) = case.guard() {
-                self.expr(g.syntax(), &mut cin);
+                if !self.expr(g.syntax(), &mut cin) {
+                    if pattern_irrefutable {
+                        return out;
+                    }
+                    continue;
+                }
+                if static_truth(Some(g)).is_none() {
+                    merge_completion(&mut self.abrupt, ExitReason::Raise, cin.clone());
+                }
             }
-            out = meet(out, self.block(case.body(), Some(cin), true));
+            if case.guard().is_some() {
+                // A successful irrefutable pattern binds its captures even
+                // when the guard is false. Refutable failure retains the old path.
+                cur = if pattern_irrefutable {
+                    cin.clone()
+                } else {
+                    meet(Some(cur), Some(cin.clone())).unwrap()
+                };
+            }
+            if static_truth(case.guard()) != Some(false) {
+                out = meet(out, self.block(case.body(), Some(cin), true));
+            }
             if exhaustive {
                 break;
             }
@@ -673,137 +1400,410 @@ impl Unbound<'_, '_> {
 
     /// Assignment target: names are assigned, the objects of attribute and
     /// subscript targets are read.
-    fn target(&mut self, t: &ast::Expr, st: &mut Vec<bool>) {
-        match t {
-            ast::Expr::Name(n) => self.assign(&n.name_text(), st),
-            ast::Expr::Tuple(tu) => {
-                for e in tu.elements() {
-                    self.target(&e, st);
+    fn annotation_target(&mut self, target: &ast::Expr, state: &mut Vec<bool>) -> bool {
+        match target.clone().unparen() {
+            ast::Expr::Name(_) => true,
+            ast::Expr::Attribute(attribute) => attribute
+                .object()
+                .is_none_or(|object| self.expr(object.syntax(), state)),
+            ast::Expr::Subscript(subscript) => {
+                if subscript
+                    .object()
+                    .is_some_and(|object| !self.expr(object.syntax(), state))
+                {
+                    return false;
                 }
+                subscript
+                    .index()
+                    .is_none_or(|index| self.expr(&index, state))
             }
-            ast::Expr::List(l) => {
-                for e in l.elements() {
-                    self.target(&e, st);
-                }
-            }
-            ast::Expr::Paren(p) => {
-                if let Some(inner) = p.inner() {
-                    self.target(&inner, st);
-                }
-            }
-            ast::Expr::Star(s) => {
-                if let Some(inner) = s.expr() {
-                    self.target(&inner, st);
-                }
-            }
-            other => self.expr(other.syntax(), st),
+            _ => true,
         }
     }
 
-    /// Reads (and walrus assignments) of an expression evaluated now.
-    fn expr(&mut self, node: &SyntaxNode, st: &mut Vec<bool>) {
+    fn target(&mut self, target: &ast::Expr, state: &mut Vec<bool>) -> bool {
+        match target.clone().unparen() {
+            ast::Expr::Name(name) => {
+                self.assign(&name.name_text(), state);
+                true
+            }
+            ast::Expr::Tuple(tuple) => {
+                merge_completion(&mut self.abrupt, ExitReason::Raise, state.clone());
+                tuple.elements().all(|element| self.target(&element, state))
+            }
+            ast::Expr::List(list) => {
+                merge_completion(&mut self.abrupt, ExitReason::Raise, state.clone());
+                list.elements().all(|element| self.target(&element, state))
+            }
+            ast::Expr::Star(star) => star.expr().is_none_or(|inner| self.target(&inner, state)),
+            other => self.expr(other.syntax(), state),
+        }
+    }
+
+    /// Whether evaluation has a normal completion. Abrupt exceptions retain
+    /// the state at their actual evaluation point for the surrounding finally.
+    fn expr(&mut self, node: &SyntaxNode, state: &mut Vec<bool>) -> bool {
         match node.kind() {
             SyntaxKind::NAME_EXPR => {
-                if let Some(tok) = ast::NameExpr::cast(node.clone()).and_then(|n| n.name_token()) {
-                    self.read(&tok, st);
+                if let Some(name) = ast::NameExpr::cast(node.clone()) {
+                    if self
+                        .comprehension_bound
+                        .iter()
+                        .any(|bound| bound.contains(&name.name_text()))
+                    {
+                        return true;
+                    }
+                    if let Some(token) = name.name_token() {
+                        let reference = self.file.scopes.reference_at(token.text_range().start());
+                        if reference
+                            .and_then(|reference| {
+                                self.file.scopes.resolve(reference.scope, token.text())
+                            })
+                            .is_some_and(|bindings| {
+                                !bindings.is_empty()
+                                    && bindings.iter().all(|binding| {
+                                        matches!(
+                                            self.file.scopes.binding(*binding).kind,
+                                            BindingKind::TypeParam
+                                        )
+                                    })
+                            })
+                        {
+                            return true;
+                        }
+                        if self
+                            .locals
+                            .get(token.text())
+                            .is_some_and(|index| !state[*index])
+                        {
+                            merge_completion(&mut self.abrupt, ExitReason::Raise, state.clone());
+                        }
+                        self.read(&token, state);
+                    }
                 }
+                true
             }
             SyntaxKind::NAMED_EXPR => {
-                let Some(n) = ast::NamedExpr::cast(node.clone()) else {
-                    return;
+                let Some(named) = ast::NamedExpr::cast(node.clone()) else {
+                    return true;
                 };
-                if let Some(v) = n.value() {
-                    self.expr(v.syntax(), st);
+                if let Some(value) = named.value() {
+                    if !self.expr(value.syntax(), state) {
+                        return false;
+                    }
                 }
-                if let Some(t) = n.target().and_then(|t| t.name_token()) {
-                    self.assign(t.text(), st);
+                if let Some(target) = named.target().and_then(|target| target.name_token()) {
+                    self.assign(target.text(), state);
                 }
+                true
             }
-            SyntaxKind::LAMBDA_EXPR => {
-                // Defaults are evaluated now, the body when the lambda is called.
-                if let Some(params) = ast::LambdaExpr::cast(node.clone()).and_then(|l| l.params()) {
-                    for p in params.params() {
-                        if let Some(d) = p.default() {
-                            self.expr(d.syntax(), st);
+            SyntaxKind::CALL_EXPR => {
+                let Some(call) = ast::CallExpr::cast(node.clone()) else {
+                    return true;
+                };
+                if let Some(callee) = call.callee() {
+                    if !self.expr(callee.syntax(), state) {
+                        return false;
+                    }
+                }
+                // Runtime captures the callable before evaluating its arguments.
+                let terminal = self.is_no_return_call(&ast::Expr::Call(call.clone()));
+                if let Some(arguments) = call.arg_list() {
+                    let arguments: Vec<_> = arguments.args().collect();
+                    // CPython evaluates positional/starred arguments before
+                    // keyword/** arguments, even when a star is written later.
+                    for keywords in [false, true] {
+                        for argument in &arguments {
+                            let is_keyword = matches!(
+                                argument,
+                                ast::AnyArg::Keyword(_) | ast::AnyArg::StarStar(_)
+                            );
+                            if is_keyword != keywords {
+                                continue;
+                            }
+                            if let Some(value) = argument.value() {
+                                if !self.expr(value.syntax(), state) {
+                                    return false;
+                                }
+                            }
+                            if matches!(argument, ast::AnyArg::Star(_) | ast::AnyArg::StarStar(_)) {
+                                merge_completion(
+                                    &mut self.abrupt,
+                                    ExitReason::Raise,
+                                    state.clone(),
+                                );
+                            }
                         }
                     }
                 }
+                merge_completion(&mut self.abrupt, ExitReason::Raise, state.clone());
+                !terminal
+            }
+            SyntaxKind::AWAIT_EXPR => {
+                let Some(awaited) = ast::AwaitExpr::cast(node.clone()) else {
+                    return true;
+                };
+                if let Some(value) = awaited.expr() {
+                    if !self.expr(value.syntax(), state) {
+                        return false;
+                    }
+                }
+                merge_completion(&mut self.abrupt, ExitReason::Raise, state.clone());
+                !self.is_no_return_call(&ast::Expr::Await(awaited))
+            }
+            SyntaxKind::BOOL_OP_EXPR => {
+                let Some(operation) = ast::BoolOpExpr::cast(node.clone()) else {
+                    return true;
+                };
+                let mut continuing = state.clone();
+                let mut finished = None;
+                let mut operands = operation.operands().peekable();
+                while let Some(operand) = operands.next() {
+                    if !self.expr(operand.syntax(), &mut continuing) {
+                        return self.normal_state(state, finished);
+                    }
+                    if operands.peek().is_none() {
+                        return self.normal_state(state, meet(finished, Some(continuing)));
+                    }
+                    match static_truth(Some(operand)) {
+                        Some(truth) if truth == operation.is_or() => {
+                            return self.normal_state(state, meet(finished, Some(continuing)));
+                        }
+                        Some(_) => {}
+                        None => {
+                            merge_completion(
+                                &mut self.abrupt,
+                                ExitReason::Raise,
+                                continuing.clone(),
+                            );
+                            finished = meet(finished, Some(continuing.clone()));
+                        }
+                    }
+                }
+                self.normal_state(state, meet(finished, Some(continuing)))
+            }
+            SyntaxKind::CONDITIONAL_EXPR => {
+                let Some(conditional) = ast::ConditionalExpr::cast(node.clone()) else {
+                    return true;
+                };
+                if let Some(condition) = conditional.condition() {
+                    if !self.expr(condition.syntax(), state) {
+                        return false;
+                    }
+                }
+                let truth = static_truth(conditional.condition());
+                if truth.is_none() {
+                    merge_completion(&mut self.abrupt, ExitReason::Raise, state.clone());
+                }
+                let mut normal = None;
+                for (wanted, arm) in [
+                    (true, conditional.true_expr()),
+                    (false, conditional.false_expr()),
+                ] {
+                    if truth.is_some_and(|truth| truth != wanted) {
+                        continue;
+                    }
+                    let mut branch = state.clone();
+                    if arm.is_none_or(|arm| self.expr(arm.syntax(), &mut branch)) {
+                        normal = meet(normal, Some(branch));
+                    }
+                }
+                self.normal_state(state, normal)
+            }
+            SyntaxKind::COMPARE_EXPR => {
+                let Some(comparison) = ast::CompareExpr::cast(node.clone()) else {
+                    return true;
+                };
+                let mut operands = comparison.operands();
+                let Some(mut left) = operands.next() else {
+                    return true;
+                };
+                let mut continuing = state.clone();
+                if !self.expr(left.syntax(), &mut continuing) {
+                    return false;
+                }
+                let mut finished = None;
+                for (operator, right) in comparison.ops().zip(operands) {
+                    if !self.expr(right.syntax(), &mut continuing) {
+                        return self.normal_state(state, finished);
+                    }
+                    let truth = constant_comparison(&left, &operator.text(), &right);
+                    match truth {
+                        Some(false) => {
+                            return self.normal_state(state, meet(finished, Some(continuing)));
+                        }
+                        Some(true) => {}
+                        None => {
+                            merge_completion(
+                                &mut self.abrupt,
+                                ExitReason::Raise,
+                                continuing.clone(),
+                            );
+                            finished = meet(finished, Some(continuing.clone()));
+                        }
+                    }
+                    left = right;
+                }
+                self.normal_state(state, meet(finished, Some(continuing)))
+            }
+            SyntaxKind::LAMBDA_EXPR => {
+                if let Some(parameters) =
+                    ast::LambdaExpr::cast(node.clone()).and_then(|lambda| lambda.params())
+                {
+                    for parameter in parameters.params() {
+                        if let Some(default) = parameter.default() {
+                            if !self.expr(default.syntax(), state) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true // the body is deferred
             }
             SyntaxKind::LIST_COMP
             | SyntaxKind::SET_COMP
             | SyntaxKind::DICT_COMP
-            | SyntaxKind::GENERATOR_EXPR => self.comprehension(node, st),
+            | SyntaxKind::GENERATOR_EXPR => self.comprehension(node, state),
             _ => {
-                for c in node.children() {
-                    self.expr(&c, st);
+                for child in node.children() {
+                    if !self.expr(&child, state) {
+                        return false;
+                    }
                 }
+                if matches!(
+                    node.kind(),
+                    SyntaxKind::ATTRIBUTE_EXPR
+                        | SyntaxKind::SUBSCRIPT_EXPR
+                        | SyntaxKind::BINARY_EXPR
+                        | SyntaxKind::UNARY_EXPR
+                        | SyntaxKind::YIELD_FROM_EXPR
+                ) && !(node.kind() == SyntaxKind::UNARY_EXPR
+                    && ast::Expr::cast(node.clone())
+                        .is_some_and(|expression| literal_numeric_kind(&expression, 0).is_some()))
+                {
+                    merge_completion(&mut self.abrupt, ExitReason::Raise, state.clone());
+                }
+                true
             }
         }
     }
 
-    /// The first iterable of a comprehension is evaluated in this scope. The
-    /// rest of a list, set or dict comprehension runs right away too (a
-    /// generator's later), reading the locals its own targets do not bind.
-    /// Walrus targets inside bind in this scope.
-    fn comprehension(&mut self, node: &SyntaxNode, st: &mut Vec<bool>) {
-        // The comprehension's own first `for` clause (a child of the node): in
-        // `[{t for t in batch} for batch in groups]` that is `groups`, while
-        // `batch` belongs to the outer comprehension.
-        let first = node
-            .children()
-            .find_map(ast::CompFor::cast)
-            .and_then(|c| c.iter());
-        if let Some(first) = &first {
-            self.expr(first.syntax(), st);
+    fn normal_state(&self, into: &mut Vec<bool>, normal: Flow) -> bool {
+        if let Some(normal) = normal {
+            *into = normal;
+            true
+        } else {
+            false
         }
-        if node.kind() != SyntaxKind::GENERATOR_EXPR {
-            let bound: HashSet<String> = node
-                .descendants()
-                .filter_map(ast::CompFor::cast)
-                .filter_map(|c| c.target())
-                .flat_map(|t| {
-                    t.syntax()
-                        .descendants_with_tokens()
-                        .filter_map(|e| e.into_token())
-                        .filter(|t| t.kind() == SyntaxKind::IDENT)
-                        .map(|t| t.text().to_string())
-                        .collect::<Vec<_>>()
-                })
-                .collect();
-            let skip = first.as_ref().map(|f| f.syntax().text_range());
-            let mut stack: Vec<SyntaxNode> = node.children().collect();
-            while let Some(n) = stack.pop() {
-                if Some(n.text_range()) == skip || n.kind() == SyntaxKind::LAMBDA_EXPR {
-                    continue;
-                }
-                if n.kind() == SyntaxKind::NAME_EXPR {
-                    if let Some(tok) = ast::NameExpr::cast(n).and_then(|x| x.name_token()) {
-                        if !bound.contains(tok.text()) {
-                            self.read(&tok, st);
-                        }
+    }
+
+    fn comprehension_target(&mut self, target: &ast::Expr, state: &mut Vec<bool>) -> bool {
+        match target.clone().unparen() {
+            ast::Expr::Name(name) => {
+                self.comprehension_bound
+                    .last_mut()
+                    .unwrap()
+                    .insert(name.name_text());
+                true
+            }
+            ast::Expr::Tuple(tuple) => tuple
+                .elements()
+                .all(|item| self.comprehension_target(&item, state)),
+            ast::Expr::List(list) => list
+                .elements()
+                .all(|item| self.comprehension_target(&item, state)),
+            ast::Expr::Star(star) => star
+                .expr()
+                .is_some_and(|item| self.comprehension_target(&item, state)),
+            other => self.annotation_target(&other, state),
+        }
+    }
+
+    fn comprehension(&mut self, node: &SyntaxNode, state: &mut Vec<bool>) -> bool {
+        let clauses: Vec<_> = node.children().filter_map(ast::CompFor::cast).collect();
+        let Some(first) = clauses.first().and_then(ast::CompFor::iter) else {
+            return true;
+        };
+        if !self.expr(first.syntax(), state) {
+            return false;
+        }
+        // Only the first iterable runs when constructing a generator. A known
+        // empty eager comprehension does not visit filters, nested iterables or body.
+        if node.kind() == SyntaxKind::GENERATOR_EXPR || statically_empty(&first) {
+            return true;
+        }
+        let empty = state.clone();
+        let mut entered = state.clone();
+        self.comprehension_bound.push(HashSet::new());
+        let mut normal = true;
+        for (index, clause) in clauses.iter().enumerate() {
+            if index != 0 {
+                if let Some(iterator) = clause.iter() {
+                    if !self.expr(iterator.syntax(), &mut entered) {
+                        normal = false;
+                        break;
                     }
-                    continue;
+                    if statically_empty(&iterator) {
+                        normal = false;
+                        break;
+                    }
                 }
-                stack.extend(n.children());
+            }
+            if let Some(target) = clause.target() {
+                if !self.comprehension_target(&target, &mut entered) {
+                    normal = false;
+                    break;
+                }
+            }
+            for condition in clause.conditions() {
+                if !self.expr(condition.syntax(), &mut entered) {
+                    normal = false;
+                    break;
+                }
+                if static_truth(Some(condition)) == Some(false) {
+                    normal = false;
+                    break;
+                }
+            }
+            if !normal {
+                break;
             }
         }
-        for w in node.descendants().filter_map(ast::NamedExpr::cast) {
-            if let Some(t) = w.target().and_then(|t| t.name_token()) {
-                self.assign(t.text(), st);
+        if normal {
+            for child in node
+                .children()
+                .take_while(|child| child.kind() != SyntaxKind::COMP_FOR)
+            {
+                if !self.expr(&child, &mut entered) {
+                    normal = false;
+                    break;
+                }
             }
         }
+        self.comprehension_bound.pop();
+        *state = if normal {
+            meet(Some(empty), Some(entered)).unwrap()
+        } else {
+            empty
+        };
+        true // retain the possible zero-iteration path
     }
 
     /// Whether the expression statement `e` never completes: a function
     /// annotated `-> NoReturn`, or a project function whose every path raises
     /// or exits (`usage()` ending in `sys.exit(2)`).
     fn never_returns(&self, e: &ast::Expr) -> bool {
-        let ast::Expr::Call(call) = e else {
+        let ast::Expr::Call(call) = e.clone().unparen() else {
             return false;
         };
         let Some(callee) = call.callee() else {
             return false;
         };
+        if self.inferred_terminal_member_retired(&callee)
+            || !self.terminal_receiver_is_static(&callee)
+        {
+            return false;
+        }
         if self.depth >= 3 {
             return false;
         }
@@ -811,7 +1811,10 @@ impl Unbound<'_, '_> {
             Type::Function(s) | Type::BoundMethod(s, _) => s,
             _ => return false,
         };
-        if matches!(sig.ret, Type::Never) {
+        if sig.is_async {
+            return false;
+        }
+        if matches!(sig.ret, Type::Never) && self.canonical_never_signature(&sig) {
             return true;
         }
         let Some(def) = sig.def.clone() else {
@@ -838,6 +1841,12 @@ impl Unbound<'_, '_> {
         let Some(f) = func_def_with_range(&file.parse.syntax_node(), def.range) else {
             return false;
         };
+        if f.is_async()
+            || f.decorators().next().is_some()
+            || !Self::containing_classes_are_static(&f)
+        {
+            return false;
+        }
         let Some(body) = f.body() else { return false };
         // `return` (or `yield`) anywhere means it can come back.
         let mut stack: Vec<SyntaxNode> = vec![body.syntax().clone()];
@@ -857,12 +1866,17 @@ impl Unbound<'_, '_> {
             file: &file,
             locals: HashMap::new(),
             loops: Vec::new(),
-            raises: Vec::new(),
+            abrupt: HashMap::new(),
             report: false,
             reports: Vec::new(),
             depth: self.depth + 1,
             infer_exits: true,
             exits: self.exits,
+            member_cache: self.member_cache,
+            mutated_terminal_members: self.file_member_mutations(&file),
+            annotated_functions: annotated_function_names(&file.parse.syntax_node()),
+            comprehension_bound: Vec::new(),
+            class_outer_locals: Vec::new(),
         };
         sub.block(Some(body), Some(Vec::new()), true).is_none()
     }
@@ -1040,12 +2054,12 @@ fn protected_members(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode,
                     ast::Expr::Name(n)
                         if matches!(n.name_text().as_str(), "self" | "cls" | "mcs" | "metacls") =>
                     {
-                        continue
+                        continue;
                     }
                     ast::Expr::Call(c)
                         if c.callee().is_some_and(|e| e.syntax().text() == "super") =>
                     {
-                        continue
+                        continue;
                     }
                     _ => {}
                 }
@@ -1897,6 +2911,22 @@ fn async_calls(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, sink:
 
 #[cfg(test)]
 mod tests {
+    mod terminal_parentheses_tests {
+        include!("core_names_terminal_parentheses_tests.rs");
+    }
+
+    mod terminal_contract_tests {
+        include!("core_names_terminal_contract_tests.rs");
+    }
+
+    mod terminal_call_additional_tests {
+        include!("core_names_terminal_call_additional_tests.rs");
+    }
+
+    mod terminal_call_tests {
+        include!("core_names_terminal_tests.rs");
+    }
+
     use std::path::Path;
 
     use crate::inspections::{inspect, InspectionOptions, Problem};

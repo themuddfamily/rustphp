@@ -87,6 +87,8 @@ fn callable_signature(
     file: &Arc<FileInfo>,
     callee: &ast::Expr,
     callee_ty: &Type,
+    pos: &[Type],
+    kw: &[(smol_str::SmolStr, Type)],
 ) -> Option<Checkable> {
     // `X.__new__(cls, ...)`, `Base.__init__(self, ...)` and friends bind
     // differently from ordinary attribute access.
@@ -102,11 +104,17 @@ fn callable_signature(
     }
     let sig = match callee_ty {
         Type::Function(s) | Type::BoundMethod(s, _) => s.clone(),
-        Type::Class(c, _) => {
+        Type::Class(c, args) => {
             let info = inf.class_info(c)?;
             if info.is_enum_like || info.is_protocol {
                 return None;
             }
+            let dispatch = inf.construction_signature(c, args, pos, kw)?;
+            let dispatch_sig = match &dispatch {
+                Type::BoundMethod(signature, _) | Type::Function(signature) => signature.clone(),
+                Type::Overloaded(signatures) => inf.select_overload(signatures, pos, kw),
+                _ => return None,
+            };
             // Generated `__init__`: checked for the stdlib forms, whose fields
             // are fully known when every base class resolves.
             if let Some((sig, kind)) = inf.generated_constructor(c) {
@@ -129,7 +137,7 @@ fn callable_signature(
                     mapping_arg: kind == SynthKind::TypedDict,
                 });
             }
-            if info.is_dataclass || !info.keywords.is_empty() {
+            if info.is_dataclass || info.keywords.iter().any(|(name, _)| name != "metaclass") {
                 return None;
             }
             if inf.mro(c).iter().any(|k| {
@@ -140,10 +148,7 @@ fn callable_signature(
             }) {
                 return None;
             }
-            match inf.constructor(c)? {
-                Type::BoundMethod(s, _) | Type::Function(s) => s,
-                _ => return None,
-            }
+            dispatch_sig
         }
         _ => return None,
     };
@@ -186,7 +191,7 @@ fn callable_signature(
         let obj = a.object().map(|o| o.unparen())?;
         let ok = match &obj {
             ast::Expr::Name(n) => {
-                matches!(n.name_text().as_str(), "self" | "cls") || single_binding(file, &obj)
+                matches!(n.name_text().as_str(), "self" | "cls") || single_binding(inf, file, &obj)
             }
             ast::Expr::Call(_)
             | ast::Expr::Literal(_)
@@ -219,12 +224,12 @@ fn declared_global(file: &FileInfo, name: &str) -> bool {
 /// True when exactly one binding of `expr` (a name) reaches it, so its
 /// inferred type is precise (flow-sensitive; names bound once in their
 /// scope where flow analysis does not apply).
-fn single_binding(file: &FileInfo, expr: &ast::Expr) -> bool {
+fn single_binding(inf: &Inferer<'_>, file: &FileInfo, expr: &ast::Expr) -> bool {
     let ast::Expr::Name(n) = expr else {
         return false;
     };
     if std::env::var("RUSTPY_TC_GATE").as_deref() != Ok("base") {
-        if let Some(ids) = rustpy_semantic::narrow::reaching_bindings(file, n) {
+        if let Some(ids) = inf.reaching_bindings(file, n) {
             return ids.len() == 1 && !declared_global(file, &n.name_text());
         }
     }
@@ -244,7 +249,7 @@ fn precise_arg(inf: &Inferer<'_>, file: &Arc<FileInfo>, arg: &ast::Expr) -> bool
         return true;
     }
     match &e {
-        ast::Expr::Name(_) => single_binding(file, &e),
+        ast::Expr::Name(_) => single_binding(inf, file, &e),
         ast::Expr::Call(c) => c
             .callee()
             .is_some_and(|callee| matches!(inf.type_of_expr(file, &callee), Type::Class(..))),
@@ -267,11 +272,12 @@ fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: 
         return;
     }
     let callee_ty = inf.type_of_expr(file, &callee);
+    let (call_pos, call_kw) = inf.call_args(file, &call);
     let Some(Checkable {
         sig,
         annotated,
         mapping_arg,
-    }) = callable_signature(inf, file, &callee, &callee_ty)
+    }) = callable_signature(inf, file, &callee, &callee_ty, &call_pos, &call_kw)
     else {
         return;
     };
@@ -450,9 +456,37 @@ const CONCRETE_BUILTINS: &[&str] = &[
     "tuple",
 ];
 
+// Project protocols are checkable only when the semantic target has a
+// canonical Protocol base; a source-spelled lookalike remains conservative.
+fn canonical_protocol_param(inf: &Inferer<'_>, class: &rustpy_semantic::types::ClassRef) -> bool {
+    let (Some(info), Some(file)) = (inf.class_info(class), inf.db.file(class.file)) else {
+        return false;
+    };
+    info.base_exprs.iter().any(|range| {
+        let expression = file
+            .parse
+            .syntax_node()
+            .descendants()
+            .find(|node| node.text_range() == *range && ast::Expr::can_cast(node.kind()))
+            .and_then(ast::Expr::cast);
+        expression
+            .and_then(|expression| inf.symbol_origin(&file, &expression))
+            .is_some_and(|(module, name)| {
+                name == "Protocol"
+                    && matches!(module.as_str(), "typing" | "typing_extensions")
+                    && inf.db.module(&module).is_some_and(|module_file| {
+                        module_file.is_stub
+                            && module_file.path
+                                == std::path::Path::new(&format!("<typeshed>/{module}.pyi"))
+                    })
+            })
+    })
+}
+
 /// Parameter types precise enough to report mismatches against: concrete
 /// builtin classes, classes defined in project files, `None`, and unions of
-/// those (protocols and ABCs from stubs are skipped).
+/// those. Canonical project Protocols are checked through semantic member
+/// compatibility; protocols and ABCs from stubs remain skipped.
 fn is_simple_param(inf: &Inferer<'_>, t: &Type) -> bool {
     match t {
         Type::None => true,
@@ -460,10 +494,10 @@ fn is_simple_param(inf: &Inferer<'_>, t: &Type) -> bool {
             let Some(info) = inf.class_info(c) else {
                 return false;
             };
-            if info.is_protocol {
-                return false;
-            }
             let from_stub = inf.db.file(c.file).is_some_and(|f| f.is_stub);
+            if info.is_protocol {
+                return !from_stub && canonical_protocol_param(inf, c);
+            }
             if from_stub {
                 CONCRETE_BUILTINS.contains(&c.name.as_str())
             } else {
@@ -622,7 +656,9 @@ fn check_ann_assign(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, 
     let (Some(ann), Some(value)) = (a.annotation(), a.value()) else {
         return;
     };
-    if !is_literal_like(&value) {
+    let constructor_call =
+        matches!(value.clone().unparen(), ast::Expr::Call(_)) && precise_arg(inf, file, &value);
+    if !is_literal_like(&value) && !constructor_call {
         return;
     }
     let ann_ty = inf.annotation_type(file, &ann);
@@ -688,4 +724,84 @@ fn check_none_attribute(
         format!("Cannot find reference '{}' in 'None'", name_tok.text()),
         Vec::new(),
     );
+}
+
+#[cfg(test)]
+mod terminal_reaching_tests {
+    use super::*;
+    use rustpy_semantic::db::Analysis;
+
+    #[test]
+    fn argument_precision_uses_current_terminal_branch_authority() {
+        let directory = tempdir::TempDir::new("rustpy-typecheck-terminal-flow").unwrap();
+        let path = directory.path().join("main.py");
+        let source = "import sys\ndef consume(value:int):\n    pass\ndef f(flag:bool):\n    value=1\n    if flag:\n        value='bad'\n    else:\n        sys.exit()\n    consume(value)\n";
+        std::fs::write(&path, source).unwrap();
+        let db = Analysis::for_project(directory.path());
+        let file = db.file_for_path(&path).unwrap();
+        let argument = file
+            .parse
+            .syntax_node()
+            .descendants()
+            .filter_map(ast::CallExpr::cast)
+            .find(|call| {
+                call.callee()
+                    .is_some_and(|expr| expr.syntax().text() == "consume")
+            })
+            .unwrap()
+            .syntax()
+            .descendants()
+            .filter_map(ast::NameExpr::cast)
+            .find(|name| name.name_text() == "value")
+            .unwrap();
+        let inf = Inferer::new(&db);
+        assert!(precise_arg(&inf, &file, &ast::Expr::Name(argument.clone())));
+        let scope = rustpy_semantic::flow::flow_scope(
+            &file,
+            file.scopes.scope_at(argument.syntax().text_range().start()),
+        )
+        .unwrap();
+        let flow = rustpy_semantic::flow::flow_of_with_db(&db, &file, scope);
+        let bindings: Vec<_> = flow.refs[&argument.name_token().unwrap().text_range().start()]
+            .iter()
+            .filter_map(|reach| reach.binding)
+            .collect();
+        assert_eq!(bindings.len(), 1);
+        let binding = file.scopes.binding(bindings[0]);
+        let range = binding.value.unwrap();
+        assert_eq!(
+            &file.text[usize::from(range.start())..usize::from(range.end())],
+            "'bad'"
+        );
+    }
+}
+
+#[cfg(test)]
+mod protocol_consumer_tests {
+    use super::*;
+    use rustpy_semantic::db::Analysis;
+    fn type_warnings(source: &str) -> usize {
+        let db = Analysis::for_project(std::path::Path::new("/protocol-consumer-controls"));
+        let id = db.set_file_text(
+            std::path::Path::new("/protocol-consumer-controls/m.py"),
+            source,
+        );
+        let file = db.file(id).unwrap();
+        super::super::inspect(&db, &file, &super::super::InspectionOptions::default())
+            .iter()
+            .filter(|problem| problem.diagnostic.code == TYPES)
+            .count()
+    }
+    #[test]
+    fn compatible_protocol_method_does_not_warn() {
+        assert_eq!(type_warnings("from typing import Protocol\nclass P(Protocol):\n    def run(self,value:int)->object: ...\nclass C:\n    def run(self,value:object)->str: return 'ok'\ndef consume(value:P): pass\nconsume(C())\n"), 0);
+    }
+    #[test]
+    fn unknown_argument_keeps_conservative_protocol_policy() {
+        assert_eq!(type_warnings("from typing import Protocol, Any\nclass P(Protocol):\n    def run(self,value:int)->str: ...\ndef consume(value:P): pass\ndef f(value:Any):\n    consume(value)\n"), 0);
+    }
+    #[test]
+    fn fake_protocol_base_keeps_existing_conservative_inspection_policy() {
+        assert_eq!(type_warnings("class Protocol: pass\nclass P(Protocol):\n    def run(self,value:int)->str: ...\nclass C: pass\ndef consume(value:P): pass\nconsume(C())\n"), 0);
+    }
 }

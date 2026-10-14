@@ -368,7 +368,12 @@ impl ClassInfo {
         }
     }
 
-    fn collect_self_attrs(&mut self, file: &FileInfo, body: &ast::Block, self_name: &str) {
+    pub(crate) fn collect_self_attrs(
+        &mut self,
+        file: &FileInfo,
+        body: &ast::Block,
+        self_name: &str,
+    ) {
         for node in body.syntax().descendants() {
             // Don't descend into nested defs/classes.
             if matches!(

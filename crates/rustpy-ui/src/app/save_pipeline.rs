@@ -202,9 +202,11 @@ impl IdeApp {
             // Reparse the formatted candidate without publishing speculative
             // editor text into the shared analysis database.
             if let Some((project, file)) = self.project.as_ref().and_then(|project| {
-                project.analysis.file_for_path(&path).map(|file| (project, file))
-            })
-            {
+                project
+                    .analysis
+                    .file_for_path(&path)
+                    .map(|file| (project, file))
+            }) {
                 let file = Arc::new(file.with_candidate_text(candidate.text()));
                 let edits = rustpy_format::imports::optimize_imports(
                     &file,

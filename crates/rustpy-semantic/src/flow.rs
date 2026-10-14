@@ -15,6 +15,20 @@ use rustpy_syntax::{SyntaxKind, SyntaxNode};
 use smol_str::SmolStr;
 
 use crate::db::FileInfo;
+
+#[path = "flow_terminal.rs"]
+mod terminal;
+
+#[path = "flow_query.rs"]
+mod query;
+pub(crate) use query::{
+    capture_authority, flow_with_authority, CapturedAuthority, MAX_AUTHORITY_CACHE_BYTES,
+    MAX_AUTHORITY_CACHE_FILES,
+};
+
+#[cfg(test)]
+#[path = "flow_terminal_tests.rs"]
+mod terminal_authority_tests;
 use crate::scope::{BindingId, ScopeId, ScopeKind};
 
 /// A condition known to be true (`positive`) or false on the way to a point.
@@ -35,13 +49,17 @@ pub struct Reach {
 }
 
 /// Result of analysing one scope.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct FlowInfo {
     /// Name loads (by name token start) → the values that can reach them.
     /// An empty list means the name is unbound at that point.
     pub refs: FxHashMap<TextSize, Vec<Reach>>,
     /// Binding targets (by name token start) → their binding.
     pub targets: FxHashMap<TextSize, BindingId>,
+    /// Expression statements proven terminal under this query's authority.
+    pub terminal_calls: FxHashSet<TextRange>,
+    /// Name-read points with captured ordinary exit/quit builtin provenance.
+    pub builtin_refs: FxHashSet<TextSize>,
 }
 
 /// Per-file cache of analysed scopes (lives as long as the file version).
@@ -54,8 +72,55 @@ pub fn flow_of(file: &FileInfo, scope: ScopeId) -> Arc<FlowInfo> {
     if let Some(f) = file.flow.0.lock().get(&scope) {
         return f.clone();
     }
-    let info = Arc::new(analyze(file, scope));
+    let info = Arc::new(analyze(file, scope, terminal::Authority::default()));
     file.flow.0.lock().entry(scope).or_insert(info).clone()
+}
+
+/// Uncached flow using immutable file/module values and checked database epoch.
+/// Live and frozen databases use the same bounded dependency capture. This
+/// does not populate the FileInfo-only cache with dependency-sensitive results.
+/// No inference is called, so inference -> flow cannot recurse through types.
+pub fn flow_of_with_db(db: &crate::db::Analysis, file: &FileInfo, scope: ScopeId) -> Arc<FlowInfo> {
+    let current = || {
+        db.file(file.id)
+            .is_some_and(|captured| std::ptr::eq(captured.as_ref(), file))
+    };
+    if !current() {
+        return flow_of(file, scope);
+    }
+    // Capture only the explicit canonical module dependencies (at most four).
+    // FileInfo values are immutable; no inference or whole-database cloning.
+    let authority = terminal::Authority::captured(db, file);
+    let epoch = db.revision_excluding(&file.path);
+    if !current() || !authority.is_current(db) || db.revision_excluding(&file.path) != epoch {
+        return flow_of(file, scope);
+    }
+    let result = Arc::new(analyze(file, scope, authority.clone()));
+    if !current() || !authority.is_current(db) || db.revision_excluding(&file.path) != epoch {
+        return flow_of(file, scope);
+    }
+    result
+}
+
+/// Cheap authority query for a call statement; never invokes inference.
+/// Uses exactly the reaching-state proof recorded by the flow walker.
+/// Imported calls require checked file/module authority; the FileInfo-only
+/// API remains conservative rather than guessing standard-library provenance.
+pub fn call_terminates_with_db(
+    db: &crate::db::Analysis,
+    file: &FileInfo,
+    call: &ast::Expr,
+) -> bool {
+    let call = call.clone().unparen();
+    let Some(scope) = flow_scope(
+        file,
+        file.scopes.scope_at(call.syntax().text_range().start()),
+    ) else {
+        return false;
+    };
+    flow_of_with_db(db, file, scope)
+        .terminal_calls
+        .contains(&call.syntax().text_range())
 }
 
 /// The scope whose flow analysis covers references made in `scope`:
@@ -66,7 +131,27 @@ pub fn flow_scope(file: &FileInfo, scope: ScopeId) -> Option<ScopeId> {
     loop {
         let s = file.scopes.scope(cur);
         match s.kind {
-            ScopeKind::Module | ScopeKind::Class | ScopeKind::Function => return Some(cur),
+            ScopeKind::Module | ScopeKind::Function | ScopeKind::Class => return Some(cur),
+            ScopeKind::Comprehension => cur = s.parent?,
+            ScopeKind::Lambda | ScopeKind::TypeParams => return None,
+        }
+    }
+}
+
+// Class queries retain their public namespace identity; execution is seeded
+// from the enclosing eager construction context rather than an empty class.
+fn execution_scope(file: &FileInfo, scope: ScopeId) -> Option<ScopeId> {
+    let mut cur = scope;
+    loop {
+        let s = file.scopes.scope(cur);
+        match s.kind {
+            ScopeKind::Module | ScopeKind::Function => return Some(cur),
+            ScopeKind::Class => {
+                cur = s.parent?;
+                while file.scopes.scope(cur).kind == ScopeKind::TypeParams {
+                    cur = file.scopes.scope(cur).parent?;
+                }
+            }
             ScopeKind::Comprehension => cur = s.parent?,
             ScopeKind::Lambda | ScopeKind::TypeParams => return None,
         }
@@ -82,15 +167,40 @@ const MAX_PRECISE_LOOP_DEPTH: usize = 3;
 
 type State = FxHashMap<SmolStr, Vec<Reach>>;
 
+// NUL cannot occur in a Python identifier. Captured external namespaces stay
+// per-path without sharing names with the current class dictionary.
+fn scoped_key(scope: ScopeId, name: &str) -> SmolStr {
+    SmolStr::new(format!("\0{}:{name}", scope.0))
+}
+fn scoped_name(key: &str) -> Option<(ScopeId, &str)> {
+    let (scope, name) = key.strip_prefix('\0')?.split_once(':')?;
+    Some((ScopeId(scope.parse().ok()?), name))
+}
+
 #[derive(Default)]
 struct LoopCtx {
+    id: TextSize,
     breaks: Vec<State>,
     continues: Vec<State>,
 }
 
-fn analyze(file: &FileInfo, scope: ScopeId) -> FlowInfo {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExitReason {
+    Break(TextSize),
+    Continue(TextSize),
+    Return,
+    Raise,
+}
+
+struct PendingExit {
+    reason: ExitReason,
+    state: State,
+}
+
+fn analyze(file: &FileInfo, scope: ScopeId, authority: terminal::Authority) -> FlowInfo {
+    let scope = execution_scope(file, scope).unwrap_or(scope);
     let sc = file.scopes.scope(scope);
-    let mut w = Walker::new(file, scope);
+    let mut w = Walker::new(file, scope, authority);
     let root = file.parse.syntax_node();
     match sc.kind {
         ScopeKind::Module => {
@@ -137,43 +247,306 @@ fn node_at(root: &SyntaxNode, range: TextRange, kind: SyntaxKind) -> Option<Synt
 
 struct Walker<'a> {
     file: &'a FileInfo,
+    scope: ScopeId,
+    authority: terminal::Authority,
+    nonterminal_calls: FxHashSet<TextRange>,
     is_class: bool,
+    class_namespace_unknown: bool,
     /// Names bound in the scope (minus `global`/`nonlocal` declarations).
     tracked: FxHashSet<SmolStr>,
     /// Name token start → binding of the scope.
     by_pos: FxHashMap<TextSize, BindingId>,
     loops: Vec<LoopCtx>,
+    pending: Vec<PendingExit>,
+    exception_frames: Vec<Option<State>>,
+    record_reads: bool,
+    deferred_annotations: bool,
     /// Names bound by the comprehensions being walked (they shadow ours).
     shadowed: Vec<FxHashSet<SmolStr>>,
     info: FlowInfo,
 }
 
 impl<'a> Walker<'a> {
-    fn new(file: &'a FileInfo, scope: ScopeId) -> Self {
+    fn new(file: &'a FileInfo, scope: ScopeId, authority: terminal::Authority) -> Self {
         let sc = file.scopes.scope(scope);
         let mut tracked = FxHashSet::default();
         let mut by_pos = FxHashMap::default();
         for (name, ids) in &sc.bindings {
-            if sc.globals.iter().any(|g| g == name) || sc.nonlocals.iter().any(|g| g == name) {
+            let external =
+                sc.globals.iter().any(|g| g == name) || sc.nonlocals.iter().any(|g| g == name);
+            if external && sc.kind != ScopeKind::Class {
                 continue;
             }
             for id in ids {
                 let b = file.scopes.binding(*id);
                 if b.is_definition() {
-                    tracked.insert(name.clone());
+                    if !external {
+                        tracked.insert(name.clone());
+                    }
                     by_pos.insert(b.range.start(), *id);
                 }
             }
         }
         Self {
             file,
+            scope,
+            authority,
+            nonterminal_calls: FxHashSet::default(),
             is_class: sc.kind == ScopeKind::Class,
+            class_namespace_unknown: false,
             tracked,
             by_pos,
             loops: Vec::new(),
+            pending: Vec::new(),
+            exception_frames: Vec::new(),
+            record_reads: true,
+            deferred_annotations: ast::Module::cast(file.parse.syntax_node()).is_some_and(
+                |module| {
+                    module.statements().any(|statement| match statement {
+                        ast::Stmt::ImportFrom(import) => {
+                            import.module_path() == "__future__"
+                                && import.aliases().any(|alias| alias.name() == "annotations")
+                        }
+                        _ => false,
+                    })
+                },
+            ),
             shadowed: Vec::new(),
             info: FlowInfo::default(),
         }
+    }
+
+    fn nonlocal_scope(&self, name: &str) -> Option<ScopeId> {
+        let mut scope = self.file.scopes.scope(self.scope).parent;
+        while let Some(id) = scope {
+            let candidate = self.file.scopes.scope(id);
+            if matches!(candidate.kind, ScopeKind::Function | ScopeKind::Lambda)
+                && !candidate.globals.iter().any(|n| n == name)
+                && !candidate.nonlocals.iter().any(|n| n == name)
+                && self
+                    .file
+                    .scopes
+                    .bindings_in(id, name)
+                    .iter()
+                    .any(|id| self.file.scopes.binding(*id).is_definition())
+            {
+                return Some(id);
+            }
+            scope = candidate.parent;
+        }
+        None
+    }
+
+    fn external_destination(&self, name: &str) -> Option<ScopeId> {
+        let scope = self.file.scopes.scope(self.scope);
+        if scope.globals.iter().any(|n| n == name) {
+            return Some(self.file.scopes.module_scope());
+        }
+        if scope.nonlocals.iter().any(|n| n == name) {
+            return self.nonlocal_scope(name);
+        }
+        None
+    }
+
+    fn lexical_destination(&self, name: &str) -> ScopeId {
+        if let Some(scope) = self.external_destination(name) {
+            return scope;
+        }
+        if self.tracked.contains(name) {
+            return self.scope;
+        }
+        self.file
+            .scopes
+            .resolve(self.scope, name)
+            .and_then(|ids| {
+                ids.iter()
+                    .find(|id| self.file.scopes.binding(**id).is_definition())
+            })
+            .map(|id| self.file.scopes.binding(*id).scope)
+            .unwrap_or_else(|| self.file.scopes.module_scope())
+    }
+
+    fn stored_key(&self, name: &str) -> SmolStr {
+        match self.external_destination(name) {
+            Some(scope) if scope != self.scope => scoped_key(scope, name),
+            _ => SmolStr::new(name),
+        }
+    }
+
+    fn captured_lookup(&self, scope: ScopeId, name: &str, state: &State) -> Option<Vec<Reach>> {
+        if scope == self.scope {
+            return state.get(name).cloned();
+        }
+        state.get(&scoped_key(scope, name)).cloned()
+    }
+
+    pub(super) fn known_builtin_name(&self, name: &str, state: &State) -> bool {
+        if !matches!(name, "exit" | "quit")
+            || self.shadowed.iter().any(|names| names.contains(name))
+            || self
+                .file
+                .scopes
+                .scopes
+                .iter()
+                .any(|scope| !scope.star_imports.is_empty())
+        {
+            return false;
+        }
+        let global = self.file.scopes.module_scope();
+        if self.is_class && self.external_destination(name).is_none() {
+            if self.class_namespace_unknown
+                || state
+                    .get(name)
+                    .is_some_and(|values| values.iter().any(|reach| reach.binding.is_some()))
+            {
+                return false;
+            }
+            // An unassigned class name may be a captured cell; an assigned
+            // class name instead has LOAD_NAME globals/builtins fallback.
+            if !self.tracked.contains(name) && self.lexical_destination(name) != global {
+                return false;
+            }
+        } else if self.lexical_destination(name) != global {
+            return false;
+        }
+        match self.captured_lookup(global, name, state) {
+            Some(values) => values.is_empty(),
+            None => !self
+                .file
+                .scopes
+                .bindings_in(global, name)
+                .iter()
+                .any(|id| self.file.scopes.binding(*id).is_definition()),
+        }
+    }
+
+    /// Some(empty) is authoritative absence, Some(unknown) cannot prove a
+    /// callable contract, and None alone permits lexical/builtin fallback.
+    pub(super) fn reaching_name(&self, name: &str, state: &State) -> Option<Vec<Reach>> {
+        if self.is_class && self.external_destination(name).is_none() {
+            if self.class_namespace_unknown {
+                return Some(vec![Reach {
+                    binding: None,
+                    preds: Vec::new(),
+                }]);
+            }
+            if self.tracked.contains(name) {
+                // LOAD_NAME of a class-assigned name falls back to globals,
+                // not a same-named enclosing function cell.
+                let global = self.file.scopes.module_scope();
+                let fallback = self.captured_lookup(global, name, state).or_else(|| {
+                    let values: Vec<_> = self
+                        .file
+                        .scopes
+                        .bindings_in(global, name)
+                        .iter()
+                        .filter(|id| self.file.scopes.binding(**id).is_definition())
+                        .map(|id| Reach {
+                            binding: Some(*id),
+                            preds: Vec::new(),
+                        })
+                        .collect();
+                    (!values.is_empty()).then_some(values)
+                });
+                let own = state.get(name);
+                let mut values: Vec<Reach> = own
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r.binding.is_some())
+                    .cloned()
+                    .collect();
+                if own.is_none_or(|r| r.is_empty() || r.iter().any(|r| r.binding.is_none())) {
+                    values.extend(fallback.unwrap_or_else(|| {
+                        vec![Reach {
+                            binding: None,
+                            preds: Vec::new(),
+                        }]
+                    }));
+                }
+                compact(&mut values);
+                return Some(values);
+            }
+        }
+        let destination = self.lexical_destination(name);
+        if destination == self.scope && self.tracked.contains(name) {
+            return Some(state.get(name).cloned().unwrap_or_default());
+        }
+        self.captured_lookup(destination, name, state)
+    }
+
+    fn project_class_state(&self, before: &State, class: &State) -> State {
+        let mut projected = before.clone();
+        for (key, values) in class {
+            if let Some((scope, name)) = scoped_name(key) {
+                let destination = if scope == self.scope {
+                    SmolStr::new(name)
+                } else {
+                    key.clone()
+                };
+                projected.insert(destination, values.clone());
+            }
+        }
+        projected
+    }
+
+    fn class_body(&mut self, class: &ast::ClassDef, before: State) -> Option<State> {
+        let scope = self
+            .file
+            .scopes
+            .scope_for_node(class.syntax().text_range())?;
+        let mut body = Walker::new(self.file, scope, self.authority.clone());
+        body.record_reads = self.record_reads;
+        body.class_namespace_unknown = class
+            .arguments()
+            .is_some_and(|arguments| arguments.args().next().is_some());
+        let mut input = State::default();
+        for (key, values) in &before {
+            let key = if scoped_name(key).is_some() {
+                key.clone()
+            } else {
+                scoped_key(self.scope, key)
+            };
+            input.insert(key, values.clone());
+        }
+        for name in &self.tracked {
+            input.entry(scoped_key(self.scope, name)).or_default();
+        }
+        body.exception_frames.push(None);
+        let normal = body.block(class.body(), Some(input));
+        if let Some(failed) = body.exception_frames.pop().flatten() {
+            body.emit_exit(ExitReason::Raise, failed);
+        }
+        for exit in &body.pending {
+            let state = self.project_class_state(&before, &exit.state);
+            self.exception_point(&state);
+            self.emit_exit(ExitReason::Raise, state);
+        }
+        if self.record_reads {
+            for (offset, values) in body.info.refs {
+                let existing = self.info.refs.entry(offset).or_default();
+                for value in values {
+                    if !existing.contains(&value) {
+                        existing.push(value);
+                    }
+                }
+                compact(existing);
+            }
+            for offset in body.info.builtin_refs {
+                if !self.info.refs.contains_key(&offset) {
+                    self.info.builtin_refs.insert(offset);
+                }
+            }
+            for offset in self.info.refs.keys() {
+                self.info.builtin_refs.remove(offset);
+            }
+            self.info.targets.extend(body.info.targets);
+            self.nonterminal_calls.extend(body.nonterminal_calls);
+            self.info.terminal_calls.extend(body.info.terminal_calls);
+            self.info
+                .terminal_calls
+                .retain(|range| !self.nonterminal_calls.contains(range));
+        }
+        normal.map(|state| self.project_class_state(&before, &state))
     }
 
     // ----- state helpers -------------------------------------------------------
@@ -184,12 +557,14 @@ impl<'a> Walker<'a> {
             return;
         };
         let name = &self.file.scopes.binding(id).name;
-        if !self.tracked.contains(name) {
+        if !self.tracked.contains(name)
+            && !(self.is_class && self.external_destination(name).is_some())
+        {
             return;
         }
         self.info.targets.insert(start, id);
         st.insert(
-            name.clone(),
+            self.stored_key(name),
             vec![Reach {
                 binding: Some(id),
                 preds: Vec::new(),
@@ -198,6 +573,8 @@ impl<'a> Walker<'a> {
     }
 
     fn record(&mut self, st: &State, name: &str, start: TextSize) {
+        // Quiet finalizer passes still need captured RHS provenance for alias
+        // proofs. Their FlowInfo is private and discarded by the caller.
         if self.shadowed.iter().any(|s| s.contains(name)) {
             return;
         }
@@ -205,12 +582,17 @@ impl<'a> Walker<'a> {
         if self.is_class && !self.shadowed.is_empty() {
             return;
         }
-        if self.tracked.contains(name) {
-            self.info
-                .refs
-                .insert(start, st.get(name).cloned().unwrap_or_default());
-        } else if let Some(r) = st.get(name) {
-            self.info.refs.insert(start, r.clone());
+        if self.known_builtin_name(name, st) {
+            if !self.info.refs.contains_key(&start) {
+                self.info.builtin_refs.insert(start);
+            }
+            return;
+        }
+        if let Some(values) = self.reaching_name(name, st) {
+            self.info.builtin_refs.remove(&start);
+            self.info.refs.insert(start, values);
+        } else if let Some(values) = st.get(name) {
+            self.info.refs.insert(start, values.clone());
         }
     }
 
@@ -224,6 +606,40 @@ impl<'a> Walker<'a> {
         subjects(cond, &mut names, 0);
         names.dedup();
         for name in names {
+            if self.is_class {
+                if self.class_namespace_unknown && self.external_destination(&name).is_none() {
+                    continue;
+                }
+                let destination = if self.tracked.contains(&name)
+                    && st
+                        .get(&name)
+                        .is_some_and(|values| values.iter().any(|r| r.binding.is_some()))
+                {
+                    self.scope
+                } else if self.tracked.contains(&name) && self.external_destination(&name).is_none()
+                {
+                    self.file.scopes.module_scope()
+                } else {
+                    self.lexical_destination(&name)
+                };
+                let key = if destination == self.scope {
+                    SmolStr::new(&name)
+                } else {
+                    scoped_key(destination, &name)
+                };
+                let values = self.reaching_name(&name, st).unwrap_or_else(|| {
+                    vec![Reach {
+                        binding: None,
+                        preds: Vec::new(),
+                    }]
+                });
+                let values = st.entry(key).or_insert(values);
+                for reach in values.iter_mut() {
+                    push_pred(reach, pred);
+                }
+                compact(values);
+                continue;
+            }
             if self.tracked.contains(&name) {
                 if let Some(rs) = st.get_mut(&name) {
                     for r in rs.iter_mut() {
@@ -281,9 +697,17 @@ impl<'a> Walker<'a> {
                         }
                     }
                     // An enclosing-scope name without conditions on this path.
-                    None if !tracked && !rs.contains(&plain) => rs.push(plain.clone()),
+                    None if !rs.contains(&plain) => rs.push(plain.clone()),
                     None => {}
                 }
+            }
+            if !rs.is_empty()
+                && live
+                    .iter()
+                    .any(|state| state.get(&k).is_some_and(Vec::is_empty))
+                && !rs.contains(&plain)
+            {
+                rs.push(plain.clone());
             }
             compact(&mut rs);
             if !tracked && rs.len() == 1 && rs[0] == plain {
@@ -295,27 +719,78 @@ impl<'a> Walker<'a> {
     }
 
     /// Adds every binding made inside `range` as a possible value (used where
-    /// precise ordering is unknown: exception handlers, deeply nested loops).
+    /// precise ordering is unknown: deeply nested loops).
     fn with_bindings_in(&self, mut st: State, range: TextRange) -> State {
         for (pos, id) in &self.by_pos {
             if !range.contains(*pos) {
                 continue;
             }
             let name = &self.file.scopes.binding(*id).name;
-            if !self.tracked.contains(name) {
+            if !self.tracked.contains(name)
+                && !(self.is_class && self.external_destination(name).is_some())
+            {
                 continue;
             }
+            let key = self.stored_key(name);
             let r = Reach {
                 binding: Some(*id),
                 preds: Vec::new(),
             };
-            let rs = st.entry(name.clone()).or_default();
+            let rs = st.entry(key).or_insert_with(|| {
+                if self.is_class {
+                    vec![Reach {
+                        binding: None,
+                        preds: Vec::new(),
+                    }]
+                } else {
+                    Vec::new()
+                }
+            });
             if !rs.contains(&r) {
                 rs.push(r);
             }
             compact(rs);
         }
         st
+    }
+
+    fn merge_exit(&self, exits: &mut Vec<PendingExit>, reason: ExitReason, state: State) {
+        if let Some(existing) = exits.iter_mut().find(|exit| exit.reason == reason) {
+            existing.state = self
+                .merge(vec![Some(existing.state.clone()), Some(state)])
+                .expect("at least one reachable completion");
+        } else {
+            exits.push(PendingExit { reason, state });
+        }
+    }
+
+    fn emit_exit(&mut self, reason: ExitReason, state: State) {
+        let mut exits = std::mem::take(&mut self.pending);
+        self.merge_exit(&mut exits, reason, state);
+        self.pending = exits;
+    }
+
+    fn loop_exits(&mut self, id: TextSize) -> LoopCtx {
+        let mut out = LoopCtx {
+            id,
+            ..LoopCtx::default()
+        };
+        let pending = std::mem::take(&mut self.pending);
+        for exit in pending {
+            match exit.reason {
+                ExitReason::Break(target) if target == id => out.breaks.push(exit.state),
+                ExitReason::Continue(target) if target == id => out.continues.push(exit.state),
+                _ => self.emit_exit(exit.reason, exit.state),
+            }
+        }
+        out
+    }
+
+    fn exception_point(&mut self, state: &State) {
+        if let Some(index) = self.exception_frames.len().checked_sub(1) {
+            let old = self.exception_frames[index].take();
+            self.exception_frames[index] = self.merge(vec![old, Some(state.clone())]);
+        }
     }
 
     // ----- statements ------------------------------------------------------------
@@ -342,31 +817,34 @@ impl<'a> Walker<'a> {
     }
 
     fn stmt(&mut self, s: &ast::Stmt, mut st: State) -> Option<State> {
+        if statement_may_raise(
+            s,
+            self.file.scopes.scope(self.scope).kind == ScopeKind::Function,
+        ) {
+            self.exception_point(&st);
+        }
         match s {
             ast::Stmt::Expr(e) => {
-                let x = e.expr()?;
-                self.visit(x.syntax(), &mut st);
-                if is_no_return_call(&x) {
-                    return None;
-                }
+                let x = e.expr()?.unparen();
+                self.visit(x.syntax(), &mut st)?;
                 Some(st)
             }
             ast::Stmt::Assign(a) => {
                 if let Some(v) = a.value() {
-                    self.visit(v.syntax(), &mut st);
+                    self.visit(v.syntax(), &mut st)?;
                 }
                 for t in a.targets() {
-                    self.target(&t, &mut st);
+                    self.target(&t, &mut st)?;
                 }
                 Some(st)
             }
             ast::Stmt::AugAssign(a) => {
                 // The target is read before it is written.
                 if let Some(t) = a.target() {
-                    self.visit(t.syntax(), &mut st);
+                    self.visit(t.syntax(), &mut st)?;
                 }
                 if let Some(v) = a.value() {
-                    self.visit(v.syntax(), &mut st);
+                    self.visit(v.syntax(), &mut st)?;
                 }
                 if let Some(ast::Expr::Name(n)) = a.target() {
                     if let Some(tok) = n.name_token() {
@@ -376,65 +854,81 @@ impl<'a> Walker<'a> {
                 Some(st)
             }
             ast::Stmt::AnnAssign(a) => {
-                if let Some(ann) = a.annotation() {
-                    self.visit(ann.syntax(), &mut st);
-                }
                 if let Some(v) = a.value() {
-                    self.visit(v.syntax(), &mut st);
+                    self.visit(v.syntax(), &mut st)?;
                 }
                 if let Some(t) = a.target() {
                     if a.value().is_some() {
-                        self.target(&t, &mut st);
+                        self.target(&t, &mut st)?;
                     } else if !matches!(t.clone().unparen(), ast::Expr::Name(_)) {
                         // Annotation-only declarations do not store a value.
                         // Expression targets still evaluate their object/index.
-                        self.visit(t.syntax(), &mut st);
+                        self.visit(t.syntax(), &mut st)?;
+                    }
+                }
+                if !self.deferred_annotations
+                    && self.file.scopes.scope(self.scope).kind != ScopeKind::Function
+                {
+                    if let Some(ann) = a.annotation() {
+                        self.visit(ann.syntax(), &mut st)?;
                     }
                 }
                 Some(st)
             }
             ast::Stmt::Return(r) => {
                 if let Some(v) = r.value() {
-                    self.visit(v.syntax(), &mut st);
+                    self.visit(v.syntax(), &mut st)?;
                 }
+                self.emit_exit(ExitReason::Return, st);
                 None
             }
             ast::Stmt::Raise(r) => {
                 for e in [r.exception(), r.cause()].into_iter().flatten() {
-                    self.visit(e.syntax(), &mut st);
+                    self.visit(e.syntax(), &mut st)?;
                 }
+                self.emit_exit(ExitReason::Raise, st);
                 None
             }
             ast::Stmt::Pass(_) | ast::Stmt::Global(_) | ast::Stmt::Nonlocal(_) => Some(st),
             ast::Stmt::Break(_) => {
-                if let Some(l) = self.loops.last_mut() {
-                    l.breaks.push(st);
+                if let Some(loop_id) = self.loops.last().map(|l| l.id) {
+                    self.emit_exit(ExitReason::Break(loop_id), st);
                 }
                 None
             }
             ast::Stmt::Continue(_) => {
-                if let Some(l) = self.loops.last_mut() {
-                    l.continues.push(st);
+                if let Some(loop_id) = self.loops.last().map(|l| l.id) {
+                    self.emit_exit(ExitReason::Continue(loop_id), st);
                 }
                 None
             }
             ast::Stmt::Del(d) => {
                 for t in d.targets() {
-                    self.del_target(&t, &mut st);
+                    self.del_target(&t, &mut st)?;
                 }
                 Some(st)
             }
             ast::Stmt::Assert(a) => {
                 let test = a.test();
                 if let Some(t) = &test {
-                    self.visit(t.syntax(), &mut st);
-                }
-                if let Some(m) = a.message() {
-                    self.visit(m.syntax(), &mut st);
+                    self.visit(t.syntax(), &mut st)?;
                 }
                 match test {
-                    Some(t) if is_constant(&t) == Some(false) => None,
+                    Some(t) if is_constant(&t) == Some(false) => {
+                        if let Some(m) = a.message() {
+                            self.visit(m.syntax(), &mut st)?;
+                        }
+                        self.emit_exit(ExitReason::Raise, st);
+                        None
+                    }
                     Some(t) => {
+                        if is_constant(&t).is_none() {
+                            let mut failed = st.clone();
+                            if let Some(m) = a.message() {
+                                let _ = self.visit(m.syntax(), &mut failed);
+                            }
+                            self.emit_exit(ExitReason::Raise, failed);
+                        }
                         self.narrow(&mut st, &t, true);
                         Some(st)
                     }
@@ -464,42 +958,89 @@ impl<'a> Walker<'a> {
             ast::Stmt::With(w) => {
                 for item in w.items() {
                     if let Some(c) = item.context_expr() {
-                        self.visit(c.syntax(), &mut st);
+                        self.visit(c.syntax(), &mut st)?;
                     }
                     if let Some(t) = item.target() {
-                        self.target(&t, &mut st);
+                        self.target(&t, &mut st)?;
                     }
                 }
                 self.block(w.body(), Some(st))
             }
             ast::Stmt::FuncDef(f) => {
-                // Decorators, defaults and annotations run when `def` executes.
-                for d in f.decorators() {
-                    if let Some(e) = d.expr() {
-                        self.visit(e.syntax(), &mut st);
+                // Decorator expressions execute first; application happens only
+                // after defaults and eager annotations finish successfully.
+                let mut decorators = Vec::new();
+                for decorator in f.decorators() {
+                    if let Some(expression) = decorator.expr() {
+                        self.visit(expression.syntax(), &mut st)?;
+                        decorators.push(self.is_terminal_callable(&expression, &st));
                     }
                 }
-                for p in f.params().into_iter().flat_map(|p| p.params()) {
-                    for e in [p.default(), p.annotation()].into_iter().flatten() {
-                        self.visit(e.syntax(), &mut st);
+                let type_names: FxHashSet<SmolStr> = f
+                    .type_params()
+                    .into_iter()
+                    .flat_map(|params| params.names().collect::<Vec<_>>())
+                    .map(|name| SmolStr::new(name.text()))
+                    .collect();
+                self.shadowed.push(type_names);
+                let header = (|| {
+                    for parameter in f.params().into_iter().flat_map(|params| params.params()) {
+                        if let Some(default) = parameter.default() {
+                            self.visit(default.syntax(), &mut st)?;
+                        }
+                    }
+                    if !self.deferred_annotations {
+                        for parameter in f.params().into_iter().flat_map(|params| params.params()) {
+                            if let Some(annotation) = parameter.annotation() {
+                                self.visit(annotation.syntax(), &mut st)?;
+                            }
+                        }
+                        if let Some(annotation) = f.return_annotation() {
+                            self.visit(annotation.syntax(), &mut st)?;
+                        }
+                    }
+                    Some(())
+                })();
+                self.shadowed.pop();
+                header?;
+                for terminal in decorators.into_iter().rev() {
+                    if terminal {
+                        self.emit_exit(ExitReason::Raise, st);
+                        return None;
                     }
                 }
-                if let Some(r) = f.return_annotation() {
-                    self.visit(r.syntax(), &mut st);
-                }
-                if let Some(n) = f.name() {
-                    self.bind_at(&mut st, n.text_range().start());
+                if let Some(name) = f.name() {
+                    self.bind_at(&mut st, name.text_range().start());
                 }
                 Some(st)
             }
             ast::Stmt::ClassDef(c) => {
+                let mut decorators = Vec::new();
                 for d in c.decorators() {
                     if let Some(e) = d.expr() {
-                        self.visit(e.syntax(), &mut st);
+                        self.visit(e.syntax(), &mut st)?;
+                        decorators.push(self.is_terminal_callable(&e, &st));
                     }
                 }
-                if let Some(args) = c.arguments() {
-                    self.visit(args.syntax(), &mut st);
+                let type_names: FxHashSet<SmolStr> = c
+                    .type_params()
+                    .into_iter()
+                    .flat_map(|params| params.names().collect::<Vec<_>>())
+                    .map(|name| SmolStr::new(name.text()))
+                    .collect();
+                self.shadowed.push(type_names);
+                let bases = match c.arguments() {
+                    Some(arguments) => self.visit(arguments.syntax(), &mut st),
+                    None => Some(()),
+                };
+                self.shadowed.pop();
+                bases?;
+                st = self.class_body(c, st)?;
+                for terminal in decorators.into_iter().rev() {
+                    if terminal {
+                        self.emit_exit(ExitReason::Raise, st);
+                        return None;
+                    }
                 }
                 if let Some(n) = c.name() {
                     self.bind_at(&mut st, n.text_range().start());
@@ -516,7 +1057,7 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn target(&mut self, t: &ast::Expr, st: &mut State) {
+    fn target(&mut self, t: &ast::Expr, st: &mut State) -> Option<()> {
         match t {
             ast::Expr::Name(n) => {
                 if let Some(tok) = n.name_token() {
@@ -525,35 +1066,50 @@ impl<'a> Walker<'a> {
             }
             ast::Expr::Tuple(x) => {
                 for e in x.elements() {
-                    self.target(&e, st);
+                    self.target(&e, st)?;
                 }
             }
             ast::Expr::List(x) => {
                 for e in x.elements() {
-                    self.target(&e, st);
+                    self.target(&e, st)?;
                 }
             }
             ast::Expr::Paren(p) => {
                 if let Some(i) = p.inner() {
-                    self.target(&i, st);
+                    self.target(&i, st)?;
                 }
             }
             ast::Expr::Star(s) => {
                 if let Some(i) = s.expr() {
-                    self.target(&i, st);
+                    self.target(&i, st)?;
                 }
             }
             // Attribute / subscript targets read their object and index.
-            other => self.visit(other.syntax(), st),
+            other => {
+                self.visit(other.syntax(), st)?;
+            }
         }
+        Some(())
     }
 
-    fn del_target(&mut self, t: &ast::Expr, st: &mut State) {
+    fn del_target(&mut self, t: &ast::Expr, st: &mut State) -> Option<()> {
         match t {
             ast::Expr::Name(n) => {
                 if let Some(tok) = n.name_token() {
+                    let key = self.stored_key(tok.text());
+                    if self.is_class
+                        && !self.class_namespace_unknown
+                        && self.external_destination(tok.text()).is_none()
+                        && st.get(&key).is_none_or(|values| values.is_empty())
+                    {
+                        self.exception_point(st);
+                        self.emit_exit(ExitReason::Raise, st.clone());
+                        return None;
+                    }
                     if self.tracked.contains(tok.text()) {
-                        st.insert(SmolStr::new(tok.text()), Vec::new());
+                        st.insert(key, Vec::new());
+                    } else if self.is_class && self.external_destination(tok.text()).is_some() {
+                        st.insert(self.stored_key(tok.text()), Vec::new());
                     } else {
                         st.remove(tok.text());
                     }
@@ -561,75 +1117,80 @@ impl<'a> Walker<'a> {
             }
             ast::Expr::Tuple(x) => {
                 for e in x.elements() {
-                    self.del_target(&e, st);
+                    self.del_target(&e, st)?;
                 }
             }
             ast::Expr::List(x) => {
                 for e in x.elements() {
-                    self.del_target(&e, st);
+                    self.del_target(&e, st)?;
                 }
             }
             ast::Expr::Paren(p) => {
                 if let Some(i) = p.inner() {
-                    self.del_target(&i, st);
+                    self.del_target(&i, st)?;
                 }
             }
-            other => self.visit(other.syntax(), st),
+            other => {
+                self.visit(other.syntax(), st)?;
+            }
         }
+        Some(())
     }
 
-    fn if_stmt(&mut self, i: &ast::IfStmt, mut st: State) -> Option<State> {
-        let mut ends: Vec<Option<State>> = Vec::new();
-        let cond = i.condition();
-        if let Some(c) = &cond {
-            self.visit(c.syntax(), &mut st);
-        }
-        let constant = cond.as_ref().and_then(is_constant);
-        let mut then_st = st.clone();
-        if let Some(c) = &cond {
-            self.narrow(&mut then_st, c, true);
-        }
-        let then_end = self.block(i.body(), Some(then_st));
-        if constant != Some(false) {
-            ends.push(then_end);
-        }
-        let mut rest = st;
-        if let Some(c) = &cond {
-            self.narrow(&mut rest, c, false);
-        }
-        let mut rest = if constant == Some(true) {
-            None
-        } else {
-            Some(rest)
-        };
-        for e in i.elif_clauses() {
-            let Some(mut r) = rest.take() else {
-                // Unreachable `elif`s are still walked for their references.
-                self.block(e.body(), None);
-                continue;
+    fn if_stmt(&mut self, i: &ast::IfStmt, st: State) -> Option<State> {
+        let mut ends = Vec::new();
+        let mut rest = Some(st);
+        let arms = std::iter::once((i.condition(), i.body()))
+            .chain(i.elif_clauses().map(|e| (e.condition(), e.body())));
+        for (condition, body) in arms {
+            let Some(mut incoming) = rest.take() else {
+                break;
             };
-            let c = e.condition();
-            if let Some(c) = &c {
-                self.visit(c.syntax(), &mut r);
+            if let Some(c) = &condition {
+                if is_constant(c).is_none() {
+                    self.exception_point(&incoming);
+                }
+                if self.visit(c.syntax(), &mut incoming).is_none() {
+                    break;
+                }
             }
-            let mut t = r.clone();
-            if let Some(c) = &c {
-                self.narrow(&mut t, c, true);
-                self.narrow(&mut r, c, false);
+            let constant = condition.as_ref().and_then(is_constant);
+            if constant != Some(false) {
+                let mut branch = incoming.clone();
+                if let Some(c) = &condition {
+                    self.narrow(&mut branch, c, true);
+                }
+                ends.push(self.block(body, Some(branch)));
             }
-            ends.push(self.block(e.body(), Some(t)));
-            rest = Some(r);
+            if constant != Some(true) {
+                if let Some(c) = &condition {
+                    self.narrow(&mut incoming, c, false);
+                }
+                rest = Some(incoming);
+            }
         }
-        match i.else_clause() {
-            Some(e) => ends.push(self.block(e.body(), rest)),
-            None => ends.push(rest),
-        }
+        ends.push(match i.else_clause() {
+            Some(e) => self.block(e.body(), rest),
+            None => rest,
+        });
         self.merge(ends)
     }
 
     fn while_stmt(&mut self, w: &ast::WhileStmt, st: State) -> Option<State> {
         let cond = w.condition();
-        let infinite = cond.as_ref().and_then(is_constant) == Some(true);
+        let truth = cond.as_ref().and_then(is_constant);
+        if truth == Some(false) {
+            let mut exit = st;
+            if let Some(c) = &cond {
+                self.visit(c.syntax(), &mut exit)?;
+                self.narrow(&mut exit, c, false);
+            }
+            return match w.else_clause() {
+                Some(e) => self.block(e.body(), Some(exit)),
+                None => Some(exit),
+            };
+        }
+        let infinite = truth == Some(true);
         let precise = self.loops.len() < MAX_PRECISE_LOOP_DEPTH;
         let passes = if precise { 2 } else { 1 };
         let mut head = if precise {
@@ -642,20 +1203,32 @@ impl<'a> Walker<'a> {
         for pass in 0..passes {
             let mut h = head.clone();
             if let Some(c) = &cond {
-                self.visit(c.syntax(), &mut h);
+                if is_constant(c).is_none() {
+                    self.exception_point(&h);
+                }
+                if self.visit(c.syntax(), &mut h).is_none() {
+                    return self.merge(last.breaks.into_iter().map(Some).collect());
+                }
             }
             let mut body_in = h.clone();
             if let Some(c) = &cond {
                 self.narrow(&mut body_in, c, true);
             }
-            self.loops.push(LoopCtx::default());
+            let id = w.syntax().text_range().start();
+            self.loops.push(LoopCtx {
+                id,
+                ..LoopCtx::default()
+            });
             let end = self.block(w.body(), Some(body_in));
-            let ctx = self.loops.pop().unwrap_or_default();
+            self.loops.pop();
+            let mut ctx = self.loop_exits(id);
+            ctx.breaks.extend(std::mem::take(&mut last.breaks));
             cond_state = h;
             if pass + 1 < passes {
                 let mut all = vec![Some(st.clone()), end];
                 all.extend(ctx.continues.into_iter().map(Some));
                 head = self.merge(all).unwrap_or_else(|| st.clone());
+                last.breaks = ctx.breaks;
             } else {
                 last = ctx;
             }
@@ -681,7 +1254,7 @@ impl<'a> Walker<'a> {
 
     fn for_stmt(&mut self, f: &ast::ForStmt, mut st: State) -> Option<State> {
         if let Some(it) = f.iter() {
-            self.visit(it.syntax(), &mut st);
+            self.visit(it.syntax(), &mut st)?;
         }
         let precise = self.loops.len() < MAX_PRECISE_LOOP_DEPTH;
         let passes = if precise { 2 } else { 1 };
@@ -694,12 +1267,18 @@ impl<'a> Walker<'a> {
         let mut last = LoopCtx::default();
         for pass in 0..passes {
             let mut body_in = head.clone();
-            if let Some(t) = f.target() {
-                self.target(&t, &mut body_in);
-            }
-            self.loops.push(LoopCtx::default());
-            let end = self.block(f.body(), Some(body_in));
-            let ctx = self.loops.pop().unwrap_or_default();
+            let target_completed = match f.target() {
+                Some(t) => self.target(&t, &mut body_in).is_some(),
+                None => true,
+            };
+            let id = f.syntax().text_range().start();
+            self.loops.push(LoopCtx {
+                id,
+                ..LoopCtx::default()
+            });
+            let end = self.block(f.body(), target_completed.then_some(body_in));
+            self.loops.pop();
+            let ctx = self.loop_exits(id);
             let mut all = vec![
                 Some(if pass + 1 < passes {
                     st.clone()
@@ -728,197 +1307,559 @@ impl<'a> Walker<'a> {
     }
 
     fn try_stmt(&mut self, t: &ast::TryStmt, st: State) -> Option<State> {
-        // An exception can leave the body before any of its statements.
-        let mut snaps: Vec<Option<State>> = vec![Some(st.clone())];
-        let mut cur = Some(st.clone());
-        if let Some(b) = t.body() {
-            for s in b.statements() {
-                let Some(state) = cur else { break };
-                cur = self.stmt(&s, state);
-                snaps.push(cur.clone());
-            }
+        // Own only completions produced by this statement. An enclosing branch
+        // may already have pending exits with the same reason/loop target.
+        let outside = std::mem::take(&mut self.pending);
+        let finally = t.finally_clause();
+        self.exception_frames.push(None);
+        let body_end = self.block(t.body(), Some(st));
+        let handler_in = self.exception_frames.pop().flatten();
+        let catches_all = t
+            .except_clauses()
+            .any(|handler| handler.exception_type().is_none());
+        if catches_all {
+            self.pending.retain(|exit| exit.reason != ExitReason::Raise);
+        } else if let Some(state) = handler_in.clone() {
+            self.emit_exit(ExitReason::Raise, state);
         }
-        let body_end = cur;
-        let mut handler_in = self.merge(snaps).unwrap_or_else(|| st.clone());
-        if let Some(b) = t.body() {
-            handler_in = self.with_bindings_in(handler_in, b.syntax().text_range());
-        }
+        // Else/handler failures bypass these handlers but still enter finally.
+        self.exception_frames.push(None);
         let normal = match t.else_clause() {
             Some(e) => self.block(e.body(), body_end),
             None => body_end,
         };
         let mut ends = vec![normal];
-        for h in t.except_clauses() {
-            let mut hs = handler_in.clone();
-            if let Some(ty) = h.exception_type() {
-                self.visit(ty.syntax(), &mut hs);
-            }
-            let name = h.name();
-            if let Some(n) = &name {
-                self.bind_at(&mut hs, n.text_range().start());
-            }
-            let mut end = self.block(h.body(), Some(hs));
-            // `except E as e` unbinds `e` when the handler ends.
-            if let (Some(e), Some(n)) = (end.as_mut(), &name) {
-                if self.tracked.contains(n.text()) {
-                    e.insert(SmolStr::new(n.text()), Vec::new());
+        for handler in t.except_clauses() {
+            let Some(mut input) = handler_in.clone() else {
+                break;
+            };
+            if let Some(ty) = handler.exception_type() {
+                if self.visit(ty.syntax(), &mut input).is_none() {
+                    break;
                 }
             }
-            ends.push(end);
-        }
-        let after = self.merge(ends);
-        match t.finally_clause() {
-            Some(fin) => {
-                // Only the normal path continues after the statement (an
-                // unhandled exception leaves through `finally`) …
-                let cont = if after.is_some() {
-                    self.block(fin.body(), after.clone())
-                } else {
-                    None
-                };
-                // … but `finally` also runs after exceptions and early exits:
-                // walked last, its references see every path.
-                let fin_in = self.merge(vec![after, Some(handler_in)]);
-                let _ = self.block(fin.body(), fin_in);
-                cont
+            let name = handler.name();
+            if let Some(name) = &name {
+                self.bind_at(&mut input, name.text_range().start());
             }
-            None => after,
+            let previous = std::mem::take(&mut self.pending);
+            let mut end = self.block(handler.body(), Some(input));
+            // Exception targets are deleted even on return/break/continue.
+            if let Some(name) = &name {
+                if self.tracked.contains(name.text())
+                    || (self.is_class && self.external_destination(name.text()).is_some())
+                {
+                    let key = self.stored_key(name.text());
+                    if let Some(state) = &mut end {
+                        state.insert(key.clone(), Vec::new());
+                    }
+                    for exit in &mut self.pending {
+                        exit.state.insert(key.clone(), Vec::new());
+                    }
+                }
+            }
+            for exit in previous {
+                self.emit_exit(exit.reason, exit.state);
+            }
+            ends.push(end);
+            if handler.exception_type().is_none() {
+                break;
+            }
         }
+        if let Some(state) = self.exception_frames.pop().flatten() {
+            self.emit_exit(ExitReason::Raise, state);
+        }
+        let normal = self.merge(ends);
+        let result = if let Some(finally) = finally {
+            let pending = std::mem::take(&mut self.pending);
+            let mut entries: Vec<(Option<ExitReason>, State)> = pending
+                .into_iter()
+                .map(|exit| (Some(exit.reason), exit.state))
+                .collect();
+            if let Some(state) = normal {
+                entries.insert(0, (None, state));
+            }
+            let reads = self.merge(
+                entries
+                    .iter()
+                    .map(|(_, state)| Some(state.clone()))
+                    .collect(),
+            );
+            let record = self.record_reads;
+            self.record_reads = false;
+            let mut outputs = Vec::new();
+            let mut normal_outputs = Vec::new();
+            for (reason, state) in entries {
+                let published_info = self.info.clone();
+                self.exception_frames.push(None);
+                let end = self.block(finally.body(), Some(state));
+                if let Some(state) = self.exception_frames.pop().flatten() {
+                    self.emit_exit(ExitReason::Raise, state);
+                }
+                self.info = published_info;
+                // A new abrupt completion from finally replaces the old one.
+                for exit in std::mem::take(&mut self.pending) {
+                    self.merge_exit(&mut outputs, exit.reason, exit.state);
+                }
+                if let Some(state) = end {
+                    match reason {
+                        Some(reason) => self.merge_exit(&mut outputs, reason, state),
+                        None => normal_outputs.push(Some(state)),
+                    }
+                }
+            }
+            self.record_reads = record;
+            // Observe all actual entry paths once. No observation-only exit is
+            // published, and no last per-reason visit overwrites earlier reads.
+            self.exception_frames.push(None);
+            let _ = self.block(finally.body(), reads);
+            self.exception_frames.pop();
+            self.pending.clear();
+            for exit in outputs {
+                self.emit_exit(exit.reason, exit.state);
+            }
+            self.merge(normal_outputs)
+        } else {
+            normal
+        };
+        let escaping: Vec<State> = self
+            .pending
+            .iter()
+            .filter(|exit| exit.reason == ExitReason::Raise)
+            .map(|exit| exit.state.clone())
+            .collect();
+        for state in escaping {
+            self.exception_point(&state);
+        }
+        for exit in outside {
+            self.emit_exit(exit.reason, exit.state);
+        }
+        result
     }
 
     fn match_stmt(&mut self, m: &ast::MatchStmt, mut st: State) -> Option<State> {
-        if let Some(s) = m.subject() {
-            self.visit(s.syntax(), &mut st);
+        if let Some(subject) = m.subject() {
+            self.visit(subject.syntax(), &mut st)?;
         }
+        let mut rest = Some(st);
         let mut ends = Vec::new();
-        let mut exhaustive = false;
         for case in m.cases() {
-            let mut cs = st.clone();
-            if let Some(p) = case.pattern() {
-                for tok in p
+            let Some(input) = rest.take() else {
+                break;
+            };
+            let mut matched = input.clone();
+            let mut irrefutable = false;
+            if let Some(pattern) = case.pattern() {
+                irrefutable = is_irrefutable(&pattern);
+                for token in pattern
                     .descendants_with_tokens()
                     .filter_map(|e| e.into_token())
                     .filter(|t| t.kind() == SyntaxKind::IDENT)
                 {
-                    self.bind_at(&mut cs, tok.text_range().start());
-                }
-                if case.guard().is_none() && is_irrefutable(&p) {
-                    exhaustive = true;
+                    self.bind_at(&mut matched, token.text_range().start());
                 }
             }
-            if let Some(g) = case.guard() {
-                self.visit(g.syntax(), &mut cs);
-                self.narrow(&mut cs, &g, true);
-            }
-            ends.push(self.block(case.body(), Some(cs)));
-            if exhaustive {
-                break;
+            // A failed non-irrefutable pattern preserves the original state.
+            let unmatched = (!irrefutable).then_some(input);
+            if let Some(guard) = case.guard() {
+                if self.visit(guard.syntax(), &mut matched).is_none() {
+                    rest = unmatched;
+                    continue;
+                }
+                let truth = is_constant(&guard);
+                if truth != Some(false) {
+                    let mut passed = matched.clone();
+                    self.narrow(&mut passed, &guard, true);
+                    ends.push(self.block(case.body(), Some(passed)));
+                }
+                let failed = (truth != Some(true)).then(|| {
+                    self.narrow(&mut matched, &guard, false);
+                    matched
+                });
+                rest = self.merge(vec![unmatched, failed]);
+            } else {
+                ends.push(self.block(case.body(), Some(matched)));
+                rest = unmatched;
             }
         }
-        if !exhaustive {
-            ends.push(Some(st));
-        }
+        ends.push(rest);
         self.merge(ends)
     }
 
     // ----- expressions -------------------------------------------------------------
 
-    /// Visits an expression in evaluation order: records name loads and
-    /// applies walrus bindings.
-    fn visit(&mut self, node: &SyntaxNode, st: &mut State) {
+    /// Evaluate now, retaining only normal completion. Deferred bodies are not
+    /// invocation sites; each actual invocation records the shared AND proof.
+    fn visit(&mut self, node: &SyntaxNode, st: &mut State) -> Option<()> {
         match node.kind() {
             SyntaxKind::NAME_EXPR => {
                 if let Some(tok) = ast::NameExpr::cast(node.clone()).and_then(|n| n.name_token()) {
                     self.record(st, tok.text(), tok.text_range().start());
+                    if self.is_class
+                        && (!self.class_namespace_unknown
+                            || self
+                                .file
+                                .scopes
+                                .scope(self.scope)
+                                .nonlocals
+                                .iter()
+                                .any(|name| name == tok.text()))
+                    {
+                        let destination = self.lexical_destination(tok.text());
+                        if destination != self.scope
+                            && matches!(
+                                self.file.scopes.scope(destination).kind,
+                                ScopeKind::Function | ScopeKind::Lambda
+                            )
+                        {
+                            if let Some(values) = self.captured_lookup(destination, tok.text(), st)
+                            {
+                                if values.is_empty()
+                                    || values.iter().any(|reach| reach.binding.is_none())
+                                {
+                                    let mut failed = st.clone();
+                                    failed.insert(
+                                        scoped_key(destination, tok.text()),
+                                        values
+                                            .iter()
+                                            .filter(|reach| reach.binding.is_none())
+                                            .cloned()
+                                            .collect(),
+                                    );
+                                    self.exception_point(&failed);
+                                    self.emit_exit(ExitReason::Raise, failed);
+                                    let normal: Vec<_> = values
+                                        .into_iter()
+                                        .filter(|reach| reach.binding.is_some())
+                                        .collect();
+                                    if normal.is_empty() {
+                                        return None;
+                                    }
+                                    st.insert(scoped_key(destination, tok.text()), normal);
+                                }
+                            }
+                        }
+                    }
+                    // Fast-local loads have no globals/class fallback. Keep the
+                    // diagnostic load itself, then stop definite unbound paths.
+                    if self.file.scopes.scope(self.scope).kind == ScopeKind::Function
+                        && self.tracked.contains(tok.text())
+                        && !self.shadowed.iter().any(|names| names.contains(tok.text()))
+                    {
+                        let reaches = st.get(tok.text());
+                        let unbound = reaches.is_none_or(|values| {
+                            values.is_empty() || values.iter().any(|reach| reach.binding.is_none())
+                        });
+                        if unbound {
+                            self.emit_exit(ExitReason::Raise, st.clone());
+                            let mut normal: Vec<Reach> = reaches
+                                .into_iter()
+                                .flatten()
+                                .filter(|reach| reach.binding.is_some())
+                                .cloned()
+                                .collect();
+                            if normal.is_empty() {
+                                return None;
+                            }
+                            compact(&mut normal);
+                            st.insert(SmolStr::new(tok.text()), normal);
+                        }
+                    }
                 }
             }
             SyntaxKind::NAMED_EXPR => {
-                let Some(n) = ast::NamedExpr::cast(node.clone()) else {
-                    return;
-                };
+                let n = ast::NamedExpr::cast(node.clone())?;
                 if let Some(v) = n.value() {
-                    self.visit(v.syntax(), st);
+                    self.visit(v.syntax(), st)?;
                 }
                 if let Some(t) = n.target().and_then(|t| t.name_token()) {
                     self.bind_at(st, t.text_range().start());
                 }
             }
             SyntaxKind::LAMBDA_EXPR => {
-                // Only the defaults run now; the body is a scope of its own.
-                let params = ast::LambdaExpr::cast(node.clone()).and_then(|l| l.params());
-                for p in params.into_iter().flat_map(|p| p.params()) {
+                for p in ast::LambdaExpr::cast(node.clone())
+                    .and_then(|l| l.params())
+                    .into_iter()
+                    .flat_map(|p| p.params())
+                {
                     if let Some(d) = p.default() {
-                        self.visit(d.syntax(), st);
+                        self.visit(d.syntax(), st)?;
                     }
+                }
+            }
+            SyntaxKind::BOOL_OP_EXPR => {
+                let boolean = ast::BoolOpExpr::cast(node.clone())?;
+                let mut operands = boolean.operands();
+                let first = operands.next()?;
+                self.visit(first.syntax(), st)?;
+                let mut previous = first;
+                let mut skipped = Vec::new();
+                for next in operands {
+                    let truth = is_constant(&previous);
+                    let continue_when = !boolean.is_or();
+                    if truth == Some(!continue_when) {
+                        skipped.push(Some(st.clone()));
+                        *st = self.merge(skipped)?;
+                        return Some(());
+                    }
+                    if truth.is_none() {
+                        skipped.push(Some(st.clone()));
+                    }
+                    if self.visit(next.syntax(), st).is_none() {
+                        *st = self.merge(skipped)?;
+                        return Some(());
+                    }
+                    previous = next;
+                }
+                skipped.push(Some(st.clone()));
+                *st = self.merge(skipped)?;
+            }
+            SyntaxKind::CONDITIONAL_EXPR => {
+                let conditional = ast::ConditionalExpr::cast(node.clone())?;
+                let condition = conditional.condition()?;
+                self.visit(condition.syntax(), st)?;
+                let mut ends = Vec::new();
+                for (take, arm) in [
+                    (true, conditional.true_expr()),
+                    (false, conditional.false_expr()),
+                ] {
+                    if is_constant(&condition) == Some(!take) {
+                        continue;
+                    }
+                    if let Some(arm) = arm {
+                        let mut branch = st.clone();
+                        self.narrow(&mut branch, &condition, take);
+                        if self.visit(arm.syntax(), &mut branch).is_some() {
+                            ends.push(Some(branch));
+                        }
+                    }
+                }
+                *st = self.merge(ends)?;
+            }
+            SyntaxKind::COMPARE_EXPR => {
+                // The first comparison always evaluates its first two operands.
+                // Subsequent comparators run only if earlier comparisons pass.
+                let comparison = ast::CompareExpr::cast(node.clone())?;
+                let mut operands = comparison.operands();
+                if let Some(first) = operands.next() {
+                    self.visit(first.syntax(), st)?;
+                }
+                let mut skipped = Vec::new();
+                for (index, operand) in operands.enumerate() {
+                    if index > 0 {
+                        skipped.push(Some(st.clone()));
+                    }
+                    if self.visit(operand.syntax(), st).is_none() {
+                        *st = self.merge(skipped)?;
+                        return Some(());
+                    }
+                }
+                skipped.push(Some(st.clone()));
+                *st = self.merge(skipped)?;
+            }
+            SyntaxKind::ARG_LIST => {
+                let arguments = ast::ArgList::cast(node.clone())?;
+                let values: Vec<ast::AnyArg> = arguments.args().collect();
+                // Python assembles positional/starred arguments before keyword
+                // arguments, even when a star appears later in source text.
+                for keywords in [false, true] {
+                    for argument in &values {
+                        let is_keyword =
+                            matches!(argument, ast::AnyArg::Keyword(_) | ast::AnyArg::StarStar(_));
+                        if is_keyword == keywords {
+                            if let Some(value) = argument.value() {
+                                self.visit(value.syntax(), st)?;
+                            }
+                        }
+                    }
+                }
+            }
+            SyntaxKind::CALL_EXPR => {
+                let call = ast::CallExpr::cast(node.clone())?;
+                if let Some(callee) = call.callee() {
+                    self.visit(callee.syntax(), st)?;
+                }
+                // The runtime callable is captured before argument expressions
+                // may rebind its name. Proof uses exactly that captured state.
+                let expression = ast::Expr::Call(call.clone());
+                let terminal = self.is_terminal_call(&expression, st);
+                if let Some(arguments) = call.arg_list() {
+                    self.visit(arguments.syntax(), st)?;
+                }
+                self.record_invocation(&expression, terminal);
+                if terminal {
+                    self.emit_exit(ExitReason::Raise, st.clone());
+                    return None;
+                }
+            }
+            SyntaxKind::AWAIT_EXPR => {
+                let await_expression = ast::AwaitExpr::cast(node.clone())?;
+                let expression = ast::Expr::Await(await_expression.clone());
+                let terminal = self.is_terminal_call(&expression, st);
+                if let Some(inner) = await_expression.expr() {
+                    self.visit(inner.syntax(), st)?;
+                }
+                self.record_invocation(&expression, terminal);
+                if terminal {
+                    self.emit_exit(ExitReason::Raise, st.clone());
+                    return None;
                 }
             }
             SyntaxKind::LIST_COMP
             | SyntaxKind::SET_COMP
             | SyntaxKind::GENERATOR_EXPR
-            | SyntaxKind::DICT_COMP => self.comprehension(node, st),
-            SyntaxKind::CONDITIONAL_EXPR => {
-                let Some(c) = ast::ConditionalExpr::cast(node.clone()) else {
-                    return;
-                };
-                for e in [c.condition(), c.true_expr(), c.false_expr()]
-                    .into_iter()
-                    .flatten()
-                {
-                    self.visit(e.syntax(), st);
-                }
+            | SyntaxKind::DICT_COMP => {
+                self.comprehension(node, st)?;
             }
             _ => {
                 for child in node.children() {
-                    self.visit(&child, st);
+                    self.visit(&child, st)?;
                 }
             }
         }
+        Some(())
     }
 
-    fn comprehension(&mut self, node: &SyntaxNode, st: &mut State) {
+    fn record_invocation(&mut self, expression: &ast::Expr, terminal: bool) {
+        if !self.record_reads {
+            return;
+        }
+        let range = expression.syntax().text_range();
+        if terminal && !self.nonterminal_calls.contains(&range) {
+            self.info.terminal_calls.insert(range);
+        } else {
+            self.nonterminal_calls.insert(range);
+            self.info.terminal_calls.remove(&range);
+        }
+    }
+
+    fn comprehension_target(&mut self, target: &ast::Expr, state: &mut State) -> Option<()> {
+        match target {
+            ast::Expr::Name(_) => {} // Inner locals are already shadowed.
+            ast::Expr::Tuple(tuple) => {
+                for target in tuple.elements() {
+                    self.comprehension_target(&target, state)?;
+                }
+            }
+            ast::Expr::List(list) => {
+                for target in list.elements() {
+                    self.comprehension_target(&target, state)?;
+                }
+            }
+            ast::Expr::Paren(paren) => {
+                if let Some(target) = paren.inner() {
+                    self.comprehension_target(&target, state)?;
+                }
+            }
+            ast::Expr::Star(star) => {
+                if let Some(target) = star.expr() {
+                    self.comprehension_target(&target, state)?;
+                }
+            }
+            other => {
+                self.visit(other.syntax(), state)?;
+            }
+        }
+        Some(())
+    }
+
+    fn comprehension(&mut self, node: &SyntaxNode, st: &mut State) -> Option<()> {
         let own: FxHashSet<SmolStr> = self
             .file
             .scopes
             .scope_for_node(node.text_range())
             .map(|s| self.file.scopes.scope(s).bindings.keys().cloned().collect())
             .unwrap_or_default();
-        let mut first = true;
-        // Clauses run before the element.
-        for c in node
+        let clauses: Vec<SyntaxNode> = node
             .children()
             .filter(|c| matches!(c.kind(), SyntaxKind::COMP_FOR | SyntaxKind::COMP_IF))
-        {
-            if c.kind() == SyntaxKind::COMP_FOR {
-                let Some(f) = ast::CompFor::cast(c.clone()) else {
-                    continue;
+            .collect();
+        let mut clauses = clauses.into_iter();
+        let mut known_empty = false;
+        let mut first_target = None;
+        if let Some(first) = clauses.next() {
+            let first = ast::CompFor::cast(first)?;
+            first_target = first.target();
+            if let Some(iterable) = first.iter() {
+                known_empty = match iterable.clone().unparen() {
+                    ast::Expr::List(list) => list.elements().next().is_none(),
+                    ast::Expr::Tuple(tuple) => tuple.elements().next().is_none(),
+                    _ => false,
                 };
-                if let Some(it) = f.iter() {
-                    // The first iterable is evaluated in the enclosing scope.
-                    if first {
-                        self.visit(it.syntax(), st);
-                    } else {
-                        self.shadowed.push(own.clone());
-                        self.visit(it.syntax(), st);
-                        self.shadowed.pop();
-                    }
-                }
-                first = false;
-            } else {
-                self.shadowed.push(own.clone());
-                for e in c.children() {
-                    self.visit(&e, st);
-                }
-                self.shadowed.pop();
+                self.visit(iterable.syntax(), st)?;
             }
         }
+        // Generator construction evaluates only the outermost iterable.
+        if node.kind() == SyntaxKind::GENERATOR_EXPR || known_empty {
+            return Some(());
+        }
+        // An eager comprehension may be empty: iteration-only termination must
+        // not eliminate its normal creation path or bind outer walrus names.
+        let skipped = st.clone();
+        let mut iteration = st.clone();
+        let mut normal_paths = vec![Some(skipped)];
         self.shadowed.push(own);
-        for e in node
-            .children()
-            .filter(|c| !matches!(c.kind(), SyntaxKind::COMP_FOR | SyntaxKind::COMP_IF))
-        {
-            self.visit(&e, st);
+        let mut normal = first_target
+            .as_ref()
+            .is_none_or(|target| self.comprehension_target(target, &mut iteration).is_some());
+        for clause in clauses {
+            if !normal {
+                break;
+            }
+            if clause.kind() == SyntaxKind::COMP_FOR {
+                normal_paths.push(Some(iteration.clone()));
+                if let Some(clause) = ast::CompFor::cast(clause) {
+                    if let Some(iterable) = clause.iter() {
+                        if self.visit(iterable.syntax(), &mut iteration).is_none() {
+                            normal = false;
+                            break;
+                        }
+                    }
+                    if let Some(target) = clause.target() {
+                        if self.comprehension_target(&target, &mut iteration).is_none() {
+                            normal = false;
+                            break;
+                        }
+                    }
+                }
+            } else {
+                for condition in clause.children() {
+                    if self.visit(&condition, &mut iteration).is_none() {
+                        normal = false;
+                        break;
+                    }
+                    match ast::Expr::cast(condition).as_ref().and_then(is_constant) {
+                        Some(false) => {
+                            normal_paths.push(Some(iteration.clone()));
+                            normal = false;
+                            break;
+                        }
+                        None => normal_paths.push(Some(iteration.clone())),
+                        Some(true) => {}
+                    }
+                }
+                if !normal {
+                    break;
+                }
+            }
+        }
+        if normal {
+            for element in node
+                .children()
+                .filter(|c| !matches!(c.kind(), SyntaxKind::COMP_FOR | SyntaxKind::COMP_IF))
+            {
+                if self.visit(&element, &mut iteration).is_none() {
+                    normal = false;
+                    break;
+                }
+            }
         }
         self.shadowed.pop();
+        if normal {
+            normal_paths.push(Some(iteration));
+        }
+        *st = self.merge(normal_paths)?;
+        Some(())
     }
 }
 
@@ -1024,32 +1965,78 @@ fn is_constant(e: &ast::Expr) -> Option<bool> {
     match e.clone().unparen() {
         ast::Expr::Literal(l) => match l.kind()? {
             SyntaxKind::TRUE_KW => Some(true),
-            SyntaxKind::FALSE_KW => Some(false),
-            SyntaxKind::INT_NUMBER => Some(l.syntax().text() != "0"),
+            SyntaxKind::FALSE_KW | SyntaxKind::NONE_KW => Some(false),
+            SyntaxKind::INT_NUMBER => {
+                let text = l.text();
+                let digits = if text
+                    .get(..2)
+                    .is_some_and(|prefix| matches!(prefix, "0x" | "0X" | "0o" | "0O" | "0b" | "0B"))
+                {
+                    &text[2..]
+                } else {
+                    &text
+                };
+                // Truth requires no bounded machine-integer conversion: even
+                // arbitrarily large valid integer tokens are zero iff every
+                // digit is zero (underscores do not contribute a digit).
+                Some(digits.bytes().any(|digit| digit != b'0' && digit != b'_'))
+            }
             _ => None,
         },
+        ast::Expr::String(string) => {
+            use rustpy_syntax::string_literal::{self, Decoded};
+            match string_literal::string(&string.raw_text()).ok()? {
+                Decoded::Text(text, _) => Some(!text.is_empty()),
+                Decoded::Bytes(bytes) => Some(!bytes.is_empty()),
+                Decoded::SurrogateText(points, _) => Some(!points.is_empty()),
+            }
+        }
         _ => None,
     }
 }
 
-/// Calls that never return (`sys.exit()`, `exit()`, `os._exit()`, `assert_never()`).
-fn is_no_return_call(e: &ast::Expr) -> bool {
-    let ast::Expr::Call(c) = e else { return false };
-    let Some(callee) = c.callee() else {
-        return false;
-    };
-    let text = callee.syntax().text().to_string();
-    matches!(
-        text.as_str(),
-        "sys.exit"
-            | "exit"
-            | "quit"
-            | "os._exit"
-            | "os.abort"
-            | "assert_never"
-            | "typing.assert_never"
-            | "typing_extensions.assert_never"
-    )
+/// Exceptions are captured before potentially failing operations, not from
+/// future syntax. Literal name stores cannot fail before assigning the name.
+fn statement_may_raise(statement: &ast::Stmt, local_annotations: bool) -> bool {
+    fn literal(node: &SyntaxNode) -> bool {
+        match node.kind() {
+            SyntaxKind::LITERAL_EXPR | SyntaxKind::STRING_EXPR => true,
+            SyntaxKind::PAREN_EXPR
+            | SyntaxKind::TUPLE_EXPR
+            | SyntaxKind::LIST_EXPR
+            | SyntaxKind::CONCAT_STRING_EXPR => node.children().all(|child| literal(&child)),
+            _ => false,
+        }
+    }
+    match statement {
+        ast::Stmt::Try(_)
+        | ast::Stmt::If(_)
+        | ast::Stmt::While(_)
+        | ast::Stmt::Pass(_)
+        | ast::Stmt::Global(_)
+        | ast::Stmt::Nonlocal(_)
+        | ast::Stmt::Break(_)
+        | ast::Stmt::Continue(_) => false,
+        ast::Stmt::Assign(assign) => {
+            !(local_annotations
+                && assign
+                    .targets()
+                    .iter()
+                    .all(|target| matches!(target, ast::Expr::Name(_)))
+                && assign.value().is_some_and(|value| literal(value.syntax())))
+        }
+        ast::Stmt::AnnAssign(assign) => {
+            !(local_annotations
+                && matches!(assign.target(), Some(ast::Expr::Name(_)))
+                && assign.value().is_none_or(|value| literal(value.syntax())))
+        }
+        ast::Stmt::Assert(assertion) => {
+            assertion.test().as_ref().and_then(is_constant) != Some(true)
+        }
+        ast::Stmt::Return(ret) => ret.value().is_some_and(|value| !literal(value.syntax())),
+        ast::Stmt::Expr(expr) => expr.expr().is_some_and(|value| !literal(value.syntax())),
+        _ => true,
+    }
 }
 
 /// Patterns that match every subject (`_`, a capture, `x as y`, alternatives containing one).
@@ -1153,5 +2140,73 @@ mod tests {
         // `x` inside the comprehension is its own target: not recorded for the module.
         assert!(reaching(src, "x", 0).is_empty());
         assert_eq!(reaching(src, "x", 1), vec!["x@1"]);
+    }
+
+    fn terminal_call_preserves_tail(src: &str, visited: bool) {
+        let db = Analysis::for_project(Path::new("/proj"));
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let file = db.file(id).unwrap();
+        let reference = file
+            .scopes
+            .references
+            .iter()
+            .find(|r| r.name == "marker" && !r.is_write)
+            .unwrap();
+        let scope = flow_scope(&file, reference.scope).unwrap();
+        let flow = flow_of_with_db(&db, &file, scope);
+        assert_eq!(
+            flow.refs.contains_key(&reference.range.start()),
+            visited,
+            "{src}"
+        );
+        if visited {
+            let reaches = &flow.refs[&reference.range.start()];
+            assert_eq!(reaches.len(), 1);
+            let binding = file.scopes.binding(reaches[0].binding.unwrap());
+            assert_eq!(binding.name, "marker");
+            assert!(matches!(
+                binding.kind,
+                crate::scope::BindingKind::Assignment
+            ));
+        }
+    }
+
+    #[test]
+    fn local_exit_callable_does_not_terminate_flow() {
+        terminal_call_preserves_tail(
+            "def f(exit):\n    marker = 1\n    exit()\n    marker\n",
+            true,
+        );
+        terminal_call_preserves_tail(
+            "def f():\n    exit = lambda: None\n    marker = 1\n    exit()\n    marker\n",
+            true,
+        );
+    }
+
+    #[test]
+    fn local_module_objects_do_not_terminate_flow() {
+        for call in [
+            "sys.exit()",
+            "os._exit(0)",
+            "os.abort()",
+            "typing.assert_never(None)",
+        ] {
+            let src = format!("def f(sys, os, typing):\n    marker = 1\n    {call}\n    marker\n");
+            terminal_call_preserves_tail(&src, true);
+        }
+    }
+
+    #[test]
+    fn rebound_import_does_not_terminate_flow() {
+        terminal_call_preserves_tail("def f(fake):\n    import sys\n    sys = fake\n    marker = 1\n    sys.exit()\n    marker\n", true);
+    }
+
+    #[test]
+    fn canonical_terminal_calls_still_drop_tail() {
+        terminal_call_preserves_tail("def f():\n    marker = 1\n    exit()\n    marker\n", false);
+        terminal_call_preserves_tail(
+            "def f():\n    import sys\n    marker = 1\n    sys.exit()\n    marker\n",
+            false,
+        );
     }
 }

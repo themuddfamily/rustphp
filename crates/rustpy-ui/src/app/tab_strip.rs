@@ -1011,7 +1011,9 @@ mod tests {
                 assert!(
                     clip.contains_rect(Rect::from_min_size(text.pos, text.galley.size())),
                     "filename galley must fit its visible clip: {name}; placement={placement:?}; clip={clip:?}; pos={:?}; galley_size={:?}; painted={:?}",
-                    text.pos, text.galley.size(), text.galley.text()
+                    text.pos,
+                    text.galley.size(),
+                    text.galley.text()
                 );
             }
         }
@@ -1541,29 +1543,33 @@ mod tests {
                         .is_some_and(|focus| focus.accesskit_id() == *id)
             })
         };
+        // Data only: no per-frame formatting, String allocation, focus changes
+        // or extra frames. The fixed array covers resize plus exactly 20 Tabs.
         let snapshot = |update: &egui::accesskit::TreeUpdate, time: f64, app: &IdeApp| {
-            let focus = ctx.memory(|memory| memory.focused());
-            let focused_node = update
-                .nodes
-                .iter()
-                .find(|(id, _)| focus.is_some_and(|focus| focus.accesskit_id() == *id));
-            let named_tabs: Vec<_> = update
-                .nodes
-                .iter()
-                .filter(|(_, node)| {
+            let named = || {
+                update.nodes.iter().filter(|(_, node)| {
                     node.role() == egui::accesskit::Role::Tab
                         && node.label().is_some_and(|label| label.contains("π.py"))
                 })
-                .map(|(id, node)| (*id, node.label().map(str::to_owned)))
-                .collect();
-            format!("time={time} focus={focus:?} focused_node={:?} named_tabs={named_tabs:?} active_view={:?} queued_editor={} keyboard={} tree_focus={} dialog_none={} spacing={:?} interact_size={:?}",
-                focused_node.map(|(id,node)| (*id,node.role(),node.label().map(str::to_owned))),
-                app.active.and_then(|index| app.tabs.get(index)).map(|tab| tab.view.id),
-                app.focus_editor,app.editor_keyboard(),ProjectTree::has_focus(&ctx),
-                matches!(app.dialog,Dialog::None),ctx.style_of(ctx.theme()).spacing.item_spacing,
-                ctx.style_of(ctx.theme()).spacing.interact_size)
+            };
+            (
+                time,
+                ctx.memory(|memory| memory.focused()),
+                update.focus,
+                named().count(),
+                named().next().map(|(id, _)| *id),
+                app.active
+                    .and_then(|index| app.tabs.get(index))
+                    .map(|tab| tab.view.id),
+                app.focus_editor,
+                app.editor_keyboard(),
+                ProjectTree::has_focus(&ctx),
+                matches!(app.dialog, Dialog::None),
+            )
         };
-        let mut focus_snapshots = vec![snapshot(&update, time, &app)];
+        let mut focus_snapshots = [None; 21];
+        focus_snapshots[0] = Some(snapshot(&update, time, &app));
+        let mut snapshot_count = 1;
         for _ in 0..20 {
             if named_tab_focused(&update) {
                 break;
@@ -1575,11 +1581,15 @@ mod tests {
                 time,
                 key(egui::Key::Tab, egui::Modifiers::NONE),
             );
-            focus_snapshots.push(snapshot(&update, time, &app));
+            focus_snapshots[snapshot_count] = Some(snapshot(&update, time, &app));
+            snapshot_count += 1;
         }
         if !named_tab_focused(&update) {
-            for (ordinal, snapshot) in focus_snapshots.iter().enumerate() {
-                eprintln!("PROJECT_TAB_FRAME ordinal={ordinal} {snapshot}");
+            eprintln!(
+                "PROJECT_TAB_FRAME_FIELDS time,memory_focus,accesskit_focus,named_tab_count,first_named_tab,active_view,queued_editor,keyboard,tree_focus,dialog_none"
+            );
+            for (ordinal, snapshot) in focus_snapshots[..snapshot_count].iter().enumerate() {
+                eprintln!("PROJECT_TAB_FRAME ordinal={ordinal} data={snapshot:?}");
             }
             eprintln!(
                 "PROJECT_TAB_FAILURE time={time} focus={:?} accesskit_focus={:?} queued_editor={} editor_keyboard={} active={:?} tree_focus={} dialog_none={}",

@@ -1,5 +1,17 @@
 //! The IDE application: window layout, menus, tabs, tool windows, dialogs.
 
+#[cfg(test)]
+#[path = "app/project_tab_discovery_transition_tests.rs"]
+mod project_tab_discovery_transition_tests;
+
+#[cfg(test)]
+#[path = "app/project_tab_global_task_transition_tests.rs"]
+mod project_tab_global_task_transition_tests;
+
+#[cfg(test)]
+#[path = "app/project_tab_global_task_appearance_tests.rs"]
+mod project_tab_global_task_appearance_tests;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

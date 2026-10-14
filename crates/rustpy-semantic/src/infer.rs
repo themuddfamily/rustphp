@@ -15,9 +15,15 @@ use crate::db::{Analysis, FileInfo};
 use crate::scope::{BindingId, BindingKind, ScopeId, ScopeKind};
 use crate::types::{ClassRef, FunctionRef, LiteralValue, Param, ParamKind, Signature, Type};
 
+mod constructor_result;
+mod dataclass_members;
 mod module_exports;
+mod protocol_compat;
 mod synth;
 pub use synth::{SynthKind, SynthSpec};
+
+pub(crate) type ScopeFlowCache =
+    FxHashMap<(FileId, ScopeId), (Arc<FileInfo>, u64, Arc<crate::flow::FlowInfo>)>;
 
 /// Classes of an MRO (or a tail of one) with their type arguments.
 pub type MroWithArgs = Vec<(ClassRef, Vec<Type>)>;
@@ -45,6 +51,7 @@ enum GuardKind {
     Binding,
     Annotation,
     Return,
+    Constructor,
 }
 
 /// A computation in progress (see [`Inferer::enter`]).
@@ -86,6 +93,9 @@ pub struct Inferer<'a> {
     sig_cache: RefCell<FxHashMap<FunctionRef, Arc<Signature>>>,
     synth_cache: RefCell<FxHashMap<ClassRef, Option<SynthSpec>>>,
     export_cache: RefCell<FxHashMap<FileId, Option<rustpy_syntax::exports::Exports>>>,
+    /// Per-consumer captured source/epoch identity, never mixed into FileInfo.
+    pub(crate) scope_flow_cache: RefCell<ScopeFlowCache>,
+    pub(crate) terminal_authority_cache: RefCell<Vec<Arc<crate::flow::CapturedAuthority>>>,
 }
 
 const BUILTIN_SPECIAL: &[&str] = &[
@@ -137,6 +147,8 @@ impl<'a> Inferer<'a> {
             sig_cache: RefCell::new(FxHashMap::default()),
             synth_cache: RefCell::new(FxHashMap::default()),
             export_cache: RefCell::new(FxHashMap::default()),
+            scope_flow_cache: RefCell::new(FxHashMap::default()),
+            terminal_authority_cache: RefCell::new(Vec::new()),
         }
     }
 
@@ -1933,33 +1945,7 @@ impl<'a> Inferer<'a> {
                         _ => self.instance_of("type"),
                     };
                 }
-                let mut args = args.clone();
-                if args.is_empty() {
-                    if let Some(info) = self.class_info(c) {
-                        if !info.type_params.is_empty() {
-                            // Infer type arguments from __init__ / __new__ parameters.
-                            let init = self.constructor(c);
-                            let mut subst: FxHashMap<SmolStr, Type> = FxHashMap::default();
-                            if let Some(init) = init {
-                                let sigs: Vec<Arc<Signature>> = match &init {
-                                    Type::Overloaded(v) => v.clone(),
-                                    other => other.signature().cloned().into_iter().collect(),
-                                };
-                                if let Some(sig) =
-                                    sigs.first().map(|_| self.select_overload(&sigs, pos, kw))
-                                {
-                                    self.solve_typevars(&sig.params, pos, kw, &mut subst);
-                                }
-                            }
-                            args = info
-                                .type_params
-                                .iter()
-                                .map(|p| subst.get(p).cloned().unwrap_or(Type::Unknown))
-                                .collect();
-                        }
-                    }
-                }
-                Type::Instance(c.clone(), args)
+                self.class_call_result(c, args, pos, kw)
             }
             Type::Instance(..) | Type::SelfType(_) => self
                 .dunder_call(callee, "__call__", pos)
@@ -1976,7 +1962,7 @@ impl<'a> Inferer<'a> {
     /// `__init__` or `__new__` in the MRO that is not `object`'s, or the
     /// `__init__` generated for a dataclass-like class (see [`SynthKind`]).
     pub fn constructor(&self, c: &ClassRef) -> Option<Type> {
-        self.find_constructor(c).map(|(t, _)| t)
+        self.find_constructor(c).map(|(signature, _)| signature)
     }
 
     fn apply_signature(&self, sig: &Signature, pos: &[Type], kw: &[(SmolStr, Type)]) -> Type {
@@ -2104,7 +2090,8 @@ impl<'a> Inferer<'a> {
         }
     }
 
-    fn select_overload(
+    /// Selects the applicable signature using the same inference argument mapping.
+    pub fn select_overload(
         &self,
         sigs: &[Arc<Signature>],
         pos: &[Type],
@@ -2186,6 +2173,9 @@ impl<'a> Inferer<'a> {
 
     /// Loose assignability used for overload selection.
     pub fn is_compatible(&self, arg: &Type, param: &Type) -> bool {
+        if let Some(compatible) = self.protocol_compatible(arg, param) {
+            return compatible;
+        }
         match (arg, param) {
             (_, Type::Unknown | Type::Any | Type::TypeVar(_)) | (Type::Unknown | Type::Any, _) => {
                 true
@@ -2230,25 +2220,10 @@ impl<'a> Inferer<'a> {
                 if self.mro(ac).iter().any(|c| c == pc) {
                     return true;
                 }
-                // Structural check for protocols: every method of the protocol must exist.
-                if let Some(info) = self.class_info(pc) {
-                    if info.is_protocol {
-                        return info
-                            .members
-                            .values()
-                            .filter(|m| {
-                                m.kind == MemberKind::Method
-                                    && !m.name.starts_with("__init")
-                                    && m.name != "__class_getitem__"
-                            })
-                            .all(|m| self.lookup_member(arg, &m.name).is_some());
-                    }
-                }
                 false
             }
             (Type::Class(..), Type::Instance(pc, _)) => {
                 matches!(pc.name.as_str(), "type" | "object" | "Callable")
-                    || self.class_info(pc).is_some_and(|i| i.is_protocol)
             }
             (Type::Class(ac, _), Type::Class(pc, _)) => {
                 ac == pc || self.mro(ac).iter().any(|c| c == pc)
@@ -2262,7 +2237,6 @@ impl<'a> Inferer<'a> {
                 Type::Instance(pc, _),
             ) => {
                 matches!(pc.name.as_str(), "object" | "function" | "Callable")
-                    || self.class_info(pc).is_some_and(|i| i.is_protocol)
             }
             (Type::Module(_), Type::Instance(pc, _)) => {
                 matches!(pc.name.as_str(), "object" | "ModuleType")
@@ -2282,7 +2256,9 @@ impl<'a> Inferer<'a> {
             n.kind() == SyntaxKind::CLASS_DEF
         })
         .and_then(ast::ClassDef::cast)?;
-        let info = Arc::new(ClassInfo::new(&file, &class)?);
+        let mut info = ClassInfo::new(&file, &class)?;
+        self.refine_dataclass_initvars(&file, &class, &mut info);
+        let info = Arc::new(info);
         self.class_cache
             .borrow_mut()
             .insert(c.clone(), info.clone());

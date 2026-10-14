@@ -19,6 +19,110 @@ use crate::scope::{BindingId, ScopeId};
 use crate::types::{ClassRef, LiteralValue, Type};
 
 impl Inferer<'_> {
+    pub(crate) fn scope_flow(&self, file: &FileInfo, scope: ScopeId) -> Arc<flow::FlowInfo> {
+        let Some(current) = self.db.file(file.id) else {
+            return flow::flow_of(file, scope);
+        };
+        if !std::ptr::eq(current.as_ref(), file) {
+            return flow::flow_of(file, scope);
+        }
+        let epoch = self.db.revision_excluding(&file.path);
+        let key = (file.id, scope);
+        if let Some((captured, cached_epoch, flow)) = self.scope_flow_cache.borrow().get(&key) {
+            if *cached_epoch == epoch
+                && Arc::ptr_eq(captured, &current)
+                && self.db.revision_excluding(&file.path) == epoch
+                && self
+                    .db
+                    .file(file.id)
+                    .is_some_and(|latest| Arc::ptr_eq(&latest, &current))
+            {
+                return flow.clone();
+            }
+        }
+        // No borrow is held while flow obtains module authority. FileInfo
+        // values stay immutable, and the retained Arc prevents pointer reuse.
+        // Clone the small cache before querying the database. No RefCell
+        // borrow survives authority validation, module capture or flow work.
+        let entries = self.terminal_authority_cache.borrow().clone();
+        let authority = entries
+            .into_iter()
+            .find(|entry| entry.matches(self.db, &current, epoch))
+            .or_else(|| flow::capture_authority(self.db, &current));
+        let flow = authority.as_ref().map_or_else(
+            || flow::flow_of_with_db(self.db, file, scope),
+            |authority| flow::flow_with_authority(self.db, file, scope, authority),
+        );
+        if let Some(authority) = authority.filter(|entry| {
+            entry.bytes() <= flow::MAX_AUTHORITY_CACHE_BYTES
+                && entry.matches(self.db, &current, epoch)
+        }) {
+            let mut cache = self.terminal_authority_cache.borrow_mut();
+            cache.retain(|entry| entry.file_id() != file.id);
+            while !cache.is_empty()
+                && (cache.len() >= flow::MAX_AUTHORITY_CACHE_FILES
+                    || cache
+                        .iter()
+                        .map(|entry| entry.bytes())
+                        .sum::<usize>()
+                        .saturating_add(authority.bytes())
+                        > flow::MAX_AUTHORITY_CACHE_BYTES)
+            {
+                cache.remove(0);
+            }
+            cache.push(authority);
+        }
+        if self.db.revision_excluding(&file.path) == epoch
+            && self
+                .db
+                .file(file.id)
+                .is_some_and(|latest| Arc::ptr_eq(&latest, &current))
+        {
+            self.scope_flow_cache
+                .borrow_mut()
+                .insert(key, (current, epoch, flow.clone()));
+        }
+        flow
+    }
+
+    /// True only for a call statement proved terminal by the current flow.
+    /// Does not infer callee types or recursively inspect function bodies.
+    pub fn call_terminates(&self, file: &FileInfo, call: &ast::Expr) -> bool {
+        let call = call.clone().unparen();
+        let Some(scope) = flow::flow_scope(
+            file,
+            file.scopes.scope_at(call.syntax().text_range().start()),
+        ) else {
+            return false;
+        };
+        self.scope_flow(file, scope)
+            .terminal_calls
+            .contains(&call.syntax().text_range())
+    }
+
+    /// Current database-aware reaching definitions, using this Inferer's
+    /// bounded immutable-source/epoch flow cache. None means possibly unbound.
+    pub fn reaching_bindings(
+        &self,
+        file: &FileInfo,
+        name: &ast::NameExpr,
+    ) -> Option<Vec<BindingId>> {
+        if file.is_stub {
+            return None;
+        }
+        let token = name.name_token()?;
+        let scope = flow::flow_scope(file, file.scopes.scope_at(token.text_range().start()))?;
+        let info = self.scope_flow(file, scope);
+        let reaches = info.refs.get(&token.text_range().start())?;
+        if reaches.iter().any(|reach| reach.binding.is_none()) {
+            return None;
+        }
+        let mut ids: Vec<_> = reaches.iter().filter_map(|reach| reach.binding).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        Some(ids)
+    }
+
     /// Type of a name expression: the bindings that reach it in its scope
     /// (narrowed by the conditions on the way), then narrowed by the
     /// expression around it.
@@ -28,7 +132,7 @@ impl Inferer<'_> {
         let flow = if file.is_stub {
             None
         } else {
-            flow::flow_scope(file, scope).map(|s| flow::flow_of(file, s))
+            flow::flow_scope(file, scope).map(|s| self.scope_flow(file, s))
         };
         let start = n.name_token().map(|t| t.text_range().start());
         if let (Some(flow), Some(start)) = (&flow, start) {
@@ -88,7 +192,7 @@ impl Inferer<'_> {
             let Some(scope) = flow::flow_scope(file, self.scope_of(file, n.syntax())) else {
                 continue;
             };
-            let flow = flow::flow_of(file, scope);
+            let flow = self.scope_flow(file, scope);
             for r in flow
                 .refs
                 .get(&tok.text_range().start())
@@ -112,7 +216,7 @@ impl Inferer<'_> {
             return None;
         }
         let scope = flow::flow_scope(file, b.scope)?;
-        let flow = flow::flow_of(file, scope);
+        let flow = self.scope_flow(file, scope);
         let rs = flow.refs.get(&b.range.start())?;
         self.reach_type(file, b.scope, &b.name, rs)
     }

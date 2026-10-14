@@ -728,6 +728,8 @@ impl Analysis {
         assert!(!self.frozen, "cannot mutate an analysis snapshot");
         self.files.write().by_module.clear();
         self.resolver.invalidate();
+        // Publish the completed resolution invalidation to dependency caches.
+        self.world_changed();
     }
 
     pub fn file(&self, id: FileId) -> Option<Arc<FileInfo>> {
