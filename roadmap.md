@@ -32,7 +32,7 @@ equivalent and are listed only for completeness.
 ## 0. Foundation & architecture
 
 ### 0.1 Workspace layout
-- [~] Cargo workspace with one crate per subsystem:
+- [x] Cargo workspace with one crate per subsystem:
   - `crates/rustpy-text` — rope text buffer, positions/offsets, edits, transactions, undo tree, line endings, encodings
   - `crates/rustpy-syntax` — Python lexer, parser, lossless CST + AST, error recovery, incremental reparse
   - `crates/rustpy-semantic` — scopes, name resolution, imports, type inference, stubs/typeshed, project index
@@ -51,7 +51,7 @@ equivalent and are listed only for completeness.
   - `crates/rustpy-settings` — settings schema, persistence, keymaps, color schemes, code style schemes
   - `crates/rustpy-ui` — egui/eframe front-end: editor widget, tool windows, dialogs, popups, status bar
   - `crates/rustpy-lsp` — optional LSP server exposing the engine to other editors
-  - `src/main.rs` — the `rustpy` binary (IDE launcher + CLI subcommands)
+  - `crates/rustpy/src/main.rs` — the `rustpy` binary (IDE launcher + CLI subcommands)
 - [x] Shared `rustpy-core` utilities: file IDs, VFS abstraction, cancellation tokens, background task scheduler, event bus
 - [x] Virtual file system with change watching (notify), external-change detection and reload prompts
 - [x] Persistent caches / indexes with invalidation ("Invalidate Caches")
@@ -907,3 +907,20 @@ Current native-consumer blocker (2026-10-14): prior28Rust/52new-function code pa
 
 
 - 2026-10-14 — Accepted code/test commit 9834da2776c96808579f11fd0c307e3a23b15958 adds 64 test functions across 33 Rust files for contextual generic constructors, selected overload contexts, typed class-decorator replacement, declared receivers/direct await and operation-specific terminal inspections. Original regression inputs and normal controls are preserved. Strict workspace/all-target Clippy and explicit all-targets workspace pass 4,675 primary tests/zero failures/21 ignored across 254 targets, plus one separate configured-Git helper; ten doctests and desktop build pass. Independent full review: `next-type-system-generics/independent-next64-workspace-v3-review.json`. Sixteen-file same-binary CLI has 22 TypeChecker warnings, six expected Unbound warnings and two intentional argument errors; the false property warning is removed. Four full Xvfb captures are independently accepted, with the initial partial decorator capture preserved. Final native review: `row163/semantic-operation-consumer-native-independent-final-review-v4.json`. All three scoped backlog findings are FIXED. Counts remain 141 complete/148 partial/two blank: whole rows are still unproved. Future standard-protocol, yield-expression and narrowing fixtures remain outside Root until publication.
+
+
+- 2026-10-14 — Main128cfb (code9834da2) published with original non-force push and independent fresh remote verification d4608eef. Next fixture-only baseline runs fifteen functions at unchanged published production: two passes/thirteen failures across protocol, yield-expression and narrowing targets. Three new scoped OPEN findings record actual first failures; later grouped controls remain unreached. No future production is installed. Separate agents prepare bounded proposals outside Root. Roadmap counts remain141/148/2; whole-row closure is unproved.
+
+
+- 2026-10-14 — Yield V2 installs after source review and passes all three original functions/six cases plus217 existing semantic unit tests. Actual native baseline on the previous desktop now covers nineteen files:213 diagnostics with unchanged171 old diagnostics; exposes false protocol/narrowing warnings and missing yield/tuple-length type warnings. Protocol and narrowing production remain outside Root. Three scoped findings remain OPEN pending current full/native acceptance; roadmap marks unchanged141/148/2.
+
+
+- 2026-10-14 — Actual protocol inspection baseline executes all nine groups with1PASS/8FAIL after public producer premises; original compile-only Arc failure is preserved separately. Semantic completion and consumer coverage both remain unfinished. Yield passes3/all6 plus217 existing unit tests. Current6ownedRustpaths/24newfunctions are unpublished and require combined/full/native acceptance; future comparison controls and protocol/narrowing proposals stay outside Root. Independent cleanup removes126 obsolete binaries (14.26GiB), preserves504 protected paths and leaves74.71GiB shared target. Roadmap marks remain141/148/2.
+
+
+- 2026-10-14 — Section0.1 workspace layout is complete against published128cfb: all18 listed subsystem crates, manifests, exported APIs, maintained tests and launcher are verified. Corrected the documented launcher location to `crates/rustpy/src/main.rs`. Independent audits `next-type-system-generics/workspace-row-0.1-independent-source-audit-v2.json` (f2a1da60) and `workspace-row-0.1-independent-indexes-review-v2.json` (3d3fdc9d) bind actual published4,675-pass/strict evidence. This closes architecture ownership; detailed intelligence/formatting/refactoring feature rows remain partial. Counts are now142 complete/147 partial/two blank.
+
+
+- 2026-10-14 — Protocol/yield/narrowing scoped repairs now pass semantic36, inspection19 and finalnarrowing9/all33 unchanged checks. Existing affected libraries pass354/0/1 before final narrowing integration. Predicate subject recording, Named RHS acquisition and private-helper visibility repairs preserve all inputs; intermediate failed evidence remains separate. Seventeen Rust paths/32new functions are formatted with exact literal bytes/order. Combined/full/native acceptance and publication are still pending; three OPEN findings remain. Counts142/147/2 include independently closed workspace layout only.
+
+- 2026-10-14 — Accepted code 9e014f9 repairs standard protocol completion/inspection phases, generator send/delegated-return values, predicate/owner/tuple-length narrowing, tuple-index argument inspection and literal unary plus. All38 new functions in21 owned Rust paths pass; final workspace4713/0/21 across264 primary targets, strict Clippy, ten docs/build and native19/three complete Xvfb captures independently accepted (35def4b8/f3beb8f8). Three scoped backlog groups are FIXED, zero OPEN remain. Whole intelligence rows remain partial; counts142/147/2 include the completed workspace architecture row. Next highlighting and smart-completion gaps have separate Source proposals.
