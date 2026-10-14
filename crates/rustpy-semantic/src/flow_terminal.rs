@@ -461,6 +461,9 @@ impl Walker<'_> {
         }
         let function = node_at(&root, binding.node_range, SyntaxKind::FUNC_DEF)
             .and_then(ast::FuncDef::cast)?;
+        if let Some(contract) = self.declared_overload_contract(file, id) {
+            return contract;
+        }
         if function.decorators().next().is_some()
             || function.syntax().descendants().any(|node| {
                 node.kind() == SyntaxKind::YIELD_EXPR
@@ -585,8 +588,199 @@ impl Walker<'_> {
         self.terminal_callable(callee, st, false)
     }
 
+    fn terminal_indexed_callable(
+        &self,
+        subscript: &ast::SubscriptExpr,
+        st: &State,
+        awaited: bool,
+    ) -> bool {
+        let Some(ast::Expr::Name(name)) = subscript.object().map(ast::Expr::unparen) else {
+            return false;
+        };
+        let name = name.name_text();
+        if self
+            .shadowed
+            .iter()
+            .any(|names| names.contains(name.as_str()))
+        {
+            return false;
+        }
+        let Some(index) = subscript.index_expr().map(ast::Expr::unparen) else {
+            return false;
+        };
+        let (literal, negative) = match index {
+            ast::Expr::Literal(literal) => (literal, false),
+            ast::Expr::Unary(unary)
+                if unary.op().is_some_and(|operator| {
+                    matches!(operator.kind(), SyntaxKind::MINUS | SyntaxKind::PLUS)
+                }) =>
+            {
+                let Some(ast::Expr::Literal(literal)) = unary.operand().map(ast::Expr::unparen)
+                else {
+                    return false;
+                };
+                (
+                    literal,
+                    unary
+                        .op()
+                        .is_some_and(|operator| operator.kind() == SyntaxKind::MINUS),
+                )
+            }
+            _ => return false,
+        };
+        if literal.kind() != Some(SyntaxKind::INT_NUMBER) {
+            return false;
+        }
+        // Same bounded integer spellings as infer::parse_int, without live inference.
+        let text = literal.syntax().text().to_string();
+        if text.len() > 32 {
+            return false;
+        }
+        let digits = text.replace('_', "").to_ascii_lowercase();
+        let parsed = if let Some(value) = digits.strip_prefix("0x") {
+            i64::from_str_radix(value, 16)
+        } else if let Some(value) = digits.strip_prefix("0o") {
+            i64::from_str_radix(value, 8)
+        } else if let Some(value) = digits.strip_prefix("0b") {
+            i64::from_str_radix(value, 2)
+        } else {
+            digits.parse::<i64>()
+        };
+        let Ok(mut index) = parsed else {
+            return false;
+        };
+        if negative {
+            let Some(value) = index.checked_neg() else {
+                return false;
+            };
+            index = value;
+        }
+        let proof = |id| {
+            self.declared_indexed_parameter_contract(self.file, id, index)
+                .is_some_and(|contract| contract.terminates(awaited))
+        };
+        if let Some(reaches) = self.reaching_name(&name, st) {
+            return !reaches.is_empty()
+                && reaches.len() <= 16
+                && reaches
+                    .iter()
+                    .all(|reach| reach.preds.is_empty() && reach.binding.is_some_and(proof));
+        }
+        self.file
+            .scopes
+            .resolve(self.scope, &name)
+            .is_some_and(|ids| {
+                !ids.is_empty() && ids.len() <= 16 && ids.iter().all(|id| proof(*id))
+            })
+    }
+
+    pub(super) fn acquired_call_modes(&self, call: &ast::CallExpr, state: &State) -> [bool; 2] {
+        let Some(callee) = call.callee() else {
+            return [false; 2];
+        };
+        let mut modes = [
+            self.is_terminal_call(&ast::Expr::Call(call.clone()), state),
+            self.terminal_callable(&callee, state, true),
+        ];
+        if !modes[1] {
+            let selected = self.selected_overload_modes(call, state);
+            modes[0] |= selected[0];
+            modes[1] |= selected[1];
+        }
+        modes
+    }
+    pub(super) fn capture_factory_result(&mut self, call: &ast::CallExpr, state: &State) {
+        let mut modes = [[false; 2]; 2];
+        let receiver = match call.callee().map(ast::Expr::unparen) {
+            Some(ast::Expr::Name(name)) => Some((name, None)),
+            Some(ast::Expr::Attribute(attribute)) => {
+                match attribute.object().map(ast::Expr::unparen) {
+                    Some(ast::Expr::Name(name)) => Some((name, Some(attribute.attr_text()))),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some((name, member)) = receiver {
+            let name = name.name_text();
+            if !self
+                .shadowed
+                .iter()
+                .any(|names| names.contains(name.as_str()))
+            {
+                let ids = if let Some(reaches) = self.reaching_name(&name, state) {
+                    if reaches.is_empty()
+                        || reaches.len() > 16
+                        || reaches
+                            .iter()
+                            .any(|reach| reach.binding.is_none() || !reach.preds.is_empty())
+                    {
+                        Vec::new()
+                    } else {
+                        reaches.iter().filter_map(|reach| reach.binding).collect()
+                    }
+                } else {
+                    self.file
+                        .scopes
+                        .resolve(self.scope, &name)
+                        .map(|ids| ids.to_vec())
+                        .unwrap_or_default()
+                };
+                if !ids.is_empty() && ids.len() <= 16 {
+                    for (factory_await, row) in modes.iter_mut().enumerate() {
+                        for (callback_await, terminal) in row.iter_mut().enumerate() {
+                            *terminal = ids.iter().all(|id| {
+                                let contract = match member.as_deref() {
+                                    Some(member) => self.declared_member_factory_result_contract(
+                                        self.file,
+                                        *id,
+                                        member,
+                                        factory_await != 0,
+                                    ),
+                                    None => self.declared_factory_result_contract(
+                                        self.file,
+                                        *id,
+                                        factory_await != 0,
+                                    ),
+                                };
+                                contract.is_some_and(|contract| {
+                                    contract.terminates(callback_await != 0)
+                                })
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        // Overwrite on every visit, including private quiet-finally evaluation;
+        // this is a value capture for the immediate outer evaluation, not an
+        // aggregate terminal fact retained from another incoming path.
+        self.factory_results.insert(call.text_range(), modes);
+    }
+    fn captured_factory_terminal(&self, expression: &ast::Expr, callback_await: bool) -> bool {
+        let (call, factory_await) = match expression.clone().unparen() {
+            ast::Expr::Call(call) => (call, false),
+            ast::Expr::Await(awaited) => {
+                let Some(ast::Expr::Call(call)) = awaited.expr().map(ast::Expr::unparen) else {
+                    return false;
+                };
+                (call, true)
+            }
+            _ => return false,
+        };
+        self.factory_results
+            .get(&call.text_range())
+            .is_some_and(|modes| modes[usize::from(factory_await)][usize::from(callback_await)])
+    }
+
     fn terminal_callable(&self, callee: &ast::Expr, st: &State, awaited: bool) -> bool {
         match callee.clone().unparen() {
+            expression @ (ast::Expr::Call(_) | ast::Expr::Await(_)) => {
+                self.captured_factory_terminal(&expression, awaited)
+            }
+            ast::Expr::Subscript(subscript) => {
+                self.terminal_indexed_callable(&subscript, st, awaited)
+            }
             ast::Expr::Name(name) => self.terminal_name(&name.name_text(), st, None, awaited),
             ast::Expr::Attribute(attr) => match attr.object().map(ast::Expr::unparen) {
                 Some(ast::Expr::Name(name)) => {

@@ -1,7 +1,679 @@
 //! Bounded declared callable contracts; no inference, VM or body execution.
 use super::*;
 
+#[path = "flow_terminal_overloads.rs"]
+mod selected_overloads;
+
 impl Walker<'_> {
+    // Canonical registry decorator plus at most one intrinsic descriptor.
+    // Both stack orders are safe; unknown/duplicate/mixed descriptors are not.
+    fn overload_metadata(
+        &self,
+        file: &FileInfo,
+        function: &ast::FuncDef,
+        scope: ScopeId,
+    ) -> Option<(bool, Option<String>)> {
+        let decorators: Vec<_> = function.decorators().take(3).collect();
+        if decorators.len() > 2 {
+            return None;
+        }
+        let mut overloaded = false;
+        let mut descriptor = None;
+        for decorator in decorators {
+            let expression = decorator.expr()?;
+            if self.canonical_type_symbol(file, scope, &expression, &["overload"]) {
+                if overloaded {
+                    return None;
+                }
+                overloaded = true;
+            } else {
+                let current = self.builtin_method_descriptor(file, scope, expression)?;
+                if descriptor.is_some() {
+                    return None;
+                }
+                descriptor = Some(current);
+            }
+        }
+        Some((overloaded, descriptor))
+    }
+
+    fn overload_declaration(
+        &self,
+        file: &FileInfo,
+        function: &ast::FuncDef,
+        scope: ScopeId,
+    ) -> bool {
+        self.overload_metadata(file, function, scope)
+            .is_some_and(|(overloaded, _)| overloaded)
+    }
+
+    fn overloaded_class_descriptor(&self, file: &FileInfo, id: BindingId) -> bool {
+        let binding = file.scopes.binding(id);
+        node_at(
+            &file.parse.syntax_node(),
+            binding.node_range,
+            SyntaxKind::FUNC_DEF,
+        )
+        .and_then(ast::FuncDef::cast)
+        .and_then(|function| self.overload_metadata(file, &function, binding.scope))
+        .is_some_and(|(overloaded, descriptor)| overloaded && descriptor.is_some())
+    }
+
+    // Outer None: not an overload group. Some(None): overload authority exists
+    // but its complete contract is unknown; do not fall through to one declaration.
+    pub(super) fn declared_overload_contract(
+        &self,
+        file: &FileInfo,
+        id: BindingId,
+    ) -> Option<Option<Contract>> {
+        self.overload_group_contract(file, id, false)
+    }
+
+    fn overload_group_contract(
+        &self,
+        file: &FileInfo,
+        id: BindingId,
+        allow_instance_method: bool,
+    ) -> Option<Option<Contract>> {
+        let binding = file.scopes.binding(id);
+        let ids = file.scopes.bindings_in(binding.scope, &binding.name);
+        if ids.len() <= 1 {
+            return None;
+        }
+        if ids.len() > 32 {
+            return Some(None);
+        }
+        let root = file.parse.syntax_node();
+        let functions: Vec<_> = ids
+            .iter()
+            .filter_map(|id| {
+                let candidate = file.scopes.binding(*id);
+                if !matches!(candidate.kind, BindingKind::Function) {
+                    return None;
+                }
+                node_at(&root, candidate.node_range, SyntaxKind::FUNC_DEF)
+                    .and_then(ast::FuncDef::cast)
+                    .map(|function| (*id, function))
+            })
+            .collect();
+        if !functions.iter().any(|(id, function)| {
+            self.overload_declaration(file, function, file.scopes.binding(*id).scope)
+        }) {
+            return None;
+        }
+        Some((|| {
+            if functions.len() != ids.len() {
+                return None;
+            }
+            if file.scopes.scope(binding.scope).kind == crate::scope::ScopeKind::Class {
+                if !allow_instance_method {
+                    return None;
+                }
+                let class = node_at(
+                    &root,
+                    file.scopes.scope(binding.scope).range,
+                    SyntaxKind::CLASS_DEF,
+                )
+                .and_then(ast::ClassDef::cast)?;
+                self.class_shape(file, &class)?;
+            }
+            let mut answer = None;
+            let descriptor = self
+                .overload_metadata(file, &functions.first()?.1, binding.scope)?
+                .1;
+            if descriptor.is_some()
+                && file.scopes.scope(binding.scope).kind != crate::scope::ScopeKind::Class
+            {
+                return None;
+            }
+            let asynchronous = functions.first()?.1.is_async();
+            let mut declarations = 0;
+            let mut implementation = false;
+            let container = functions.first()?.1.syntax().parent()?.text_range();
+            let mut previous_end = None;
+            for (index, (id, function)) in functions.iter().enumerate() {
+                if function.syntax().parent()?.text_range() != container
+                    || previous_end.is_some_and(|end| end > function.text_range().start())
+                {
+                    return None;
+                }
+                previous_end = Some(function.text_range().end());
+                // Generators return their generator object at invocation time,
+                // even when a declaration promises Never.
+                if function.syntax().descendants().any(|node| {
+                    matches!(
+                        node.kind(),
+                        SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR
+                    ) && node
+                        .ancestors()
+                        .find(|owner| {
+                            matches!(
+                                owner.kind(),
+                                SyntaxKind::FUNC_DEF
+                                    | SyntaxKind::LAMBDA_EXPR
+                                    | SyntaxKind::CLASS_DEF
+                            )
+                        })
+                        .is_some_and(|owner| owner.text_range() == function.text_range())
+                }) {
+                    return None;
+                }
+                if function.is_async() != asynchronous {
+                    return None;
+                }
+                let scope = file.scopes.binding(*id).scope;
+                let (overloaded, current_descriptor) =
+                    self.overload_metadata(file, function, scope)?;
+                if current_descriptor != descriptor {
+                    return None;
+                }
+                if overloaded {
+                    if implementation {
+                        return None;
+                    }
+                    declarations += 1;
+                    let annotation = function.return_annotation()?.unparen();
+                    let contract = if self.canonical_type_symbol(
+                        file,
+                        scope,
+                        &annotation,
+                        &["Never", "NoReturn"],
+                    ) {
+                        if function.is_async() {
+                            Contract::Async
+                        } else {
+                            Contract::Sync
+                        }
+                    } else if !function.is_async() {
+                        self.awaitable_return_contract(file, scope, &annotation)?
+                    } else {
+                        return None;
+                    };
+                    if answer.is_some_and(|previous| {
+                        !matches!(
+                            (previous, contract),
+                            (Contract::Sync, Contract::Sync) | (Contract::Async, Contract::Async)
+                        )
+                    }) {
+                        return None;
+                    }
+                    answer = Some(contract);
+                } else {
+                    if implementation || index + 1 != functions.len() {
+                        return None;
+                    }
+                    implementation = true;
+                }
+            }
+            (declarations >= 2 && (file.is_stub || implementation)).then_some(answer?)
+        })())
+    }
+
+    /// Contract of the callable returned by an invocation, never proof that
+    /// the factory itself terminates. The leaf captures this before arguments.
+    pub(super) fn declared_factory_result_contract(
+        &self,
+        file: &FileInfo,
+        id: BindingId,
+        awaited_factory: bool,
+    ) -> Option<Contract> {
+        self.factory_binding_result(file, id, None, awaited_factory, &mut FxHashSet::default())
+    }
+
+    fn factory_binding_result(
+        &self,
+        file: &FileInfo,
+        id: BindingId,
+        member: Option<&str>,
+        awaited: bool,
+        seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
+    ) -> Option<Contract> {
+        if seen.len() >= 16 || !seen.insert((file.id, id)) {
+            return None;
+        }
+        let binding = file.scopes.binding(id);
+        if !file.scopes.scope(binding.scope).star_imports.is_empty() {
+            return None;
+        }
+        let root = file.parse.syntax_node();
+        let node = match root.covering_element(binding.range) {
+            rustpy_syntax::rowan::NodeOrToken::Node(node) => node,
+            rustpy_syntax::rowan::NodeOrToken::Token(token) => token.parent()?,
+        };
+        if node
+            .ancestors()
+            .take_while(|node| node.text_range() != file.scopes.scope(binding.scope).range)
+            .any(|node| {
+                matches!(
+                    ast::Stmt::cast(node),
+                    Some(
+                        ast::Stmt::If(_)
+                            | ast::Stmt::For(_)
+                            | ast::Stmt::While(_)
+                            | ast::Stmt::Try(_)
+                            | ast::Stmt::Match(_)
+                            | ast::Stmt::With(_)
+                    )
+                )
+            })
+        {
+            return None;
+        }
+        if let BindingKind::Import(import) = &binding.kind {
+            let name = match (member, import.name.as_deref()) {
+                (Some(name), None) | (None, Some(name)) => name,
+                (Some(member), Some(_)) => {
+                    return self.class_factory_result(file, id, member, awaited, seen)
+                }
+                _ => return None,
+            };
+            if self.authority.retired_members.contains(name) {
+                return None;
+            }
+            let target = self.authority.project_imports.get(&(file.id, id))?;
+            let ids = target.scopes.resolve(target.scopes.module_scope(), name)?;
+            if ids.len() != 1 {
+                return None;
+            }
+            return self.factory_binding_result(target, ids[0], None, awaited, seen);
+        }
+        if let Some(member) = member {
+            let constructed = matches!(binding.kind, BindingKind::Assignment)
+                && binding
+                    .value
+                    .and_then(|range| self.expression_at(file, range))
+                    .is_some_and(|value| matches!(value, ast::Expr::Call(_)));
+            if matches!(binding.kind, BindingKind::Class | BindingKind::Param) || constructed {
+                return self.class_factory_result(file, id, member, awaited, seen);
+            }
+        }
+        if matches!(binding.kind, BindingKind::Assignment) {
+            let (name, attribute) = match self.expression_at(file, binding.value?)? {
+                ast::Expr::Name(name) => (name, None),
+                ast::Expr::Attribute(attribute) => {
+                    let ast::Expr::Name(name) = attribute.object()?.unparen() else {
+                        return None;
+                    };
+                    (name, Some(attribute.attr_text()))
+                }
+                _ => return None,
+            };
+            if member.is_some() && attribute.is_some() {
+                return None;
+            }
+            let member = member.or(attribute.as_deref());
+            let ids = self.value_binding_ids(file, binding.scope, &name, binding.range.start())?;
+            if ids.is_empty() || ids.len() > 16 {
+                return None;
+            }
+            let mut result = None;
+            for id in ids {
+                let mut branch = seen.clone();
+                let contract =
+                    self.factory_binding_result(file, id, member, awaited, &mut branch)?;
+                if result.is_some_and(|old| {
+                    !matches!(
+                        (old, contract),
+                        (Contract::Sync, Contract::Sync) | (Contract::Async, Contract::Async)
+                    )
+                }) {
+                    return None;
+                }
+                result = Some(contract);
+            }
+            return result;
+        }
+        if matches!(binding.kind, BindingKind::Param) {
+            let annotation = self.expression_at(file, binding.annotation?)?;
+            let scope = file.scopes.scope(binding.scope).parent?;
+            if !matches!(annotation, ast::Expr::String(_))
+                && !Self::annotations_deferred(file)
+                && Self::unknown_annotation_class(file, scope)
+            {
+                return None;
+            }
+            return self.factory_callable_annotation(
+                file,
+                scope,
+                annotation,
+                FactoryAnnotationProjection {
+                    awaited,
+                    before: binding.range.start(),
+                },
+                seen,
+                0,
+            );
+        }
+        if !matches!(binding.kind, BindingKind::Function) {
+            return None;
+        }
+        self.function_factory_result(file, id, awaited, false, seen)
+    }
+
+    pub(super) fn declared_member_factory_result_contract(
+        &self,
+        file: &FileInfo,
+        id: BindingId,
+        member: &str,
+        awaited_factory: bool,
+    ) -> Option<Contract> {
+        if self.authority.retired_members.contains(member) {
+            return None;
+        }
+        self.factory_binding_result(
+            file,
+            id,
+            Some(member),
+            awaited_factory,
+            &mut FxHashSet::default(),
+        )
+    }
+
+    fn class_factory_result(
+        &self,
+        file: &FileInfo,
+        id: BindingId,
+        member: &str,
+        awaited: bool,
+        seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
+    ) -> Option<Contract> {
+        if self.authority.retired_members.contains(member) {
+            return None;
+        }
+        let (class_file, class, instance) = if let Some((file, class, _)) =
+            self.context_instance_class(file, id, &mut FxHashSet::default())
+        {
+            (file, class, true)
+        } else {
+            let (file, class) =
+                self.class_from_binding(file, id, None, &mut FxHashSet::default())?;
+            (file, class, false)
+        };
+        let mro = self.class_mro(class_file, class, &mut FxHashSet::default(), &mut 0)?;
+        if instance
+            && mro.iter().any(|class| {
+                !class.intrinsic
+                    && !class
+                        .file
+                        .scopes
+                        .bindings_in(class.scope, "__new__")
+                        .is_empty()
+            })
+        {
+            return None;
+        }
+        for class in mro {
+            if class.intrinsic {
+                continue;
+            }
+            let ids = class.file.scopes.bindings_in(class.scope, member);
+            if ids.is_empty() {
+                continue;
+            }
+            if ids.len() != 1
+                || !matches!(
+                    class.file.scopes.binding(ids[0]).kind,
+                    BindingKind::Function
+                )
+            {
+                return None;
+            }
+            let mut branch = seen.clone();
+            if !branch.insert((class.file.id, ids[0])) || branch.len() > 16 {
+                return None;
+            }
+            return self.function_factory_result(class.file, ids[0], awaited, true, &mut branch);
+        }
+        None
+    }
+
+    fn function_factory_result(
+        &self,
+        file: &FileInfo,
+        id: BindingId,
+        awaited: bool,
+        known_receiver: bool,
+        seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
+    ) -> Option<Contract> {
+        let binding = file.scopes.binding(id);
+        let root = file.parse.syntax_node();
+        let function = node_at(&root, binding.node_range, SyntaxKind::FUNC_DEF)
+            .and_then(ast::FuncDef::cast)?;
+        if (function.decorators().next().is_some()
+            && !(known_receiver
+                && self
+                    .builtin_method_decorator(file, binding.scope, &function)
+                    .is_some()))
+            || (function.is_async() && !awaited)
+            || function.syntax().descendants().any(|node| {
+                matches!(
+                    node.kind(),
+                    SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR
+                ) && node
+                    .ancestors()
+                    .find(|owner| {
+                        matches!(
+                            owner.kind(),
+                            SyntaxKind::FUNC_DEF | SyntaxKind::LAMBDA_EXPR | SyntaxKind::CLASS_DEF
+                        )
+                    })
+                    .is_some_and(|owner| owner.text_range() == function.text_range())
+            })
+        {
+            return None;
+        }
+        let scope = file
+            .scopes
+            .scope_for_node(function.text_range())
+            .and_then(|scope| file.scopes.scope(scope).parent)?;
+        let annotation = function.return_annotation()?.unparen();
+        if !known_receiver
+            && !matches!(annotation, ast::Expr::String(_))
+            && !Self::annotations_deferred(file)
+            && Self::unknown_annotation_class(file, scope)
+        {
+            return None;
+        }
+        self.returned_callable_annotation(
+            file,
+            scope,
+            annotation,
+            FactoryAnnotationProjection {
+                awaited: awaited && !function.is_async(),
+                before: binding.range.start(),
+            },
+            seen,
+            0,
+        )
+    }
+
+    fn factory_callable_annotation(
+        &self,
+        file: &FileInfo,
+        scope: ScopeId,
+        annotation: ast::Expr,
+        projection: FactoryAnnotationProjection,
+        seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
+        depth: usize,
+    ) -> Option<Contract> {
+        if depth >= 16 {
+            return None;
+        }
+        match annotation.unparen() {
+            annotation @ (ast::Expr::Name(_) | ast::Expr::Attribute(_)) => {
+                let (file, scope, value, id) =
+                    self.annotation_alias(file, scope, &annotation, projection.before)?;
+                if !seen.insert((file.id, id)) {
+                    return None;
+                }
+                self.factory_callable_annotation(
+                    file,
+                    scope,
+                    value,
+                    FactoryAnnotationProjection {
+                        before: file.scopes.binding(id).range.start(),
+                        ..projection
+                    },
+                    seen,
+                    depth + 1,
+                )
+            }
+            ast::Expr::String(string) => {
+                let expression = Self::parsed_factory_annotation(&string)?;
+                self.factory_callable_annotation(
+                    file,
+                    scope,
+                    expression,
+                    projection,
+                    seen,
+                    depth + 1,
+                )
+            }
+            ast::Expr::Subscript(subscript) => {
+                let arguments = Self::type_arguments(&subscript)?;
+                let head = subscript.object()?;
+                if self.canonical_type_symbol(file, scope, &head, &["Annotated"])
+                    && arguments.len() >= 2
+                {
+                    return self.factory_callable_annotation(
+                        file,
+                        scope,
+                        arguments[0].clone(),
+                        projection,
+                        seen,
+                        depth + 1,
+                    );
+                }
+                if arguments.len() != 2
+                    || !self.canonical_type_symbol(file, scope, &head, &["Callable"])
+                    || !self.callable_parameters(
+                        file,
+                        scope,
+                        &arguments[0],
+                        &mut FxHashSet::default(),
+                        depth + 1,
+                        projection.before,
+                    )
+                {
+                    return None;
+                }
+                self.returned_callable_annotation(
+                    file,
+                    scope,
+                    arguments[1].clone(),
+                    projection,
+                    seen,
+                    depth + 1,
+                )
+            }
+            _ => None,
+        }
+    }
+
+    fn returned_callable_annotation(
+        &self,
+        file: &FileInfo,
+        scope: ScopeId,
+        annotation: ast::Expr,
+        projection: FactoryAnnotationProjection,
+        seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
+        depth: usize,
+    ) -> Option<Contract> {
+        if depth >= 16 {
+            return None;
+        }
+        if !projection.awaited {
+            return self.callable_annotation_contract(
+                file,
+                scope,
+                annotation,
+                seen,
+                depth + 1,
+                projection.before,
+            );
+        }
+        match annotation.unparen() {
+            annotation @ (ast::Expr::Name(_) | ast::Expr::Attribute(_)) => {
+                let (file, scope, value, id) =
+                    self.annotation_alias(file, scope, &annotation, projection.before)?;
+                if !seen.insert((file.id, id)) {
+                    return None;
+                }
+                self.returned_callable_annotation(
+                    file,
+                    scope,
+                    value,
+                    FactoryAnnotationProjection {
+                        before: file.scopes.binding(id).range.start(),
+                        ..projection
+                    },
+                    seen,
+                    depth + 1,
+                )
+            }
+            ast::Expr::String(string) => self.returned_callable_annotation(
+                file,
+                scope,
+                Self::parsed_factory_annotation(&string)?,
+                projection,
+                seen,
+                depth + 1,
+            ),
+            ast::Expr::Subscript(subscript) => {
+                let head = subscript.object()?;
+                let arguments = Self::type_arguments(&subscript)
+                    .or_else(|| subscript.index_expr().map(|value| vec![value]))?;
+                if self.canonical_type_symbol(file, scope, &head, &["Annotated"])
+                    && arguments.len() >= 2
+                {
+                    return self.returned_callable_annotation(
+                        file,
+                        scope,
+                        arguments[0].clone(),
+                        projection,
+                        seen,
+                        depth + 1,
+                    );
+                }
+                if !(arguments.len() == 1
+                    && self.canonical_type_symbol(file, scope, &head, &["Awaitable"])
+                    || arguments.len() == 3
+                        && self.canonical_type_symbol(file, scope, &head, &["Coroutine"]))
+                {
+                    return None;
+                }
+                self.callable_annotation_contract(
+                    file,
+                    scope,
+                    arguments.last()?.clone(),
+                    seen,
+                    depth + 1,
+                    projection.before,
+                )
+            }
+            _ => None,
+        }
+    }
+
+    fn parsed_factory_annotation(string: &ast::StringExpr) -> Option<ast::Expr> {
+        if string.syntax().text_range().len() > rustpy_core::TextSize::new(4096) {
+            return None;
+        }
+        let Ok(rustpy_syntax::string_literal::Decoded::Text(text, _)) =
+            rustpy_syntax::string_literal::string(&string.syntax().text().to_string())
+        else {
+            return None;
+        };
+        if text.len() > 4096 {
+            return None;
+        }
+        let parsed = rustpy_syntax::parse_expression(&text);
+        if !parsed.errors().is_empty() {
+            return None;
+        }
+        parsed.syntax_node().children().find_map(ast::Expr::cast)
+    }
+
     fn expression_at(&self, file: &FileInfo, range: rustpy_core::TextRange) -> Option<ast::Expr> {
         file.parse
             .syntax_node()
@@ -275,7 +947,22 @@ impl Walker<'_> {
                 self.callable_annotation_contract(file, scope, expression, seen, depth + 1, before)
             }
             ast::Expr::Subscript(subscript) => {
-                if !self.canonical_type_symbol(file, scope, &subscript.object()?, &["Callable"]) {
+                let head = subscript.object()?;
+                if self.canonical_type_symbol(file, scope, &head, &["Annotated"]) {
+                    let arguments = Self::type_arguments(&subscript)?;
+                    if arguments.len() < 2 {
+                        return None;
+                    }
+                    return self.callable_annotation_contract(
+                        file,
+                        scope,
+                        arguments[0].clone(),
+                        seen,
+                        depth + 1,
+                        before,
+                    );
+                }
+                if !self.canonical_type_symbol(file, scope, &head, &["Callable"]) {
                     return None;
                 }
                 let arguments = Self::type_arguments(&subscript)?;
@@ -330,7 +1017,7 @@ impl Walker<'_> {
                         return false;
                     };
                     self.canonical_type_symbol(file, scope, &callee, &["ParamSpec"])
-                        && Self::paramspec_arguments(&call)
+                        && self.paramspec_arguments(file, scope, &call)
                 } else {
                     self.callable_parameters(
                         file,
@@ -342,13 +1029,249 @@ impl Walker<'_> {
                     )
                 }
             }
+            ast::Expr::Subscript(subscript) => {
+                let Some(head) = subscript.object() else {
+                    return false;
+                };
+                if !self.canonical_type_symbol(file, scope, &head, &["Concatenate"]) {
+                    return false;
+                }
+                let Some(arguments) = Self::fixed_annotation_arguments(&subscript) else {
+                    return false;
+                };
+                if arguments.len() < 2 {
+                    return false;
+                }
+                // Prefix types do not determine return completion. Require a
+                // canonical captured ParamSpec tail, not an arbitrary shape.
+                let tail = arguments.last().unwrap();
+                if matches!(tail.clone().unparen(),ast::Expr::Literal(value) if value.kind()==Some(SyntaxKind::ELLIPSIS))
+                {
+                    return true;
+                }
+                self.canonical_paramspec(file, scope, tail, seen, depth + 1, before)
+            }
             _ => false,
         }
     }
 
+    fn canonical_paramspec(
+        &self,
+        file: &FileInfo,
+        scope: ScopeId,
+        expression: &ast::Expr,
+        seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
+        depth: usize,
+        before: rustpy_core::TextSize,
+    ) -> bool {
+        if depth >= 16 {
+            return false;
+        }
+        let Some((file, scope, value, id)) = self.annotation_alias(file, scope, expression, before)
+        else {
+            return false;
+        };
+        if !seen.insert((file.id, id)) {
+            return false;
+        }
+        match value.unparen() {
+            ast::Expr::Call(call) => {
+                call.callee().is_some_and(|callee| {
+                    self.canonical_type_symbol(file, scope, &callee, &["ParamSpec"])
+                }) && self.paramspec_arguments(file, scope, &call)
+            }
+            expression @ (ast::Expr::Name(_) | ast::Expr::Attribute(_)) => self
+                .canonical_paramspec(
+                    file,
+                    scope,
+                    &expression,
+                    seen,
+                    depth + 1,
+                    file.scopes.binding(id).range.start(),
+                ),
+            _ => false,
+        }
+    }
+
+    /// Project only a known fixed or homogeneous tuple parameter; the caller owns actual
+    /// reaching-binding/literal-index proof at the captured callee state.
+    pub(super) fn declared_indexed_parameter_contract(
+        &self,
+        file: &FileInfo,
+        id: BindingId,
+        index: i64,
+    ) -> Option<Contract> {
+        let binding = file.scopes.binding(id);
+        if !matches!(binding.kind, BindingKind::Param) {
+            return None;
+        }
+        let scope = file.scopes.scope(binding.scope).parent?;
+        let annotation = self.expression_at(file, binding.annotation?)?;
+        if !matches!(annotation, ast::Expr::String(_))
+            && !Self::annotations_deferred(file)
+            && Self::unknown_annotation_class(file, scope)
+        {
+            return None;
+        }
+        self.indexed_annotation_contract(
+            file,
+            scope,
+            annotation,
+            IndexedAnnotationProjection {
+                index,
+                before: binding.range.start(),
+            },
+            &mut FxHashSet::default(),
+            0,
+        )
+    }
+
+    fn indexed_annotation_contract(
+        &self,
+        file: &FileInfo,
+        scope: ScopeId,
+        annotation: ast::Expr,
+        projection: IndexedAnnotationProjection,
+        seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
+        depth: usize,
+    ) -> Option<Contract> {
+        let IndexedAnnotationProjection { index, before } = projection;
+        if depth >= 16 {
+            return None;
+        }
+        match annotation.unparen() {
+            annotation @ (ast::Expr::Name(_) | ast::Expr::Attribute(_)) => {
+                let (file, scope, expression, id) =
+                    self.annotation_alias(file, scope, &annotation, before)?;
+                if !seen.insert((file.id, id)) {
+                    return None;
+                }
+                self.indexed_annotation_contract(
+                    file,
+                    scope,
+                    expression,
+                    IndexedAnnotationProjection {
+                        index,
+                        before: file.scopes.binding(id).range.start(),
+                    },
+                    seen,
+                    depth + 1,
+                )
+            }
+            ast::Expr::String(string) => {
+                if string.syntax().text_range().len() > rustpy_core::TextSize::new(4096) {
+                    return None;
+                }
+                let Ok(rustpy_syntax::string_literal::Decoded::Text(text, _)) =
+                    rustpy_syntax::string_literal::string(&string.syntax().text().to_string())
+                else {
+                    return None;
+                };
+                if text.len() > 4096 {
+                    return None;
+                }
+                let parsed = rustpy_syntax::parse_expression(&text);
+                if !parsed.errors().is_empty() {
+                    return None;
+                }
+                let expression = parsed.syntax_node().children().find_map(ast::Expr::cast)?;
+                self.indexed_annotation_contract(
+                    file,
+                    scope,
+                    expression,
+                    projection,
+                    seen,
+                    depth + 1,
+                )
+            }
+            ast::Expr::Subscript(subscript) => {
+                let head = subscript.object()?;
+                if self.canonical_type_symbol(file, scope, &head, &["Annotated"]) {
+                    let arguments = Self::type_arguments(&subscript)?;
+                    if arguments.len() < 2 {
+                        return None;
+                    }
+                    return self.indexed_annotation_contract(
+                        file,
+                        scope,
+                        arguments[0].clone(),
+                        projection,
+                        seen,
+                        depth + 1,
+                    );
+                }
+                let builtin = matches!(head.clone().unparen(),ast::Expr::Name(name) if name.name_text()=="tuple" && file.scopes.resolve(scope,"tuple").is_none());
+                if !builtin && !self.canonical_type_symbol(file, scope, &head, &["Tuple"]) {
+                    return None;
+                }
+                if builtin {
+                    let mut current = Some(scope);
+                    while let Some(id) = current {
+                        let scope = file.scopes.scope(id);
+                        if !scope.star_imports.is_empty() {
+                            return None;
+                        }
+                        current = scope.parent;
+                    }
+                }
+                let arguments = Self::fixed_annotation_arguments(&subscript)?;
+                if arguments.len() == 2
+                    && matches!(arguments[1].clone().unparen(),ast::Expr::Literal(value) if value.kind()==Some(SyntaxKind::ELLIPSIS))
+                {
+                    return self.callable_annotation_contract(
+                        file,
+                        scope,
+                        arguments[0].clone(),
+                        seen,
+                        depth + 1,
+                        before,
+                    );
+                }
+                if arguments.iter().any(|argument|matches!(argument.clone().unparen(),ast::Expr::Star(_))
+                    || matches!(argument.clone().unparen(),ast::Expr::Literal(value) if value.kind()==Some(SyntaxKind::ELLIPSIS))) { return None; }
+                let normalized = if index < 0 {
+                    (arguments.len() as i64).checked_add(index)?
+                } else {
+                    index
+                };
+                let selected = arguments.get(usize::try_from(normalized).ok()?)?;
+                self.callable_annotation_contract(
+                    file,
+                    scope,
+                    selected.clone(),
+                    seen,
+                    depth + 1,
+                    before,
+                )
+            }
+            _ => None,
+        }
+    }
+
+    fn fixed_annotation_arguments(subscript: &ast::SubscriptExpr) -> Option<Vec<ast::Expr>> {
+        let raw = subscript.index()?;
+        let arguments = if raw.kind() == SyntaxKind::SLICE_LIST {
+            raw.children()
+                .take(17)
+                .map(ast::Expr::cast)
+                .collect::<Option<Vec<_>>>()?
+        } else {
+            match ast::Expr::cast(raw)?.unparen() {
+                ast::Expr::Tuple(tuple) => tuple
+                    .syntax()
+                    .children()
+                    .take(17)
+                    .map(ast::Expr::cast)
+                    .collect::<Option<Vec<_>>>()?,
+                expression => vec![expression],
+            }
+        };
+        (!arguments.is_empty() && arguments.len() <= 16).then_some(arguments)
+    }
+
     // CPython 3.12 ParamSpec(name, *, bound=None, covariant=False,
     // contravariant=False). Admit only inert literal option values here.
-    fn paramspec_arguments(call: &ast::CallExpr) -> bool {
+    fn paramspec_arguments(&self, file: &FileInfo, scope: ScopeId, call: &ast::CallExpr) -> bool {
         let arguments: Vec<_> = call
             .arg_list()
             .into_iter()
@@ -384,7 +1307,21 @@ impl Walker<'_> {
             if !seen.insert(name.clone()) {
                 return false;
             }
-            let Some(ast::Expr::Literal(value)) = argument.value().map(ast::Expr::unparen) else {
+            let Some(value) = argument.value().map(ast::Expr::unparen) else {
+                return false;
+            };
+            if name == "bound" && !matches!(&value, ast::Expr::Literal(_)) {
+                if !self.paramspec_class_bound(
+                    file,
+                    scope,
+                    &value,
+                    call.syntax().text_range().start(),
+                ) {
+                    return false;
+                }
+                continue;
+            }
+            let ast::Expr::Literal(value) = value else {
                 return false;
             };
             match name.as_str() {
@@ -406,6 +1343,68 @@ impl Walker<'_> {
             }
         }
         !(covariant && contravariant)
+    }
+
+    fn paramspec_class_bound(
+        &self,
+        file: &FileInfo,
+        scope: ScopeId,
+        value: &ast::Expr,
+        before: rustpy_core::TextSize,
+    ) -> bool {
+        let (name, member) = match value.clone().unparen() {
+            ast::Expr::Name(name) => (name, None),
+            ast::Expr::Attribute(attribute) => {
+                let Some(ast::Expr::Name(name)) = attribute.object().map(ast::Expr::unparen) else {
+                    return false;
+                };
+                (name, Some(attribute.attr_text()))
+            }
+            _ => return false,
+        };
+        if member.is_none()
+            && matches!(
+                name.name_text().as_str(),
+                "object"
+                    | "str"
+                    | "int"
+                    | "bool"
+                    | "float"
+                    | "complex"
+                    | "bytes"
+                    | "bytearray"
+                    | "list"
+                    | "tuple"
+                    | "dict"
+                    | "set"
+                    | "frozenset"
+                    | "type"
+            )
+            && file.scopes.resolve(scope, &name.name_text()).is_none()
+        {
+            let mut current = Some(scope);
+            while let Some(id) = current {
+                let scope = file.scopes.scope(id);
+                if !scope.star_imports.is_empty() {
+                    return false;
+                }
+                current = scope.parent;
+            }
+            return true;
+        }
+        let Some(ids) = self.value_binding_ids(file, scope, &name, before) else {
+            return false;
+        };
+        if ids.len() != 1 {
+            return false;
+        }
+        let Some((file, class)) =
+            self.class_from_binding(file, ids[0], member.as_deref(), &mut FxHashSet::default())
+        else {
+            return false;
+        };
+        self.class_mro(file, class, &mut FxHashSet::default(), &mut 0)
+            .is_some()
     }
 
     fn type_arguments(subscript: &ast::SubscriptExpr) -> Option<Vec<ast::Expr>> {
@@ -601,6 +1600,7 @@ impl Walker<'_> {
                         && self
                             .builtin_method_decorator(file, scope, &function)
                             .is_none()
+                        && !self.overload_declaration(file, &function, scope)
                     {
                         return None;
                     }
@@ -652,7 +1652,16 @@ impl Walker<'_> {
         let [decorator] = decorators.as_slice() else {
             return None;
         };
-        let ast::Expr::Name(name) = decorator.expr()?.unparen() else {
+        self.builtin_method_descriptor(file, scope, decorator.expr()?)
+    }
+
+    fn builtin_method_descriptor(
+        &self,
+        file: &FileInfo,
+        scope: ScopeId,
+        expression: ast::Expr,
+    ) -> Option<String> {
+        let ast::Expr::Name(name) = expression.unparen() else {
             return None;
         };
         let name = name.name_text();
@@ -868,7 +1877,12 @@ impl Walker<'_> {
                 continue;
             }
             if ids.len() != 1 {
-                return None;
+                return if instance || self.overloaded_class_descriptor(class.file, ids[0]) {
+                    self.overload_group_contract(class.file, ids[0], true)
+                        .flatten()
+                } else {
+                    None
+                };
             }
             let binding = class.file.scopes.binding(ids[0]);
             if !matches!(binding.kind, BindingKind::Function) {
@@ -1395,6 +2409,9 @@ impl Walker<'_> {
         seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
     ) -> Option<Contract> {
         let ids = file.scopes.bindings_in(scope, name);
+        if ids.len() > 1 {
+            return self.overload_group_contract(file, ids[0], true).flatten();
+        }
         if ids.len() != 1 || !matches!(file.scopes.binding(ids[0]).kind, BindingKind::Function) {
             return None;
         }
@@ -1558,70 +2575,289 @@ impl Walker<'_> {
         None
     }
 
-    // Narrow captured-source metaclass producer. No live inference or imports.
-    // Only the exact single metaclass keyword and a direct unchanged type base
-    // are admitted; inherited/dynamic metaclass selection remains unknown.
+    // Constructor-only topology. With/instance dispatch keeps class_mro's
+    // stricter no-metaclass rule; this traversal never loosens that API.
+    fn constructor_selection_mro<'a>(
+        &'a self,
+        file: &'a FileInfo,
+        class: ast::ClassDef,
+        metaclass_role: bool,
+        seen: &mut FxHashSet<(rustpy_core::FileId, ScopeId)>,
+        budget: &mut usize,
+    ) -> Option<Vec<KnownClass<'a>>> {
+        // Admit only a bounded direct argument prefix before collecting
+        // MRO input sequences; repeated intrinsic object bases charge this
+        // bound too, rather than bypassing the declared-class node budget.
+        let arguments: Vec<_> = class
+            .arguments()
+            .into_iter()
+            .flat_map(|arguments| arguments.args())
+            .take(17)
+            .collect();
+        if arguments.len() > 16
+            || arguments
+                .iter()
+                .any(|argument| !matches!(argument, ast::AnyArg::Positional(_)) && !matches!(argument, ast::AnyArg::Keyword(keyword) if !metaclass_role && keyword.name_text() == "metaclass"))
+        {
+            return None;
+        }
+        let scope = self.class_shape(file, &class)?;
+        if *budget >= 16 || !seen.insert((file.id, scope)) {
+            return None;
+        }
+        *budget += 1;
+        let result = (|| {
+            let mut bases = Vec::new();
+            let mut sequences = Vec::new();
+            let defining = file.scopes.scope(scope).parent?;
+            for argument in arguments {
+                let ast::AnyArg::Positional(argument) = argument else {
+                    continue; // Exact metaclass keyword is checked by selection.
+                };
+                let base = argument.expr()?;
+                let (name, attribute) = match base.unparen() {
+                    ast::Expr::Name(name) => (name, None),
+                    ast::Expr::Attribute(attribute) => {
+                        let ast::Expr::Name(name) = attribute.object()?.unparen() else {
+                            return None;
+                        };
+                        (name, Some(attribute.attr_text()))
+                    }
+                    _ => return None,
+                };
+                // Include intrinsic object in C3 ordering, even though its
+                // slots cannot supply a Never contract in this proof.
+                if metaclass_role && self.authority.retired_members.contains("type") {
+                    return None;
+                }
+                if attribute.is_none()
+                    && name.name_text() == if metaclass_role { "type" } else { "object" }
+                    && file
+                        .scopes
+                        .resolve(defining, if metaclass_role { "type" } else { "object" })
+                        .is_none()
+                    && file
+                        .scopes
+                        .scopes
+                        .iter()
+                        .all(|scope| scope.star_imports.is_empty())
+                {
+                    let object = KnownClass {
+                        file,
+                        scope: ScopeId(0),
+                        intrinsic: true,
+                    };
+                    bases.push(object.clone());
+                    sequences.push(vec![object]);
+                    continue;
+                }
+                let ids = self.value_binding_ids(
+                    file,
+                    defining,
+                    &name,
+                    class.syntax().text_range().start(),
+                )?;
+                if ids.len() != 1 {
+                    return None;
+                }
+                let (base_file, base_class) = self.class_from_binding(
+                    file,
+                    ids[0],
+                    attribute.as_deref(),
+                    &mut FxHashSet::default(),
+                )?;
+                let base_mro = self.constructor_selection_mro(
+                    base_file,
+                    base_class,
+                    metaclass_role,
+                    seen,
+                    budget,
+                )?;
+                let first = base_mro.first()?.clone();
+                if bases
+                    .iter()
+                    .any(|base: &KnownClass<'_>| base.identity() == first.identity())
+                {
+                    return None;
+                }
+                bases.push(first);
+                sequences.push(base_mro);
+            }
+            if bases.is_empty() {
+                if metaclass_role {
+                    return None;
+                }
+                let object = KnownClass {
+                    file,
+                    scope: ScopeId(0),
+                    intrinsic: true,
+                };
+                bases.push(object.clone());
+                sequences.push(vec![object]);
+            }
+            sequences.push(bases);
+            let mut mro = vec![KnownClass {
+                file,
+                scope,
+                intrinsic: false,
+            }];
+            while sequences.iter().any(|sequence| !sequence.is_empty()) {
+                let candidate = sequences
+                    .iter()
+                    .filter_map(|sequence| sequence.first())
+                    .find(|candidate| {
+                        sequences.iter().all(|sequence| {
+                            !sequence
+                                .iter()
+                                .skip(1)
+                                .any(|later| later.identity() == candidate.identity())
+                        })
+                    })?
+                    .clone();
+                mro.push(candidate.clone());
+                if mro.len() > 16 {
+                    return None;
+                }
+                for sequence in &mut sequences {
+                    if sequence
+                        .first()
+                        .is_some_and(|first| first.identity() == candidate.identity())
+                    {
+                        sequence.remove(0);
+                    }
+                }
+            }
+            Some(mro)
+        })();
+        seen.remove(&(file.id, scope));
+        result
+    }
+
+    // Select the actual most-derived compatible metaclass from captured
+    // nominal bases. A returned None inside Some means intrinsic type;
+    // outer None means unknown/conflicting authority, never a fallback.
+    fn selected_constructor_metaclass<'a>(
+        &'a self,
+        file: &'a FileInfo,
+        class: ast::ClassDef,
+        seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
+    ) -> Option<Option<Vec<KnownClass<'a>>>> {
+        let nominal =
+            self.constructor_selection_mro(file, class, false, &mut FxHashSet::default(), &mut 0)?;
+        let mut selected: Option<Vec<KnownClass<'a>>> = None;
+        for base in nominal {
+            if base.intrinsic {
+                continue;
+            }
+            let class = node_at(
+                &base.file.parse.syntax_node(),
+                base.file.scopes.scope(base.scope).range,
+                SyntaxKind::CLASS_DEF,
+            )
+            .and_then(ast::ClassDef::cast)?;
+            let defining = base.file.scopes.scope(base.scope).parent?;
+            // Base namespace hooks can mutate a constructed child or selection.
+            if !base
+                .file
+                .scopes
+                .bindings_in(base.scope, "__init_subclass__")
+                .is_empty()
+                || self.authority.retired_members.contains("__init_subclass__")
+            {
+                return None;
+            }
+            let keywords: Vec<_> = class
+                .arguments()
+                .into_iter()
+                .flat_map(|arguments| arguments.keywords())
+                .collect();
+            if keywords.len() > 1 {
+                return None;
+            }
+            let Some(meta) = keywords.first() else {
+                continue;
+            };
+            if meta.name_text() != "metaclass" {
+                return None;
+            }
+            if self.authority.retired_members.contains("type") {
+                return None;
+            }
+            let (name, member) = match meta.value()?.unparen() {
+                ast::Expr::Name(name) => (name, None),
+                ast::Expr::Attribute(attribute) => {
+                    let ast::Expr::Name(name) = attribute.object()?.unparen() else {
+                        return None;
+                    };
+                    (name, Some(attribute.attr_text()))
+                }
+                _ => return None,
+            };
+            if member.is_none()
+                && name.name_text() == "type"
+                && base.file.scopes.resolve(defining, "type").is_none()
+                && base
+                    .file
+                    .scopes
+                    .scopes
+                    .iter()
+                    .all(|scope| scope.star_imports.is_empty())
+            {
+                continue;
+            }
+            let ids =
+                self.value_binding_ids(base.file, defining, &name, class.text_range().start())?;
+            if ids.len() != 1 {
+                return None;
+            }
+            let (meta_file, meta_class) =
+                self.class_from_binding(base.file, ids[0], member.as_deref(), seen)?;
+            let candidate = self.constructor_selection_mro(
+                meta_file,
+                meta_class,
+                true,
+                &mut FxHashSet::default(),
+                &mut 0,
+            )?;
+            for meta in candidate.iter().filter(|meta| !meta.intrinsic) {
+                for member in ["__prepare__", "__new__", "__init__", "__init_subclass__"] {
+                    if self.authority.retired_members.contains(member)
+                        || !meta.file.scopes.bindings_in(meta.scope, member).is_empty()
+                    {
+                        return None;
+                    }
+                }
+            }
+            selected = Some(match selected {
+                None => candidate,
+                Some(previous) => {
+                    if previous
+                        .iter()
+                        .any(|meta| meta.identity() == candidate[0].identity())
+                    {
+                        previous
+                    } else if candidate
+                        .iter()
+                        .any(|meta| meta.identity() == previous[0].identity())
+                    {
+                        candidate
+                    } else {
+                        return None;
+                    }
+                }
+            });
+        }
+        Some(selected)
+    }
+
     fn direct_metaclass_constructor_contract(
         &self,
         file: &FileInfo,
         class: &ast::ClassDef,
         seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
     ) -> Option<Contract> {
-        let scope = self.class_shape(file, class)?;
-        let defining = file.scopes.scope(scope).parent?;
-        let mut arguments = class.arguments()?.args();
-        let ast::AnyArg::Keyword(meta) = arguments.next()? else {
-            return None;
-        };
-        if meta.name_text() != "metaclass" || arguments.next().is_some() {
-            return None;
-        }
-        let (name, member) = match meta.value()?.unparen() {
-            ast::Expr::Name(name) => (name, None),
-            ast::Expr::Attribute(attribute) => {
-                let ast::Expr::Name(name) = attribute.object()?.unparen() else {
-                    return None;
-                };
-                (name, Some(attribute.attr_text()))
-            }
-            _ => return None,
-        };
-        let ids = self.value_binding_ids(file, defining, &name, class.text_range().start())?;
-        if ids.len() != 1 {
-            return None;
-        }
-        let (meta_file, meta_class) =
-            self.class_from_binding(file, ids[0], member.as_deref(), seen)?;
-        let meta_scope = self.class_shape(meta_file, &meta_class)?;
-        let outer = meta_file.scopes.scope(meta_scope).parent?;
-        let mut bases = meta_class.arguments()?.args();
-        let ast::AnyArg::Positional(base) = bases.next()? else {
-            return None;
-        };
-        let ast::Expr::Name(base) = base.expr()?.unparen() else {
-            return None;
-        };
-        if bases.next().is_some()
-            || base.name_text() != "type"
-            || meta_file.scopes.resolve(outer, "type").is_some()
-            || meta_file
-                .scopes
-                .scopes
-                .iter()
-                .any(|scope| !scope.star_imports.is_empty())
-            || self.authority.retired_members.contains("type")
-        {
-            return None;
-        }
-        // Namespace factories may replace the selected __call__ or its annotation.
-        for member in ["__prepare__", "__new__", "__init__", "__init_subclass__"] {
-            if self.authority.retired_members.contains(member)
-                || !meta_file.scopes.bindings_in(meta_scope, member).is_empty()
-            {
-                return None;
-            }
-        }
-        match self.method_contract(meta_file, meta_scope, "__call__", seen)? {
+        let metaclass = self.selected_constructor_metaclass(file, class.clone(), seen)??;
+        match self.mro_method_contract(&metaclass, "__call__", seen)? {
             Contract::Sync => Some(Contract::Sync),
             Contract::Async => None,
         }
@@ -1639,11 +2875,10 @@ impl Walker<'_> {
             SyntaxKind::CLASS_DEF,
         )
         .and_then(ast::ClassDef::cast)?;
-        if class.arguments().is_some_and(|arguments| {
-            arguments
-                .keywords()
-                .any(|keyword| keyword.name_text() == "metaclass")
-        }) {
+        if self
+            .selected_constructor_metaclass(file, class.clone(), seen)?
+            .is_some()
+        {
             return self.direct_metaclass_constructor_contract(file, &class, seen);
         }
         let mro = self.class_mro(file, class, &mut FxHashSet::default(), &mut 0)?;
@@ -1725,4 +2960,16 @@ impl KnownClass<'_> {
             (false, self.file.id, self.scope)
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct IndexedAnnotationProjection {
+    index: i64,
+    before: rustpy_core::TextSize,
+}
+
+#[derive(Clone, Copy)]
+struct FactoryAnnotationProjection {
+    awaited: bool,
+    before: rustpy_core::TextSize,
 }

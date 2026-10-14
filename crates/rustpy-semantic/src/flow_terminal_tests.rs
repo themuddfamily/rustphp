@@ -912,3 +912,120 @@ fn opaque_initializer_cannot_prove_exact_exit_body() {
     assert_eq!(contract.suppression, ContextSuppression::False);
     assert!(!contract.exit_may_raise);
 }
+
+#[test]
+fn canonical_annotation_shapes_refuse_shadowed_heads_and_bounds() {
+    for source in [
+        "from typing import Callable,Concatenate,ParamSpec,NoReturn\nP=[]\ndef f(stop:Callable[Concatenate[int,P],NoReturn]):\n    marker=1\n    stop(0)\n    marker\n",
+        "from typing import Callable,Concatenate,NoReturn\ndef f(stop:Callable[Concatenate[int,[]],NoReturn]):\n    marker=1\n    stop(0)\n    marker\n",
+        "from typing import Callable,ParamSpec,NoReturn\nobject=object()\nP=ParamSpec('P',bound=object)\ndef f(stop:Callable[P,NoReturn]):\n    marker=1\n    stop()\n    marker\n",
+        "from typing import Callable,Annotated,NoReturn\nAnnotated=object()\ndef f(stop:Annotated[Callable[[],NoReturn],'metadata']):\n    marker=1\n    stop()\n    marker\n",
+    ] { declared_contract_tail(source,&[],true); }
+}
+#[test]
+fn bounded_fixed_tuple_projection_retains_index_and_shape_authority() {
+    for (annotation, index, visited) in [
+        ("tuple[Callable[[],NoReturn],Callable[[],int]]", "-2", false),
+        ("tuple[Callable[[],NoReturn],Callable[[],int]]", "-1", true),
+        ("tuple[Callable[[],NoReturn],Callable[[],int]]", "-3", true),
+        ("Tuple[Callable[[],NoReturn],Callable[[],int]]", "0", false),
+        ("tuple[Callable[[],NoReturn],...]", "0", false),
+        (
+            "Annotated[tuple[Callable[[],NoReturn]],'fixed']",
+            "0",
+            false,
+        ),
+        ("\"tuple[Callable[[],NoReturn]]\"", "0", false),
+    ] {
+        declared_contract_tail(&format!("from typing import Callable,NoReturn,Tuple,Annotated\ndef f(stops:{annotation}):\n    marker=1\n    stops[{index}]()\n    marker\n"),&[],visited);
+    }
+}
+
+#[test]
+fn canonical_builtin_and_static_class_paramspec_bounds_preserve_authority() {
+    for bound in ["str", "int", "object"] {
+        declared_contract_tail(&format!("from typing import Callable,ParamSpec,NoReturn\nP=ParamSpec('P',bound={bound})\ndef f(stop:Callable[P,NoReturn]):\n    marker=1\n    stop()\n    marker\n"),&[],false);
+    }
+    declared_contract_tail("from typing import Callable,ParamSpec,NoReturn\nclass Base:\n    pass\nAlias=Base\nP=ParamSpec('P',bound=Alias)\ndef f(stop:Callable[P,NoReturn]):\n    marker=1\n    stop()\n    marker\n",&[],false);
+    declared_contract_tail("from typing import Callable,ParamSpec,NoReturn\nstr=object()\nP=ParamSpec('P',bound=str)\ndef f(stop:Callable[P,NoReturn]):\n    marker=1\n    stop()\n    marker\n",&[],true);
+}
+#[test]
+fn homogeneous_variadic_tuple_keeps_terminal_and_returning_elements_distinct() {
+    for (element, index, visited) in [
+        ("NoReturn", "0", false),
+        ("NoReturn", "-1", false),
+        ("NoReturn", "100", false),
+        ("int", "0", true),
+    ] {
+        declared_contract_tail(&format!("from typing import Callable,NoReturn\ndef f(stops:tuple[Callable[[],{element}],...]):\n    marker=1\n    stops[{index}]()\n    marker\n"),&[],visited);
+    }
+}
+
+#[test]
+fn declared_factory_results_follow_imported_and_captured_alias_bindings() {
+    let module="from typing import Callable,NoReturn\ndef stop()->NoReturn:\n    raise RuntimeError\ndef factory()->Callable[[],NoReturn]:\n    return stop\n";
+    declared_contract_tail("from factories import factory\ndef f():\n    alias=factory\n    marker=1\n    alias()()\n    marker\n",&[("factories",module)],false);
+    declared_contract_tail("import factories as lib\ndef f():\n    alias=lib.factory\n    marker=1\n    alias()()\n    marker\n",&[("factories",module)],false);
+    declared_contract_tail("from factories import factory\ndef f():\n    alias=factory\n    alias=lambda:lambda:1\n    marker=1\n    alias()()\n    marker\n",&[("factories",module)],true);
+}
+#[test]
+fn declared_parameter_factory_returns_keep_creation_and_awaiting_distinct() {
+    declared_contract_tail("from typing import Callable,NoReturn\ndef f(factory:Callable[[],Callable[[],NoReturn]]):\n    marker=1\n    factory()()\n    marker\n",&[],false);
+    for (expression, visited) in [("factory()()", true), ("await factory()()", false)] {
+        declared_contract_tail(&format!("from typing import Callable,Awaitable,NoReturn\nasync def f(factory:Callable[[],Callable[[],Awaitable[NoReturn]]]):\n    marker=1\n    {expression}\n    marker\n"),&[],visited);
+    }
+    declared_contract_tail("from typing import Callable,Awaitable,NoReturn\nasync def f(factory:Callable[[],Awaitable[Callable[[],NoReturn]]]):\n    marker=1\n    (await factory())()\n    marker\n",&[],false);
+}
+#[test]
+fn async_function_factory_result_requires_awaited_creation() {
+    let prefix="from typing import Callable,NoReturn\ndef stop()->NoReturn:\n    raise RuntimeError\nasync def factory()->Callable[[],NoReturn]:\n    return stop\n";
+    for (expression, visited) in [("factory()()", true), ("(await factory())()", false)] {
+        declared_contract_tail(
+            &format!("{prefix}async def f():\n    marker=1\n    {expression}\n    marker\n"),
+            &[],
+            visited,
+        );
+    }
+}
+#[test]
+fn transformed_or_generator_factory_results_do_not_borrow_declared_signature() {
+    for definition in [
+        "def wrapper(fn):\n    return lambda:lambda:1\n@wrapper\ndef factory()->Callable[[],NoReturn]:\n    return stop\n",
+        "def factory()->Callable[[],NoReturn]:\n    yield stop\n",
+    ] {
+        declared_contract_tail(&format!("from typing import Callable,NoReturn\ndef stop()->NoReturn:\n    raise RuntimeError\n{definition}def f():\n    marker=1\n    factory()()\n    marker\n"),&[],true);
+    }
+}
+
+#[test]
+fn captured_class_and_instance_factory_method_aliases_preserve_results() {
+    let prefix="from typing import Callable,NoReturn\ndef stop()->NoReturn:\n    raise RuntimeError\nclass C:\n    @staticmethod\n    def factory()->Callable[[],NoReturn]:\n        return stop\n";
+    declared_contract_tail(
+        &format!(
+            "{prefix}def f():\n    factory=C.factory\n    marker=1\n    factory()()\n    marker\n"
+        ),
+        &[],
+        false,
+    );
+    let prefix="from typing import Callable,NoReturn\ndef stop()->NoReturn:\n    raise RuntimeError\nclass C:\n    def factory(self)->Callable[[],NoReturn]:\n        return stop\n";
+    declared_contract_tail(&format!("{prefix}def f():\n    c=C()\n    factory=c.factory\n    marker=1\n    factory()()\n    marker\n"),&[],false);
+    declared_contract_tail(&format!("{prefix}def f():\n    c=C()\n    factory=c.factory\n    factory=lambda:lambda:1\n    marker=1\n    factory()()\n    marker\n"),&[],true);
+}
+#[test]
+fn qualified_factory_results_refuse_returning_transformed_and_mutated_members() {
+    for decorator in ["staticmethod", "wrapper"] {
+        let definition = if decorator == "wrapper" {
+            "def wrapper(fn):\n    return lambda:lambda:1\n"
+        } else {
+            ""
+        };
+        let return_type = if decorator == "wrapper" {
+            "NoReturn"
+        } else {
+            "int"
+        };
+        let source=format!("from typing import Callable,NoReturn\n{definition}class C:\n    @{decorator}\n    def factory()->Callable[[],{return_type}]:\n        return lambda:1\ndef f():\n    marker=1\n    C.factory()()\n    marker\n");
+        declared_contract_tail(&source, &[], true);
+    }
+    declared_contract_tail("from typing import Callable,NoReturn\nclass C:\n    @staticmethod\n    def factory()->Callable[[],NoReturn]:\n        return lambda:None\ndef f():\n    C.factory=lambda:lambda:1\n    marker=1\n    C.factory()()\n    marker\n",&[],true);
+}

@@ -318,6 +318,9 @@ struct Walker<'a> {
     scope: ScopeId,
     authority: terminal::Authority,
     nonterminal_calls: FxHashSet<TextRange>,
+    /// Private acquisition-time returned value modes: factory-await then callback-await.
+    factory_results: FxHashMap<TextRange, [[bool; 2]; 2]>,
+    acquired_awaited_calls: FxHashMap<TextRange, bool>,
     is_class: bool,
     class_namespace_unknown: bool,
     /// Names bound in the scope (minus `global`/`nonlocal` declarations).
@@ -360,6 +363,8 @@ impl<'a> Walker<'a> {
             scope,
             authority,
             nonterminal_calls: FxHashSet::default(),
+            factory_results: FxHashMap::default(),
+            acquired_awaited_calls: FxHashMap::default(),
             is_class: sc.kind == ScopeKind::Class,
             class_namespace_unknown: false,
             tracked,
@@ -1966,10 +1971,14 @@ impl<'a> Walker<'a> {
                 // The runtime callable is captured before argument expressions
                 // may rebind its name. Proof uses exactly that captured state.
                 let expression = ast::Expr::Call(call.clone());
-                let terminal = self.is_terminal_call(&expression, st);
+                let modes = self.acquired_call_modes(&call, st);
+                let terminal = modes[0];
+                self.capture_factory_result(&call, st);
                 if let Some(arguments) = call.arg_list() {
                     self.visit(arguments.syntax(), st)?;
                 }
+                self.acquired_awaited_calls
+                    .insert(call.text_range(), modes[1]);
                 self.record_invocation(&expression, terminal);
                 if terminal {
                     self.emit_exit(ExitReason::Raise, st.clone());
@@ -1979,10 +1988,21 @@ impl<'a> Walker<'a> {
             SyntaxKind::AWAIT_EXPR => {
                 let await_expression = ast::AwaitExpr::cast(node.clone())?;
                 let expression = ast::Expr::Await(await_expression.clone());
-                let terminal = self.is_terminal_call(&expression, st);
                 if let Some(inner) = await_expression.expr() {
                     self.visit(inner.syntax(), st)?;
                 }
+                // The inner call stores its callable mode before evaluating its
+                // own arguments. Use that capture after evaluation, never re-resolve.
+                let terminal = await_expression
+                    .expr()
+                    .map(ast::Expr::unparen)
+                    .and_then(|inner| match inner {
+                        ast::Expr::Call(call) => {
+                            self.acquired_awaited_calls.get(&call.text_range()).copied()
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(false);
                 self.record_invocation(&expression, terminal);
                 if terminal {
                     self.emit_exit(ExitReason::Raise, st.clone());

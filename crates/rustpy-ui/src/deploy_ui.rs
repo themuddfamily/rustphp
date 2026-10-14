@@ -1374,6 +1374,7 @@ mod tests {
 
     #[test]
     fn a_locked_database_asks_for_the_master_password_and_never_falls_back_to_plain_text() {
+        if crate::netsec::isolated_unlock_test("deploy_ui::tests::a_locked_database_asks_for_the_master_password_and_never_falls_back_to_plain_text") { return; }
         let _g = crate::netsec::safe_test_lock();
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = DeploymentConfig::default();

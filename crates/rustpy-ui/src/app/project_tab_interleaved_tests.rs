@@ -21,13 +21,59 @@ fn actual_two_apps_interleave_project_tab_traversal_without_cross_context_focus(
             },
         ]
     }
+    #[derive(Debug)]
+    struct AltPassProbe {
+        time: f64,
+        frame: u64,
+        pass: u64,
+        num1_pressed_events: usize,
+        before_fonts: Option<(u64, [f32; 4])>,
+        after_fonts: Option<(u64, [f32; 4])>,
+        before: (Option<egui::Id>, bool, bool, bool, bool),
+        after: (Option<egui::Id>, bool, bool, bool, bool),
+    }
+    fn font_identity(ctx: &egui::Context) -> (u64, [f32; 4]) {
+        use std::hash::{Hash, Hasher};
+        let identity = ctx.fonts(|fonts| {
+            let defs = fonts.definitions();
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            defs.families.hash(&mut hash);
+            for (name, data) in &defs.font_data {
+                name.hash(&mut hash);
+                (std::sync::Arc::as_ptr(data) as usize).hash(&mut hash);
+                data.font.len().hash(&mut hash);
+                data.index.hash(&mut hash);
+                data.tweak.scale.to_bits().hash(&mut hash);
+                data.tweak.y_offset_factor.to_bits().hash(&mut hash);
+                data.tweak.y_offset.to_bits().hash(&mut hash);
+            }
+            hash.finish()
+        });
+        let style = ctx.style_of(ctx.theme());
+        let sizes = [
+            egui::TextStyle::Body,
+            egui::TextStyle::Button,
+            egui::TextStyle::Small,
+            egui::TextStyle::Monospace,
+        ]
+        .map(|style_name| {
+            style
+                .text_styles
+                .get(&style_name)
+                .map(|font| font.size)
+                .unwrap_or(0.0)
+        });
+        (identity, sizes)
+    }
     fn paint(
         app: &mut IdeApp,
         ctx: &egui::Context,
         time: f64,
         events: Vec<egui::Event>,
-    ) -> egui::accesskit::TreeUpdate {
+    ) -> (egui::accesskit::TreeUpdate, Vec<AltPassProbe>) {
         let mut native_frame = eframe::Frame::_new_kittest();
+        let tracing = time == 0.2 || time == 0.3;
+        let mut passes = Vec::new();
         let output = ctx.run_ui(
             egui::RawInput {
                 time: Some(time),
@@ -36,11 +82,59 @@ fn actual_two_apps_interleave_project_tab_traversal_without_cross_context_focus(
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 850.0))),
                 ..Default::default()
             },
-            |ui| eframe::App::ui(app, ui, &mut native_frame),
+            |ui| {
+                let before_fonts = tracing.then(|| font_identity(ctx));
+                let before = (
+                    ctx.memory(|m| m.focused()),
+                    app.layout.left_visible,
+                    app.left_tool == LeftTool::Project,
+                    app.focus_editor,
+                    app.editor_keyboard(),
+                );
+                let num1_pressed_events = if tracing {
+                    ui.input(|input| {
+                        input
+                            .events
+                            .iter()
+                            .filter(|event| {
+                                matches!(
+                                    event,
+                                    egui::Event::Key {
+                                        key: egui::Key::Num1,
+                                        pressed: true,
+                                        ..
+                                    }
+                                )
+                            })
+                            .count()
+                    })
+                } else {
+                    0
+                };
+                eframe::App::ui(app, ui, &mut native_frame);
+                if tracing {
+                    passes.push(AltPassProbe {
+                        time,
+                        frame: ctx.cumulative_frame_nr(),
+                        pass: ctx.cumulative_pass_nr(),
+                        num1_pressed_events,
+                        before_fonts,
+                        after_fonts: Some(font_identity(ctx)),
+                        before,
+                        after: (
+                            ctx.memory(|m| m.focused()),
+                            app.layout.left_visible,
+                            app.left_tool == LeftTool::Project,
+                            app.focus_editor,
+                            app.editor_keyboard(),
+                        ),
+                    });
+                }
+            },
         );
         let update = output.platform_output.accesskit_update.clone().unwrap();
         output.drop_without_applying_deltas();
-        update
+        (update, passes)
     }
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("π.py");
@@ -73,11 +167,19 @@ fn actual_two_apps_interleave_project_tab_traversal_without_cross_context_focus(
         .version();
     // Each Context receives its own real frame and key events. Never request
     // focus or assign memory: the original primary traversal remains intact.
+    let alt_passes = std::cell::RefCell::new(Vec::new());
     let mut frame = |app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>| {
-        let update = paint(app, ctx, time, events.clone());
+        let (update, primary_passes) = paint(app, ctx, time, events.clone());
+        alt_passes
+            .borrow_mut()
+            .extend(primary_passes.into_iter().map(|pass| ("primary", pass)));
         let primary_focus = ctx.memory(|memory| memory.focused());
         let primary_queue = app.focus_editor;
-        let secondary_update = paint(&mut secondary_app, &secondary_ctx, time, events);
+        let (secondary_update, secondary_passes) =
+            paint(&mut secondary_app, &secondary_ctx, time, events);
+        alt_passes
+            .borrow_mut()
+            .extend(secondary_passes.into_iter().map(|pass| ("secondary", pass)));
         let after_focus = ctx.memory(|memory| memory.focused());
         if after_focus != primary_focus || app.focus_editor != primary_queue {
             eprintln!(
@@ -113,7 +215,48 @@ fn actual_two_apps_interleave_project_tab_traversal_without_cross_context_focus(
             },
         ),
     );
-    frame(&mut app, &ctx, 0.3, vec![]);
+    let alt_update = frame(&mut app, &ctx, 0.3, vec![]);
+    if !ProjectTree::has_focus(&ctx) {
+        eprintln!("PROJECT_ALT1_STAGE fields=time,frame,pass,num1_pressed_events,before/after(focus,left_visible,left_project,queued_editor,keyboard)");
+        for (owner, pass) in alt_passes.borrow().iter() {
+            eprintln!("PROJECT_ALT1_PASS owner={owner} time={} frame={} pass={} num1={} before={:?} after={:?}",
+                pass.time,pass.frame,pass.pass,pass.num1_pressed_events,pass.before,pass.after);
+            eprintln!(
+                "PROJECT_ALT1_FONT_IDENTITY owner={owner} before={:?} after={:?}",
+                pass.before_fonts, pass.after_fonts
+            );
+        }
+        let focus = ctx.memory(|m| m.focused());
+        for id in [
+            focus,
+            Some(ProjectTree::focus_id()),
+            Some(egui::Id::new("project_panel").with("__resize")),
+        ] {
+            eprintln!(
+                "PROJECT_ALT1_RESPONSE id={id:?} response={:?}",
+                id.and_then(|id| ctx.read_response(id)).map(|r| (
+                    r.id,
+                    r.rect,
+                    r.interact_rect,
+                    r.sense,
+                    r.enabled(),
+                    r.has_focus()
+                ))
+            );
+        }
+        for (id, node) in &alt_update.nodes {
+            if focus.is_some_and(|focus| focus.accesskit_id() == *id)
+                || node.role() == egui::accesskit::Role::Tab
+            {
+                eprintln!(
+                    "PROJECT_ALT1_NODE id={id:?} role={:?} label={:?} bounds={:?}",
+                    node.role(),
+                    node.label(),
+                    node.bounds()
+                );
+            }
+        }
+    }
     assert!(
         ProjectTree::has_focus(&ctx),
         "real Alt+1 activates the actual Project tree"

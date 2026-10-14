@@ -12,6 +12,10 @@ mod project_tab_global_task_transition_tests;
 #[path = "app/project_tab_global_task_appearance_tests.rs"]
 mod project_tab_global_task_appearance_tests;
 
+#[cfg(test)]
+#[path = "app/project_tab_unlock_discriminator.rs"]
+mod project_tab_unlock_discriminator;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
