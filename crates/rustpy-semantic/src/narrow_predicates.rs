@@ -125,8 +125,27 @@ impl Inferer<'_> {
         if !Self::predicate_subject_stable(call.syntax(), name) {
             return None;
         }
-        let Type::Function(signature) = self.type_of_expr(file, &call.callee()?) else {
-            return None;
+        let (pos, kw) = self.call_args(file, call);
+        let signature = match self.type_of_expr(file, &call.callee()?) {
+            Type::Function(signature) | Type::BoundMethod(signature, _) => signature,
+            Type::Overloaded(signatures) if !signatures.is_empty() && signatures.len() <= 32 => {
+                // Retain the maintained first-compatible overload ordering;
+                // never grant the selector's historical last-signature fallback.
+                let mut selector_budget = 512;
+                if !pos
+                    .iter()
+                    .skip(1)
+                    .chain(kw.iter().map(|(_, ty)| ty))
+                    .all(|argument| predicate_selection_known(argument, &mut selector_budget, 0))
+                {
+                    return None;
+                }
+                signatures.into_iter().find(|signature| {
+                    predicate_call_shape(signature, pos.len(), &kw)
+                        && self.arguments_fit(signature, &pos, &kw)
+                })?
+            }
+            _ => return None,
         };
         if signature.is_async || signature.params.is_empty() || signature.params.len() > 32 {
             return None;
@@ -146,26 +165,55 @@ impl Inferer<'_> {
         if function.name_text() != definition.name.as_str()
             || !Self::predicate_namespace_intact(file, &definition.name, call.text_range().start())
             || call.callee().is_some_and(|callee| matches!(callee.unparen(), ast::Expr::Attribute(attribute) if !Self::predicate_namespace_intact(file, &attribute.attr_text(), call.text_range().start())))
-            || function.decorators().next().is_some() {
+            || !self.predicate_decorators(&owner, &function) {
             return None;
         }
-        let ast::Expr::Subscript(annotation) = function.return_annotation()?.unparen() else {
+        let physical_annotation = function.return_annotation()?;
+        let scope = self.scope_of(&owner, physical_annotation.syntax());
+        let cutoff = physical_annotation.text_range().start();
+        let quoted = matches!(physical_annotation.clone().unparen(), ast::Expr::String(_));
+        let expression = match physical_annotation.clone().unparen() {
+            ast::Expr::String(string) => {
+                if string.syntax().text().len() > rustpy_core::TextSize::new(65_536) {
+                    return None;
+                }
+                let rustpy_syntax::string_literal::Decoded::Text(text, _) =
+                    rustpy_syntax::string_literal::string(&string.syntax().text().to_string())
+                        .ok()?
+                else {
+                    return None;
+                };
+                if text.len() > 65_536 {
+                    return None;
+                }
+                let parsed = rustpy_syntax::parse_expression(&text);
+                if !parsed.errors().is_empty() {
+                    return None;
+                }
+                parsed.syntax_node().children().find_map(ast::Expr::cast)?
+            }
+            expression => expression,
+        };
+        let ast::Expr::Subscript(annotation) = expression.unparen() else {
             return None;
         };
         let head = annotation.object()?;
-        let type_is =
-            if self.predicate_symbol(&owner, &head, "TypeGuard", &mut FxHashSet::default()) {
-                false
-            } else if self.predicate_symbol(&owner, &head, "TypeIs", &mut FxHashSet::default()) {
-                true
-            } else {
-                return None;
-            };
+        let type_is = if self.predicate_symbol_in_scope(&owner, scope, cutoff, &head, "TypeGuard") {
+            false
+        } else if self.predicate_symbol_in_scope(&owner, scope, cutoff, &head, "TypeIs") {
+            true
+        } else {
+            return None;
+        };
         let payload_expression = annotation.index_expr()?;
         if matches!(payload_expression, ast::Expr::Tuple(_)) {
             return None;
         }
-        let payload = self.annotation_type(&owner, &payload_expression);
+        let payload = if quoted {
+            self.annotation_type_in_scope(&owner, &payload_expression, scope)
+        } else {
+            self.annotation_type(&owner, &payload_expression)
+        };
         if matches!(payload, Type::Unknown | Type::Any) {
             return None;
         }
@@ -209,7 +257,6 @@ impl Inferer<'_> {
         if !is_subject(&subject, name) {
             return None;
         }
-        let (pos, kw) = self.call_args(file, call);
         if !predicate_call_shape(&signature, pos.len(), &kw) {
             return None;
         }
@@ -231,6 +278,419 @@ impl Inferer<'_> {
             return None;
         }
         Some(self.narrow_type_is(ty, &specialized, positive))
+    }
+
+    fn predicate_decorators(&self, file: &Arc<FileInfo>, function: &ast::FuncDef) -> bool {
+        let decorators: Vec<_> = function.decorators().take(5).collect();
+        if decorators.len() > 4 {
+            return false;
+        }
+        decorators.into_iter().all(|decorator| {
+            let Some(expression) = decorator.expr() else {
+                return false;
+            };
+            if self.predicate_symbol(file, &expression, "overload", &mut FxHashSet::default()) {
+                return true;
+            }
+            match self.type_of_expr(file, &expression) {
+                Type::Class(class, _) => self.db.file(class.file).is_some_and(|owner| {
+                    owner.is_stub
+                        && owner.path == std::path::Path::new("<typeshed>/builtins.pyi")
+                        && matches!(class.name.as_str(), "staticmethod" | "classmethod")
+                        && Self::predicate_namespace_intact(
+                            file,
+                            &class.name,
+                            expression.text_range().start(),
+                        )
+                }),
+                _ => false,
+            }
+        })
+    }
+
+    fn predicate_symbol_in_scope(
+        &self,
+        file: &Arc<FileInfo>,
+        scope: ScopeId,
+        cutoff: rustpy_core::TextSize,
+        expression: &ast::Expr,
+        wanted: &str,
+    ) -> bool {
+        if !Self::predicate_namespace_intact(file, wanted, cutoff) {
+            return false;
+        }
+        let definition = match expression.clone().unparen() {
+            ast::Expr::Name(name) => self.resolve_name(file, scope, &name.name_text()),
+            ast::Expr::Attribute(attribute) => {
+                let Some(ast::Expr::Name(module_name)) = attribute.object().map(ast::Expr::unparen)
+                else {
+                    return false;
+                };
+                let Some(module_binding) = self.resolve_name(file, scope, &module_name.name_text())
+                else {
+                    return false;
+                };
+                if module_binding.file.id == file.id
+                    && module_binding
+                        .file
+                        .scopes
+                        .binding(module_binding.binding)
+                        .range
+                        .start()
+                        > cutoff
+                {
+                    return false;
+                }
+                let Type::Module(id) =
+                    self.type_of_binding(&module_binding.file, module_binding.binding)
+                else {
+                    return false;
+                };
+                let Some(module) = self.db.file(id) else {
+                    return false;
+                };
+                self.resolve_name(
+                    &module,
+                    module.scopes.module_scope(),
+                    &attribute.attr_text(),
+                )
+            }
+            _ => None,
+        };
+        definition.is_some_and(|definition| {
+            (definition.file.id != file.id
+                || definition
+                    .file
+                    .scopes
+                    .binding(definition.binding)
+                    .range
+                    .start()
+                    < cutoff)
+                && self.predicate_binding(
+                    &definition.file,
+                    definition.binding,
+                    wanted,
+                    &mut FxHashSet::default(),
+                )
+        })
+    }
+
+    fn predicate_protocol(&self, class: &crate::types::ClassRef) -> Option<bool> {
+        let owners = self.mro(class);
+        if owners.is_empty() || owners.len() > 32 {
+            return None;
+        }
+        let mut budget = 16_384;
+        for owner in owners.iter() {
+            let file = self.db.file(owner.file)?;
+            if file.is_stub
+                && (file.path == std::path::Path::new("<typeshed>/builtins.pyi")
+                    || file.path == std::path::Path::new("<typeshed>/typing.pyi")
+                    || file.path == std::path::Path::new("<typeshed>/typing_extensions.pyi"))
+            {
+                continue;
+            }
+            let info = self.class_info(owner)?;
+            if info.base_exprs.len() > 32 || info.members.len() > 256 {
+                return None;
+            }
+            if info.base_exprs.is_empty() {
+                continue;
+            }
+            let ranges: FxHashSet<_> = info.base_exprs.iter().copied().collect();
+            for node in file.parse.syntax_node().descendants() {
+                if budget == 0 {
+                    return None;
+                }
+                budget -= 1;
+                if ranges.contains(&node.text_range()) {
+                    if let Some(expression) = ast::Expr::cast(node.clone()) {
+                        let head = match expression.unparen() {
+                            ast::Expr::Subscript(subscript) => subscript.object()?,
+                            expression => expression,
+                        };
+                        if self.predicate_symbol(
+                            &file,
+                            &head,
+                            "Protocol",
+                            &mut FxHashSet::default(),
+                        ) {
+                            return Some(true);
+                        }
+                    }
+                }
+                if node.text_range().start() > owner.range.end() {
+                    break;
+                }
+            }
+        }
+        Some(false)
+    }
+
+    fn predicate_protocol_relation(
+        &self,
+        actual: &Type,
+        expected: &Type,
+        budget: &mut usize,
+        depth: usize,
+        active: &mut Vec<(Type, Type)>,
+    ) -> Option<bool> {
+        if *budget == 0
+            || depth >= 16
+            || active
+                .iter()
+                .any(|pair| pair == &(actual.clone(), expected.clone()))
+        {
+            return None;
+        }
+        *budget -= 1;
+        if !self.nominal_read_model(actual) {
+            return None;
+        }
+        let Type::Instance(protocol, _) = expected else {
+            return None;
+        };
+        let owners = self.mro(protocol);
+        if owners.is_empty() || owners.len() > 32 {
+            return None;
+        }
+        let mut names = FxHashSet::default();
+        for owner in owners.iter() {
+            let file = self.db.file(owner.file)?;
+            if file.is_stub
+                && (file.path == std::path::Path::new("<typeshed>/builtins.pyi")
+                    || file.path == std::path::Path::new("<typeshed>/typing.pyi")
+                    || file.path == std::path::Path::new("<typeshed>/typing_extensions.pyi"))
+            {
+                continue;
+            }
+            let info = self.class_info(owner)?;
+            for name in info.members.keys() {
+                if *budget == 0 || names.len() >= 256 {
+                    return None;
+                }
+                *budget -= 1;
+                if predicate_protocol_member(name) {
+                    names.insert(name.clone());
+                }
+            }
+        }
+        active.push((actual.clone(), expected.clone()));
+        let result = (|| {
+            let mut uncertain = false;
+            for name in names {
+                let expected_member = self.lookup_member(expected, &name)?;
+                let Some(actual_member) = self.lookup_member(actual, &name) else {
+                    return Some(false);
+                };
+                // Writable protocol fields require both read and write
+                // assignability. Property/method mutability is not inferred
+                // from a read type alone; decline that unresolved capability.
+                let expected_kind = self.predicate_member_kind(expected, &name);
+                let actual_kind = self.predicate_member_kind(actual, &name);
+                if !matches!(
+                    expected_kind,
+                    Some(MemberKind::InstanceVar | MemberKind::ClassVar)
+                ) || !matches!(
+                    actual_kind,
+                    Some(MemberKind::InstanceVar | MemberKind::ClassVar)
+                ) {
+                    uncertain = true;
+                    continue;
+                }
+                if self.predicate_member_classvar(expected, &name, budget)?
+                    && (!matches!(actual_kind, Some(MemberKind::ClassVar))
+                        || self.predicate_member_classvar(actual, &name, budget) != Some(true))
+                {
+                    uncertain = true;
+                    continue;
+                }
+                for (from, to) in [
+                    (&actual_member, &expected_member),
+                    (&expected_member, &actual_member),
+                ] {
+                    match self.predicate_value_relation(from, to, budget, depth + 1, active) {
+                        Some(false) => return Some(false),
+                        None => uncertain = true,
+                        Some(true) => {}
+                    }
+                }
+            }
+            if uncertain {
+                None
+            } else {
+                Some(true)
+            }
+        })();
+        active.pop();
+        result
+    }
+
+    fn predicate_member_classvar(
+        &self,
+        receiver: &Type,
+        name: &str,
+        budget: &mut usize,
+    ) -> Option<bool> {
+        let Type::Instance(class, _) = receiver else {
+            return None;
+        };
+        let owners = self.mro(class);
+        if owners.len() > 32 {
+            return None;
+        }
+        for owner in owners.iter() {
+            let info = self.class_info(owner)?;
+            let Some(member) = info.members.get(name) else {
+                continue;
+            };
+            let Some(range) = member.annotation else {
+                return Some(false);
+            };
+            let file = self.db.file(member.file)?;
+            let mut physical = None;
+            for node in file.parse.syntax_node().descendants() {
+                if *budget == 0 {
+                    return None;
+                }
+                *budget -= 1;
+                if node.text_range() == range {
+                    if let Some(expression) = ast::Expr::cast(node) {
+                        physical = Some(expression);
+                        break;
+                    }
+                }
+            }
+            let physical = physical?;
+            let scope = self.scope_of(&file, physical.syntax());
+            let cutoff = physical.text_range().start();
+            let mut expression = match physical.clone().unparen() {
+                ast::Expr::String(string) => {
+                    if string.syntax().text().len() > rustpy_core::TextSize::new(65_536) {
+                        return None;
+                    }
+                    let rustpy_syntax::string_literal::Decoded::Text(text, _) =
+                        rustpy_syntax::string_literal::string(&string.syntax().text().to_string())
+                            .ok()?
+                    else {
+                        return None;
+                    };
+                    let parsed = rustpy_syntax::parse_expression(&text);
+                    if !parsed.errors().is_empty() {
+                        return None;
+                    }
+                    parsed.syntax_node().children().find_map(ast::Expr::cast)?
+                }
+                expression => expression,
+            };
+            for _ in 0..16 {
+                if *budget == 0 {
+                    return None;
+                }
+                *budget -= 1;
+                let ast::Expr::Subscript(subscript) = expression.unparen() else {
+                    return Some(false);
+                };
+                let head = subscript.object()?;
+                if self.predicate_symbol_in_scope(&file, scope, cutoff, &head, "ClassVar") {
+                    return Some(true);
+                }
+                if !self.predicate_symbol_in_scope(&file, scope, cutoff, &head, "Annotated") {
+                    return Some(false);
+                }
+                expression = match subscript.index_expr()? {
+                    ast::Expr::Tuple(tuple) => tuple.elements().next()?,
+                    expression => expression,
+                };
+            }
+            return None;
+        }
+        None
+    }
+
+    fn predicate_member_kind(&self, receiver: &Type, name: &str) -> Option<MemberKind> {
+        let Type::Instance(class, _) = receiver else {
+            return None;
+        };
+        let owners = self.mro(class);
+        if owners.len() > 32 {
+            return None;
+        }
+        for owner in owners.iter() {
+            let info = self.class_info(owner)?;
+            if let Some(member) = info.members.get(name) {
+                return Some(member.kind);
+            }
+        }
+        None
+    }
+
+    fn predicate_value_relation(
+        &self,
+        actual: &Type,
+        expected: &Type,
+        budget: &mut usize,
+        depth: usize,
+        active: &mut Vec<(Type, Type)>,
+    ) -> Option<bool> {
+        if *budget == 0 || depth >= 16 {
+            return None;
+        }
+        *budget -= 1;
+        // Unknown, Any and unresolved recursive values are not definite
+        // structural membership (nor definite exclusion) proofs.
+        if !predicate_selection_known(actual, budget, depth)
+            || !predicate_selection_known(expected, budget, depth)
+        {
+            return None;
+        }
+        if actual == expected {
+            return Some(true);
+        }
+        match (actual, expected) {
+            (Type::Instance(left, _), Type::Instance(right, _)) => {
+                if self.has_unknown_base(left) || self.has_unknown_base(right) {
+                    return None;
+                }
+                if self.predicate_protocol(right)? {
+                    return self.predicate_protocol_relation(
+                        actual,
+                        expected,
+                        budget,
+                        depth + 1,
+                        active,
+                    );
+                }
+                Some(self.mro(left).contains(right) && self.is_compatible(actual, expected))
+            }
+            (Type::Tuple(left), Type::Tuple(right)) => {
+                if left.len() != right.len() {
+                    return Some(false);
+                }
+                let mut uncertain = false;
+                for (left, right) in left.iter().zip(right) {
+                    match self.predicate_value_relation(left, right, budget, depth + 1, active) {
+                        Some(false) => return Some(false),
+                        None => uncertain = true,
+                        Some(true) => {}
+                    }
+                }
+                if uncertain {
+                    None
+                } else {
+                    Some(true)
+                }
+            }
+            (Type::Literal(_), _) => self.predicate_value_relation(
+                &self.widen(actual.clone()),
+                expected,
+                budget,
+                depth + 1,
+                active,
+            ),
+            (Type::None, Type::None) => Some(true),
+            _ => None,
+        }
     }
 
     fn predicate_symbol(
@@ -341,13 +801,19 @@ impl Inferer<'_> {
         if let Type::Literal(literal) = payload {
             return self.narrow_literal(ty, literal, positive);
         }
+        let input_members = members(ty);
+        if input_members.len() > 256 {
+            return ty.clone();
+        }
         let mut result = Vec::new();
-        for member in members(ty) {
-            let subtype = nominal_subtype(self, &member, payload);
+        let mut relation_budget = 512;
+        for member in input_members {
+            let subtype = nominal_subtype(self, &member, payload, &mut relation_budget);
             if positive {
                 if subtype == Some(true) {
                     result.push(member);
-                } else if nominal_subtype(self, payload, &member) == Some(true)
+                } else if nominal_subtype(self, payload, &member, &mut relation_budget)
+                    == Some(true)
                     || matches!(member, Type::Any | Type::Unknown)
                 {
                     result.push(payload.clone());
@@ -608,6 +1074,50 @@ impl Inferer<'_> {
     }
 }
 
+fn predicate_protocol_member(name: &str) -> bool {
+    !name.starts_with("_abc_")
+        && !matches!(
+            name,
+            "__parameters__"
+                | "__orig_bases__"
+                | "__orig_class__"
+                | "_is_protocol"
+                | "_is_runtime_protocol"
+                | "__protocol_attrs__"
+                | "__non_callable_proto_members__"
+                | "__type_params__"
+                | "__abstractmethods__"
+                | "__annotations__"
+                | "__dict__"
+                | "__doc__"
+                | "__init__"
+                | "__module__"
+                | "__new__"
+                | "__slots__"
+                | "__subclasshook__"
+                | "__weakref__"
+                | "__class_getitem__"
+                | "_MutableMapping__marker"
+        )
+}
+
+fn predicate_selection_known(ty: &Type, budget: &mut usize, depth: usize) -> bool {
+    if *budget == 0 || depth >= 16 {
+        return false;
+    }
+    *budget -= 1;
+    match ty {
+        Type::Instance(_, arguments)
+        | Type::Class(_, arguments)
+        | Type::Tuple(arguments)
+        | Type::Union(arguments) => arguments
+            .iter()
+            .all(|argument| predicate_selection_known(argument, budget, depth + 1)),
+        Type::Literal(_) | Type::None | Type::Never => true,
+        _ => false,
+    }
+}
+
 fn declared_predicate_subtype(
     inferer: &Inferer<'_>,
     payload: &Type,
@@ -630,15 +1140,38 @@ fn declared_predicate_subtype(
             .iter()
             .any(|member| declared_predicate_subtype(inferer, payload, member, depth + 1, budget)),
         (_, Type::Any | Type::Unknown) => false,
-        _ => nominal_subtype(inferer, payload, domain) == Some(true),
+        _ => nominal_subtype(inferer, payload, domain, budget) == Some(true),
     }
 }
 
-fn nominal_subtype(inferer: &Inferer<'_>, argument: &Type, expected: &Type) -> Option<bool> {
+fn nominal_subtype(
+    inferer: &Inferer<'_>,
+    argument: &Type,
+    expected: &Type,
+    budget: &mut usize,
+) -> Option<bool> {
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
     match (argument, expected) {
         (Type::Instance(actual, _), Type::Instance(target, _)) => {
+            if !predicate_selection_known(argument, budget, 0)
+                || !predicate_selection_known(expected, budget, 0)
+            {
+                return None;
+            }
             if inferer.has_unknown_base(actual) || inferer.has_unknown_base(target) {
                 return None;
+            }
+            if inferer.predicate_protocol(target)? {
+                return inferer.predicate_protocol_relation(
+                    argument,
+                    expected,
+                    budget,
+                    0,
+                    &mut Vec::new(),
+                );
             }
             Some(inferer.mro(actual).contains(target) && inferer.is_compatible(argument, expected))
         }

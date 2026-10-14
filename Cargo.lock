@@ -4113,6 +4113,7 @@ dependencies = [
  "serde_json",
  "smol_str 0.3.6",
  "tempdir",
+ "unicode-normalization",
 ]
 
 [[package]]

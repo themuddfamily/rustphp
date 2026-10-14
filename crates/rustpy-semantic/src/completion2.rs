@@ -519,6 +519,90 @@ fn class_in_scope(
     matches!(inf.type_of_binding(&def.file, def.binding), Type::Class(ref found, _) if found == c)
 }
 
+/// Finite plain positional callables have a direct Python lambda header.
+/// Optional parameters use an editable ellipsis default rather than copying
+/// arbitrary declaration expressions into a new evaluation context.
+fn lambda_skeleton(signature: &crate::types::Signature) -> Option<String> {
+    use crate::types::ParamKind;
+    use unicode_normalization::UnicodeNormalization;
+    if signature.is_async
+        || signature.params.len() > 32
+        || signature
+            .params
+            .iter()
+            .any(|p| !matches!(p.kind, ParamKind::Normal | ParamKind::PositionalOnly))
+    {
+        return None;
+    }
+    const KEYWORDS: &[&str] = &[
+        "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
+        "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
+        "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return",
+        "try", "while", "with", "yield",
+    ];
+    let mut names = std::collections::HashSet::new();
+    for parameter in signature
+        .params
+        .iter()
+        .filter(|p| p.kind == ParamKind::Normal)
+    {
+        let name = parameter.name.as_str();
+        let mut chars = name.chars();
+        if !chars.next().is_some_and(rustpy_core::is_ident_start)
+            || !chars.all(rustpy_core::is_ident_continue)
+            || KEYWORDS.contains(&name)
+            || !names.insert(name.nfkc().collect::<String>())
+        {
+            return None;
+        }
+    }
+    let mut parts = Vec::new();
+    let mut normal_seen = false;
+    let mut default_seen = false;
+    for (index, parameter) in signature.params.iter().enumerate() {
+        if parameter.kind == ParamKind::PositionalOnly && normal_seen {
+            return None;
+        }
+        normal_seen |= parameter.kind == ParamKind::Normal;
+        if default_seen && !parameter.has_default {
+            return None;
+        }
+        default_seen |= parameter.has_default;
+        let name = if parameter.kind == ParamKind::Normal {
+            parameter.name.to_string()
+        } else {
+            let mut name = if signature.params.len() == 1 {
+                "value".to_owned()
+            } else {
+                format!("value{}", index + 1)
+            };
+            while names.contains(&name.nfkc().collect::<String>()) {
+                name.push('_');
+            }
+            names.insert(name.nfkc().collect::<String>());
+            name
+        };
+        parts.push(if parameter.has_default {
+            format!("{name}=...")
+        } else {
+            name
+        });
+        if parameter.kind == ParamKind::PositionalOnly
+            && signature
+                .params
+                .get(index + 1)
+                .is_none_or(|next| next.kind != ParamKind::PositionalOnly)
+        {
+            parts.push("/".to_owned());
+        }
+    }
+    Some(if parts.is_empty() {
+        "lambda: ".to_owned()
+    } else {
+        format!("lambda {}: ", parts.join(", "))
+    })
+}
+
 /// Extra lookup items derived from the expected type (`None`, `True`/`False`,
 /// literal skeletons, constructor calls, enum members).
 fn suggestions_for(
@@ -549,6 +633,18 @@ fn suggestions_for(
     };
     for t in &members {
         match t {
+            Type::Callable(signature) => {
+                if let Some(insert) = lambda_skeleton(signature) {
+                    let label = format!("{insert}…");
+                    push(
+                        &label,
+                        CompletionKind::Keyword,
+                        "editable callable body",
+                        &insert,
+                        Some(insert.len()),
+                    );
+                }
+            }
             Type::None => push("None", CompletionKind::Keyword, "", "None", None),
             Type::Instance(c, _) => match c.name.as_str() {
                 "bool" => {
@@ -615,6 +711,130 @@ fn suggestions_for(
     out
 }
 
+/// Await is legal only in the nearest ordinary asynchronous function body.
+/// A class or lambda is a boundary even inside an asynchronous function.
+fn async_completion_scope(file: &Arc<FileInfo>, mut scope: ScopeId, offset: TextSize) -> bool {
+    for _ in 0..64 {
+        let current = file.scopes.scope(scope);
+        match current.kind {
+            crate::scope::ScopeKind::Function => {
+                if !current.is_async {
+                    return false;
+                }
+                return file
+                    .parse
+                    .syntax_node()
+                    .token_at_offset(offset)
+                    .left_biased()
+                    .and_then(|token| token.parent())
+                    .and_then(|node| node.ancestors().find_map(ast::FuncDef::cast))
+                    .filter(|function| function.text_range() == current.range)
+                    .and_then(|function| function.body())
+                    .is_some_and(|body| body.text_range().contains(offset));
+            }
+            crate::scope::ScopeKind::Class
+            | crate::scope::ScopeKind::Lambda
+            | crate::scope::ScopeKind::Module => return false,
+            _ => {}
+        }
+        let Some(parent) = current.parent else {
+            return false;
+        };
+        scope = parent;
+    }
+    false
+}
+
+fn canonical_awaitable(inf: &Inferer<'_>, ty: &Type) -> bool {
+    let Type::Instance(class, arguments) = ty else {
+        return false;
+    };
+    let path = match class.name.as_str() {
+        "Coroutine" if arguments.len() == 3 => "<typeshed>/typing.pyi",
+        "Awaitable" if arguments.len() == 1 => "<typeshed>/typing.pyi",
+        "Future" | "Task" if arguments.len() == 1 => "<typeshed>/_asyncio.pyi",
+        _ => return false,
+    };
+    let Some(file) = inf.db.file(class.file) else {
+        return false;
+    };
+    if !file.is_stub || file.path.as_path() != Path::new(path) {
+        return false;
+    }
+    inf.lookup_member(ty, "__await__").is_some()
+}
+
+/// A single local direct-body definition dominates a later body completion.
+/// Refuse branch/loop/captured/module definitions and any alternate writes.
+fn stable_local_completion_binding(
+    file: &Arc<FileInfo>,
+    scope: ScopeId,
+    name: &str,
+    offset: TextSize,
+) -> Option<crate::scope::BindingId> {
+    let current = file.scopes.scope(scope);
+    if current.kind != crate::scope::ScopeKind::Function {
+        return None;
+    }
+    if current.globals.iter().any(|n| n == name) || current.nonlocals.iter().any(|n| n == name) {
+        return None;
+    }
+    if file.scopes.scopes.len() > 8192 {
+        return None;
+    }
+    // A nested function can write this captured cell when called. Do not
+    // pretend the outer scope's sole lexical assignment remains current.
+    for candidate in &file.scopes.scopes {
+        if !candidate.nonlocals.iter().any(|n| n == name)
+            && !candidate.globals.iter().any(|n| n == name)
+        {
+            continue;
+        }
+        let mut parent = candidate.parent;
+        let mut resolved = false;
+        for _ in 0..64 {
+            let Some(id) = parent else {
+                resolved = true;
+                break;
+            };
+            if id == scope {
+                return None;
+            }
+            parent = file.scopes.scope(id).parent;
+        }
+        if !resolved {
+            return None;
+        }
+    }
+    let bindings = current.bindings.get(name)?;
+    if bindings.len() != 1 {
+        return None;
+    }
+    let id = bindings[0];
+    let binding = file.scopes.binding(id);
+    if binding.scope != scope || binding.node_range.end() > offset {
+        return None;
+    }
+    match binding.kind {
+        BindingKind::Param => Some(id),
+        BindingKind::Assignment => {
+            let node = file
+                .parse
+                .syntax_node()
+                .token_at_offset(binding.range.start())
+                .right_biased()?
+                .parent()?;
+            let statement = node.ancestors().find_map(ast::AssignStmt::cast)?;
+            let block = statement.syntax().parent()?;
+            let function = block.parent().and_then(ast::FuncDef::cast)?;
+            (function.text_range() == current.range
+                && function.body().is_some_and(|body| body.syntax() == &block))
+            .then_some(id)
+        }
+        _ => None,
+    }
+}
+
 /// PyCharm's *Smart Type Completion*: the regular lookup reordered so that
 /// items compatible with the expected type come first (priority 0), followed
 /// by type-derived suggestions, then everything else.
@@ -642,7 +862,39 @@ pub fn smart_complete(
     let member = member_base(&inf, file, prefix_start);
     let mut compatible: Vec<CompletionItem> = Vec::new();
     let mut rest: Vec<CompletionItem> = Vec::new();
+    let mut awaited = Vec::new();
+    let await_allowed = member.is_none() && async_completion_scope(file, scope, offset);
+
     for mut item in base {
+        if await_allowed
+            && matches!(
+                item.kind,
+                CompletionKind::Variable | CompletionKind::Parameter
+            )
+            && features::matches_prefix(&item.label, &prefix.to_lowercase())
+        {
+            if let Some(binding) = stable_local_completion_binding(file, scope, &item.label, offset)
+            {
+                let ty = inf.type_of_binding(file, binding);
+                if canonical_awaitable(&inf, &ty) {
+                    let result = inf.await_type(&ty);
+                    if !result.is_unknown()
+                        && !matches!(result, Type::Any)
+                        && inf.is_compatible(&result, &expected)
+                    {
+                        let insert = format!("await {}", item.label);
+                        awaited.push(CompletionItem {
+                            label: SmolStr::new(&insert),
+                            kind: CompletionKind::Keyword,
+                            detail: format!("awaited {result}"),
+                            insert,
+                            caret_offset: None,
+                            priority: 0,
+                        });
+                    }
+                }
+            }
+        }
         match item_type(&inf, file, scope, member.as_ref(), &item) {
             Some(t) if inf.is_compatible(&t, &expected) => {
                 item.priority = 0;
@@ -660,7 +912,7 @@ pub fn smart_complete(
         suggestions_for(&inf, file, scope, &expected, &prefix)
     };
     let mut out = compatible;
-    for e in extras {
+    for e in extras.into_iter().chain(awaited) {
         if !out.iter().any(|i| i.label == e.label) {
             out.push(e);
         }

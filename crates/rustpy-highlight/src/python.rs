@@ -9,6 +9,9 @@ use rustpy_syntax::{Parse, SyntaxNode};
 
 use crate::{HighlightTag, Span};
 
+#[path = "python/local_roles.rs"]
+mod local_roles;
+
 static BUILTINS: &[&str] = &[
     "abs",
     "aiter",
@@ -186,19 +189,22 @@ pub fn highlight_python_with_parse(src: &str, parse: &Parse) -> Vec<Span> {
             range: token.text_range(),
         })
         .collect();
-    highlight_with_context(src, &tokens, &context_tags(&root))
+    let (context, shadows) = lexical_roles(&root);
+    highlight_with_context(src, &tokens, &context, &shadows)
 }
 
 /// Highlight an existing lexer token stream, with syntax context from `src`.
 pub fn highlight_tokens(src: &str, tokens: &[Token]) -> Vec<Span> {
     let root = rustpy_syntax::parse(src).syntax_node();
-    highlight_with_context(src, tokens, &context_tags(&root))
+    let (context, shadows) = lexical_roles(&root);
+    highlight_with_context(src, tokens, &context, &shadows)
 }
 
 fn highlight_with_context(
     src: &str,
     tokens: &[Token],
     context: &FxHashMap<TextRange, HighlightTag>,
+    shadows: &FxHashSet<TextRange>,
 ) -> Vec<Span> {
     let mut out = Vec::with_capacity(tokens.len());
     let text = |t: &Token| &src[t.range];
@@ -270,7 +276,7 @@ fn highlight_with_context(
                     HighlightTag::SelfParameter
                 } else if t.len() > 4 && t.starts_with("__") && t.ends_with("__") {
                     HighlightTag::Dunder
-                } else if !after_dot && builtins().contains(t) {
+                } else if !after_dot && !shadows.contains(&tok.range) && builtins().contains(t) {
                     HighlightTag::Builtin
                 } else if next_sig.is_some_and(|n| n.kind == L_PAREN) {
                     HighlightTag::FunctionCall
@@ -383,6 +389,15 @@ fn highlight_with_context(
         });
     }
     out
+}
+
+fn lexical_roles(root: &SyntaxNode) -> (FxHashMap<TextRange, HighlightTag>, FxHashSet<TextRange>) {
+    let mut context = context_tags(root);
+    let (locals, shadows) = local_roles::roles(root);
+    for range in locals {
+        context.entry(range).or_insert(HighlightTag::LocalVariable);
+    }
+    (context, shadows)
 }
 
 /// Context only recolors exact lexical tokens, never punctuation/literals in an

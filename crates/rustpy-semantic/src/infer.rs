@@ -24,6 +24,7 @@ mod module_exports;
 mod paramspec_contracts;
 mod protocol_compat;
 mod synth;
+mod target_projection;
 mod tuple_pack_contracts;
 mod typevar_contracts;
 mod yield_results;
@@ -802,54 +803,7 @@ impl<'a> Inferer<'a> {
 
     /// Type of an element of a tuple-unpacking target (`a, b = value`).
     fn unpacked_target_type(&self, file: &Arc<FileInfo>, b: &crate::scope::Binding) -> Type {
-        let root = file.parse.syntax_node();
-        let Some(tok) = root.token_at_offset(b.range.start()).right_biased() else {
-            return Type::Unknown;
-        };
-        // Walk up to find the enclosing tuple/list target and the statement.
-        let mut index_path: Vec<usize> = Vec::new();
-        let mut node = tok.parent();
-        while let Some(n) = node {
-            if let Some(parent) = n.parent() {
-                if matches!(
-                    parent.kind(),
-                    SyntaxKind::TUPLE_EXPR | SyntaxKind::LIST_EXPR
-                ) {
-                    let idx = parent
-                        .children()
-                        .filter(|c| ast::Expr::can_cast(c.kind()))
-                        .position(|c| c == n)
-                        .unwrap_or(0);
-                    index_path.push(idx);
-                    node = Some(parent);
-                    continue;
-                }
-                if matches!(parent.kind(), SyntaxKind::PAREN_EXPR) {
-                    node = Some(parent);
-                    continue;
-                }
-                // Reached the statement that owns the target.
-                let value_ty = match parent.kind() {
-                    SyntaxKind::ASSIGN_STMT => ast::AssignStmt::cast(parent.clone())
-                        .and_then(|a| a.value())
-                        .map(|v| self.type_of_expr(file, &v)),
-                    SyntaxKind::FOR_STMT => ast::ForStmt::cast(parent.clone())
-                        .and_then(|f| f.iter())
-                        .map(|v| self.iter_type(&self.type_of_expr(file, &v))),
-                    SyntaxKind::COMP_FOR => ast::CompFor::cast(parent.clone())
-                        .and_then(|f| f.iter())
-                        .map(|v| self.iter_type(&self.type_of_expr(file, &v))),
-                    _ => None,
-                };
-                let mut ty = value_ty.unwrap_or(Type::Unknown);
-                for idx in index_path.iter().rev() {
-                    ty = self.index_unpack(&ty, *idx);
-                }
-                return self.widen(ty);
-            }
-            break;
-        }
-        Type::Unknown
+        self.structural_target_type(file, b)
     }
 
     fn index_unpack(&self, ty: &Type, idx: usize) -> Type {
@@ -3832,7 +3786,7 @@ impl<'a> Inferer<'a> {
         None
     }
 
-    fn annotation_type_in_scope(
+    pub(crate) fn annotation_type_in_scope(
         &self,
         file: &Arc<FileInfo>,
         expr: &ast::Expr,
