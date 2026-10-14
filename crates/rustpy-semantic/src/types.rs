@@ -125,6 +125,19 @@ pub struct TypeVarDefinition {
     pub default: Option<Box<Type>>,
 }
 
+/// A ParamSpec is a declaration identity, not a scalar type variable.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ParameterSpecDefinition {
+    pub key: SmolStr,
+    pub name: SmolStr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TuplePackDefinition {
+    pub key: SmolStr,
+    pub name: SmolStr,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     /// Inference failed or is not implemented.
@@ -151,6 +164,14 @@ pub enum Type {
     Literal(LiteralValue),
     TypeVar(SmolStr),
     DeclaredTypeVar(Arc<TypeVarDefinition>),
+    ParamSpec(Arc<ParameterSpecDefinition>),
+    TypeVarTuple(Arc<TuplePackDefinition>),
+    /// Internal ordered substitution, including the empty pack.
+    TypePack(Vec<Type>),
+    Unpack(Box<Type>),
+    /// Internal structured substitution value; never a scalar argument type.
+    ParameterList(Vec<Param>),
+    Concatenate(Vec<Type>, Arc<ParameterSpecDefinition>),
     /// `typing.Self` inside a class body.
     SelfType(ClassRef),
     /// The proxy returned by `super()` / `super(after, receiver)`: attribute
@@ -245,6 +266,27 @@ impl Type {
             Type::DeclaredTypeVar(definition) => {
                 subst(&definition.key).unwrap_or_else(|| self.clone())
             }
+            Type::ParamSpec(definition) => subst(&definition.key).unwrap_or_else(|| self.clone()),
+            Type::TypeVarTuple(definition) => {
+                subst(&definition.key).unwrap_or_else(|| self.clone())
+            }
+            Type::TypePack(values) => {
+                Type::TypePack(values.iter().map(|ty| ty.substitute(subst)).collect())
+            }
+            Type::Unpack(inner) => Type::Unpack(Box::new(inner.substitute(subst))),
+            Type::ParameterList(params) => Type::ParameterList(
+                params
+                    .iter()
+                    .map(|param| Param {
+                        ty: param.ty.substitute(subst),
+                        ..param.clone()
+                    })
+                    .collect(),
+            ),
+            Type::Concatenate(prefix, definition) => Type::Concatenate(
+                prefix.iter().map(|ty| ty.substitute(subst)).collect(),
+                definition.clone(),
+            ),
             Type::Instance(c, args) => Type::Instance(
                 c.clone(),
                 args.iter().map(|a| a.substitute(subst)).collect(),
@@ -253,11 +295,22 @@ impl Type {
                 c.clone(),
                 args.iter().map(|a| a.substitute(subst)).collect(),
             ),
-            Type::Tuple(ts) => Type::Tuple(ts.iter().map(|a| a.substitute(subst)).collect()),
-            Type::Union(ts) => Type::union(ts.iter().map(|a| a.substitute(subst)).collect()),
-            Type::Function(sig) | Type::Callable(sig) => {
-                Type::Function(Arc::new(sig.substitute(subst)))
+            Type::Tuple(ts) => {
+                let mut values = Vec::new();
+                for ty in ts {
+                    match ty.substitute(subst) {
+                        Type::Unpack(inner) => match *inner {
+                            Type::TypePack(pack) => values.extend(pack),
+                            other => values.push(Type::Unpack(Box::new(other))),
+                        },
+                        other => values.push(other),
+                    }
+                }
+                Type::Tuple(values)
             }
+            Type::Union(ts) => Type::union(ts.iter().map(|a| a.substitute(subst)).collect()),
+            Type::Function(sig) => Type::Function(Arc::new(sig.substitute(subst))),
+            Type::Callable(sig) => Type::Callable(Arc::new(sig.substitute(subst))),
             Type::BoundMethod(sig, recv) => Type::BoundMethod(
                 Arc::new(sig.substitute(subst)),
                 Box::new(recv.substitute(subst)),
@@ -276,15 +329,42 @@ impl Type {
 
 impl Signature {
     pub fn substitute(&self, subst: &dyn Fn(&str) -> Option<Type>) -> Signature {
+        let mut params = Vec::new();
+        for parameter in &self.params {
+            let expansion = match &parameter.ty {
+                Type::ParamSpec(definition) => Some((&[][..], definition)),
+                Type::Concatenate(prefix, definition) => Some((prefix.as_slice(), definition)),
+                _ => None,
+            };
+            if let Some((prefix, definition)) = expansion {
+                if let Some(Type::ParameterList(captured)) = subst(&definition.key) {
+                    for (index, ty) in prefix.iter().enumerate() {
+                        let mut name = format!("__prefix{index}");
+                        while captured.iter().any(|param| param.name == name.as_str()) {
+                            name.push('_');
+                        }
+                        params.push(Param {
+                            name: name.into(),
+                            kind: ParamKind::PositionalOnly,
+                            ty: ty.substitute(subst),
+                            has_default: false,
+                            default_text: None,
+                        });
+                    }
+                    params.extend(captured.iter().map(|param| Param {
+                        ty: param.ty.substitute(subst),
+                        ..param.clone()
+                    }));
+                    continue;
+                }
+            }
+            params.push(Param {
+                ty: parameter.ty.substitute(subst),
+                ..parameter.clone()
+            });
+        }
         Signature {
-            params: self
-                .params
-                .iter()
-                .map(|p| Param {
-                    ty: p.ty.substitute(subst),
-                    ..p.clone()
-                })
-                .collect(),
+            params,
             ret: self.ret.substitute(subst),
             is_async: self.is_async,
             def: self.def.clone(),
@@ -357,6 +437,36 @@ impl fmt::Display for Type {
             },
             Type::TypeVar(n) => write!(f, "{n}"),
             Type::DeclaredTypeVar(definition) => write!(f, "{}", definition.name),
+            Type::TypeVarTuple(definition) => write!(f, "{}", definition.name),
+            Type::TypePack(values) => {
+                write!(f, "Pack[")?;
+                for (index, value) in values.iter().enumerate() {
+                    if index != 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{value}")?;
+                }
+                write!(f, "]")
+            }
+            Type::Unpack(inner) => write!(f, "Unpack[{inner}]"),
+            Type::ParamSpec(definition) => write!(f, "{}", definition.name),
+            Type::ParameterList(params) => {
+                write!(f, "Parameters[")?;
+                for (index, param) in params.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}: {}", param.name, param.ty)?;
+                }
+                write!(f, "]")
+            }
+            Type::Concatenate(prefix, definition) => {
+                write!(f, "Concatenate[")?;
+                for ty in prefix {
+                    write!(f, "{ty}, ")?;
+                }
+                write!(f, "{}]", definition.name)
+            }
             Type::Super { after, .. } => write!(f, "super[{}]", after.name),
         }
     }

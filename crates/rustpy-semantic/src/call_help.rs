@@ -549,6 +549,11 @@ pub fn keyword_argument_items(
 
 /// Keys of a TypedDict type with their value types.
 fn typed_dict_keys(inf: &Inferer<'_>, ty: &Type) -> Vec<(SmolStr, Type)> {
+    // Canonical Unpack is structured metadata; key/member lookup uses its operand.
+    let ty = match ty {
+        Type::Unpack(operand) => operand.as_ref(),
+        other => other,
+    };
     let Type::Instance(c, _) = ty else {
         return Vec::new();
     };

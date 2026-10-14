@@ -14,6 +14,8 @@ use rustpy_semantic::infer::{Inferer, SynthKind};
 use rustpy_semantic::scope::BindingKind;
 use rustpy_semantic::types::{LiteralValue, ParamKind, Signature, Type};
 
+mod keyword_unpack;
+
 const ARGS: &str = "PyArgumentList";
 const TYPES: &str = "PyTypeChecker";
 
@@ -104,7 +106,7 @@ fn callable_signature(
         return None;
     }
     let sig = match callee_ty {
-        Type::Function(s) | Type::BoundMethod(s, _) => s.clone(),
+        Type::Function(s) | Type::BoundMethod(s, _) | Type::Callable(s) => s.clone(),
         Type::Class(c, args) => {
             let info = inf.class_info(c)?;
             if info.is_enum_like || info.is_protocol {
@@ -158,8 +160,38 @@ fn callable_signature(
         }
         _ => return None,
     };
+    // A declared/captured Callable has no source function to mine annotations
+    // from. Its expanded parameter types are themselves the contract. Never
+    // interpret internal unresolved pack markers as ordinary argument slots.
+    let declared_callable = matches!(callee_ty, Type::Callable(_)) && sig.def.is_none();
+    if declared_callable {
+        // Callable[..., R] is represented as one unknown *args slot, not a
+        // closed signature that forbids keyword arguments.
+        if sig.params.len() == 1
+            && sig.params[0].kind == ParamKind::VarArgs
+            && sig.params[0].ty.is_unknown()
+        {
+            return None;
+        }
+        let mut remaining = 512;
+        if sig
+            .params
+            .iter()
+            .any(|parameter| unresolved_callable_parameter(&parameter.ty, 0, &mut remaining))
+        {
+            return None;
+        }
+    }
     // Decorated functions may have a different runtime signature.
-    let mut annotated: Vec<String> = Vec::new();
+    let mut annotated: Vec<String> = if declared_callable {
+        sig.params
+            .iter()
+            .filter(|parameter| !parameter.ty.is_unknown())
+            .map(|parameter| parameter.name.to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
     if let Some(def) = &sig.def {
         let f = inf.db.file(def.file)?;
         let node =
@@ -217,6 +249,44 @@ fn callable_signature(
         annotated,
         mapping_arg: false,
     })
+}
+
+/// Internal variadic markers require a genuine structured capture before the
+/// ordinary call binder can assign positional and keyword argument slots.
+fn unresolved_callable_parameter(ty: &Type, depth: u8, remaining: &mut usize) -> bool {
+    if depth >= 16 || *remaining == 0 {
+        return true;
+    }
+    *remaining -= 1;
+    match ty {
+        Type::ParamSpec(_)
+        | Type::Concatenate(..)
+        | Type::TypeVarTuple(_)
+        | Type::TypePack(_)
+        | Type::ParameterList(_)
+        | Type::Unpack(_) => true,
+        Type::Tuple(values)
+        | Type::Union(values)
+        | Type::Class(_, values)
+        | Type::Instance(_, values) => values
+            .iter()
+            .any(|value| unresolved_callable_parameter(value, depth + 1, remaining)),
+        Type::Callable(signature) | Type::Function(signature) | Type::BoundMethod(signature, _) => {
+            signature
+                .params
+                .iter()
+                .any(|parameter| unresolved_callable_parameter(&parameter.ty, depth + 1, remaining))
+                || unresolved_callable_parameter(&signature.ret, depth + 1, remaining)
+        }
+        Type::Overloaded(signatures) => {
+            signatures.iter().any(|signature| {
+                signature.params.iter().any(|parameter| {
+                    unresolved_callable_parameter(&parameter.ty, depth + 1, remaining)
+                }) || unresolved_callable_parameter(&signature.ret, depth + 1, remaining)
+            })
+        }
+        _ => false,
+    }
 }
 
 /// True when some scope declares `name` global (its module value may change at runtime).
@@ -314,11 +384,7 @@ fn check_call_stage(
     }
     let callee_ty = inf.type_of_expr(file, &callee);
     let (call_pos, call_kw) = inf.call_args(file, &call);
-    let Some(Checkable {
-        sig,
-        annotated,
-        mapping_arg,
-    }) = callable_signature(
+    let Some(mut checkable) = callable_signature(
         inf,
         file,
         &callee,
@@ -326,10 +392,21 @@ fn check_call_stage(
         &call_pos,
         &call_kw,
         construction_override,
-    )
-    else {
+    ) else {
         return;
     };
+    let expanded = match keyword_unpack::expand(inf, &mut checkable) {
+        Ok(expanded) => expanded,
+        Err(()) => return,
+    };
+    if expanded {
+        keyword_unpack::check_stars(inf, file, &arg_list, &checkable, sink);
+    }
+    let Checkable {
+        sig,
+        annotated,
+        mapping_arg,
+    } = checkable;
     let typed = |p: &rustpy_semantic::types::Param| annotated.iter().any(|a| *a == p.name.as_str());
     let mut positional: Vec<ast::Expr> = Vec::new();
     let mut keywords: Vec<ast::KeywordArg> = Vec::new();

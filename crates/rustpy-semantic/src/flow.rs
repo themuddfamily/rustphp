@@ -1874,6 +1874,20 @@ impl<'a> Walker<'a> {
                     }
                 }
             }
+            SyntaxKind::BINARY_EXPR => {
+                let binary = ast::BinaryExpr::cast(node.clone())?;
+                self.visit(binary.lhs()?.syntax(), st)?;
+                self.visit(binary.rhs()?.syntax(), st)?;
+                // Operand evaluation precedes implicit operator dispatch. The
+                // proof declines effectful operands rather than reusing stale
+                // callable/receiver identities from before their evaluation.
+                let terminal = self.operator_invocation_terminal(&binary, st);
+                self.record_invocation(&ast::Expr::Binary(binary), terminal);
+                if terminal {
+                    self.emit_exit(ExitReason::Raise, st.clone());
+                    return None;
+                }
+            }
             SyntaxKind::BOOL_OP_EXPR => {
                 let boolean = ast::BoolOpExpr::cast(node.clone())?;
                 let mut operands = boolean.operands();

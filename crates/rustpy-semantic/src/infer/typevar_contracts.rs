@@ -246,11 +246,27 @@ impl Inferer<'_> {
         binding: &crate::scope::Binding,
     ) -> Type {
         let node = node_with_range(&file.parse.syntax_node(), binding.node_range, |_| true);
-        if node
-            .as_ref()
-            .is_none_or(|node| node.kind() != SyntaxKind::TYPE_PARAM)
-        {
+        if node.as_ref().is_none_or(|node| {
+            !matches!(
+                node.kind(),
+                SyntaxKind::TYPE_PARAM
+                    | SyntaxKind::PARAM_SPEC_PARAM
+                    | SyntaxKind::TYPE_VAR_TUPLE_PARAM
+            )
+        }) {
             return Type::TypeVar(binding.name.clone());
+        }
+        if let Some(specification) = node
+            .as_ref()
+            .and_then(|node| self.declared_paramspec_parameter(file, binding, node))
+        {
+            return specification;
+        }
+        if let Some(pack) = node
+            .as_ref()
+            .and_then(|node| self.declared_tuple_pack_parameter(file, binding, node))
+        {
+            return pack;
         }
         let annotation = node
             .as_ref()

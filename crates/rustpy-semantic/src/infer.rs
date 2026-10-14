@@ -17,10 +17,13 @@ use crate::types::{ClassRef, FunctionRef, LiteralValue, Param, ParamKind, Signat
 
 mod constructor_result;
 mod dataclass_members;
+mod expected_context;
 mod generic_defaults;
 mod module_exports;
+mod paramspec_contracts;
 mod protocol_compat;
 mod synth;
+mod tuple_pack_contracts;
 mod typevar_contracts;
 pub use synth::{SynthKind, SynthSpec};
 
@@ -85,6 +88,7 @@ pub struct Inferer<'a> {
     frames: RefCell<Vec<Frame>>,
     /// Binding types no unfinished computation contributed to.
     binding_cache: RefCell<FxHashMap<(FileId, TextRange), Type>>,
+    expected_context: expected_context::ExpectedContext,
     /// Binding types computed inside a cycle, with the depth of the
     /// unfinished computation they read (the cycle's head): they hold while
     /// it runs and are dropped when it ends. Without them, every binding of
@@ -143,6 +147,7 @@ impl<'a> Inferer<'a> {
             guard: RefCell::new(FxHashMap::default()),
             frames: RefCell::new(Vec::new()),
             binding_cache: RefCell::new(FxHashMap::default()),
+            expected_context: expected_context::ExpectedContext::default(),
             provisional: RefCell::new(FxHashMap::default()),
             class_cache: RefCell::new(FxHashMap::default()),
             mro_cache: RefCell::new(FxHashMap::default()),
@@ -557,6 +562,15 @@ impl<'a> Inferer<'a> {
     }
 
     pub fn type_of_binding(&self, file: &Arc<FileInfo>, id: BindingId) -> Type {
+        if let Some(ty) = self
+            .expected_context
+            .overrides
+            .borrow()
+            .get(&(file.id, id))
+            .cloned()
+        {
+            return ty;
+        }
         let b = file.scopes.binding(id);
         let cache_key = (file.id, b.range);
         if let Some(t) = self.binding_cache.borrow().get(&cache_key) {
@@ -1064,6 +1078,9 @@ impl<'a> Inferer<'a> {
     }
 
     pub fn type_of_expr(&self, file: &Arc<FileInfo>, expr: &ast::Expr) -> Type {
+        if let Some(expected) = self.parent_expected_type(file, expr) {
+            return self.type_of_expr_with_expected(file, expr, &expected);
+        }
         if self.frames.borrow().is_empty() {
             self.settle_loop_variables(file, expr);
         }
@@ -1295,6 +1312,12 @@ impl<'a> Inferer<'a> {
                     return imported;
                 }
                 let callee_ty = self.type_of_expr(file, &callee);
+                if let Some(pack) = self.declared_tuple_pack_call(file, c) {
+                    return pack;
+                }
+                if let Some(specification) = self.declared_paramspec_call(file, c) {
+                    return specification;
+                }
                 if self.canonical_typevar_factory(
                     file,
                     &callee,
@@ -1317,13 +1340,6 @@ impl<'a> Inferer<'a> {
                                 _ => self.instance_of("type"),
                             };
                         }
-                        "ParamSpec" | "TypeVarTuple" => {
-                            if let Some(ast::Expr::String(s)) =
-                                c.arg_list().and_then(|a| a.positional().next())
-                            {
-                                return Type::TypeVar(SmolStr::new(s.value()));
-                            }
-                        }
                         "super" => {
                             if let Some(t) = self.super_call_type(file, c, &callee_ty) {
                                 return t;
@@ -1343,6 +1359,9 @@ impl<'a> Inferer<'a> {
                             return Type::Instance(cls, args);
                         }
                     }
+                }
+                if let Some(result) = self.tuple_pack_star_call(file, c, &callee_ty) {
+                    return result;
                 }
                 let (pos, kw) = self.call_args(file, c);
                 self.call_result(&callee_ty, &pos, &kw)
@@ -2001,6 +2020,19 @@ impl<'a> Inferer<'a> {
     fn apply_signature(&self, sig: &Signature, pos: &[Type], kw: &[(SmolStr, Type)]) -> Type {
         let mut subst: FxHashMap<SmolStr, Type> = FxHashMap::default();
         self.solve_typevars(&sig.params, pos, kw, &mut subst);
+        self.finish_signature_result(sig, subst)
+    }
+
+    pub(super) fn finish_signature_result(
+        &self,
+        sig: &Signature,
+        mut subst: FxHashMap<SmolStr, Type>,
+    ) -> Type {
+        if self.unresolved_parameter_specifications(sig, &subst)
+            || self.unresolved_tuple_packs(sig, &subst)
+        {
+            return Type::Unknown;
+        }
         self.solve_signature_defaults(sig, &mut subst);
         let ret = sig.ret.substitute(&|n| subst.get(n).cloned());
         // Unsolved type variables become Unknown rather than leaking.
@@ -2030,6 +2062,12 @@ impl<'a> Inferer<'a> {
                     .map(|(_, t)| t.clone()),
                 ParamKind::VarArgs => {
                     let rest: Vec<Type> = pos_iter.by_ref().cloned().collect();
+                    if let Type::Unpack(inner) = &p.ty {
+                        if let Type::TypeVarTuple(definition) = inner.as_ref() {
+                            self.bind_tuple_pack(definition, rest, subst);
+                            continue;
+                        }
+                    }
                     if rest.is_empty() {
                         None
                     } else {
@@ -2083,8 +2121,10 @@ impl<'a> Inferer<'a> {
                 }
             }
             (Type::Tuple(ps), Type::Tuple(ts)) => {
-                for (p, a) in ps.iter().zip(ts) {
-                    self.unify(p, a, subst);
+                if !self.unify_tuple_pack(ps, ts, subst) {
+                    for (p, a) in ps.iter().zip(ts) {
+                        self.unify(p, a, subst);
+                    }
                 }
             }
             (Type::Union(ps), a) => {
@@ -2098,8 +2138,10 @@ impl<'a> Inferer<'a> {
                 Type::Callable(psig) | Type::Function(psig),
                 Type::Function(asig) | Type::BoundMethod(asig, _) | Type::Callable(asig),
             ) => {
-                for (p, a) in psig.params.iter().zip(&asig.params) {
-                    self.unify(&p.ty, &a.ty, subst);
+                if !self.unify_parameter_specification(psig, asig, subst) {
+                    for (p, a) in psig.params.iter().zip(&asig.params) {
+                        self.unify(&p.ty, &a.ty, subst);
+                    }
                 }
                 self.unify(&psig.ret, &asig.ret, subst);
             }
@@ -2587,7 +2629,15 @@ impl<'a> Inferer<'a> {
                     .map(Type::union),
                 None => None,
             },
-            Type::TypeVar(_) | Type::Unknown | Type::Never => None,
+            Type::TypeVar(_)
+            | Type::ParamSpec(_)
+            | Type::ParameterList(_)
+            | Type::Concatenate(_, _)
+            | Type::TypeVarTuple(_)
+            | Type::TypePack(_)
+            | Type::Unpack(_)
+            | Type::Unknown
+            | Type::Never => None,
         }
     }
 
@@ -3253,6 +3303,10 @@ impl<'a> Inferer<'a> {
 
     fn annotation_type_inner(&self, file: &Arc<FileInfo>, expr: &ast::Expr) -> Type {
         match expr {
+            ast::Expr::Star(star) => star
+                .expr()
+                .map(|operand| self.unpacked_annotation(file, &operand))
+                .unwrap_or(Type::Unknown),
             ast::Expr::Literal(l) if l.kind() == Some(SyntaxKind::NONE_KW) => Type::None,
             ast::Expr::Literal(_) => Type::Unknown,
             ast::Expr::String(s) => {
@@ -3455,6 +3509,24 @@ impl<'a> Inferer<'a> {
                                     default_text: None,
                                 })
                                 .collect(),
+                            Some(expression) if !matches!(expression.clone().unparen(), ast::Expr::Literal(literal) if literal.kind() == Some(SyntaxKind::ELLIPSIS)) =>
+                            {
+                                if !self.canonical_callable_annotation(file, &obj) {
+                                    return Type::Unknown;
+                                }
+                                let Some(specification) =
+                                    self.parameter_specification_annotation(file, &expression)
+                                else {
+                                    return Type::Unknown;
+                                };
+                                vec![Param {
+                                    name: "args".into(),
+                                    kind: ParamKind::VarArgs,
+                                    ty: specification,
+                                    has_default: false,
+                                    default_text: None,
+                                }]
+                            }
                             _ => vec![Param {
                                 name: "args".into(),
                                 kind: ParamKind::VarArgs,
@@ -3492,9 +3564,34 @@ impl<'a> Inferer<'a> {
                             .collect();
                         return Type::union(lits);
                     }
+                    Some("Unpack") => {
+                        if !self.unpack_symbol_is_canonical(file, &obj) {
+                            return Type::Unknown;
+                        }
+                        let raw: Vec<_> = s
+                            .index()
+                            .into_iter()
+                            .flat_map(|index| {
+                                if index.kind() == SyntaxKind::SLICE_LIST {
+                                    index
+                                        .children()
+                                        .filter_map(ast::Expr::cast)
+                                        .collect::<Vec<_>>()
+                                } else {
+                                    ast::Expr::cast(index).into_iter().collect()
+                                }
+                            })
+                            .take(2)
+                            .collect();
+                        return if raw.len() == 1 {
+                            self.unpacked_annotation(file, &raw[0])
+                        } else {
+                            Type::Unknown
+                        };
+                    }
                     Some("Final") | Some("ClassVar") | Some("Annotated") | Some("Required")
                     | Some("NotRequired") | Some("ReadOnly") | Some("TypeGuard")
-                    | Some("TypeIs") | Some("Unpack") => {
+                    | Some("TypeIs") => {
                         if matches!(special.as_deref(), Some("TypeGuard") | Some("TypeIs")) {
                             return self.instance_of("bool");
                         }
@@ -3557,6 +3654,175 @@ impl<'a> Inferer<'a> {
         }
     }
 
+    fn scoped_qualifier_name(
+        &self,
+        file: &Arc<FileInfo>,
+        scope: ScopeId,
+        head: &ast::Expr,
+    ) -> Option<String> {
+        let (name, member) = match head.clone().unparen() {
+            ast::Expr::Name(name) => (name, None),
+            ast::Expr::Attribute(attribute) => {
+                let ast::Expr::Name(name) = attribute.object()?.unparen() else {
+                    return None;
+                };
+                (name, Some(attribute.attr_text()))
+            }
+            _ => return None,
+        };
+        // Forward references resolve in the provided lexical scope. Its end is
+        // the lookup cutoff; alias RHS captures use their own earlier cutoff.
+        let before = file.scopes.scope(scope).range.end();
+        let ids: Vec<_> = file
+            .scopes
+            .resolve(scope, &name.name_text())?
+            .iter()
+            .copied()
+            .filter(|id| file.scopes.binding(*id).range.start() < before)
+            .collect();
+        if ids.len() != 1 {
+            return None;
+        }
+        self.scoped_qualifier_binding(
+            file,
+            ids[0],
+            member.as_deref(),
+            before,
+            &mut rustc_hash::FxHashSet::default(),
+        )
+    }
+    fn scoped_qualifier_binding(
+        &self,
+        file: &Arc<FileInfo>,
+        id: BindingId,
+        member: Option<&str>,
+        before: TextSize,
+        seen: &mut rustc_hash::FxHashSet<(FileId, BindingId)>,
+    ) -> Option<String> {
+        if seen.len() >= 16 || !seen.insert((file.id, id)) {
+            return None;
+        }
+        let binding = file.scopes.binding(id);
+        if binding.range.start() >= before
+            || !file.scopes.scope(binding.scope).star_imports.is_empty()
+        {
+            return None;
+        }
+        let bundled = file.is_stub
+            && matches!(
+                file.module_name.as_deref(),
+                Some("typing" | "typing_extensions")
+            )
+            && file.path.to_string_lossy()
+                == format!("<typeshed>/{}.pyi", file.module_name.as_deref()?);
+        if member.is_none()
+            && bundled
+            && matches!(binding.kind, BindingKind::Annotation)
+            && matches!(
+                binding.name.as_str(),
+                "Final" | "Annotated" | "Required" | "NotRequired" | "ReadOnly"
+            )
+        {
+            return Some(binding.name.to_string());
+        }
+        if let BindingKind::Import(import) = &binding.kind {
+            let symbol = match (import.name.as_deref(), member) {
+                (Some(name), None) | (None, Some(name)) => name,
+                _ => return None,
+            };
+            let target = self.db.module_relative(
+                file,
+                import.level,
+                import.module.trim_start_matches('.'),
+            )?;
+            let ids = target
+                .scopes
+                .bindings_in(target.scopes.module_scope(), symbol);
+            if ids.len() != 1 {
+                // Bundled backport declarations can expose the same canonical
+                // qualifier through version-gated import/annotation alternatives.
+                let trusted = target.is_stub
+                    && matches!(
+                        target.module_name.as_deref(),
+                        Some("typing" | "typing_extensions")
+                    )
+                    && target.path.to_string_lossy()
+                        == format!("<typeshed>/{}.pyi", target.module_name.as_deref()?);
+                if trusted
+                    && !ids.is_empty()
+                    && matches!(
+                        symbol,
+                        "Final" | "Annotated" | "Required" | "NotRequired" | "ReadOnly"
+                    )
+                    && ids.iter().all(|id| {
+                        let alternative = target.scopes.binding(*id);
+                        alternative.name == symbol
+                            && match &alternative.kind {
+                                BindingKind::Annotation => true,
+                                BindingKind::Import(import) => {
+                                    matches!(import.module.as_str(), "typing" | "typing_extensions")
+                                        && import.name.as_deref() == Some(symbol)
+                                }
+                                _ => false,
+                            }
+                    })
+                {
+                    return Some(symbol.to_owned());
+                }
+                return None;
+            }
+            return self.scoped_qualifier_binding(
+                &target,
+                ids[0],
+                None,
+                target
+                    .scopes
+                    .scope(target.scopes.module_scope())
+                    .range
+                    .end(),
+                seen,
+            );
+        }
+        if member.is_some() {
+            return None;
+        }
+        if matches!(binding.kind, BindingKind::Assignment) {
+            let expression = node_with_range(&file.parse.syntax_node(), binding.value?, |node| {
+                ast::Expr::can_cast(node.kind())
+            })
+            .and_then(ast::Expr::cast)?
+            .unparen();
+            let (name, member) = match expression {
+                ast::Expr::Name(name) => (name, None),
+                ast::Expr::Attribute(attribute) => {
+                    let ast::Expr::Name(name) = attribute.object()?.unparen() else {
+                        return None;
+                    };
+                    (name, Some(attribute.attr_text()))
+                }
+                _ => return None,
+            };
+            let ids: Vec<_> = file
+                .scopes
+                .resolve(binding.scope, &name.name_text())?
+                .iter()
+                .copied()
+                .filter(|id| file.scopes.binding(*id).range.start() < binding.range.start())
+                .collect();
+            if ids.len() != 1 {
+                return None;
+            }
+            return self.scoped_qualifier_binding(
+                file,
+                ids[0],
+                member.as_deref(),
+                binding.range.start(),
+                seen,
+            );
+        }
+        None
+    }
+
     fn annotation_type_in_scope(
         &self,
         file: &Arc<FileInfo>,
@@ -3583,6 +3849,38 @@ impl<'a> Inferer<'a> {
                 },
             },
             ast::Expr::Subscript(s) => {
+                // Reparsed quotes retain their physical declaration namespace.
+                // Only actual bundled qualifiers can expose a payload; names
+                // alone must not unwrap user classes called Final/Annotated.
+                if let Some(head) = s.object() {
+                    if let Some(qualifier) = self.scoped_qualifier_name(file, scope, &head) {
+                        let arguments: Vec<_> = match s.index() {
+                            Some(index) if index.kind() == SyntaxKind::SLICE_LIST => index
+                                .children()
+                                .filter_map(ast::Expr::cast)
+                                .take(17)
+                                .collect(),
+                            Some(index) => match ast::Expr::cast(index) {
+                                Some(ast::Expr::Tuple(tuple)) => {
+                                    tuple.elements().take(17).collect()
+                                }
+                                Some(expression) => vec![expression],
+                                None => Vec::new(),
+                            },
+                            None => Vec::new(),
+                        };
+                        let valid = if qualifier == "Annotated" {
+                            arguments.len() >= 2 && arguments.len() <= 16
+                        } else {
+                            arguments.len() == 1
+                        };
+                        return if valid {
+                            self.annotation_type_in_scope(file, &arguments[0], scope)
+                        } else {
+                            Type::Unknown
+                        };
+                    }
+                }
                 let base = s
                     .object()
                     .map(|o| self.annotation_type_in_scope(file, &o, scope))

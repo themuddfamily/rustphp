@@ -882,6 +882,7 @@ impl Walker<'_> {
                 self.terminal_indexed_callable(&subscript, st, awaited)
                     || self.inferred_indexed_terminal(&subscript, st, awaited)
             }
+            ast::Expr::Binary(binary) => self.operator_callable_terminal(&binary, st, awaited),
             ast::Expr::Lambda(lambda) => self.inferred_lambda_terminal(&lambda, st, awaited),
             ast::Expr::BoolOp(boolean) => self.inferred_boolean_terminal(&boolean, st, awaited, 0),
             ast::Expr::Conditional(conditional) => {
