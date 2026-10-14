@@ -1,5 +1,7 @@
 //! Declared generic contracts retain declaration identity, not display-name identity.
 use super::*;
+#[path = "generic_variance.rs"]
+mod generic_variance;
 use crate::types::{TypeVarDefinition, Variance};
 use rustc_hash::FxHashSet;
 
@@ -459,12 +461,18 @@ impl Inferer<'_> {
                 match variance {
                     Variance::Covariant => self.is_compatible(argument, parameter),
                     Variance::Contravariant => self.is_compatible(parameter, argument),
-                    // Automatic variance is unresolved. Never accept concrete arguments
-                    // merely because the declaration requests inference: use a sound
-                    // invariant fallback until class-usage variance is proven.
                     Variance::Inferred => {
-                        self.is_compatible(argument, parameter)
-                            && self.is_compatible(parameter, argument)
+                        let Some(Type::DeclaredTypeVar(definition)) = parameters.get(index) else {
+                            return false;
+                        };
+                        match self.inferred_generic_variance(class, &definition.key) {
+                            Variance::Covariant => self.is_compatible(argument, parameter),
+                            Variance::Contravariant => self.is_compatible(parameter, argument),
+                            _ => {
+                                self.is_compatible(argument, parameter)
+                                    && self.is_compatible(parameter, argument)
+                            }
+                        }
                     }
                     Variance::Invariant => {
                         self.is_compatible(argument, parameter)

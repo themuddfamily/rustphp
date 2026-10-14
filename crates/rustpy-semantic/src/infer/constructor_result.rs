@@ -138,8 +138,9 @@ impl Inferer<'_> {
                             self.solve_typevars(&signature.params, pos, kw, &mut subst);
                         }
                     }
-                    args = self
-                        .class_parameter_types(class)
+                    let parameters = self.class_parameter_types(class);
+                    self.solve_generic_defaults(&parameters, &mut subst);
+                    args = parameters
                         .iter()
                         .map(|parameter| {
                             Self::typevar_substitution_key(parameter)
@@ -151,6 +152,7 @@ impl Inferer<'_> {
                 }
             }
         }
+        args = self.complete_class_defaults(class, &args);
         let result = self.class_dispatch(class, &args, pos, kw).0;
         self.leave(key);
         result

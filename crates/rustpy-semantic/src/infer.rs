@@ -17,6 +17,7 @@ use crate::types::{ClassRef, FunctionRef, LiteralValue, Param, ParamKind, Signat
 
 mod constructor_result;
 mod dataclass_members;
+mod generic_defaults;
 mod module_exports;
 mod protocol_compat;
 mod synth;
@@ -1099,7 +1100,11 @@ impl<'a> Inferer<'a> {
                     if matches!(
                         cur.kind(),
                         SyntaxKind::ANNOTATION | SyntaxKind::RETURN_ANNOTATION
-                    ) {
+                    ) || (cur.kind() == SyntaxKind::DEFAULT_VALUE
+                        && cur
+                            .parent()
+                            .is_some_and(|parent| parent.kind() == SyntaxKind::TYPE_PARAM))
+                    {
                         if let Some(parameters) = def
                             .children()
                             .find(|child| child.kind() == SyntaxKind::TYPE_PARAM_LIST)
@@ -1996,6 +2001,7 @@ impl<'a> Inferer<'a> {
     fn apply_signature(&self, sig: &Signature, pos: &[Type], kw: &[(SmolStr, Type)]) -> Type {
         let mut subst: FxHashMap<SmolStr, Type> = FxHashMap::default();
         self.solve_typevars(&sig.params, pos, kw, &mut subst);
+        self.solve_signature_defaults(sig, &mut subst);
         let ret = sig.ret.substitute(&|n| subst.get(n).cloned());
         // Unsolved type variables become Unknown rather than leaking.
         ret.substitute(&|_| Some(Type::Unknown))
@@ -3346,13 +3352,7 @@ impl<'a> Inferer<'a> {
                 }
                 match self.type_of_expr(file, expr) {
                     Type::Class(c, args) => {
-                        let args = if args.is_empty() {
-                            self.class_info(&c)
-                                .map(|i| i.type_params.iter().map(|_| Type::Unknown).collect())
-                                .unwrap_or_default()
-                        } else {
-                            args
-                        };
+                        let args = self.complete_class_defaults(&c, &args);
                         Type::Instance(c, args)
                     }
                     Type::TypeVar(n) => Type::TypeVar(n),
@@ -3520,9 +3520,15 @@ impl<'a> Inferer<'a> {
                             Type::Tuple(args)
                         }
                     }
-                    Type::Class(c, _) => Type::Instance(c, args),
+                    Type::Class(c, _) => {
+                        let args = self.complete_class_defaults(&c, &args);
+                        Type::Instance(c, args)
+                    }
                     _ => match self.alias_target(file, &obj) {
-                        Some(Type::Instance(c, _)) => Type::Instance(c, args),
+                        Some(Type::Instance(c, _)) => {
+                            let args = self.complete_class_defaults(&c, &args);
+                            Type::Instance(c, args)
+                        }
                         _ => Type::Unknown,
                     },
                 }
@@ -3562,10 +3568,7 @@ impl<'a> Inferer<'a> {
             ast::Expr::Name(n) => match self.resolve_name(file, scope, &n.name_text()) {
                 Some(def) => match self.type_of_binding(&def.file, def.binding) {
                     Type::Class(c, _) => {
-                        let args = self
-                            .class_info(&c)
-                            .map(|i| i.type_params.iter().map(|_| Type::Unknown).collect())
-                            .unwrap_or_default();
+                        let args = self.complete_class_defaults(&c, &[]);
                         Type::Instance(c, args)
                     }
                     Type::TypeVar(t) => Type::TypeVar(t),
@@ -3614,7 +3617,10 @@ impl<'a> Inferer<'a> {
                         args,
                     ),
                     _ => match base {
-                        Type::Instance(c, _) => Type::Instance(c, args),
+                        Type::Instance(c, _) => {
+                            let args = self.complete_class_defaults(&c, &args);
+                            Type::Instance(c, args)
+                        }
                         other => other,
                     },
                 }
@@ -4052,11 +4058,11 @@ mod tests {
         assert_eq!(infer("for i, s in enumerate(['a']):\n    pass\ns\n"), "str");
         assert_eq!(
             infer("with open('f') as fh:\n    pass\nfh\n"),
-            "TextIOWrapper"
+            "TextIOWrapper[_WrappedBuffer]"
         );
         assert_eq!(
             infer("with open('f', 'rb') as fh:\n    pass\nfh\n"),
-            "BufferedReader"
+            "BufferedReader[_BufferedReaderStream]"
         );
         assert_eq!(
             infer("try:\n    pass\nexcept ValueError as e:\n    pass\ne\n"),

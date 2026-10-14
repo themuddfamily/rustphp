@@ -1,6 +1,9 @@
 //! Bounded declared callable contracts; no inference, VM or body execution.
 use super::*;
 
+#[path = "flow_terminal_compound.rs"]
+mod compound_receivers;
+
 #[path = "flow_terminal_overloads.rs"]
 mod selected_overloads;
 

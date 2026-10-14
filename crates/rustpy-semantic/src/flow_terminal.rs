@@ -887,6 +887,10 @@ impl Walker<'_> {
             ast::Expr::Conditional(conditional) => {
                 self.terminal_conditional_callable(&conditional, st, awaited, 0)
             }
+            ast::Expr::Named(named) => named.value().is_some_and(|value| {
+                self.conditional_branch_declaration_stable(&value.clone().unparen())
+                    && self.terminal_callable(&value, st, awaited)
+            }),
             ast::Expr::Name(name) => self.terminal_name(&name.name_text(), st, None, awaited),
             ast::Expr::Attribute(attr) => match attr.object().map(ast::Expr::unparen) {
                 Some(ast::Expr::Name(name)) => {
@@ -894,6 +898,10 @@ impl Walker<'_> {
                 }
                 Some(ast::Expr::Call(call)) => self
                     .inline_receiver_member_contract(&call, &attr.attr_text(), st)
+                    .or_else(|| self.compound_receiver_contract(&attr, st))
+                    .is_some_and(|contract| contract.terminates(awaited)),
+                Some(ast::Expr::Attribute(_)) => self
+                    .compound_receiver_contract(&attr, st)
                     .is_some_and(|contract| contract.terminates(awaited)),
                 _ => false,
             },
