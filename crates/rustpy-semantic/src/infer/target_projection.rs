@@ -77,6 +77,26 @@ impl Inferer<'_> {
                 _ => {}
             }
             let source = match parent.kind() {
+                SyntaxKind::WITH_ITEM => ast::WithItem::cast(parent).and_then(|item| {
+                    let context = item.context_expr()?;
+                    // The source is the value acquired by this exact item, not
+                    // the context object and not another item in the same with.
+                    let is_async = item
+                        .syntax()
+                        .parent()
+                        .and_then(ast::WithStmt::cast)
+                        .is_some_and(|statement| statement.is_async());
+                    let receiver = self.type_of_expr(file, &context);
+                    let entered = self
+                        .lookup_member(&receiver, if is_async { "__aenter__" } else { "__enter__" })
+                        .map(|member| self.call_result(&member, &[], &[]))
+                        .unwrap_or(Type::Unknown);
+                    Some(if is_async {
+                        self.await_type(&entered)
+                    } else {
+                        entered
+                    })
+                }),
                 SyntaxKind::ASSIGN_STMT => ast::AssignStmt::cast(parent)
                     .and_then(|statement| statement.value())
                     .map(|value| self.type_of_expr(file, &value)),
@@ -104,13 +124,24 @@ impl Inferer<'_> {
             };
             let mut value = source.unwrap_or(Type::Unknown);
             for step in steps.iter().rev() {
+                if binding.kind == BindingKind::With
+                    && step.star.is_none()
+                    && matches!(&value, Type::Tuple(values) if values.len() != step.count)
+                {
+                    return Type::Unknown;
+                }
                 let Some(projected) = self.project_target_step(&value, *step, 0, &mut budget)
                 else {
                     return Type::Unknown;
                 };
                 value = projected;
             }
-            return self.widen(value);
+            // Keep the preexisting scalar With result presentation unchanged.
+            return if binding.kind == BindingKind::With && steps.is_empty() {
+                value
+            } else {
+                self.widen(value)
+            };
         }
         Type::Unknown
     }

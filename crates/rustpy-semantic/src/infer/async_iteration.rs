@@ -128,7 +128,12 @@ impl Inferer<'_> {
         }
     }
 
-    fn iteration_await_result(&self, value: &Type, budget: &mut usize, depth: usize) -> Type {
+    pub(super) fn iteration_await_result(
+        &self,
+        value: &Type,
+        budget: &mut usize,
+        depth: usize,
+    ) -> Type {
         if *budget == 0 || depth >= 16 {
             *budget = 0;
             return Type::Unknown;
@@ -185,7 +190,12 @@ impl Inferer<'_> {
         }
     }
 
-    fn async_slot_result(&self, receiver: &Type, name: &str, budget: &mut usize) -> Option<Type> {
+    pub(super) fn async_slot_result(
+        &self,
+        receiver: &Type,
+        name: &str,
+        budget: &mut usize,
+    ) -> Option<Type> {
         let class = receiver.class_ref()?;
         let owners = self.mro(class);
         if owners.len() > 32 {

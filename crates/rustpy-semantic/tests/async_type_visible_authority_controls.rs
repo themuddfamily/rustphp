@@ -42,10 +42,40 @@ fn imported(owner: &str, main: &str, member: &str, result: &str) {
             std::path::Path::new("<typeshed>/builtins.pyi")
         );
     } else {
-        assert!(
-            old.signature().unwrap().def.is_some(),
-            "actual old nominal decorated slot premise"
-        );
+        let declaration = source
+            .parse
+            .syntax_node()
+            .descendants()
+            .filter_map(ast::FuncDef::cast)
+            .find(|function| {
+                function.name_text() == member
+                    && reference.range.contains_range(function.text_range())
+            })
+            .expect("actual class-owned physical async method");
+        assert!(declaration.is_async());
+        let raw = inferer.signature(&source, &declaration, Some(reference));
+        assert!(raw.def.is_some(), "physical declared method premise");
+        let Type::Instance(coroutine, arguments) = &raw.ret else {
+            panic!("actual raw async return premise");
+        };
+        assert_eq!(coroutine.name, "Coroutine");
+        assert_eq!(arguments.len(), 3);
+        assert_eq!(arguments[2].to_string(), "str");
+        if declaration.decorators().next().is_some() {
+            assert!(
+                !old.signature().is_some_and(|signature| {
+                    signature.def.as_ref().is_some_and(|definition| {
+                        definition.file == source.id && definition.range == declaration.text_range()
+                    })
+                }),
+                "transformed replacement must not retain physical async promise"
+            );
+        } else {
+            assert!(
+                old.signature().unwrap().def.is_some(),
+                "clean physical method remains declaration-backed"
+            );
+        }
     }
     assert_eq!(read("result #result").to_string(), result);
 }

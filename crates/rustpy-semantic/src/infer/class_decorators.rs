@@ -305,7 +305,11 @@ impl Inferer<'_> {
             "s" | "attrs" | "attributes" | "dataclass" | "define" | "frozen" | "mutable"
         )
     }
-    fn namespace_member_retired(file: &Arc<FileInfo>, member: &str, before: TextSize) -> bool {
+    pub(super) fn namespace_member_retired(
+        file: &Arc<FileInfo>,
+        member: &str,
+        before: TextSize,
+    ) -> bool {
         // Immutable embedded declarations are authority, not user mutation sites.
         if file.is_stub
             && matches!(

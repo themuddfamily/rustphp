@@ -16,13 +16,16 @@ use crate::scope::{BindingId, BindingKind, ScopeId, ScopeKind};
 use crate::types::{ClassRef, FunctionRef, LiteralValue, Param, ParamKind, Signature, Type};
 
 mod async_iteration;
+mod await_results;
 mod builtin_type_call;
 mod class_decorators;
 mod constructor_result;
 mod dataclass_members;
 mod expected_context;
+mod function_decorators;
 mod generic_defaults;
 mod module_exports;
+mod operator_results;
 mod paramspec_contracts;
 mod protocol_compat;
 mod slice_results;
@@ -63,6 +66,7 @@ enum GuardKind {
     Annotation,
     Return,
     Constructor,
+    FunctionDecorator,
 }
 
 /// A computation in progress (see [`Inferer::enter`]).
@@ -695,6 +699,15 @@ impl<'a> Inferer<'a> {
                     .collect();
                 if overloads.len() > 1 {
                     let class = self.enclosing_class(file, b.scope);
+                    if overloads
+                        .iter()
+                        .any(|function| self.has_replacement_function_decorator(file, function))
+                    {
+                        return self
+                            .decorated_overload_signatures(file, &overloads, class.as_ref(), false)
+                            .map(Type::Overloaded)
+                            .unwrap_or(Type::Unknown);
+                    }
                     return Type::Overloaded(
                         overloads
                             .iter()
@@ -750,30 +763,7 @@ impl<'a> Inferer<'a> {
                 self.aug_assign_result(file, b, old)
             }
             BindingKind::For | BindingKind::CompTarget => self.iteration_target_type(file, b),
-            BindingKind::With => match b.value {
-                Some(v) => {
-                    let ctx = self.type_of_range(file, v);
-                    let is_async =
-                        node_with_range(&file.parse.syntax_node(), b.node_range, |_| true)
-                            .map(|n| {
-                                n.ancestors().any(|a| {
-                                    a.kind() == SyntaxKind::WITH_STMT
-                                        && ast::WithStmt::cast(a).is_some_and(|w| w.is_async())
-                                })
-                            })
-                            .unwrap_or(false);
-                    let enter = self
-                        .lookup_member(&ctx, if is_async { "__aenter__" } else { "__enter__" })
-                        .map(|m| self.call_result(&m, &[], &[]))
-                        .unwrap_or(Type::Unknown);
-                    if is_async {
-                        self.await_type(&enter)
-                    } else {
-                        enter
-                    }
-                }
-                None => Type::Unknown,
-            },
+            BindingKind::With => self.structural_target_type(file, b),
             BindingKind::Except => match b.value {
                 Some(v) => match self.type_of_range(file, v) {
                     Type::Class(c, args) => Type::Instance(c, args),
@@ -1381,7 +1371,8 @@ impl<'a> Inferer<'a> {
                     .collect();
                 Type::union(ts)
             }
-            ast::Expr::Compare(_) | ast::Expr::Not(_) => self.instance_of("bool"),
+            ast::Expr::Compare(comparison) => self.comparison_value_result(file, comparison),
+            ast::Expr::Not(_) => self.instance_of("bool"),
             ast::Expr::Conditional(c) => Type::union(vec![
                 c.true_expr()
                     .map(|e| self.widen(self.type_of_expr(file, &e)))
@@ -1399,7 +1390,7 @@ impl<'a> Inferer<'a> {
                     .expr()
                     .map(|e| self.type_of_expr(file, &e))
                     .unwrap_or(Type::Unknown);
-                self.await_type(&inner)
+                self.direct_await_at(file, &inner, a.text_range().start())
             }
             ast::Expr::Lambda(l) => {
                 let params = l
@@ -1520,28 +1511,15 @@ impl<'a> Inferer<'a> {
                 return Type::Literal(LiteralValue::Str(SmolStr::new(format!("{a}{b}"))));
             }
         }
-        let l = self.widen(lhs.clone());
-        let r = self.widen(rhs.clone());
-        if let Type::Union(ts) = &l {
-            return Type::union(ts.iter().map(|t| self.binary_op(op, t, &r)).collect());
-        }
-        if let Some(t) = self.dunder_call_checked(&l, name, std::slice::from_ref(&r)) {
-            if !t.is_unknown() {
-                return t;
-            }
-        }
-        if let Some(t) = self.dunder_call_checked(&r, rname, std::slice::from_ref(&l)) {
-            if !t.is_unknown() {
-                return t;
-            }
-        }
-        if let Some(t) = self.dunder_call(&l, name, std::slice::from_ref(&r)) {
-            if !t.is_unknown() {
-                return t;
-            }
+        let result = match self.binary_protocol_result(lhs, rhs, name, rname) {
+            Ok(result) => result,
+            Err(()) => return Type::Unknown,
+        };
+        if !result.is_unknown() {
+            return result;
         }
         // Type-expression unions: `int | None` as a runtime value.
-        if op == SyntaxKind::PIPE && matches!(l, Type::Class(..) | Type::None) {
+        if op == SyntaxKind::PIPE && matches!(lhs, Type::Class(..) | Type::None) {
             return Type::Class(
                 self.builtin_class("type").unwrap_or_else(unknown_class),
                 vec![],
@@ -1635,33 +1613,7 @@ impl<'a> Inferer<'a> {
     }
 
     pub fn await_type(&self, t: &Type) -> Type {
-        match t {
-            Type::Instance(c, args)
-                if matches!(c.name.as_str(), "Coroutine" | "CoroutineType") && args.len() == 3 =>
-            {
-                args[2].clone()
-            }
-            Type::Instance(c, args)
-                if matches!(
-                    c.name.as_str(),
-                    "Awaitable" | "Future" | "Task" | "Generator"
-                ) && !args.is_empty() =>
-            {
-                if c.name == "Generator" {
-                    args.last().cloned().unwrap_or(Type::Unknown)
-                } else {
-                    args[0].clone()
-                }
-            }
-            Type::Union(ts) => Type::union(ts.iter().map(|t| self.await_type(t)).collect()),
-            Type::Unknown | Type::Any => t.clone(),
-            other => match self.dunder_call(other, "__await__", &[]) {
-                Some(Type::Instance(g, args)) if g.name == "Generator" && args.len() == 3 => {
-                    args[2].clone()
-                }
-                _ => Type::Unknown,
-            },
-        }
+        self.direct_await_result(t)
     }
 
     /// Element type produced by iterating over `t`.
@@ -2731,12 +2683,37 @@ impl<'a> Inferer<'a> {
                 if funcs.is_empty() {
                     return None;
                 }
-                let sigs: Vec<Arc<Signature>> = funcs
-                    .iter()
-                    .map(|f| {
-                        self.decorated_signature(&file, f, self.signature(&file, f, Some(cls)))
-                    })
-                    .collect();
+                if let [function] = funcs.as_slice() {
+                    if self.has_replacement_function_decorator(&file, function) {
+                        let value = self.decorated_function_value(&file, function, Some(cls));
+                        let bind = matches!(m.kind, MemberKind::ClassMethod)
+                            || (is_instance && matches!(m.kind, MemberKind::Method));
+                        return Some(self.bind_replacement_function_value(value, receiver, bind));
+                    }
+                }
+                let sigs: Vec<Arc<Signature>> = if funcs.len() > 1
+                    && funcs
+                        .iter()
+                        .any(|function| self.has_replacement_function_decorator(&file, function))
+                {
+                    let declarations: Vec<_> = funcs.iter().collect();
+                    let Some(signatures) = self.decorated_overload_signatures(
+                        &file,
+                        &declarations,
+                        Some(cls),
+                        !matches!(m.kind, MemberKind::StaticMethod),
+                    ) else {
+                        return Some(Type::Unknown);
+                    };
+                    signatures
+                } else {
+                    funcs
+                        .iter()
+                        .map(|f| {
+                            self.decorated_signature(&file, f, self.signature(&file, f, Some(cls)))
+                        })
+                        .collect()
+                };
                 let bind = |sig: &Arc<Signature>, drop_first: bool| -> Arc<Signature> {
                     if drop_first && !sig.params.is_empty() {
                         Arc::new(Signature {
@@ -2999,15 +2976,7 @@ impl<'a> Inferer<'a> {
         f: &ast::FuncDef,
         class: Option<&ClassRef>,
     ) -> Type {
-        let decos: Vec<String> = f.decorators().filter_map(|d| d.name_text()).collect();
-        let sig = self.decorated_signature(file, f, self.signature(file, f, class));
-        if decos
-            .iter()
-            .any(|d| d == "property" || d == "cached_property" || d == "functools.cached_property")
-        {
-            return sig.ret.clone();
-        }
-        Type::Function(sig)
+        self.decorated_function_value(file, f, class)
     }
 
     pub fn signature(
