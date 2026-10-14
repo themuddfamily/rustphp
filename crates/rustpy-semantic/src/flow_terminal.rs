@@ -773,6 +773,91 @@ impl Walker<'_> {
             .is_some_and(|modes| modes[usize::from(factory_await)][usize::from(callback_await)])
     }
 
+    // Conditional callable proof never evaluates a condition or invokes inference.
+    // Only simple conditions and stable declaration/member branches are admitted;
+    // arguments are still evaluated after acquired_call_modes captures this proof.
+    fn terminal_conditional_callable(
+        &self,
+        conditional: &ast::ConditionalExpr,
+        state: &State,
+        awaited: bool,
+        depth: usize,
+    ) -> bool {
+        if depth >= 16 {
+            return false;
+        }
+        let Some(condition) = conditional.condition().map(ast::Expr::unparen) else {
+            return false;
+        };
+        if !matches!(condition, ast::Expr::Name(_) | ast::Expr::Literal(_)) {
+            return false;
+        }
+        let branch = |expression: ast::Expr| match expression.unparen() {
+            ast::Expr::Conditional(nested) => {
+                self.terminal_conditional_callable(&nested, state, awaited, depth + 1)
+            }
+            expression @ (ast::Expr::Name(_) | ast::Expr::Attribute(_)) => {
+                // Attribute objects must themselves be names: no property/factory
+                // evaluation can replace the captured callee between branches.
+                if let ast::Expr::Attribute(attribute) = &expression {
+                    if !matches!(
+                        attribute.object().map(ast::Expr::unparen),
+                        Some(ast::Expr::Name(_))
+                    ) {
+                        return false;
+                    }
+                }
+                if !self.conditional_branch_declaration_stable(&expression) {
+                    return false;
+                }
+                self.terminal_callable(&expression, state, awaited)
+            }
+            _ => false,
+        };
+        conditional.true_expr().is_some_and(branch) && conditional.false_expr().is_some_and(branch)
+    }
+
+    // Even a bare condition Name can invoke __bool__/__len__. Require source
+    // authority that cannot be replaced by any visible assignment/nonlocal
+    // writer, rather than treating the condition's spelling as side-effect free.
+    fn conditional_branch_declaration_stable(&self, expression: &ast::Expr) -> bool {
+        let (name, member) = match expression {
+            ast::Expr::Name(name) => (name.name_text(), None),
+            ast::Expr::Attribute(attribute) => {
+                let Some(ast::Expr::Name(name)) = attribute.object().map(ast::Expr::unparen) else {
+                    return false;
+                };
+                (name.name_text(), Some(attribute.attr_text()))
+            }
+            _ => return false,
+        };
+        if member
+            .as_ref()
+            .is_some_and(|member| self.authority.retired_members.contains(member))
+        {
+            return false;
+        }
+        let mut found = false;
+        for binding in self
+            .file
+            .scopes
+            .bindings
+            .iter()
+            .filter(|binding| binding.name == name.as_str())
+        {
+            found = true;
+            if !matches!(binding.kind, BindingKind::Function | BindingKind::Import(_)) {
+                return false;
+            }
+            // An object's class/function constructor is not a stable attribute
+            // receiver; module imports retain the existing member retirement guard.
+            if member.is_some() && !matches!(binding.kind, BindingKind::Import(_)) {
+                return false;
+            }
+        }
+        found
+    }
+
     fn terminal_callable(&self, callee: &ast::Expr, st: &State, awaited: bool) -> bool {
         match callee.clone().unparen() {
             expression @ (ast::Expr::Call(_) | ast::Expr::Await(_)) => {
@@ -780,6 +865,9 @@ impl Walker<'_> {
             }
             ast::Expr::Subscript(subscript) => {
                 self.terminal_indexed_callable(&subscript, st, awaited)
+            }
+            ast::Expr::Conditional(conditional) => {
+                self.terminal_conditional_callable(&conditional, st, awaited, 0)
             }
             ast::Expr::Name(name) => self.terminal_name(&name.name_text(), st, None, awaited),
             ast::Expr::Attribute(attr) => match attr.object().map(ast::Expr::unparen) {

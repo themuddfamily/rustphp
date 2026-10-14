@@ -2,7 +2,7 @@
 //! No inference, callbacks, live module queries or argument execution.
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Primitive {
     Int,
     Str,
@@ -11,6 +11,11 @@ enum Primitive {
     Bytes,
     None,
     Object,
+    IntValue(i64),
+    BoolValue(bool),
+    TextValue(String),
+    BytesValue(Vec<u8>),
+    Nominal(rustpy_core::FileId, rustpy_core::TextRange),
 }
 struct SelectedGroup<'a> {
     file: &'a FileInfo,
@@ -308,17 +313,30 @@ impl Walker<'_> {
         }
         match expression.clone().unparen() {
             ast::Expr::Literal(literal) => match literal.kind()? {
-                SyntaxKind::INT_NUMBER => Some(Primitive::Int),
+                SyntaxKind::INT_NUMBER => {
+                    selected_integer(&literal.syntax().text().to_string()).map(Primitive::IntValue)
+                }
                 SyntaxKind::FLOAT_NUMBER => Some(Primitive::Float),
-                SyntaxKind::TRUE_KW | SyntaxKind::FALSE_KW => Some(Primitive::Bool),
+                SyntaxKind::TRUE_KW => Some(Primitive::BoolValue(true)),
+                SyntaxKind::FALSE_KW => Some(Primitive::BoolValue(false)),
                 SyntaxKind::NONE_KW => Some(Primitive::None),
                 _ => None,
             },
-            ast::Expr::String(string) => Some(if string.prefix().contains('b') {
-                Primitive::Bytes
-            } else {
-                Primitive::Str
-            }),
+            ast::Expr::String(string) => {
+                let raw = string.syntax().text().to_string();
+                if raw.len() > 4096 {
+                    return None;
+                }
+                match rustpy_syntax::string_literal::string(&raw).ok()? {
+                    rustpy_syntax::string_literal::Decoded::Text(value, _) => {
+                        Some(Primitive::TextValue(value))
+                    }
+                    rustpy_syntax::string_literal::Decoded::Bytes(value) => {
+                        Some(Primitive::BytesValue(value))
+                    }
+                    _ => None,
+                }
+            }
             ast::Expr::Unary(unary) => {
                 let operand = unary.operand()?;
                 if !matches!(
@@ -330,6 +348,11 @@ impl Walker<'_> {
                 let kind =
                     self.selected_argument_kind(file, scope, &operand, state, seen, depth + 1)?;
                 match (unary.op()?.text(), kind) {
+                    ("+", Primitive::IntValue(value)) => Some(Primitive::IntValue(value)),
+                    ("-", Primitive::IntValue(value)) => {
+                        value.checked_neg().map(Primitive::IntValue)
+                    }
+                    ("~", Primitive::IntValue(value)) => Some(Primitive::IntValue(!value)),
                     ("+" | "-", Primitive::Int | Primitive::Bool) => Some(Primitive::Int),
                     ("+" | "-", Primitive::Float) => Some(Primitive::Float),
                     ("~", Primitive::Int | Primitive::Bool) => Some(Primitive::Int),
@@ -371,7 +394,7 @@ impl Walker<'_> {
                     let binding = file.scopes.binding(id);
                     let kind = match binding.kind {
                         BindingKind::Param => self
-                            .selected_primitive_annotation(
+                            .selected_annotation(
                                 file,
                                 file.scopes.scope(binding.scope).parent?,
                                 &self.expression_at(file, binding.annotation?)?,
@@ -388,7 +411,7 @@ impl Walker<'_> {
                         _ => return None,
                     };
                     seen.remove(&(file.id, id));
-                    if answer.is_some_and(|previous| previous != kind) {
+                    if answer.as_ref().is_some_and(|previous| previous != &kind) {
                         return None;
                     }
                     answer = Some(kind);
@@ -439,6 +462,139 @@ impl Walker<'_> {
             "object" => Some(Primitive::Object),
             _ => None,
         }
+    }
+
+    // Nominal identities are actual captured file/range identities, never names.
+    fn selected_annotation(
+        &self,
+        file: &FileInfo,
+        scope: ScopeId,
+        expression: &ast::Expr,
+    ) -> Option<Primitive> {
+        if let Some(primitive) = self.selected_primitive_annotation(file, scope, expression) {
+            return Some(primitive);
+        }
+        if let ast::Expr::Subscript(subscript) = expression.clone().unparen() {
+            let object = subscript.object()?;
+            if !self.canonical_type_symbol(file, scope, &object, &["Literal"]) {
+                return None;
+            }
+            let index = subscript.index_expr()?;
+            // A single literal is enough for precise branch selection; tuples,
+            // unions and computed values remain unknown, not a mismatch.
+            let value = self.selected_argument_kind(
+                file,
+                scope,
+                &index,
+                None,
+                &mut FxHashSet::default(),
+                0,
+            )?;
+            return matches!(
+                value,
+                Primitive::IntValue(_)
+                    | Primitive::BoolValue(_)
+                    | Primitive::TextValue(_)
+                    | Primitive::BytesValue(_)
+                    | Primitive::None
+            )
+            .then_some(value);
+        }
+        let (name, member) = match expression.clone().unparen() {
+            ast::Expr::Name(name) => (name, None),
+            ast::Expr::Attribute(attribute) => {
+                let ast::Expr::Name(name) = attribute.object()?.unparen() else {
+                    return None;
+                };
+                (name, Some(attribute.attr_text()))
+            }
+            _ => return None,
+        };
+        if file.id == self.file.id
+            && self
+                .shadowed
+                .iter()
+                .any(|names| names.contains(name.name_text().as_str()))
+        {
+            return None;
+        }
+        let ids = self.value_binding_ids(file, scope, &name, expression.text_range().start())?;
+        if ids.len() != 1 {
+            return None;
+        }
+        let (target, class) =
+            self.class_from_binding(file, ids[0], member.as_deref(), &mut FxHashSet::default())?;
+        // Validate guarded nominal C3 even for exact identity: custom metaclass,
+        // factories, writes and opaque bases cannot establish assignability.
+        self.class_mro(target, class.clone(), &mut FxHashSet::default(), &mut 0)?;
+        Some(Primitive::Nominal(target.id, class.text_range()))
+    }
+
+    fn selected_type_matches(&self, actual: &Primitive, expected: &Primitive) -> Option<bool> {
+        if actual == expected {
+            return Some(true);
+        }
+        if matches!(expected, Primitive::Object) {
+            return Some(true);
+        }
+        if let (Primitive::Nominal(file, range), Primitive::Nominal(wanted_file, wanted_range)) =
+            (actual, expected)
+        {
+            let source = if *file == self.file.id {
+                self.file
+            } else {
+                self.authority
+                    .project_imports
+                    .values()
+                    .find(|source| source.id == *file)?
+                    .as_ref()
+            };
+            let class = node_at(&source.parse.syntax_node(), *range, SyntaxKind::CLASS_DEF)
+                .and_then(ast::ClassDef::cast)?;
+            let mro = self.class_mro(source, class, &mut FxHashSet::default(), &mut 0)?;
+            return Some(mro.iter().any(|class| {
+                !class.intrinsic
+                    && class.file.id == *wanted_file
+                    && class.file.scopes.scope_for_node(*wanted_range) == Some(class.scope)
+            }));
+        }
+        // Nominal-vs-primitive cannot be disproved without validated intrinsic
+        // base projection; never skip an earlier possibly compatible overload.
+        if matches!(actual, Primitive::Nominal(..)) || matches!(expected, Primitive::Nominal(..)) {
+            return None;
+        }
+        // A widened declaration is not evidence for a particular literal.
+        if matches!(
+            expected,
+            Primitive::IntValue(_)
+                | Primitive::BoolValue(_)
+                | Primitive::TextValue(_)
+                | Primitive::BytesValue(_)
+        ) {
+            return match actual {
+                Primitive::IntValue(_)
+                | Primitive::BoolValue(_)
+                | Primitive::TextValue(_)
+                | Primitive::BytesValue(_)
+                | Primitive::None => Some(false),
+                _ => None,
+            };
+        }
+        let actual = match actual {
+            Primitive::IntValue(_) => Primitive::Int,
+            Primitive::BoolValue(_) => Primitive::Bool,
+            Primitive::TextValue(_) => Primitive::Str,
+            Primitive::BytesValue(_) => Primitive::Bytes,
+            _ => actual.clone(),
+        };
+        Some(
+            actual == *expected
+                || matches!(
+                    (actual, expected),
+                    (Primitive::Bool, Primitive::Int | Primitive::Float)
+                        | (Primitive::Int, Primitive::Float)
+                ),
+        )
     }
 
     fn select_group_contract(
@@ -585,79 +741,117 @@ impl Walker<'_> {
         arguments: &[(Option<String>, Primitive)],
         skip_receiver: bool,
     ) -> Option<bool> {
-        let mut parameters = Vec::new();
+        let mut parameters: Vec<(ast::AnyParam, bool, bool, u8)> = Vec::new();
         let mut keyword_only = false;
         let mut skip = skip_receiver;
-        let declared_parameters: Vec<_> = function.params()?.params().take(20).collect();
-        if declared_parameters.len() >= 20 {
+        let declared: Vec<_> = function.params()?.params().take(20).collect();
+        if declared.len() >= 20 {
             return None;
         }
-        for parameter in declared_parameters {
-            match parameter {
-                ast::AnyParam::Plain(parameter) => {
+        for parameter in declared {
+            match &parameter {
+                ast::AnyParam::Plain(_) => {
                     if skip {
                         skip = false;
                         continue;
                     }
-                    if parameters.len() >= 16 {
-                        return None;
-                    }
-                    parameters.push((parameter, false, keyword_only));
+                    parameters.push((parameter, false, keyword_only, 0));
                 }
                 ast::AnyParam::Slash(_) => {
-                    for (_, positional_only, _) in &mut parameters {
-                        *positional_only = true;
+                    for (_, positional_only, _, kind) in &mut parameters {
+                        if *kind == 0 {
+                            *positional_only = true;
+                        }
                     }
                 }
                 ast::AnyParam::StarSep(_) => keyword_only = true,
-                _ => return None,
+                ast::AnyParam::Star(_) => {
+                    if skip || parameters.iter().any(|p| p.3 == 1) {
+                        return None;
+                    }
+                    parameters.push((parameter, false, true, 1));
+                    keyword_only = true;
+                }
+                ast::AnyParam::StarStar(_) => {
+                    if skip || parameters.iter().any(|p| p.3 == 2) {
+                        return None;
+                    }
+                    parameters.push((parameter, false, true, 2));
+                }
             }
         }
         if skip {
             return None;
         }
-        let mut assigned = vec![None; parameters.len()];
+        let mut assigned: Vec<Vec<Primitive>> = vec![Vec::new(); parameters.len()];
+        let mut seen_keywords = FxHashSet::default();
         let mut positional = 0;
         for (keyword, kind) in arguments {
             let index = if let Some(keyword) = keyword {
+                if !seen_keywords.insert(keyword) {
+                    return Some(false);
+                }
                 parameters
                     .iter()
-                    .position(|(parameter, positional_only, _)| {
-                        !positional_only && parameter.name_text() == *keyword
+                    .position(|(parameter, positional_only, _, kind)| {
+                        *kind == 0
+                            && !*positional_only
+                            && parameter
+                                .name()
+                                .is_some_and(|name| name.text() == keyword.as_str())
                     })
+                    .or_else(|| parameters.iter().position(|p| p.3 == 2))
             } else {
-                let index = positional;
-                positional += 1;
-                (index < parameters.len() && !parameters[index].2).then_some(index)
+                while positional < parameters.len()
+                    && parameters[positional].3 == 0
+                    && parameters[positional].2
+                {
+                    positional += 1;
+                }
+                if positional < parameters.len() && parameters[positional].3 == 0 {
+                    let index = positional;
+                    positional += 1;
+                    Some(index)
+                } else {
+                    parameters.iter().position(|p| p.3 == 1)
+                }
             };
             let Some(index) = index else {
                 return Some(false);
             };
-            if assigned[index].is_some() {
+            if parameters[index].3 == 0 && !assigned[index].is_empty() {
                 return Some(false);
             }
-            assigned[index] = Some(*kind);
+            assigned[index].push(kind.clone());
         }
-        for ((parameter, _, _), actual) in parameters.iter().zip(assigned) {
-            let Some(actual) = actual else {
-                if parameter.default().is_none() {
+        for ((parameter, _, _, kind), actuals) in parameters.iter().zip(assigned) {
+            if actuals.is_empty() {
+                if *kind == 0 && parameter.default().is_none() {
                     return Some(false);
                 }
                 continue;
-            };
-            let expected =
-                self.selected_primitive_annotation(file, scope, &parameter.annotation()?)?;
-            if actual != expected
-                && expected != Primitive::Object
-                && !matches!(
-                    (actual, expected),
-                    (Primitive::Bool, Primitive::Int | Primitive::Float)
-                        | (Primitive::Int, Primitive::Float)
-                )
-            {
-                return Some(false);
+            }
+            let expected = self.selected_annotation(file, scope, &parameter.annotation()?)?;
+            for actual in actuals {
+                if !self.selected_type_matches(&actual, &expected)? {
+                    return Some(false);
+                }
             }
         }
         Some(true)
     }
+}
+
+fn selected_integer(text: &str) -> Option<i64> {
+    let text = text.replace('_', "");
+    let (radix, digits) = if text.starts_with("0x") || text.starts_with("0X") {
+        (16, &text[2..])
+    } else if text.starts_with("0o") || text.starts_with("0O") {
+        (8, &text[2..])
+    } else if text.starts_with("0b") || text.starts_with("0B") {
+        (2, &text[2..])
+    } else {
+        (10, text.as_str())
+    };
+    i64::from_str_radix(digits, radix).ok()
 }

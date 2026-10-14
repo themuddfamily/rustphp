@@ -2121,52 +2121,74 @@ impl<'a> Inferer<'a> {
         kw: &[(SmolStr, Type)],
     ) -> bool {
         let mut pos_iter = pos.iter();
-        let has_varargs = sig.params.iter().any(|p| p.kind == ParamKind::VarArgs);
-        for p in &sig.params {
-            match p.kind {
-                ParamKind::PositionalOnly | ParamKind::Normal => match pos_iter.next() {
-                    Some(a) => {
-                        if !self.is_compatible(a, &p.ty) {
+        let mut consumed = vec![false; kw.len()];
+        let mut kwargs = None;
+        for parameter in &sig.params {
+            match parameter.kind {
+                ParamKind::PositionalOnly | ParamKind::Normal => {
+                    if let Some(actual) = pos_iter.next() {
+                        if !self.is_compatible(actual, &parameter.ty)
+                            || (parameter.kind == ParamKind::Normal
+                                && kw.iter().any(|(name, _)| *name == parameter.name))
+                        {
                             return false;
                         }
-                    }
-                    None => {
-                        let by_kw = kw.iter().find(|(n, _)| *n == p.name);
-                        match by_kw {
-                            Some((_, a)) => {
-                                if !self.is_compatible(a, &p.ty) {
-                                    return false;
-                                }
+                    } else if parameter.kind == ParamKind::Normal {
+                        if let Some((index, (_, actual))) = kw
+                            .iter()
+                            .enumerate()
+                            .find(|(_, (name, _))| *name == parameter.name)
+                        {
+                            consumed[index] = true;
+                            if !self.is_compatible(actual, &parameter.ty) {
+                                return false;
                             }
-                            None if !p.has_default && p.kind != ParamKind::PositionalOnly => {
-                                return false
-                            }
-                            None if !p.has_default => return false,
-                            None => {}
+                        } else if !parameter.has_default {
+                            return false;
                         }
+                    } else if !parameter.has_default {
+                        return false;
                     }
-                },
+                }
                 ParamKind::KeywordOnly => {
-                    if let Some((_, a)) = kw.iter().find(|(n, _)| *n == p.name) {
-                        if !self.is_compatible(a, &p.ty) {
+                    if let Some((index, (_, actual))) = kw
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (name, _))| *name == parameter.name)
+                    {
+                        consumed[index] = true;
+                        if !self.is_compatible(actual, &parameter.ty) {
                             return false;
                         }
-                    } else if !p.has_default {
+                    } else if !parameter.has_default {
                         return false;
                     }
                 }
                 ParamKind::VarArgs => {
-                    for a in pos_iter.by_ref() {
-                        if !self.is_compatible(a, &p.ty) {
+                    for actual in pos_iter.by_ref() {
+                        if !self.is_compatible(actual, &parameter.ty) {
                             return false;
                         }
                     }
                 }
-                ParamKind::KwArgs => {}
+                ParamKind::KwArgs => kwargs = Some(&parameter.ty),
             }
         }
-        if pos_iter.next().is_some() && !has_varargs {
+        if pos_iter.next().is_some() {
             return false;
+        }
+        for (index, (name, actual)) in kw.iter().enumerate() {
+            if kw[..index].iter().any(|(previous, _)| previous == name) {
+                return false;
+            }
+            if !consumed[index] {
+                let Some(expected) = kwargs else {
+                    return false;
+                };
+                if !self.is_compatible(actual, expected) {
+                    return false;
+                }
+            }
         }
         true
     }
