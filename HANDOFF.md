@@ -4,6 +4,20 @@ Build the PyCharm clone in `/root/rustpy` until every roadmap row is complete, t
 
 ## Where things stand (2026-10-14)
 
+Accepted code **0974535ba8dc5329e1443aed1a6c50954ef463e2** repairs declared predicate forms, starred-target projection, local-variable highlighting and smart-completion lambda/await suggestions. The25 owned code paths include23 Rust files and two dependency-edge files;32 new public test functions pass. Exact code receipt: `next-type-system-generics/root-next32-code-commit-v1.json`; source inventory: `root-next32-owned-format-v1.json`. The unrelated CSV file and future Flow/slicing/rendered-App proposals are excluded.
+
+Affected crates pass1075/0/2 across171targets. Strict workspace/alltargets passes. Full workspace passes **4,745 primary tests, zero failures and21 ignored across281 targets**, plus one configured-Git child. All32 new functions execute unfiltered. Ten doctests and desktop build pass. Independent full reviewa00b525a and integration0fcd5678 bind the exact sources; sole desktop SHA256 is `1cdafe48120b1ad87a0e8d01dcb5d0b62dcfe3694d370c171e19dcdd0ecbcc51`.
+
+Native23-file CLI preserves all208 diagnostics from the original19 files. Five expected new TypeChecker warnings/valid controls pass; three additional intentional empty-call ArgumentList errors are recorded separately. CLI review831a3124. Root and independent reviewer personally view five complete Xvfb stages: star/predicateV1, zero/one-lambdaV3 and awaitV4 with visible selected `await pending`/`awaited str`. Final visual review `independent-parallel-next32-five-stage-native-visual-review-v1.json` (0d25c85a); Root `row163/semantic-smart-star-predicate-source-v1/root-native-final-review-v3.json`.
+
+Original native no-popupV1/Documentation-hoverV2 and partial awaitV3 images remain preserved. The replay focus point500,300 opens stable lookups; no UI production repair is claimed. The initial focused=false diagnosis alone did not establish a smart-completion defect. All final GUI exits are0, stderr is empty, and post-save BadWindow messages are retained in stdout. Popup visibility does not establish insertion/Undo or all32-header rendering; those limits are explicit.
+
+The four scoped backlog findings are FIXED, with zero current OPEN groups. Whole Symbol-table, Type-system, Type-inference, Narrowing, highlighting and smart-completion rows remain partial; roadmap **142 complete /147 partial /two blank**. Last independently published checkpoint before this code is3b986d8. Documentation review/commit and publication of0974535 are next at this checkpoint; publication receipts must be checked separately before asserting a new remote head.
+
+Next Source proposals remain outside Root: known nonempty literal For flow (original3functions/11cases plus mixed-break control; V2 independently approvedf2eaf052), slicing (original4function/9checks plus3/12 controls, budget repair under review), and rendered smart-completion keyboard/insertion fixtures. Root alone runs Cargo/Xvfb against the existing target; agents use GPT-6.1-sol. No workspace or executable copy was created.
+
+Previous accepted publication checkpoint follows.
+
 Accepted code **9e014f9a9f4f2a6503a3c78606f97e215560a3c1** repairs standard protocol completion and its inspection consumers, generator send/delegated-return values, user predicate and owner-shape narrowing, tuple-index argument inspection and integer-literal unary plus. The 21 owned Rust paths add 38 test functions. Original causal failures and reviewed fixture corrections remain retained; future proposals are excluded from this commit.
 
 Strict workspace/all-target Clippy passes. The final default-parallel all-targets workspace run passes **4,713 primary tests, zero failures and 21 ignored across 264 targets**, plus one separately configured-Git child. All 38 new functions execute. Ten separated doctests and the sole desktop build pass. Source inventory: `next-type-system-generics/root-next38-owned-format-v6.json`. Independent full review: `independent-next38-workspace-v3-review.json` (35def4b8). The earlier full run's VCS readiness failure is retained; unchanged VCS and two fresh full runs pass, with no claim about its historical cause.
@@ -14,7 +28,7 @@ The three scoped review findings are FIXED; no OPEN backlog group remains. Roadm
 
 Next independent workstreams have Source proposals outside Root: declared predicate forms (four functions/19 checks), starred-target inference (three functions/six cases), local-variable/builtin-shadow highlighting (two functions), and smart-completion lambda/await suggestions (two functions/four cases). Run fresh causal baselines after this batch's publication; preserve original producer premises and classify later assertions unexecuted after a failure. All agents use GPT-6.1-sol. Root alone runs Cargo/Xvfb against the existing shared target. The unrelated untracked `crates/rustpy-ui/src/app/csv_route.rs` remains untouched and excluded. No new workspace or executable copy was created. The independently audited 126-file cleanup reclaimed 14.26GiB; its disk measurements are historical and predate subsequent builds.
 
-Main publication is pending at this documentation checkpoint. After publication, record the original nonforce push and an independent fresh-remote verification in `next-type-system-generics/main-publication-protocol-yield-narrow-v1.json` and its independent verifier. Code validation is accepted; publish this documentation checkpoint after review.
+This accepted publication is independently bound to Main3b986d8 by `next-type-system-generics/main-publication-protocol-yield-narrow-v1.json` and `independent-main-publication-protocol-yield-narrow-v1.json` (0f1e6d1f). The next dirty fixture batch is separate.
 
 Historical checkpoints below retain their original scope.
 
