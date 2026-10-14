@@ -540,15 +540,38 @@ impl Inferer<'_> {
             }
             op @ ("in" | "not in") => {
                 let inside = (op == "in") == positive;
-                if !inside || !is_subject(l, name) {
+                if !is_subject(l, name) {
                     return ty.clone();
                 }
                 let elems: Vec<ast::Expr> = match r {
-                    ast::Expr::Tuple(t) => t.elements().collect(),
-                    ast::Expr::List(t) => t.elements().collect(),
-                    ast::Expr::Set(t) => t.elements().collect(),
+                    ast::Expr::Tuple(t) => {
+                        if inside {
+                            t.elements().collect()
+                        } else {
+                            t.elements().take(257).collect()
+                        }
+                    }
+                    ast::Expr::List(t) => {
+                        if inside {
+                            t.elements().collect()
+                        } else {
+                            t.elements().take(257).collect()
+                        }
+                    }
+                    ast::Expr::Set(t) => {
+                        if inside {
+                            t.elements().collect()
+                        } else {
+                            t.elements().take(257).collect()
+                        }
+                    }
                     _ => return ty.clone(),
                 };
+                // A negative proof must remain bounded and cannot mine dynamic
+                // containers. Positive membership retains its existing policy.
+                if !inside && elems.len() > 256 {
+                    return ty.clone();
+                }
                 let mut lits = Vec::new();
                 for e in &elems {
                     match self.type_of_expr(file, e) {
@@ -561,6 +584,18 @@ impl Inferer<'_> {
                 let out: Vec<Type> = members
                     .into_iter()
                     .filter(|m| match m {
+                        Type::None if !inside => !lits.contains(&Type::None),
+                        Type::Literal(value) if !inside => {
+                            !lits.iter().any(|candidate| match (value, candidate) {
+                                (LiteralValue::Bool(a), Type::Literal(LiteralValue::Int(b))) => {
+                                    i64::from(*a) == *b
+                                }
+                                (LiteralValue::Int(a), Type::Literal(LiteralValue::Bool(b))) => {
+                                    *a == i64::from(*b)
+                                }
+                                _ => candidate == m,
+                            })
+                        }
                         Type::None => lits.contains(&Type::None),
                         Type::Literal(_) => lits.contains(m),
                         _ => true,
@@ -1276,5 +1311,82 @@ mod tests {
         assert_eq!(infer(src), "int");
         let src = "n = 0\nwhile n < 3:\n    n += 1\nn\n";
         assert_eq!(infer(src), "int");
+    }
+}
+
+#[cfg(test)]
+mod literal_membership_boundary_tests {
+    use super::*;
+    use crate::db::Analysis;
+    use std::path::Path;
+    fn project(annotation: &str, container: &str) -> (Type, Type) {
+        let source = format!("from typing import Literal\ndef f(value:{annotation}):\n    value #premise\n    if value not in {container}:\n        pass\n");
+        let db = Analysis::for_project(Path::new("/membership-boundary"));
+        let id = db.set_file_text(Path::new("/membership-boundary/m.py"), &source);
+        let file = db.file(id).unwrap();
+        assert!(file.parse.errors().is_empty());
+        let root = file.parse.syntax_node();
+        let at = source.find("value #premise").unwrap();
+        let read = root
+            .descendants()
+            .filter_map(ast::NameExpr::cast)
+            .find(|name| usize::from(name.text_range().start()) == at)
+            .unwrap();
+        let inf = Inferer::new(&db);
+        let actual = inf.type_of_expr(&file, &ast::Expr::Name(read));
+        let condition = root.descendants().find_map(ast::CompareExpr::cast).unwrap();
+        let narrowed = inf.narrow_cond(
+            &file,
+            &actual,
+            &ast::Expr::Compare(condition),
+            true,
+            "value",
+            0,
+        );
+        (actual, narrowed)
+    }
+    #[test]
+    fn none_and_all_removed_complements_use_actual_declared_input() {
+        let (actual, narrowed) = project("Literal[1]|None", "(None,)");
+        let Type::Union(arms) = actual else {
+            panic!("actual Optional literal premise");
+        };
+        assert!(arms.iter().any(|arm| matches!(arm, Type::None)));
+        assert!(arms
+            .iter()
+            .any(|arm| matches!(arm, Type::Literal(LiteralValue::Int(1)))));
+        assert!(matches!(narrowed, Type::Literal(LiteralValue::Int(1))));
+        let (actual, narrowed) = project("Literal[1,2]", "(1,2)");
+        let Type::Union(arms) = actual else {
+            panic!("actual literal union premise");
+        };
+        assert_eq!(arms.len(), 2);
+        assert!(arms.iter().all(|arm| matches!(arm, Type::Literal(_))));
+        assert!(matches!(narrowed, Type::Never));
+    }
+    #[test]
+    fn empty_literal_container_preserves_actual_complement() {
+        let (actual, narrowed) = project("Literal[1,2]", "()");
+        let Type::Union(arms) = &actual else {
+            panic!("actual literal union premise");
+        };
+        assert_eq!(arms.len(), 2);
+        assert_eq!(narrowed, actual);
+    }
+    #[test]
+    fn negative_container_admission_boundary_is_256_elements() {
+        for count in [256, 257] {
+            let container = format!("({})", vec!["1"; count].join(","));
+            let (actual, narrowed) = project("Literal[1,2]", &container);
+            let Type::Union(arms) = &actual else {
+                panic!("actual literal union premise");
+            };
+            assert_eq!(arms.len(), 2);
+            if count == 256 {
+                assert!(matches!(narrowed, Type::Literal(LiteralValue::Int(2))));
+            } else {
+                assert_eq!(narrowed, actual);
+            }
+        }
     }
 }
