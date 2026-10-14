@@ -537,7 +537,39 @@ fn canonical_protocol_param(inf: &Inferer<'_>, class: &rustpy_semantic::types::C
 /// those. Canonical project Protocols are checked through semantic member
 /// compatibility; protocols and ABCs from stubs remain skipped.
 fn is_simple_param(inf: &Inferer<'_>, t: &Type) -> bool {
+    simple_param_bounded(inf, t, 0, &mut Vec::new())
+}
+
+fn simple_param_bounded(
+    inf: &Inferer<'_>,
+    t: &Type,
+    depth: usize,
+    active: &mut Vec<String>,
+) -> bool {
     match t {
+        Type::DeclaredTypeVar(definition) => {
+            if depth >= 16 {
+                return false;
+            }
+            if active.iter().any(|key| key == definition.key.as_str()) {
+                return false;
+            }
+            active.push(definition.key.to_string());
+            let precise = if !definition.constraints.is_empty() {
+                definition.constraints.len() <= 16
+                    && definition
+                        .constraints
+                        .iter()
+                        .all(|constraint| simple_param_bounded(inf, constraint, depth + 1, active))
+            } else {
+                definition
+                    .bound
+                    .as_deref()
+                    .is_some_and(|bound| simple_param_bounded(inf, bound, depth + 1, active))
+            };
+            active.pop();
+            precise
+        }
         Type::None => true,
         Type::Instance(c, _) => {
             let Some(info) = inf.class_info(c) else {
@@ -553,7 +585,12 @@ fn is_simple_param(inf: &Inferer<'_>, t: &Type) -> bool {
                 true
             }
         }
-        Type::Union(ps) => !ps.is_empty() && ps.iter().all(|p| is_simple_param(inf, p)),
+        Type::Union(ps) => {
+            !ps.is_empty()
+                && ps
+                    .iter()
+                    .all(|p| simple_param_bounded(inf, p, depth, active))
+        }
         _ => false,
     }
 }

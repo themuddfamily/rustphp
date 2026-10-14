@@ -106,6 +106,25 @@ pub enum LiteralValue {
     Bool(bool),
 }
 
+/// A declared type variable has source identity independently of its label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Variance {
+    Invariant,
+    Covariant,
+    Contravariant,
+    /// Automatic variance has not yet been proven by this classifier.
+    Inferred,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TypeVarDefinition {
+    pub key: SmolStr,
+    pub name: SmolStr,
+    pub bound: Option<Box<Type>>,
+    pub constraints: Vec<Type>,
+    pub variance: Variance,
+    pub default: Option<Box<Type>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     /// Inference failed or is not implemented.
@@ -131,6 +150,7 @@ pub enum Type {
     Union(Vec<Type>),
     Literal(LiteralValue),
     TypeVar(SmolStr),
+    DeclaredTypeVar(Arc<TypeVarDefinition>),
     /// `typing.Self` inside a class body.
     SelfType(ClassRef),
     /// The proxy returned by `super()` / `super(after, receiver)`: attribute
@@ -222,6 +242,9 @@ impl Type {
     pub fn substitute(&self, subst: &dyn Fn(&str) -> Option<Type>) -> Type {
         match self {
             Type::TypeVar(n) => subst(n).unwrap_or_else(|| self.clone()),
+            Type::DeclaredTypeVar(definition) => {
+                subst(&definition.key).unwrap_or_else(|| self.clone())
+            }
             Type::Instance(c, args) => Type::Instance(
                 c.clone(),
                 args.iter().map(|a| a.substitute(subst)).collect(),
@@ -333,6 +356,7 @@ impl fmt::Display for Type {
                 }
             },
             Type::TypeVar(n) => write!(f, "{n}"),
+            Type::DeclaredTypeVar(definition) => write!(f, "{}", definition.name),
             Type::Super { after, .. } => write!(f, "super[{}]", after.name),
         }
     }

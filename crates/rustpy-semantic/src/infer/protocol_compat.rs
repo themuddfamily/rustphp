@@ -109,7 +109,7 @@ impl Inferer<'_> {
                         .zip(expected_args)
                         .all(|(actual, expected)| {
                             self.protocol_value_compatible(actual, expected, active)
-                                && (matches!(expected, Type::TypeVar(_))
+                                && (matches!(expected, Type::TypeVar(_) | Type::DeclaredTypeVar(_))
                                     || self.protocol_value_compatible(expected, actual, active))
                         })
             }

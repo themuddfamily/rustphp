@@ -20,6 +20,7 @@ mod dataclass_members;
 mod module_exports;
 mod protocol_compat;
 mod synth;
+mod typevar_contracts;
 pub use synth::{SynthKind, SynthSpec};
 
 pub(crate) type ScopeFlowCache =
@@ -774,7 +775,7 @@ impl<'a> Inferer<'a> {
                 .value
                 .map(|v| self.annotation_type_range(file, v))
                 .unwrap_or(Type::Unknown),
-            BindingKind::TypeParam => Type::TypeVar(b.name.clone()),
+            BindingKind::TypeParam => self.declared_type_parameter(file, b),
             BindingKind::MatchCapture
             | BindingKind::Global
             | BindingKind::Nonlocal
@@ -890,15 +891,7 @@ impl<'a> Inferer<'a> {
                     {
                         return Type::Class(cref, Vec::new());
                     }
-                    let info = self.class_info(&cref);
-                    let args = info
-                        .map(|i| {
-                            i.type_params
-                                .iter()
-                                .map(|p| Type::TypeVar(p.clone()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let args = self.class_parameter_types(&cref);
                     return Type::Instance(cref, args);
                 }
             }
@@ -1100,6 +1093,23 @@ impl<'a> Inferer<'a> {
                         SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::LAMBDA_EXPR
                     )
                 }) {
+                    // Generic definition annotations resolve through their
+                    // maintained annotation scope, not the enclosing runtime
+                    // namespace. Decorators still use the enclosing scope.
+                    if matches!(
+                        cur.kind(),
+                        SyntaxKind::ANNOTATION | SyntaxKind::RETURN_ANNOTATION
+                    ) {
+                        if let Some(parameters) = def
+                            .children()
+                            .find(|child| child.kind() == SyntaxKind::TYPE_PARAM_LIST)
+                        {
+                            if let Some(scope) = file.scopes.scope_for_node(parameters.text_range())
+                            {
+                                return scope;
+                            }
+                        }
+                    }
                     if let Some(p) = def.parent() {
                         return file.scopes.scope_at(
                             p.text_range()
@@ -1280,6 +1290,13 @@ impl<'a> Inferer<'a> {
                     return imported;
                 }
                 let callee_ty = self.type_of_expr(file, &callee);
+                if self.canonical_typevar_factory(
+                    file,
+                    &callee,
+                    &mut rustc_hash::FxHashSet::default(),
+                ) {
+                    return self.declared_typevar_call(file, c).unwrap_or(Type::Unknown);
+                }
                 // Special forms.
                 if let ast::Expr::Name(n) = &callee {
                     match n.name_text().as_str() {
@@ -1295,7 +1312,7 @@ impl<'a> Inferer<'a> {
                                 _ => self.instance_of("type"),
                             };
                         }
-                        "TypeVar" | "ParamSpec" | "TypeVarTuple" => {
+                        "ParamSpec" | "TypeVarTuple" => {
                             if let Some(ast::Expr::String(s)) =
                                 c.arg_list().and_then(|a| a.positional().next())
                             {
@@ -1954,6 +1971,17 @@ impl<'a> Inferer<'a> {
                 Type::union(ts.iter().map(|t| self.call_result(t, pos, kw)).collect())
             }
             Type::Any => Type::Any,
+            Type::DeclaredTypeVar(definition) => match &definition.bound {
+                Some(bound) => self.call_result(bound, pos, kw),
+                None if !definition.constraints.is_empty() => Type::union(
+                    definition
+                        .constraints
+                        .iter()
+                        .map(|constraint| self.call_result(constraint, pos, kw))
+                        .collect(),
+                ),
+                None => Type::Unknown,
+            },
             _ => Type::Unknown,
         }
     }
@@ -2012,6 +2040,9 @@ impl<'a> Inferer<'a> {
 
     fn unify(&self, param: &Type, arg: &Type, subst: &mut FxHashMap<SmolStr, Type>) {
         match (param, arg) {
+            (Type::DeclaredTypeVar(definition), argument) => {
+                self.solve_declared_typevar(definition, argument, subst);
+            }
             (Type::TypeVar(n), a) => {
                 if a.is_unknown() {
                     return;
@@ -2199,6 +2230,25 @@ impl<'a> Inferer<'a> {
             return compatible;
         }
         match (arg, param) {
+            (Type::DeclaredTypeVar(left), Type::DeclaredTypeVar(right))
+                if left.key == right.key =>
+            {
+                true
+            }
+            (_, Type::DeclaredTypeVar(definition)) => self.accepts_typevar(definition, arg),
+            (Type::DeclaredTypeVar(definition), _) => {
+                if let Some(bound) = &definition.bound {
+                    self.is_compatible(bound, param)
+                } else if !definition.constraints.is_empty() {
+                    definition
+                        .constraints
+                        .iter()
+                        .all(|constraint| self.is_compatible(constraint, param))
+                } else {
+                    matches!(param, Type::Any | Type::Unknown)
+                        || matches!(param, Type::Instance(class,_) if class.name == "object")
+                }
+            }
             (_, Type::Unknown | Type::Any | Type::TypeVar(_)) | (Type::Unknown | Type::Any, _) => {
                 true
             }
@@ -2222,10 +2272,12 @@ impl<'a> Inferer<'a> {
                     | "SupportsLenAndGetItem"
             ),
             (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len(),
-            (Type::Instance(ac, _), Type::Instance(pc, _))
-            | (Type::SelfType(ac), Type::Instance(pc, _)) => {
-                if ac == pc || pc.name == "object" {
+            (Type::Instance(ac, actual), Type::Instance(pc, expected)) => {
+                if pc.name == "object" {
                     return true;
+                }
+                if ac == pc {
+                    return self.generic_arguments_compatible(pc, actual, expected);
                 }
                 // Numeric tower.
                 if matches!(
@@ -2239,16 +2291,33 @@ impl<'a> Inferer<'a> {
                 ) {
                     return true;
                 }
-                if self.mro(ac).iter().any(|c| c == pc) {
-                    return true;
+                if let Some((_, arguments)) = self
+                    .mro_with_args(ac, actual)
+                    .into_iter()
+                    .find(|(class, _)| class == pc)
+                {
+                    return self.generic_arguments_compatible(pc, &arguments, expected);
                 }
                 false
             }
+            (Type::SelfType(class), Type::Instance(expected, arguments)) => self.is_compatible(
+                &Type::Instance(class.clone(), Vec::new()),
+                &Type::Instance(expected.clone(), arguments.clone()),
+            ),
             (Type::Class(..), Type::Instance(pc, _)) => {
                 matches!(pc.name.as_str(), "type" | "object" | "Callable")
             }
-            (Type::Class(ac, _), Type::Class(pc, _)) => {
-                ac == pc || self.mro(ac).iter().any(|c| c == pc)
+            (Type::Class(ac, actual), Type::Class(pc, expected)) => {
+                if ac == pc {
+                    self.generic_arguments_compatible(pc, actual, expected)
+                } else {
+                    self.mro_with_args(ac, actual)
+                        .into_iter()
+                        .find(|(class, _)| class == pc)
+                        .is_some_and(|(_, arguments)| {
+                            self.generic_arguments_compatible(pc, &arguments, expected)
+                        })
+                }
             }
             (
                 Type::Function(_) | Type::BoundMethod(..) | Type::Callable(_) | Type::Overloaded(_),
@@ -2387,16 +2456,7 @@ impl<'a> Inferer<'a> {
         arg_map.insert(c.clone(), args.to_vec());
         for cls in mro.iter() {
             let own_args = arg_map.get(cls).cloned().unwrap_or_default();
-            let params = self
-                .class_info(cls)
-                .map(|i| i.type_params.clone())
-                .unwrap_or_default();
-            let subst = |n: &str| {
-                params
-                    .iter()
-                    .position(|p| p == n)
-                    .and_then(|i| own_args.get(i).cloned())
-            };
+            let subst = |name: &str| self.class_substitution(cls, &own_args, name);
             for (b, bargs) in self.direct_bases(cls) {
                 arg_map
                     .entry(b)
@@ -2511,6 +2571,16 @@ impl<'a> Inferer<'a> {
                 let (classes, is_instance) = self.super_mro(after, receiver)?;
                 self.lookup_in_classes(classes, name, is_instance, receiver)
             }
+            Type::DeclaredTypeVar(definition) => match &definition.bound {
+                Some(bound) => self.lookup_member(bound, name),
+                None if !definition.constraints.is_empty() => definition
+                    .constraints
+                    .iter()
+                    .map(|constraint| self.lookup_member(constraint, name))
+                    .collect::<Option<Vec<_>>>()
+                    .map(Type::union),
+                None => None,
+            },
             Type::TypeVar(_) | Type::Unknown | Type::Never => None,
         }
     }
@@ -2626,13 +2696,7 @@ impl<'a> Inferer<'a> {
                 if !is_instance && m.kind == MemberKind::InstanceVar && m.value.is_none() {
                     continue;
                 }
-                let params = info.type_params.clone();
-                let subst = move |n: &str| {
-                    params
-                        .iter()
-                        .position(|p| p == n)
-                        .and_then(|i| cls_args.get(i).cloned())
-                };
+                let subst = |name: &str| self.class_substitution(&cls, &cls_args, name);
                 let t = self.member_type(&cls, m, is_instance, receiver)?;
                 return Some(t.substitute(&subst));
             }
@@ -3038,15 +3102,7 @@ impl<'a> Inferer<'a> {
             };
             if i == 0 && is_method && p.annotation().is_none() {
                 if let Some(c) = class {
-                    let args: Vec<Type> = self
-                        .class_info(c)
-                        .map(|i| {
-                            i.type_params
-                                .iter()
-                                .map(|n| Type::TypeVar(n.clone()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let args = self.class_parameter_types(c);
                     ty = Type::Instance(c.clone(), args);
                 }
             }
@@ -3300,12 +3356,9 @@ impl<'a> Inferer<'a> {
                         Type::Instance(c, args)
                     }
                     Type::TypeVar(n) => Type::TypeVar(n),
+                    Type::DeclaredTypeVar(definition) => Type::DeclaredTypeVar(definition),
                     Type::None => Type::None,
-                    Type::Instance(c, _)
-                        if c.name == "TypeVar"
-                            || c.name == "ParamSpec"
-                            || c.name == "TypeVarTuple" =>
-                    {
+                    Type::Instance(c, _) if self.canonical_typevar_class(&c) => {
                         // `T = TypeVar("T")` resolved through a binding whose value call we did not special-case.
                         Type::TypeVar(SmolStr::new(expr.syntax().text().to_string()))
                     }
@@ -3516,6 +3569,7 @@ impl<'a> Inferer<'a> {
                         Type::Instance(c, args)
                     }
                     Type::TypeVar(t) => Type::TypeVar(t),
+                    Type::DeclaredTypeVar(definition) => Type::DeclaredTypeVar(definition),
                     Type::None => Type::None,
                     _ => Type::Unknown,
                 },

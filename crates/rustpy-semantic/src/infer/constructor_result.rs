@@ -59,12 +59,9 @@ impl Inferer<'_> {
                 continue;
             };
             let result = self.member_type(&owner, member, instance, receiver)?;
-            return Some(result.substitute(&|name| {
-                info.type_params
-                    .iter()
-                    .position(|p| p == name)
-                    .and_then(|i| owner_args.get(i).cloned())
-            }));
+            return Some(
+                result.substitute(&|name| self.class_substitution(&owner, &owner_args, name)),
+            );
         }
         None
     }
@@ -141,10 +138,15 @@ impl Inferer<'_> {
                             self.solve_typevars(&signature.params, pos, kw, &mut subst);
                         }
                     }
-                    args = info
-                        .type_params
+                    args = self
+                        .class_parameter_types(class)
                         .iter()
-                        .map(|p| subst.get(p).cloned().unwrap_or(Type::Unknown))
+                        .map(|parameter| {
+                            Self::typevar_substitution_key(parameter)
+                                .and_then(|key| subst.get(key))
+                                .cloned()
+                                .unwrap_or(Type::Unknown)
+                        })
                         .collect();
                 }
             }

@@ -6,6 +6,9 @@ use crate::scope::BindingKind;
 #[path = "flow_terminal_types.rs"]
 mod declared_types;
 
+#[path = "flow_terminal_inferred.rs"]
+mod inferred_values;
+
 /// An import edge captured with its lexical relative-import context.
 #[derive(Clone)]
 struct ImportDependency {
@@ -752,6 +755,18 @@ impl Walker<'_> {
                 }
             }
         }
+        for (factory_await, row) in modes.iter_mut().enumerate() {
+            for (callback_await, terminal) in row.iter_mut().enumerate() {
+                if !*terminal {
+                    *terminal = self.inferred_factory_terminal(
+                        call,
+                        state,
+                        factory_await != 0,
+                        callback_await != 0,
+                    );
+                }
+            }
+        }
         // Overwrite on every visit, including private quiet-finally evaluation;
         // this is a value capture for the immediate outer evaluation, not an
         // aggregate terminal fact retained from another incoming path.
@@ -865,7 +880,10 @@ impl Walker<'_> {
             }
             ast::Expr::Subscript(subscript) => {
                 self.terminal_indexed_callable(&subscript, st, awaited)
+                    || self.inferred_indexed_terminal(&subscript, st, awaited)
             }
+            ast::Expr::Lambda(lambda) => self.inferred_lambda_terminal(&lambda, st, awaited),
+            ast::Expr::BoolOp(boolean) => self.inferred_boolean_terminal(&boolean, st, awaited, 0),
             ast::Expr::Conditional(conditional) => {
                 self.terminal_conditional_callable(&conditional, st, awaited, 0)
             }

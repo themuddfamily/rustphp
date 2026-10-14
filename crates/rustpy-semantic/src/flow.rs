@@ -345,9 +345,9 @@ impl<'a> Walker<'a> {
         for (name, ids) in &sc.bindings {
             let external =
                 sc.globals.iter().any(|g| g == name) || sc.nonlocals.iter().any(|g| g == name);
-            if external && sc.kind != ScopeKind::Class {
-                continue;
-            }
+            // Global/nonlocal stores execute here too. Keep their source
+            // targets but not ordinary-local tracking; stored_key projects
+            // each write into this walker's private captured-cell state.
             for id in ids {
                 let b = file.scopes.binding(*id);
                 if b.is_definition() {
@@ -651,9 +651,7 @@ impl<'a> Walker<'a> {
             return;
         };
         let name = &self.file.scopes.binding(id).name;
-        if !self.tracked.contains(name)
-            && !(self.is_class && self.external_destination(name).is_some())
-        {
+        if !self.tracked.contains(name) && self.external_destination(name).is_none() {
             return;
         }
         self.info.targets.insert(start, id);

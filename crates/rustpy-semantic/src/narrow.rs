@@ -510,13 +510,35 @@ impl Inferer<'_> {
         }
     }
 
+    fn may_include_none(ty: &Type, depth: u8) -> bool {
+        // Declared metadata is finite, but nested bounds/constraints remain budgeted.
+        // Exhaustion means unknown, never proof that None is impossible.
+        if depth >= 16 {
+            return true;
+        }
+        match ty {
+            Type::DeclaredTypeVar(definition) => {
+                if let Some(bound) = &definition.bound {
+                    Self::may_include_none(bound, depth + 1)
+                } else {
+                    definition.constraints.is_empty()
+                        || definition
+                            .constraints
+                            .iter()
+                            .any(|constraint| Self::may_include_none(constraint, depth + 1))
+                }
+            }
+            Type::Union(types) => types.iter().any(|ty| Self::may_include_none(ty, depth + 1)),
+            Type::None | Type::Unknown | Type::Any | Type::TypeVar(_) => true,
+            Type::Instance(class, _) => class.name == "object",
+            _ => false,
+        }
+    }
+
     fn narrow_none(&self, ty: &Type, is_none: bool) -> Type {
         let members = members(ty);
         if is_none {
-            let maybe_none = members.iter().any(|m| {
-                matches!(m, Type::None | Type::Unknown | Type::Any | Type::TypeVar(_))
-                    || matches!(m, Type::Instance(c, _) if c.name == "object")
-            });
+            let maybe_none = members.iter().any(|m| Self::may_include_none(m, 0));
             if maybe_none {
                 Type::None
             } else {

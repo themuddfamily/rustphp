@@ -425,14 +425,7 @@ impl<'a> Inferer<'a> {
             let Some(info) = self.class_info(&cls) else {
                 continue;
             };
-            let params = info.type_params.clone();
-            let args = cls_args.clone();
-            let subst = move |n: &str| {
-                params
-                    .iter()
-                    .position(|p| p == n)
-                    .and_then(|i| args.get(i).cloned())
-            };
+            let subst = |name: &str| self.class_substitution(&cls, &cls_args, name);
             for name in ["__init__", "__new__"] {
                 if let Some(m) = info.members.get(name) {
                     let is_instance = name == "__init__";
