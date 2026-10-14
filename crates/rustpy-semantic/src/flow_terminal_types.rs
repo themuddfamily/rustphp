@@ -143,47 +143,88 @@ impl Walker<'_> {
     }
 
     // Resolve only bounded, static annotation aliases. No inference or execution.
-    fn annotation_alias(
-        &self,
-        file: &FileInfo,
+    fn annotation_alias<'a>(
+        &'a self,
+        mut file: &'a FileInfo,
         scope: ScopeId,
-        name: &ast::NameExpr,
-        before: rustpy_core::TextSize,
-    ) -> Option<(ScopeId, ast::Expr, BindingId)> {
-        let ids = file.scopes.resolve(scope, &name.name_text())?;
+        annotation: &ast::Expr,
+        mut before: rustpy_core::TextSize,
+    ) -> Option<(&'a FileInfo, ScopeId, ast::Expr, BindingId)> {
+        let (name, member) = match annotation.clone().unparen() {
+            ast::Expr::Name(name) => (name.name_text(), None),
+            ast::Expr::Attribute(attribute) => {
+                let ast::Expr::Name(name) = attribute.object()?.unparen() else {
+                    return None;
+                };
+                (name.name_text(), Some(attribute.attr_text()))
+            }
+            _ => return None,
+        };
+        let ids = file.scopes.resolve(scope, &name)?;
         if ids.len() != 1 {
             return None;
         }
-        let id = ids[0];
-        let binding = file.scopes.binding(id);
-        if binding.range.start() >= before
-            || !matches!(binding.kind, BindingKind::Assignment)
-            || !file.scopes.scope(binding.scope).star_imports.is_empty()
-        {
-            return None;
-        }
-        let expression = self.expression_at(file, binding.value?)?;
-        if expression
-            .syntax()
-            .ancestors()
-            .take_while(|node| node.text_range() != file.scopes.scope(binding.scope).range)
-            .any(|node| {
-                matches!(
-                    ast::Stmt::cast(node),
-                    Some(
-                        ast::Stmt::If(_)
-                            | ast::Stmt::For(_)
-                            | ast::Stmt::While(_)
-                            | ast::Stmt::Try(_)
-                            | ast::Stmt::Match(_)
-                            | ast::Stmt::With(_)
+        let mut id = ids[0];
+        let mut member = member;
+        let mut visited = FxHashSet::default();
+        loop {
+            if visited.len() >= 16 || !visited.insert((file.id, id)) {
+                return None;
+            }
+            let binding = file.scopes.binding(id);
+            if binding.range.start() >= before
+                || !file.scopes.scope(binding.scope).star_imports.is_empty()
+            {
+                return None;
+            }
+            let root = file.parse.syntax_node();
+            let node = match root.covering_element(binding.range) {
+                rustpy_syntax::rowan::NodeOrToken::Node(node) => node,
+                rustpy_syntax::rowan::NodeOrToken::Token(token) => token.parent()?,
+            };
+            if node
+                .ancestors()
+                .take_while(|node| node.text_range() != file.scopes.scope(binding.scope).range)
+                .any(|node| {
+                    matches!(
+                        ast::Stmt::cast(node),
+                        Some(
+                            ast::Stmt::If(_)
+                                | ast::Stmt::For(_)
+                                | ast::Stmt::While(_)
+                                | ast::Stmt::Try(_)
+                                | ast::Stmt::Match(_)
+                                | ast::Stmt::With(_)
+                        )
                     )
-                )
-            })
-        {
-            return None;
+                })
+            {
+                return None;
+            }
+            if let BindingKind::Import(import) = &binding.kind {
+                let name = match (member.take(), import.name.as_deref()) {
+                    (Some(name), None) => name,
+                    (None, Some(name)) => name.to_owned(),
+                    _ => return None,
+                };
+                if self.authority.retired_members.contains(name.as_str()) {
+                    return None;
+                }
+                file = self.authority.project_imports.get(&(file.id, id))?;
+                let ids = file.scopes.resolve(file.scopes.module_scope(), &name)?;
+                if ids.len() != 1 {
+                    return None;
+                }
+                id = ids[0];
+                before = file.parse.syntax_node().text_range().end();
+                continue;
+            }
+            if member.is_some() || !matches!(binding.kind, BindingKind::Assignment) {
+                return None;
+            }
+            let expression = self.expression_at(file, binding.value?)?;
+            return Some((file, binding.scope, expression, id));
         }
-        Some((binding.scope, expression, id))
     }
 
     fn callable_annotation_contract(
@@ -191,7 +232,7 @@ impl Walker<'_> {
         file: &FileInfo,
         scope: ScopeId,
         annotation: ast::Expr,
-        seen: &mut FxHashSet<BindingId>,
+        seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
         depth: usize,
         before: rustpy_core::TextSize,
     ) -> Option<Contract> {
@@ -199,9 +240,10 @@ impl Walker<'_> {
             return None;
         }
         match annotation.unparen() {
-            ast::Expr::Name(name) => {
-                let (scope, expression, id) = self.annotation_alias(file, scope, &name, before)?;
-                if !seen.insert(id) {
+            annotation @ (ast::Expr::Name(_) | ast::Expr::Attribute(_)) => {
+                let (file, scope, expression, id) =
+                    self.annotation_alias(file, scope, &annotation, before)?;
+                if !seen.insert((file.id, id)) {
                     return None;
                 }
                 self.callable_annotation_contract(
@@ -264,7 +306,7 @@ impl Walker<'_> {
         file: &FileInfo,
         scope: ScopeId,
         parameters: &ast::Expr,
-        seen: &mut FxHashSet<BindingId>,
+        seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
         depth: usize,
         before: rustpy_core::TextSize,
     ) -> bool {
@@ -274,39 +316,21 @@ impl Walker<'_> {
         match parameters.clone().unparen() {
             ast::Expr::List(_) => true,
             ast::Expr::Literal(literal) => literal.kind() == Some(SyntaxKind::ELLIPSIS),
-            ast::Expr::Name(name) => {
-                let Some((scope, expression, id)) =
-                    self.annotation_alias(file, scope, &name, before)
+            annotation @ (ast::Expr::Name(_) | ast::Expr::Attribute(_)) => {
+                let Some((file, scope, expression, id)) =
+                    self.annotation_alias(file, scope, &annotation, before)
                 else {
                     return false;
                 };
-                if !seen.insert(id) {
+                if !seen.insert((file.id, id)) {
                     return false;
                 }
                 if let ast::Expr::Call(call) = expression {
                     let Some(callee) = call.callee() else {
                         return false;
                     };
-                    let arguments: Vec<_> = call
-                        .arg_list()
-                        .into_iter()
-                        .flat_map(|list| list.args())
-                        .take(2)
-                        .collect();
-                    let [ast::AnyArg::Positional(argument)] = arguments.as_slice() else {
-                        return false;
-                    };
-                    let Some(ast::Expr::String(name)) = argument.expr().map(ast::Expr::unparen)
-                    else {
-                        return false;
-                    };
-                    if name.syntax().text_range().len() > rustpy_core::TextSize::new(4096) {
-                        return false;
-                    }
-                    matches!(
-                        rustpy_syntax::string_literal::string(&name.syntax().text().to_string()),
-                        Ok(rustpy_syntax::string_literal::Decoded::Text(_, _))
-                    ) && self.canonical_type_symbol(file, scope, &callee, &["ParamSpec"])
+                    self.canonical_type_symbol(file, scope, &callee, &["ParamSpec"])
+                        && Self::paramspec_arguments(&call)
                 } else {
                     self.callable_parameters(
                         file,
@@ -320,6 +344,68 @@ impl Walker<'_> {
             }
             _ => false,
         }
+    }
+
+    // CPython 3.12 ParamSpec(name, *, bound=None, covariant=False,
+    // contravariant=False). Admit only inert literal option values here.
+    fn paramspec_arguments(call: &ast::CallExpr) -> bool {
+        let arguments: Vec<_> = call
+            .arg_list()
+            .into_iter()
+            .flat_map(|list| list.args())
+            .take(5)
+            .collect();
+        let Some(ast::AnyArg::Positional(first)) = arguments.first() else {
+            return false;
+        };
+        if arguments.len() > 4 {
+            return false;
+        }
+        let Some(ast::Expr::String(name)) = first.expr().map(ast::Expr::unparen) else {
+            return false;
+        };
+        if name.syntax().text_range().len() > rustpy_core::TextSize::new(4096) {
+            return false;
+        }
+        if !matches!(
+            rustpy_syntax::string_literal::string(&name.syntax().text().to_string()),
+            Ok(rustpy_syntax::string_literal::Decoded::Text(_, _))
+        ) {
+            return false;
+        }
+        let mut seen = FxHashSet::default();
+        let mut covariant = false;
+        let mut contravariant = false;
+        for argument in arguments.iter().skip(1) {
+            let ast::AnyArg::Keyword(argument) = argument else {
+                return false;
+            };
+            let name = argument.name_text();
+            if !seen.insert(name.clone()) {
+                return false;
+            }
+            let Some(ast::Expr::Literal(value)) = argument.value().map(ast::Expr::unparen) else {
+                return false;
+            };
+            match name.as_str() {
+                "bound" if value.kind() == Some(SyntaxKind::NONE_KW) => {}
+                "covariant" | "contravariant"
+                    if matches!(
+                        value.kind(),
+                        Some(SyntaxKind::TRUE_KW | SyntaxKind::FALSE_KW)
+                    ) =>
+                {
+                    let enabled = value.kind() == Some(SyntaxKind::TRUE_KW);
+                    if name == "covariant" {
+                        covariant = enabled;
+                    } else {
+                        contravariant = enabled;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        !(covariant && contravariant)
     }
 
     fn type_arguments(subscript: &ast::SubscriptExpr) -> Option<Vec<ast::Expr>> {
@@ -836,6 +922,471 @@ impl Walker<'_> {
         None
     }
 
+    fn context_instance_class<'a>(
+        &'a self,
+        file: &'a FileInfo,
+        id: BindingId,
+        seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
+    ) -> Option<(&'a FileInfo, ast::ClassDef, bool)> {
+        if seen.len() >= 16 || !seen.insert((file.id, id)) {
+            return None;
+        }
+        let binding = file.scopes.binding(id);
+        if matches!(binding.kind, BindingKind::Param) {
+            let scope = file.scopes.scope(binding.scope).parent?;
+            let annotation = self.expression_at(file, binding.annotation?)?;
+            if !matches!(annotation, ast::Expr::String(_))
+                && !Self::annotations_deferred(file)
+                && Self::unknown_annotation_class(file, scope)
+            {
+                return None;
+            }
+            return self
+                .annotated_receiver_class(file, scope, annotation, 0)
+                .map(|(file, class)| (file, class, false));
+        }
+        if !matches!(binding.kind, BindingKind::Assignment) {
+            return None;
+        }
+        match self.expression_at(file, binding.value?)? {
+            ast::Expr::Call(call) => {
+                let ast::Expr::Name(name) = call.callee()?.unparen() else {
+                    return None;
+                };
+                let ids =
+                    self.value_binding_ids(file, binding.scope, &name, binding.range.start())?;
+                if ids.len() != 1 {
+                    return None;
+                }
+                let empty_arguments = call
+                    .arg_list()
+                    .is_none_or(|arguments| arguments.args().next().is_none());
+                self.class_from_binding(file, ids[0], None, &mut FxHashSet::default())
+                    .map(|(file, class)| (file, class, empty_arguments))
+            }
+            ast::Expr::Name(name) => {
+                let ids =
+                    self.value_binding_ids(file, binding.scope, &name, binding.range.start())?;
+                if ids.len() != 1 {
+                    return None;
+                }
+                self.context_instance_class(file, ids[0], seen)
+            }
+            _ => None,
+        }
+    }
+
+    fn context_mro<'a>(
+        &'a self,
+        context: &ast::Expr,
+        state: &State,
+    ) -> Option<(Vec<KnownClass<'a>>, bool)> {
+        let (name, inline) = match context.clone().unparen() {
+            ast::Expr::Name(name) => (name, false),
+            ast::Expr::Call(call) => {
+                if call
+                    .arg_list()
+                    .is_some_and(|arguments| arguments.args().next().is_some())
+                {
+                    return None;
+                }
+                let ast::Expr::Name(name) = call.callee()?.unparen() else {
+                    return None;
+                };
+                (name, true)
+            }
+            _ => return None,
+        };
+        let ids = if let Some(reaches) = self.reaching_name(&name.name_text(), state) {
+            if reaches.is_empty()
+                || reaches
+                    .iter()
+                    .any(|reach| reach.binding.is_none() || !reach.preds.is_empty())
+            {
+                return None;
+            }
+            reaches
+                .iter()
+                .filter_map(|reach| reach.binding)
+                .take(17)
+                .collect::<Vec<_>>()
+        } else {
+            self.file
+                .scopes
+                .resolve(self.scope, &name.name_text())?
+                .iter()
+                .copied()
+                .take(17)
+                .collect()
+        };
+        if ids.is_empty() || ids.len() > 16 {
+            return None;
+        }
+        let mut result: Option<Vec<KnownClass<'a>>> = None;
+        let mut exact = true;
+        for id in ids {
+            let (file, class, constructed) = if inline {
+                let (file, class) =
+                    self.class_from_binding(self.file, id, None, &mut FxHashSet::default())?;
+                (file, class, true)
+            } else {
+                self.context_instance_class(self.file, id, &mut FxHashSet::default())?
+            };
+            let mro = self.class_mro(file, class, &mut FxHashSet::default(), &mut 0)?;
+            if mro.iter().any(|class| {
+                !class.intrinsic
+                    && !class
+                        .file
+                        .scopes
+                        .bindings_in(class.scope, "__new__")
+                        .is_empty()
+            }) {
+                return None;
+            }
+            if result.as_ref().is_some_and(|previous| {
+                previous
+                    .iter()
+                    .map(KnownClass::identity)
+                    .ne(mro.iter().map(KnownClass::identity))
+            }) {
+                return None;
+            }
+            exact &= constructed && self.inert_context_initializer(&mro);
+            result = Some(mro);
+        }
+        result.map(|mro| (mro, exact))
+    }
+
+    // Exact construction must not expose the newly allocated object to
+    // opaque initializer code that can change __class__ or exit dispatch.
+    // Known default object initialization and a sole pass body are inert.
+    fn inert_context_initializer(&self, mro: &[KnownClass<'_>]) -> bool {
+        for class in mro {
+            if class.intrinsic {
+                return true;
+            }
+            let ids = class.file.scopes.bindings_in(class.scope, "__init__");
+            if ids.is_empty() {
+                continue;
+            }
+            if ids.len() != 1 || self.authority.retired_members.contains("__init__") {
+                return false;
+            }
+            let binding = class.file.scopes.binding(ids[0]);
+            if !matches!(binding.kind, BindingKind::Function) {
+                return false;
+            }
+            let Some(function) = node_at(
+                &class.file.parse.syntax_node(),
+                binding.node_range,
+                SyntaxKind::FUNC_DEF,
+            )
+            .and_then(ast::FuncDef::cast) else {
+                return false;
+            };
+            if function.is_async() || function.decorators().next().is_some() {
+                return false;
+            }
+            let statements: Vec<_> = function
+                .body()
+                .into_iter()
+                .flat_map(|body| body.statements())
+                .take(2)
+                .collect();
+            return matches!(statements.as_slice(), [ast::Stmt::Pass(_)]);
+        }
+        false
+    }
+
+    // The implicit ordinary exit invocation supplies self and three
+    // exception arguments. A constant body alone cannot rule out binding
+    // TypeError from an incompatible signature.
+    fn ordinary_exit_accepts_arguments(function: &ast::FuncDef) -> bool {
+        let parameters: Vec<_> = function
+            .params()
+            .into_iter()
+            .flat_map(|parameters| parameters.params())
+            .take(17)
+            .collect();
+        if parameters.len() > 16 {
+            return false;
+        }
+        let mut required = 0;
+        let mut positional = 0;
+        let mut keyword_only = false;
+        let mut variadic = false;
+        for parameter in parameters {
+            match parameter {
+                ast::AnyParam::Plain(parameter) => {
+                    if keyword_only {
+                        if parameter.default().is_none() {
+                            return false;
+                        }
+                    } else {
+                        positional += 1;
+                        if parameter.default().is_none() {
+                            required += 1;
+                        }
+                    }
+                }
+                ast::AnyParam::Star(_) => {
+                    variadic = true;
+                    keyword_only = true;
+                }
+                ast::AnyParam::StarSep(_) => keyword_only = true,
+                ast::AnyParam::StarStar(_) | ast::AnyParam::Slash(_) => {}
+            }
+        }
+        required <= 4 && (variadic || positional >= 4)
+    }
+
+    fn context_literal_suppression(
+        &self,
+        mro: &[KnownClass<'_>],
+        member: &str,
+        async_with: bool,
+    ) -> ContextSuppression {
+        for class in mro {
+            if class.intrinsic {
+                continue;
+            }
+            let ids = class.file.scopes.bindings_in(class.scope, member);
+            if ids.is_empty() {
+                continue;
+            }
+            if ids.len() != 1 {
+                return ContextSuppression::Unknown;
+            }
+            let binding = class.file.scopes.binding(ids[0]);
+            if !matches!(binding.kind, BindingKind::Function) {
+                return ContextSuppression::Unknown;
+            }
+            let Some(function) = node_at(
+                &class.file.parse.syntax_node(),
+                binding.node_range,
+                SyntaxKind::FUNC_DEF,
+            )
+            .and_then(ast::FuncDef::cast) else {
+                return ContextSuppression::Unknown;
+            };
+            if function.decorators().next().is_some()
+                || function.is_async() != async_with
+                || !Self::ordinary_exit_accepts_arguments(&function)
+            {
+                return ContextSuppression::Unknown;
+            }
+            let statements: Vec<_> = function
+                .body()
+                .into_iter()
+                .flat_map(|body| body.statements())
+                .take(2)
+                .collect();
+            let [ast::Stmt::Return(statement)] = statements.as_slice() else {
+                return ContextSuppression::Unknown;
+            };
+            return match statement.value().map(ast::Expr::unparen) {
+                Some(ast::Expr::Literal(value)) if value.kind() == Some(SyntaxKind::FALSE_KW) => {
+                    ContextSuppression::False
+                }
+                Some(ast::Expr::Literal(value)) if value.kind() == Some(SyntaxKind::TRUE_KW) => {
+                    ContextSuppression::True
+                }
+                _ => ContextSuppression::Unknown,
+            };
+        }
+        ContextSuppression::Unknown
+    }
+
+    fn suppress_call(
+        &self,
+        file: &FileInfo,
+        scope: ScopeId,
+        context: ast::Expr,
+        before: rustpy_core::TextSize,
+        seen: &mut FxHashSet<BindingId>,
+    ) -> Option<(ast::CallExpr, ScopeId)> {
+        match context.unparen() {
+            ast::Expr::Call(call) => Some((call, scope)),
+            ast::Expr::Name(name) => {
+                let ids = self.value_binding_ids(file, scope, &name, before)?;
+                if ids.len() != 1 || seen.len() >= 16 || !seen.insert(ids[0]) {
+                    return None;
+                }
+                let binding = file.scopes.binding(ids[0]);
+                if !matches!(binding.kind, BindingKind::Assignment) {
+                    return None;
+                }
+                self.suppress_call(
+                    file,
+                    binding.scope,
+                    self.expression_at(file, binding.value?)?,
+                    binding.range.start(),
+                    seen,
+                )
+            }
+            _ => None,
+        }
+    }
+
+    fn canonical_suppress_exceptions(&self, context: &ast::Expr) -> Option<Vec<SmolStr>> {
+        let (call, scope) = self.suppress_call(
+            self.file,
+            self.scope,
+            context.clone(),
+            context.syntax().text_range().start(),
+            &mut FxHashSet::default(),
+        )?;
+        let (name, member) = match call.callee()?.unparen() {
+            ast::Expr::Name(name) => (name, None),
+            ast::Expr::Attribute(attribute) => {
+                let ast::Expr::Name(name) = attribute.object()?.unparen() else {
+                    return None;
+                };
+                (name, Some(attribute.attr_text()))
+            }
+            _ => return None,
+        };
+        let ids =
+            self.value_binding_ids(self.file, scope, &name, call.syntax().text_range().start())?;
+        if ids.len() != 1 || self.authority.retired_members.contains("suppress") {
+            return None;
+        }
+        let binding = self.file.scopes.binding(ids[0]);
+        let BindingKind::Import(import) = &binding.kind else {
+            return None;
+        };
+        if !matches!(
+            (member.as_deref(), import.name.as_deref()),
+            (Some("suppress"), None) | (None, Some("suppress"))
+        ) {
+            return None;
+        }
+        let target = self
+            .authority
+            .project_imports
+            .get(&(self.file.id, ids[0]))?;
+        if !target.is_stub
+            || target.module_name.as_deref() != Some("contextlib")
+            || target.path != std::path::Path::new("<typeshed>/contextlib.pyi")
+        {
+            return None;
+        }
+        let arguments: Vec<_> = call
+            .arg_list()
+            .into_iter()
+            .flat_map(|arguments| arguments.args())
+            .take(17)
+            .collect();
+        if arguments.len() > 16 {
+            return None;
+        }
+        let mut names = Vec::new();
+        for argument in arguments {
+            let ast::AnyArg::Positional(argument) = argument else {
+                return None;
+            };
+            let ast::Expr::Name(name) = argument.expr()?.unparen() else {
+                return None;
+            };
+            if name
+                .name_token()
+                .is_some_and(|token| self.info.refs.contains_key(&token.text_range().start()))
+            {
+                // Captured unknown prepared mappings/lexical bindings cannot
+                // be substituted with builtin exception spelling.
+                return None;
+            }
+            let name = name.name_text();
+            // Deliberately finite builtin exception identities; shadowing or
+            // star imports removes the canonical proof, never name-only trust.
+            if !matches!(
+                name.as_str(),
+                "BaseException"
+                    | "SystemExit"
+                    | "KeyboardInterrupt"
+                    | "GeneratorExit"
+                    | "Exception"
+                    | "RuntimeError"
+                    | "ValueError"
+                    | "TypeError"
+                    | "NameError"
+                    | "UnboundLocalError"
+                    | "KeyError"
+                    | "IndexError"
+                    | "LookupError"
+                    | "OSError"
+                    | "ZeroDivisionError"
+                    | "ArithmeticError"
+                    | "AssertionError"
+                    | "StopIteration"
+            ) || self.file.scopes.resolve(scope, &name).is_some()
+                || self
+                    .file
+                    .scopes
+                    .scopes
+                    .iter()
+                    .any(|scope| !scope.star_imports.is_empty())
+            {
+                return None;
+            }
+            names.push(SmolStr::new(name));
+        }
+        Some(names)
+    }
+
+    pub(super) fn context_declared_contract(
+        &self,
+        context: &ast::Expr,
+        state: &State,
+        async_with: bool,
+    ) -> ContextContract {
+        if !async_with {
+            if let Some(exceptions) = self.canonical_suppress_exceptions(context) {
+                return ContextContract {
+                    entry_terminal: false,
+                    exit_terminal: false,
+                    suppression: ContextSuppression::Exceptions(exceptions),
+                    exit_may_raise: false,
+                };
+            }
+        }
+        let Some((mro, exact_receiver)) = self.context_mro(context, state) else {
+            return ContextContract::default();
+        };
+        let entry = if async_with {
+            "__aenter__"
+        } else {
+            "__enter__"
+        };
+        let exit = if async_with { "__aexit__" } else { "__exit__" };
+        let (file, class) = (mro[0].file, mro[0].scope);
+        let class = node_at(
+            &file.parse.syntax_node(),
+            file.scopes.scope(class).range,
+            SyntaxKind::CLASS_DEF,
+        )
+        .and_then(ast::ClassDef::cast);
+        let Some(class) = class else {
+            return ContextContract::default();
+        };
+        let suppression = if !exact_receiver || self.authority.retired_members.contains(exit) {
+            ContextSuppression::Unknown
+        } else {
+            self.context_literal_suppression(&mro, exit, async_with)
+        };
+        let exit_may_raise = matches!(suppression, ContextSuppression::Unknown);
+        ContextContract {
+            entry_terminal: self
+                .receiver_method_contract(file, class.clone(), entry, true)
+                .is_some_and(|contract| contract.terminates(async_with)),
+            exit_terminal: self
+                .receiver_method_contract(file, class, exit, true)
+                .is_some_and(|contract| contract.terminates(async_with)),
+            suppression,
+            exit_may_raise,
+        }
+    }
+
     fn method_contract(
         &self,
         file: &FileInfo,
@@ -1007,6 +1558,75 @@ impl Walker<'_> {
         None
     }
 
+    // Narrow captured-source metaclass producer. No live inference or imports.
+    // Only the exact single metaclass keyword and a direct unchanged type base
+    // are admitted; inherited/dynamic metaclass selection remains unknown.
+    fn direct_metaclass_constructor_contract(
+        &self,
+        file: &FileInfo,
+        class: &ast::ClassDef,
+        seen: &mut FxHashSet<(rustpy_core::FileId, BindingId)>,
+    ) -> Option<Contract> {
+        let scope = self.class_shape(file, class)?;
+        let defining = file.scopes.scope(scope).parent?;
+        let mut arguments = class.arguments()?.args();
+        let ast::AnyArg::Keyword(meta) = arguments.next()? else {
+            return None;
+        };
+        if meta.name_text() != "metaclass" || arguments.next().is_some() {
+            return None;
+        }
+        let (name, member) = match meta.value()?.unparen() {
+            ast::Expr::Name(name) => (name, None),
+            ast::Expr::Attribute(attribute) => {
+                let ast::Expr::Name(name) = attribute.object()?.unparen() else {
+                    return None;
+                };
+                (name, Some(attribute.attr_text()))
+            }
+            _ => return None,
+        };
+        let ids = self.value_binding_ids(file, defining, &name, class.text_range().start())?;
+        if ids.len() != 1 {
+            return None;
+        }
+        let (meta_file, meta_class) =
+            self.class_from_binding(file, ids[0], member.as_deref(), seen)?;
+        let meta_scope = self.class_shape(meta_file, &meta_class)?;
+        let outer = meta_file.scopes.scope(meta_scope).parent?;
+        let mut bases = meta_class.arguments()?.args();
+        let ast::AnyArg::Positional(base) = bases.next()? else {
+            return None;
+        };
+        let ast::Expr::Name(base) = base.expr()?.unparen() else {
+            return None;
+        };
+        if bases.next().is_some()
+            || base.name_text() != "type"
+            || meta_file.scopes.resolve(outer, "type").is_some()
+            || meta_file
+                .scopes
+                .scopes
+                .iter()
+                .any(|scope| !scope.star_imports.is_empty())
+            || self.authority.retired_members.contains("type")
+        {
+            return None;
+        }
+        // Namespace factories may replace the selected __call__ or its annotation.
+        for member in ["__prepare__", "__new__", "__init__", "__init_subclass__"] {
+            if self.authority.retired_members.contains(member)
+                || !meta_file.scopes.bindings_in(meta_scope, member).is_empty()
+            {
+                return None;
+            }
+        }
+        match self.method_contract(meta_file, meta_scope, "__call__", seen)? {
+            Contract::Sync => Some(Contract::Sync),
+            Contract::Async => None,
+        }
+    }
+
     pub(super) fn declared_constructor_contract(
         &self,
         file: &FileInfo,
@@ -1019,6 +1639,13 @@ impl Walker<'_> {
             SyntaxKind::CLASS_DEF,
         )
         .and_then(ast::ClassDef::cast)?;
+        if class.arguments().is_some_and(|arguments| {
+            arguments
+                .keywords()
+                .any(|keyword| keyword.name_text() == "metaclass")
+        }) {
+            return self.direct_metaclass_constructor_contract(file, &class, seen);
+        }
         let mro = self.class_mro(file, class, &mut FxHashSet::default(), &mut 0)?;
         let custom_new = mro.iter().any(|class| {
             !class.intrinsic

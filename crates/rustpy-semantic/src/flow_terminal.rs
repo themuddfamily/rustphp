@@ -549,6 +549,17 @@ impl Walker<'_> {
         answer
     }
 
+    /// Captured at context acquisition, before target stores/body mutations.
+    /// No implicit Call node or terminal callpoint is fabricated.
+    pub(super) fn context_contract(
+        &self,
+        context: &ast::Expr,
+        state: &State,
+        async_with: bool,
+    ) -> ContextContract {
+        self.context_declared_contract(context, state, async_with)
+    }
+
     pub(super) fn is_terminal_call(&self, expr: &ast::Expr, st: &State) -> bool {
         let (expression, awaited) = match expr.clone().unparen() {
             ast::Expr::Await(expression) => {

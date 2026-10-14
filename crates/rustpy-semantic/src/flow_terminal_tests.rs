@@ -683,3 +683,232 @@ fn typed_and_inline_method_receivers_preserve_unknown_authority() {
         "from typing import NoReturn\nclass C:\n    def stop(self)->NoReturn:\n        raise RuntimeError\ndef f():\n    c=C()\n    halt=c.stop\n    halt=lambda:None\n    marker=1\n    halt()\n    marker\n",
     ] { declared_contract_tail(source,&[],true); }
 }
+
+#[test]
+fn imported_callable_annotations_preserve_binding_and_dependency_authority() {
+    for module in [
+        "from typing import Callable,NoReturn\nStop=Callable[[],NoReturn]\nStop=int\n",
+        "from typing import Callable,NoReturn\nif flag:\n    Stop=Callable[[],NoReturn]\n",
+        "from other import Stop\n",
+    ] {
+        declared_contract_tail(
+            "from contracts import Stop\ndef f(stop:Stop):\n    marker=1\n    stop()\n    marker\n",
+            &[
+                ("contracts", module),
+                ("other", "from contracts import Stop\n"),
+            ],
+            true,
+        );
+    }
+    declared_contract_tail("import contracts as c\nc.Stop=int\ndef f(stop:c.Stop):\n    marker=1\n    stop()\n    marker\n",&[("contracts","from typing import Callable,NoReturn\nStop=Callable[[],NoReturn]\n")],true);
+}
+#[test]
+fn paramspec_options_do_not_authorize_unknown_arguments() {
+    for options in [
+        "covariant=True,contravariant=True",
+        "covariant=flag",
+        "bound=factory()",
+        "unknown=True",
+        "covariant=True,covariant=False",
+        "**options",
+    ] {
+        declared_contract_tail(&format!("from typing import Callable,NoReturn,ParamSpec\nP=ParamSpec('P',{options})\ndef f(stop:Callable[P,NoReturn]):\n    marker=1\n    stop()\n    marker\n"),&[],true);
+    }
+}
+
+fn captured_context_metadata(source: &str) -> ContextContract {
+    let directory = tempdir::TempDir::new("rustpy-context-contract-authority").unwrap();
+    let path = directory.path().join("main.py");
+    std::fs::write(&path, source).unwrap();
+    let db = Analysis::for_project(directory.path());
+    let file = db.file_for_path(&path).unwrap();
+    let function = file
+        .parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::FuncDef::cast)
+        .find(|function| function.name().is_some_and(|name| name.text() == "f"))
+        .unwrap();
+    let scope = file
+        .scopes
+        .scope_for_node(function.syntax().text_range())
+        .unwrap();
+    let mut walker = Walker::new(&file, scope, terminal::Authority::captured(&db, &file));
+    let mut state = State::default();
+    for statement in function.body().unwrap().statements() {
+        if let ast::Stmt::With(with) = &statement {
+            let context = with.items().next().unwrap().context_expr().unwrap();
+            walker.visit(context.syntax(), &mut state).unwrap();
+            return walker.context_contract(&context, &state, function.is_async());
+        }
+        state = walker.stmt(&statement, state).unwrap();
+    }
+    panic!("actual context statement missing");
+}
+#[test]
+fn context_contract_captures_entry_exit_and_literal_suppression() {
+    for (value, expected) in [
+        ("False", ContextSuppression::False),
+        ("True", ContextSuppression::True),
+    ] {
+        let source=format!("class C:\n    def __enter__(self):\n        return self\n    def __exit__(self,*args):\n        return {value}\ndef f():\n    with C():\n        pass\n");
+        let contract = captured_context_metadata(&source);
+        assert!(!contract.entry_terminal && !contract.exit_terminal);
+        assert_eq!(contract.suppression, expected);
+    }
+    let contract=captured_context_metadata("from typing import NoReturn\nclass C:\n    def __enter__(self)->NoReturn:\n        raise RuntimeError\n    def __exit__(self,*args)->NoReturn:\n        raise RuntimeError\ndef f():\n    with C():\n        pass\n");
+    assert!(contract.entry_terminal && contract.exit_terminal);
+    let contract=captured_context_metadata("from typing import NoReturn\nclass C:\n    async def __aenter__(self)->NoReturn:\n        raise RuntimeError\n    async def __aexit__(self,*args):\n        return False\nasync def f():\n    ctx=C()\n    alias=ctx\n    async with alias:\n        pass\n");
+    assert!(contract.entry_terminal);
+    assert_eq!(contract.suppression, ContextSuppression::False);
+}
+#[test]
+fn context_contract_refuses_class_object_receiver_and_changed_members() {
+    for body in [
+        "    with C:\n        pass\n",
+        "    ctx=C()\n    ctx.__exit__=lambda *args:True\n    with ctx:\n        pass\n",
+    ] {
+        let contract=captured_context_metadata(&format!("from typing import NoReturn\nclass C:\n    def __enter__(self)->NoReturn:\n        raise RuntimeError\n    def __exit__(self,*args):\n        return False\ndef f():\n{body}"));
+        if body.contains("with C:") {
+            assert_eq!(contract, ContextContract::default());
+        } else {
+            assert_eq!(contract.suppression, ContextSuppression::Unknown);
+        }
+    }
+}
+#[test]
+fn contextlib_suppress_uses_captured_canonical_and_builtin_exception_identity() {
+    let contract=captured_context_metadata("from contextlib import suppress\ndef f():\n    with suppress(ValueError,RuntimeError):\n        pass\n");
+    assert_eq!(
+        contract.suppression,
+        ContextSuppression::Exceptions(vec![
+            SmolStr::new("ValueError"),
+            SmolStr::new("RuntimeError")
+        ])
+    );
+    for prefix in [
+        "ValueError=object()\n",
+        "def suppress(*args):\n    return object()\n",
+    ] {
+        let contract=captured_context_metadata(&format!("from contextlib import suppress\n{prefix}def f():\n    with suppress(ValueError):\n        pass\n"));
+        assert_eq!(contract.suppression, ContextSuppression::Unknown);
+    }
+}
+
+#[test]
+fn captured_suppression_preserves_base_exception_family_identity() {
+    for name in [
+        "Exception",
+        "BaseException",
+        "SystemExit",
+        "KeyboardInterrupt",
+        "GeneratorExit",
+    ] {
+        let contract = captured_context_metadata(&format!(
+            "from contextlib import suppress\ndef f():\n    with suppress({name}):\n        pass\n"
+        ));
+        assert_eq!(
+            contract.suppression,
+            ContextSuppression::Exceptions(vec![SmolStr::new(name)])
+        );
+        assert!(!contract.exit_may_raise);
+    }
+    let contract=captured_context_metadata("from contextlib import suppress\nSystemExit=object()\ndef f():\n    with suppress(SystemExit):\n        pass\n");
+    assert_eq!(contract.suppression, ContextSuppression::Unknown);
+    assert!(contract.exit_may_raise);
+}
+#[test]
+fn captured_exit_exception_edge_requires_compatible_literal_method() {
+    for (method, known) in [
+        (
+            "    def __exit__(self,*args):\n        return False\n",
+            true,
+        ),
+        ("    def __exit__(self,a,b,c):\n        return True\n", true),
+        ("    def __exit__(self):\n        return False\n", false),
+        (
+            "    def __exit__(self,*args,required):\n        return False\n",
+            false,
+        ),
+        (
+            "    def __exit__(self,*args):\n        return flag\n",
+            false,
+        ),
+    ] {
+        let contract=captured_context_metadata(&format!("class C:\n    def __enter__(self):\n        return self\n{method}def f():\n    with C():\n        pass\n"));
+        assert_eq!(
+            contract.exit_may_raise, !known,
+            "literal body cannot remove argument-binding/unknown invocation exceptions: {method}"
+        );
+        if !known {
+            assert_eq!(contract.suppression, ContextSuppression::Unknown);
+        }
+    }
+}
+
+fn captured_typed_context_metadata(source: &str) -> ContextContract {
+    let directory = tempdir::TempDir::new("rustpy-typed-context-authority").unwrap();
+    let path = directory.path().join("main.py");
+    std::fs::write(&path, source).unwrap();
+    let db = Analysis::for_project(directory.path());
+    let file = db.file_for_path(&path).unwrap();
+    let function = file
+        .parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::FuncDef::cast)
+        .find(|function| function.name().is_some_and(|name| name.text() == "f"))
+        .unwrap();
+    let scope = file
+        .scopes
+        .scope_for_node(function.syntax().text_range())
+        .unwrap();
+    let mut walker = Walker::new(&file, scope, terminal::Authority::captured(&db, &file));
+    let mut state = State::default();
+    // Same parameter binding setup as the maintained flow analyze() route.
+    for parameter in function
+        .params()
+        .into_iter()
+        .flat_map(|parameters| parameters.params())
+    {
+        if let Some(name) = parameter.name() {
+            walker.bind_at(&mut state, name.text_range().start());
+        }
+    }
+    for statement in function.body().unwrap().statements() {
+        if let ast::Stmt::With(with) = &statement {
+            let context = with.items().next().unwrap().context_expr().unwrap();
+            walker.visit(context.syntax(), &mut state).unwrap();
+            return walker.context_contract(&context, &state, function.is_async());
+        }
+        state = walker.stmt(&statement, state).unwrap();
+    }
+    panic!("actual context statement missing");
+}
+#[test]
+fn typed_context_parameters_and_aliases_do_not_borrow_base_exit_body() {
+    let classes="class C:\n    def __enter__(self):\n        return self\n    def __exit__(self,*args):\n        return False\nclass D(C):\n    def __exit__(self,*args):\n        raise RuntimeError\n";
+    for body in [
+        "    with ctx:\n        pass\n",
+        "    alias=ctx\n    with alias:\n        pass\n",
+    ] {
+        let contract = captured_typed_context_metadata(&format!("{classes}def f(ctx:C):\n{body}"));
+        assert_eq!(contract.suppression, ContextSuppression::Unknown);
+        assert!(contract.exit_may_raise);
+    }
+}
+#[test]
+fn opaque_initializer_cannot_prove_exact_exit_body() {
+    for initializer in [
+        "    def __init__(self):\n        hand_to_helper(self)\n",
+        "    def __init__(self):\n        self.__class__=Other\n",
+    ] {
+        let source=format!("class C:\n{initializer}    def __enter__(self):\n        return self\n    def __exit__(self,*args):\n        return False\ndef f():\n    ctx=C()\n    alias=ctx\n    with alias:\n        pass\n");
+        let contract = captured_context_metadata(&source);
+        assert_eq!(contract.suppression, ContextSuppression::Unknown);
+        assert!(contract.exit_may_raise);
+    }
+    let contract=captured_context_metadata("class C:\n    def __init__(self):\n        pass\n    def __enter__(self):\n        return self\n    def __exit__(self,*args):\n        return False\ndef f():\n    ctx=C()\n    alias=ctx\n    with alias:\n        pass\n");
+    assert_eq!(contract.suppression, ContextSuppression::False);
+    assert!(!contract.exit_may_raise);
+}

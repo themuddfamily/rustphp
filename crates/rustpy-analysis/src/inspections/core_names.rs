@@ -51,6 +51,21 @@ enum ExitReason {
     Continue(TextSize),
     Return,
     Raise,
+    KnownRaise(TextSize),
+}
+
+fn is_raise(reason: ExitReason) -> bool {
+    matches!(reason, ExitReason::Raise | ExitReason::KnownRaise(_))
+}
+fn exception_matches(raised: &str, caught: &str) -> bool {
+    raised == caught
+        || caught == "BaseException"
+        || caught == "Exception"
+            && !matches!(
+                raised,
+                "BaseException" | "SystemExit" | "KeyboardInterrupt" | "GeneratorExit"
+            )
+        || caught == "LookupError" && matches!(raised, "KeyError" | "IndexError")
 }
 
 fn merge_completion(
@@ -300,15 +315,24 @@ fn constant_comparison(left: &ast::Expr, operator: &str, right: &ast::Expr) -> O
         _ => return None,
     })
 }
+fn decoded_string_truth(string: &ast::StringExpr) -> Option<bool> {
+    if usize::from(string.syntax().text_range().len()) > 1024 {
+        return None;
+    }
+    use rustpy_syntax::string_literal::{self, Decoded};
+    match string_literal::string(&string.raw_text()).ok()? {
+        Decoded::Text(text, _) => Some(!text.is_empty()),
+        Decoded::Bytes(bytes) => Some(!bytes.is_empty()),
+        Decoded::SurrogateText(points, _) => Some(!points.is_empty()),
+    }
+}
 fn statically_empty(expression: &ast::Expr) -> bool {
     match expression.clone().unparen() {
         ast::Expr::Tuple(tuple) => tuple.elements().next().is_none(),
         ast::Expr::List(list) => list.elements().next().is_none(),
         ast::Expr::Set(set) => set.elements().next().is_none(),
         ast::Expr::Dict(dict) => dict.items().next().is_none() && dict.unpacks().next().is_none(),
-        ast::Expr::String(string) => {
-            usize::from(string.syntax().text_range().len()) <= 1024 && string.value().is_empty()
-        }
+        ast::Expr::String(string) => decoded_string_truth(&string) == Some(false),
         _ => false,
     }
 }
@@ -336,7 +360,7 @@ fn static_truth_at(condition: Option<ast::Expr>, depth: usize) -> Option<bool> {
         }
         ast::Expr::Not(not) => static_truth_at(not.operand(), depth + 1).map(|truth| !truth),
         ast::Expr::String(string) if usize::from(string.syntax().text_range().len()) <= 1024 => {
-            Some(!string.value().is_empty())
+            decoded_string_truth(&string)
         }
         _ => None,
     }
@@ -828,7 +852,9 @@ impl Unbound<'_, '_> {
         let mut cur = st?;
         // Preserve the state BEFORE the operation can fail. Compound try owns
         // its own predecessors, rather than fabricating an exception at entry.
-        if self.operation_may_raise(s, &cur) {
+        if !matches!(s, ast::Stmt::Raise(raise) if rustpy_semantic::flow::raised_exception_name_with_db(self.inf.db, self.file, raise).is_some())
+            && self.operation_may_raise(s, &cur)
+        {
             merge_completion(&mut self.abrupt, ExitReason::Raise, cur.clone());
         }
         match s {
@@ -899,7 +925,18 @@ impl Unbound<'_, '_> {
                         return None;
                     }
                 }
-                merge_completion(&mut self.abrupt, ExitReason::Raise, cur);
+                let reason = if rustpy_semantic::flow::raised_exception_name_with_db(
+                    self.inf.db,
+                    self.file,
+                    r,
+                )
+                .is_some()
+                {
+                    ExitReason::KnownRaise(r.syntax().text_range().start())
+                } else {
+                    ExitReason::Raise
+                };
+                merge_completion(&mut self.abrupt, reason, cur);
                 return None;
             }
             ast::Stmt::Break(_) => {
@@ -968,22 +1005,7 @@ impl Unbound<'_, '_> {
             ast::Stmt::While(w) => return self.while_stmt(w, cur),
             ast::Stmt::For(f) => return self.for_stmt(f, cur),
             ast::Stmt::Try(t) => return self.try_stmt(t, cur),
-            ast::Stmt::With(w) => {
-                for item in w.items() {
-                    if let Some(c) = item.context_expr() {
-                        if !self.expr(c.syntax(), &mut cur) {
-                            return None;
-                        }
-                    }
-                    merge_completion(&mut self.abrupt, ExitReason::Raise, cur.clone());
-                    if let Some(t) = item.target() {
-                        if !self.target(&t, &mut cur) {
-                            return None;
-                        }
-                    }
-                }
-                return self.block(w.body(), Some(cur), true);
-            }
+            ast::Stmt::With(w) => return self.with_stmt(w, cur),
             ast::Stmt::FuncDef(f) => {
                 let decorators: Vec<_> = f
                     .decorators()
@@ -1181,10 +1203,128 @@ impl Unbound<'_, '_> {
         meet(normal, breaks)
     }
 
+    fn with_stmt(&mut self, statement: &ast::WithStmt, state: Vec<bool>) -> Flow {
+        use rustpy_semantic::flow::{self, ContextContract, ContextSuppression};
+        let outside = std::mem::take(&mut self.abrupt);
+        let mut entered: Vec<ContextContract> = Vec::new();
+        let mut paths: Vec<(Option<ExitReason>, Vec<bool>, Vec<ContextContract>)> = Vec::new();
+        let mut normal = Some(state);
+        for item in statement.items() {
+            let Some(mut current) = normal.take() else {
+                break;
+            };
+            let Some(context) = item.context_expr() else {
+                normal = Some(current);
+                continue;
+            };
+            let evaluation_prefix = entered.clone();
+            let evaluated = self.expr(context.syntax(), &mut current);
+            for (reason, failed) in std::mem::take(&mut self.abrupt) {
+                paths.push((Some(reason), failed, evaluation_prefix.clone()));
+            }
+            if !evaluated {
+                break;
+            }
+            let contract = flow::context_contract_with_db(self.inf.db, self.file, &context);
+            paths.push((Some(ExitReason::Raise), current.clone(), entered.clone()));
+            if contract.entry_terminal {
+                break;
+            }
+            entered.push(contract);
+            let target_completed = item
+                .target()
+                .is_none_or(|target| self.target(&target, &mut current));
+            for (reason, failed) in std::mem::take(&mut self.abrupt) {
+                paths.push((Some(reason), failed, entered.clone()));
+            }
+            if !target_completed {
+                break;
+            }
+            normal = Some(current);
+        }
+        if let Some(current) = normal {
+            if let Some(end) = self.block(statement.body(), Some(current), true) {
+                paths.push((None, end, entered.clone()));
+            }
+            for (reason, failed) in std::mem::take(&mut self.abrupt) {
+                paths.push((Some(reason), failed, entered.clone()));
+            }
+        }
+        let mut normal = None;
+        let mut outputs = HashMap::new();
+        for (reason, state, contexts) in paths {
+            let mut reasons = vec![reason];
+            for contract in contexts.iter().rev() {
+                let mut next = Vec::new();
+                for reason in reasons {
+                    if contract.exit_terminal {
+                        next.push(Some(ExitReason::Raise));
+                        continue;
+                    }
+                    if contract.exit_may_raise {
+                        next.push(Some(ExitReason::Raise));
+                    }
+                    if reason.is_some_and(is_raise) {
+                        let suppress = match &contract.suppression {
+                            ContextSuppression::False => Some(false),
+                            ContextSuppression::True => Some(true),
+                            ContextSuppression::Unknown => None,
+                            ContextSuppression::Exceptions(names) => match reason {
+                                Some(ExitReason::KnownRaise(point)) => {
+                                    flow::raised_exception_name_at_with_db(
+                                        self.inf.db,
+                                        self.file,
+                                        point,
+                                    )
+                                    .map(|raised| {
+                                        names
+                                            .iter()
+                                            .any(|caught| exception_matches(&raised, caught))
+                                    })
+                                }
+                                _ => None,
+                            },
+                        };
+                        if suppress != Some(false) {
+                            next.push(None);
+                        }
+                        if suppress != Some(true) {
+                            next.push(reason);
+                        }
+                    } else {
+                        next.push(reason);
+                    }
+                }
+                let mut unique = Vec::new();
+                for reason in next {
+                    if !unique.contains(&reason) {
+                        unique.push(reason);
+                    }
+                }
+                reasons = unique;
+            }
+            for reason in reasons {
+                match reason {
+                    Some(reason) => merge_completion(&mut outputs, reason, state.clone()),
+                    None => normal = meet(normal, Some(state.clone())),
+                }
+            }
+        }
+        self.abrupt = outside;
+        merge_completions(&mut self.abrupt, outputs);
+        normal
+    }
+
     fn for_stmt(&mut self, f: &ast::ForStmt, mut cur: Vec<bool>) -> Flow {
         if let Some(iterator) = f.iter() {
             if !self.expr(iterator.syntax(), &mut cur) {
                 return None;
+            }
+            if statically_empty(&iterator) {
+                return match f.else_clause() {
+                    Some(clause) => self.block(clause.body(), Some(cur), true),
+                    None => Some(cur),
+                };
             }
             if !matches!(iterator.unparen(), ast::Expr::Tuple(_) | ast::Expr::List(_)) {
                 merge_completion(&mut self.abrupt, ExitReason::Raise, cur.clone());
@@ -1213,7 +1353,15 @@ impl Unbound<'_, '_> {
         let outer = std::mem::take(&mut self.abrupt);
         let body_normal = self.block(t.body(), Some(cur), true);
         let mut body_exits = std::mem::take(&mut self.abrupt);
-        let exception_in = body_exits.remove(&ExitReason::Raise);
+        let raise_keys: Vec<_> = body_exits
+            .keys()
+            .copied()
+            .filter(|reason| is_raise(*reason))
+            .collect();
+        let mut exception_in = None;
+        for key in raise_keys {
+            exception_in = meet(exception_in, body_exits.remove(&key));
+        }
         let mut normal = match t.else_clause() {
             Some(clause) => self.block(clause.body(), body_normal, true),
             None => body_normal,

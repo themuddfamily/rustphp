@@ -89,6 +89,7 @@ fn callable_signature(
     callee_ty: &Type,
     pos: &[Type],
     kw: &[(smol_str::SmolStr, Type)],
+    construction_override: Option<&Type>,
 ) -> Option<Checkable> {
     // `X.__new__(cls, ...)`, `Base.__init__(self, ...)` and friends bind
     // differently from ordinary attribute access.
@@ -109,7 +110,9 @@ fn callable_signature(
             if info.is_enum_like || info.is_protocol {
                 return None;
             }
-            let dispatch = inf.construction_signature(c, args, pos, kw)?;
+            let dispatch = construction_override
+                .cloned()
+                .or_else(|| inf.construction_signature(c, args, pos, kw))?;
             let dispatch_sig = match &dispatch {
                 Type::BoundMethod(signature, _) | Type::Function(signature) => signature.clone(),
                 Type::Overloaded(signatures) => inf.select_overload(signatures, pos, kw),
@@ -117,7 +120,10 @@ fn callable_signature(
             };
             // Generated `__init__`: checked for the stdlib forms, whose fields
             // are fully known when every base class resolves.
-            if let Some((sig, kind)) = inf.generated_constructor(c) {
+            if let Some((sig, kind)) = inf
+                .generated_constructor(c)
+                .filter(|_| construction_override.is_none())
+            {
                 if !matches!(
                     kind,
                     SynthKind::Dataclass | SynthKind::NamedTuple | SynthKind::TypedDict
@@ -258,6 +264,41 @@ fn precise_arg(inf: &Inferer<'_>, file: &Arc<FileInfo>, arg: &ast::Expr) -> bool
 }
 
 fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: &mut Sink) {
+    if let Some(call) = ast::CallExpr::cast(node.clone()) {
+        if let Some(callee) = call.callee() {
+            if let Type::Class(class, args) = inf.type_of_expr(file, &callee) {
+                let (pos, kw) = inf.call_args(file, &call);
+                let checks = inf.construction_checks(&class, &args, &pos, &kw);
+                if checks.len() > 1 {
+                    let first = sink.out.len();
+                    for signature in &checks {
+                        check_call_stage(inf, file, node, sink, Some(signature));
+                    }
+                    // Equal diagnostics from the same call are one finding; different
+                    // ranges/messages remain independent stage constraints.
+                    let findings = sink.out.split_off(first);
+                    for finding in findings {
+                        if !sink.out[first..]
+                            .iter()
+                            .any(|existing| existing.diagnostic == finding.diagnostic)
+                        {
+                            sink.out.push(finding);
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+    }
+    check_call_stage(inf, file, node, sink, None);
+}
+fn check_call_stage(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    node: &SyntaxNode,
+    sink: &mut Sink,
+    construction_override: Option<&Type>,
+) {
     let Some(call) = ast::CallExpr::cast(node.clone()) else {
         return;
     };
@@ -277,7 +318,15 @@ fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: 
         sig,
         annotated,
         mapping_arg,
-    }) = callable_signature(inf, file, &callee, &callee_ty, &call_pos, &call_kw)
+    }) = callable_signature(
+        inf,
+        file,
+        &callee,
+        &callee_ty,
+        &call_pos,
+        &call_kw,
+        construction_override,
+    )
     else {
         return;
     };

@@ -60,6 +60,35 @@ pub struct FlowInfo {
     pub terminal_calls: FxHashSet<TextRange>,
     /// Name-read points with captured ordinary exit/quit builtin provenance.
     pub builtin_refs: FxHashSet<TextSize>,
+    pub contexts: FxHashMap<TextRange, ContextContract>,
+    pub raise_names: FxHashMap<TextSize, SmolStr>,
+    unknown_raise_points: FxHashSet<TextSize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ContextSuppression {
+    #[default]
+    Unknown,
+    False,
+    True,
+    Exceptions(Vec<SmolStr>),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextContract {
+    pub entry_terminal: bool,
+    pub exit_terminal: bool,
+    pub suppression: ContextSuppression,
+    pub exit_may_raise: bool,
+}
+impl Default for ContextContract {
+    fn default() -> Self {
+        Self {
+            entry_terminal: false,
+            exit_terminal: false,
+            suppression: ContextSuppression::Unknown,
+            exit_may_raise: true,
+        }
+    }
 }
 
 /// Per-file cache of analysed scopes (lives as long as the file version).
@@ -121,6 +150,44 @@ pub fn call_terminates_with_db(
     flow_of_with_db(db, file, scope)
         .terminal_calls
         .contains(&call.syntax().text_range())
+}
+
+/// Read the acquisition-time contract from the maintained flow result.
+/// This consumer query is not called by the Walker itself.
+pub fn context_contract_with_db(
+    db: &crate::db::Analysis,
+    file: &FileInfo,
+    context: &ast::Expr,
+) -> ContextContract {
+    let Some(scope) = flow_scope(
+        file,
+        file.scopes.scope_at(context.syntax().text_range().start()),
+    ) else {
+        return ContextContract::default();
+    };
+    flow_of_with_db(db, file, scope)
+        .contexts
+        .get(&context.syntax().text_range())
+        .cloned()
+        .unwrap_or_default()
+}
+pub fn raised_exception_name_with_db(
+    db: &crate::db::Analysis,
+    file: &FileInfo,
+    statement: &ast::RaiseStmt,
+) -> Option<SmolStr> {
+    raised_exception_name_at_with_db(db, file, statement.syntax().text_range().start())
+}
+pub fn raised_exception_name_at_with_db(
+    db: &crate::db::Analysis,
+    file: &FileInfo,
+    point: TextSize,
+) -> Option<SmolStr> {
+    let scope = flow_scope(file, file.scopes.scope_at(point))?;
+    flow_of_with_db(db, file, scope)
+        .raise_names
+        .get(&point)
+        .cloned()
 }
 
 /// The scope whose flow analysis covers references made in `scope`:
@@ -190,6 +257,7 @@ enum ExitReason {
     Continue(TextSize),
     Return,
     Raise,
+    KnownRaise(TextSize),
 }
 
 struct PendingExit {
@@ -516,10 +584,28 @@ impl<'a> Walker<'a> {
         if let Some(failed) = body.exception_frames.pop().flatten() {
             body.emit_exit(ExitReason::Raise, failed);
         }
+        self.info
+            .unknown_raise_points
+            .extend(body.info.unknown_raise_points.iter().copied());
+        for (point, name) in &body.info.raise_names {
+            if !self.info.unknown_raise_points.contains(point) {
+                self.info.raise_names.insert(*point, name.clone());
+            }
+        }
+        for point in &self.info.unknown_raise_points {
+            self.info.raise_names.remove(point);
+        }
         for exit in &body.pending {
             let state = self.project_class_state(&before, &exit.state);
             self.exception_point(&state);
-            self.emit_exit(ExitReason::Raise, state);
+            self.emit_exit(
+                if is_raise(exit.reason) {
+                    exit.reason
+                } else {
+                    ExitReason::Raise
+                },
+                state,
+            );
         }
         if self.record_reads {
             for (offset, values) in body.info.refs {
@@ -538,6 +624,9 @@ impl<'a> Walker<'a> {
             }
             for offset in self.info.refs.keys() {
                 self.info.builtin_refs.remove(offset);
+            }
+            for (point, contract) in body.info.contexts {
+                self.record_context(point, contract);
             }
             self.info.targets.extend(body.info.targets);
             self.nonterminal_calls.extend(body.nonterminal_calls);
@@ -817,10 +906,12 @@ impl<'a> Walker<'a> {
     }
 
     fn stmt(&mut self, s: &ast::Stmt, mut st: State) -> Option<State> {
-        if statement_may_raise(
-            s,
-            self.file.scopes.scope(self.scope).kind == ScopeKind::Function,
-        ) {
+        if !matches!(s, ast::Stmt::Raise(raise) if raise.exception().is_some_and(|expression| self.builtin_exception_name(&expression, &st).is_some()))
+            && statement_may_raise(
+                s,
+                self.file.scopes.scope(self.scope).kind == ScopeKind::Function,
+            )
+        {
             self.exception_point(&st);
         }
         match s {
@@ -886,7 +977,22 @@ impl<'a> Walker<'a> {
                 for e in [r.exception(), r.cause()].into_iter().flatten() {
                     self.visit(e.syntax(), &mut st)?;
                 }
-                self.emit_exit(ExitReason::Raise, st);
+                let reason = if let Some(name) = r
+                    .exception()
+                    .and_then(|expression| self.builtin_exception_name(&expression, &st))
+                {
+                    let point = r.syntax().text_range().start();
+                    if !self.info.unknown_raise_points.contains(&point) {
+                        self.info.raise_names.insert(point, name);
+                    }
+                    ExitReason::KnownRaise(point)
+                } else {
+                    let point = r.syntax().text_range().start();
+                    self.info.unknown_raise_points.insert(point);
+                    self.info.raise_names.remove(&point);
+                    ExitReason::Raise
+                };
+                self.emit_exit(reason, st);
                 None
             }
             ast::Stmt::Pass(_) | ast::Stmt::Global(_) | ast::Stmt::Nonlocal(_) => Some(st),
@@ -955,17 +1061,7 @@ impl<'a> Walker<'a> {
             ast::Stmt::While(w) => self.while_stmt(w, st),
             ast::Stmt::For(f) => self.for_stmt(f, st),
             ast::Stmt::Try(t) => self.try_stmt(t, st),
-            ast::Stmt::With(w) => {
-                for item in w.items() {
-                    if let Some(c) = item.context_expr() {
-                        self.visit(c.syntax(), &mut st)?;
-                    }
-                    if let Some(t) = item.target() {
-                        self.target(&t, &mut st)?;
-                    }
-                }
-                self.block(w.body(), Some(st))
-            }
+            ast::Stmt::With(w) => self.with_stmt(w, st),
             ast::Stmt::FuncDef(f) => {
                 // Decorator expressions execute first; application happens only
                 // after defaults and eager annotations finish successfully.
@@ -1252,9 +1348,189 @@ impl<'a> Walker<'a> {
         self.merge(ends)
     }
 
+    fn builtin_exception_name(&self, expression: &ast::Expr, state: &State) -> Option<SmolStr> {
+        let expression = expression.clone().unparen();
+        let name = match expression {
+            ast::Expr::Name(name) => name.name_text(),
+            ast::Expr::Call(call) => match call.callee()?.unparen() {
+                ast::Expr::Name(name) => name.name_text(),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if !matches!(
+            name.as_str(),
+            "BaseException"
+                | "Exception"
+                | "ValueError"
+                | "RuntimeError"
+                | "TypeError"
+                | "KeyError"
+                | "IndexError"
+                | "LookupError"
+                | "AssertionError"
+                | "OSError"
+                | "MemoryError"
+                | "StopIteration"
+                | "SystemExit"
+                | "KeyboardInterrupt"
+                | "GeneratorExit"
+        ) || self
+            .shadowed
+            .iter()
+            .any(|names| names.contains(name.as_str()))
+            || self.class_namespace_unknown
+            || self.reaching_name(&name, state).is_some()
+            || self.file.scopes.resolve(self.scope, &name).is_some()
+        {
+            return None;
+        }
+        Some(name.into())
+    }
+
+    fn record_context(&mut self, point: TextRange, contract: ContextContract) {
+        self.info
+            .contexts
+            .entry(point)
+            .and_modify(|previous| {
+                if *previous != contract {
+                    *previous = ContextContract::default();
+                }
+            })
+            .or_insert(contract);
+    }
+    fn with_stmt(&mut self, statement: &ast::WithStmt, state: State) -> Option<State> {
+        let outside = std::mem::take(&mut self.pending);
+        let mut entered: Vec<ContextContract> = Vec::new();
+        let mut paths: Vec<(Option<ExitReason>, State, Vec<ContextContract>)> = Vec::new();
+        let mut normal = Some(state);
+        for item in statement.items() {
+            let Some(mut current) = normal.take() else {
+                break;
+            };
+            let Some(context) = item.context_expr() else {
+                normal = Some(current);
+                continue;
+            };
+            let evaluation_prefix = entered.clone();
+            self.exception_frames.push(None);
+            let evaluated = self.visit(context.syntax(), &mut current).is_some();
+            if let Some(failed) = self.exception_frames.pop().flatten() {
+                paths.push((Some(ExitReason::Raise), failed, evaluation_prefix.clone()));
+            }
+            for exit in std::mem::take(&mut self.pending) {
+                paths.push((Some(exit.reason), exit.state, evaluation_prefix.clone()));
+            }
+            if !evaluated {
+                break;
+            }
+            let contract = self.context_contract(&context, &current, statement.is_async());
+            if self.record_reads {
+                self.record_context(context.syntax().text_range(), contract.clone());
+            }
+            // Enter failure belongs to the exact previous acquired prefix.
+            paths.push((Some(ExitReason::Raise), current.clone(), entered.clone()));
+            if contract.entry_terminal {
+                break;
+            }
+            entered.push(contract);
+            self.exception_frames.push(None);
+            let target_completed = item
+                .target()
+                .is_none_or(|target| self.target(&target, &mut current).is_some());
+            if let Some(failed) = self.exception_frames.pop().flatten() {
+                paths.push((Some(ExitReason::Raise), failed, entered.clone()));
+            }
+            for exit in std::mem::take(&mut self.pending) {
+                paths.push((Some(exit.reason), exit.state, entered.clone()));
+            }
+            if !target_completed {
+                break;
+            }
+            normal = Some(current);
+        }
+        if let Some(current) = normal {
+            self.exception_frames.push(None);
+            if let Some(end) = self.block(statement.body(), Some(current)) {
+                paths.push((None, end, entered.clone()));
+            }
+            if let Some(failed) = self.exception_frames.pop().flatten() {
+                paths.push((Some(ExitReason::Raise), failed, entered.clone()));
+            }
+            for exit in std::mem::take(&mut self.pending) {
+                paths.push((Some(exit.reason), exit.state, entered.clone()));
+            }
+        }
+        let mut normal_paths = Vec::new();
+        let mut outputs = Vec::new();
+        for (reason, state, contexts) in paths {
+            let mut reasons = vec![reason];
+            for contract in contexts.iter().rev() {
+                let mut next = Vec::new();
+                for reason in reasons {
+                    if contract.exit_terminal {
+                        next.push(Some(ExitReason::Raise));
+                        continue;
+                    }
+                    if contract.exit_may_raise {
+                        next.push(Some(ExitReason::Raise));
+                    }
+                    if reason.is_some_and(is_raise) {
+                        let suppress = match &contract.suppression {
+                            ContextSuppression::False => Some(false),
+                            ContextSuppression::True => Some(true),
+                            ContextSuppression::Unknown => None,
+                            ContextSuppression::Exceptions(names) => match reason {
+                                Some(ExitReason::KnownRaise(point)) => {
+                                    self.info.raise_names.get(&point).map(|raised| {
+                                        names.iter().any(|name| exception_matches(raised, name))
+                                    })
+                                }
+                                _ => None,
+                            },
+                        };
+                        if suppress != Some(false) {
+                            next.push(None);
+                        }
+                        if suppress != Some(true) {
+                            next.push(reason);
+                        }
+                    } else {
+                        next.push(reason);
+                    }
+                }
+                let mut unique = Vec::new();
+                for reason in next {
+                    if !unique.contains(&reason) {
+                        unique.push(reason);
+                    }
+                }
+                let next = unique;
+                reasons = next;
+            }
+            for reason in reasons {
+                match reason {
+                    Some(reason) => self.merge_exit(&mut outputs, reason, state.clone()),
+                    None => normal_paths.push(Some(state.clone())),
+                }
+            }
+        }
+        self.pending = outside;
+        for exit in outputs {
+            self.emit_exit(exit.reason, exit.state);
+        }
+        self.merge(normal_paths)
+    }
+
     fn for_stmt(&mut self, f: &ast::ForStmt, mut st: State) -> Option<State> {
         if let Some(it) = f.iter() {
             self.visit(it.syntax(), &mut st)?;
+            if statically_empty_iterable(&it) {
+                return match f.else_clause() {
+                    Some(clause) => self.block(clause.body(), Some(st)),
+                    None => Some(st),
+                };
+            }
         }
         let precise = self.loops.len() < MAX_PRECISE_LOOP_DEPTH;
         let passes = if precise { 2 } else { 1 };
@@ -1313,12 +1589,20 @@ impl<'a> Walker<'a> {
         let finally = t.finally_clause();
         self.exception_frames.push(None);
         let body_end = self.block(t.body(), Some(st));
-        let handler_in = self.exception_frames.pop().flatten();
+        let exceptional = self.exception_frames.pop().flatten();
+        let mut handler_states = vec![exceptional];
+        handler_states.extend(
+            self.pending
+                .iter()
+                .filter(|exit| is_raise(exit.reason))
+                .map(|exit| Some(exit.state.clone())),
+        );
+        let handler_in = self.merge(handler_states);
         let catches_all = t
             .except_clauses()
             .any(|handler| handler.exception_type().is_none());
         if catches_all {
-            self.pending.retain(|exit| exit.reason != ExitReason::Raise);
+            self.pending.retain(|exit| !is_raise(exit.reason));
         } else if let Some(state) = handler_in.clone() {
             self.emit_exit(ExitReason::Raise, state);
         }
@@ -1425,7 +1709,7 @@ impl<'a> Walker<'a> {
         let escaping: Vec<State> = self
             .pending
             .iter()
-            .filter(|exit| exit.reason == ExitReason::Raise)
+            .filter(|exit| is_raise(exit.reason))
             .map(|exit| exit.state.clone())
             .collect();
         for state in escaping {
@@ -1961,6 +2245,31 @@ fn subject_name(e: &ast::Expr, out: &mut Vec<SmolStr>) {
 }
 
 /// `True`/`1` → `Some(true)`, `False`/`0` → `Some(false)`.
+fn is_raise(reason: ExitReason) -> bool {
+    matches!(reason, ExitReason::Raise | ExitReason::KnownRaise(_))
+}
+fn exception_matches(raised: &str, caught: &str) -> bool {
+    raised == caught
+        || caught == "BaseException"
+        || caught == "Exception"
+            && !matches!(
+                raised,
+                "BaseException" | "SystemExit" | "KeyboardInterrupt" | "GeneratorExit"
+            )
+        || caught == "LookupError" && matches!(raised, "KeyError" | "IndexError")
+}
+
+fn statically_empty_iterable(expression: &ast::Expr) -> bool {
+    match expression.clone().unparen() {
+        ast::Expr::Tuple(tuple) => tuple.elements().next().is_none(),
+        ast::Expr::List(list) => list.elements().next().is_none(),
+        ast::Expr::Set(set) => set.elements().next().is_none(),
+        ast::Expr::Dict(dict) => dict.items().next().is_none() && dict.unpacks().next().is_none(),
+        ast::Expr::String(_) => is_constant(expression) == Some(false),
+        _ => false,
+    }
+}
+
 fn is_constant(e: &ast::Expr) -> Option<bool> {
     match e.clone().unparen() {
         ast::Expr::Literal(l) => match l.kind()? {
@@ -1990,6 +2299,14 @@ fn is_constant(e: &ast::Expr) -> Option<bool> {
                 Decoded::Bytes(bytes) => Some(!bytes.is_empty()),
                 Decoded::SurrogateText(points, _) => Some(!points.is_empty()),
             }
+        }
+        ast::Expr::Tuple(tuple) if tuple.elements().next().is_none() => Some(false),
+        ast::Expr::List(list) if list.elements().next().is_none() => Some(false),
+        ast::Expr::Set(set) if set.elements().next().is_none() => Some(false),
+        ast::Expr::Dict(dict)
+            if dict.items().next().is_none() && dict.unpacks().next().is_none() =>
+        {
+            Some(false)
         }
         _ => None,
     }
@@ -2198,7 +2515,10 @@ mod tests {
 
     #[test]
     fn rebound_import_does_not_terminate_flow() {
-        terminal_call_preserves_tail("def f(fake):\n    import sys\n    sys = fake\n    marker = 1\n    sys.exit()\n    marker\n", true);
+        terminal_call_preserves_tail(
+            "def f(fake):\n    import sys\n    sys = fake\n    marker = 1\n    sys.exit()\n    marker\n",
+            true,
+        );
     }
 
     #[test]
