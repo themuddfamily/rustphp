@@ -1628,6 +1628,9 @@ impl Unbound<'_, '_> {
     }
 
     fn target(&mut self, target: &ast::Expr, state: &mut Vec<bool>) -> bool {
+        if !self.operation_completes(target, rustpy_semantic::flow::OperationKind::Unpack, state) {
+            return false;
+        }
         match target.clone().unparen() {
             ast::Expr::Name(name) => {
                 self.assign(&name.name_text(), state);
@@ -1841,8 +1844,28 @@ impl Unbound<'_, '_> {
                     return false;
                 }
                 let mut finished = None;
-                for (operator, right) in comparison.ops().zip(operands) {
+                let mut steps = comparison.ops().zip(operands).enumerate().peekable();
+                while let Some((index, (operator, right))) = steps.next() {
                     if !self.expr(right.syntax(), &mut continuing) {
+                        return self.normal_state(state, finished);
+                    }
+                    if index <= usize::from(u16::MAX)
+                        && !self.operation_completes(
+                            &ast::Expr::Compare(comparison.clone()),
+                            rustpy_semantic::flow::OperationKind::ComparisonValue(index as u16),
+                            &mut continuing,
+                        )
+                    {
+                        return self.normal_state(state, finished);
+                    }
+                    if steps.peek().is_some()
+                        && index < usize::from(u16::MAX)
+                        && !self.operation_completes(
+                            &ast::Expr::Compare(comparison.clone()),
+                            rustpy_semantic::flow::OperationKind::ComparisonTruth(index as u16),
+                            &mut continuing,
+                        )
+                    {
                         return self.normal_state(state, finished);
                     }
                     let truth = constant_comparison(&left, &operator.text(), &right);
@@ -1857,10 +1880,19 @@ impl Unbound<'_, '_> {
                                 ExitReason::Raise,
                                 continuing.clone(),
                             );
-                            finished = meet(finished, Some(continuing.clone()));
+                            if steps.peek().is_some() {
+                                finished = meet(finished, Some(continuing.clone()));
+                            }
                         }
                     }
                     left = right;
+                }
+                if !self.operation_completes(
+                    &ast::Expr::Compare(comparison),
+                    rustpy_semantic::flow::OperationKind::Value,
+                    &mut continuing,
+                ) {
+                    return self.normal_state(state, finished);
                 }
                 self.normal_state(state, meet(finished, Some(continuing)))
             }

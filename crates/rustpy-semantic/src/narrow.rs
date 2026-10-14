@@ -17,6 +17,8 @@ use crate::flow::{self, Pred, Reach};
 use crate::infer::Inferer;
 use crate::scope::{BindingId, ScopeId};
 use crate::types::{ClassRef, LiteralValue, Type};
+#[path = "narrow_predicates.rs"]
+mod predicates;
 
 impl Inferer<'_> {
     pub(crate) fn scope_flow(&self, file: &FileInfo, scope: ScopeId) -> Arc<flow::FlowInfo> {
@@ -399,7 +401,25 @@ impl Inferer<'_> {
                     union_live(parts)
                 }
             }
-            e @ (ast::Expr::Name(_) | ast::Expr::Named(_)) => {
+            ast::Expr::Named(named) => {
+                if named
+                    .target()
+                    .is_some_and(|target| target.name_text() == name)
+                {
+                    // The condition tests the value just assigned, rather than
+                    // the incoming type from an earlier boolean operand.
+                    named.value().map_or_else(
+                        || ty.clone(),
+                        |value| {
+                            let assigned = self.widen(self.type_of_expr(file, &value));
+                            self.narrow_truthy(&assigned, positive)
+                        },
+                    )
+                } else {
+                    ty.clone()
+                }
+            }
+            e @ ast::Expr::Name(_) => {
                 if is_subject(&e, name) {
                     self.narrow_truthy(ty, positive)
                 } else {
@@ -420,14 +440,21 @@ impl Inferer<'_> {
         positive: bool,
         name: &str,
     ) -> Type {
-        let callee = match c.callee() {
-            Some(ast::Expr::Name(n)) => n.name_text(),
-            _ => return ty.clone(),
+        if !Self::predicate_subject_stable(c.syntax(), name) {
+            return ty.clone();
+        }
+        if let Some(narrowed) = self.narrow_declared_predicate(file, ty, c, positive, name) {
+            return narrowed;
+        }
+        let Some(callee) = c
+            .callee()
+            .and_then(|callee| self.narrowing_builtin(file, &callee))
+        else {
+            return ty.clone();
         };
-        let args: Vec<ast::Expr> = c
-            .arg_list()
-            .map(|a| a.positional().collect())
-            .unwrap_or_default();
+        let Some(args) = Self::narrowing_positional_arguments(c) else {
+            return ty.clone();
+        };
         match callee.as_str() {
             "isinstance" | "issubclass" if args.len() == 2 && is_subject(&args[0], name) => {
                 let mut targets = Vec::new();
@@ -438,6 +465,14 @@ impl Inferer<'_> {
             }
             "callable" if args.len() == 1 && is_subject(&args[0], name) => {
                 self.narrow_callable(ty, positive)
+            }
+            "hasattr" if args.len() == 2 && is_subject(&args[0], name) => {
+                if let Type::Literal(LiteralValue::Str(member)) = self.type_of_expr(file, &args[1])
+                {
+                    self.narrow_known_attribute(ty, &member, positive)
+                } else {
+                    ty.clone()
+                }
             }
             _ => ty.clone(),
         }
@@ -451,6 +486,12 @@ impl Inferer<'_> {
         positive: bool,
         name: &str,
     ) -> Type {
+        if !Self::predicate_subject_stable(c.syntax(), name) {
+            return ty.clone();
+        }
+        if let Some(narrowed) = self.narrow_projected_comparison(file, ty, c, positive, name) {
+            return narrowed;
+        }
         let ops: Vec<String> = c.ops().map(|o| o.text()).collect();
         let operands: Vec<ast::Expr> = c.operands().map(|o| o.unparen()).collect();
         if ops.len() != 1 || operands.len() != 2 {
@@ -469,7 +510,9 @@ impl Inferer<'_> {
                 if equal {
                     for (call, other) in [(l, r), (r, l)] {
                         if let ast::Expr::Call(call) = call {
-                            let is_type_call = matches!(call.callee(), Some(ast::Expr::Name(n)) if n.name_text() == "type");
+                            let is_type_call = call.callee().is_some_and(|callee| {
+                                self.narrowing_builtin(file, &callee).as_deref() == Some("type")
+                            });
                             let args: Vec<ast::Expr> = call
                                 .arg_list()
                                 .map(|a| a.positional().collect())
@@ -649,7 +692,7 @@ impl Inferer<'_> {
                 out.push(Type::None);
                 true
             }
-            ast::Expr::Call(c) if matches!(c.callee(), Some(ast::Expr::Name(n)) if n.name_text() == "type") && c.arg_list().and_then(|a| a.positional().next()).is_some_and(|a| matches!(a, ast::Expr::Literal(l) if l.kind() == Some(SyntaxKind::NONE_KW))) => {
+            ast::Expr::Call(c) if c.callee().is_some_and(|callee| self.narrowing_builtin(file, &callee).as_deref() == Some("type")) && c.arg_list().and_then(|a| a.positional().next()).is_some_and(|a| matches!(a, ast::Expr::Literal(l) if l.kind() == Some(SyntaxKind::NONE_KW))) => {
                 out.push(Type::None);
                 true
             }

@@ -83,7 +83,7 @@ impl Authority {
                 (import.level == 0
                     && matches!(
                         import.module.as_str(),
-                        "sys" | "os" | "typing" | "typing_extensions"
+                        "sys" | "os" | "typing" | "typing_extensions" | "builtins"
                     ))
                 .then_some(import.module.as_str())
             })
@@ -202,7 +202,10 @@ impl Authority {
                 if let Some(target) = captured {
                     if target.is_stub
                         && target.path == std::path::Path::new(&format!("<typeshed>/{name}.pyi"))
-                        && matches!(name.as_str(), "sys" | "os" | "typing" | "typing_extensions")
+                        && matches!(
+                            name.as_str(),
+                            "sys" | "os" | "typing" | "typing_extensions" | "builtins"
+                        )
                     {
                         result.modules.insert(name);
                     }

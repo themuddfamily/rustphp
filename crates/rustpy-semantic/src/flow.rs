@@ -58,6 +58,12 @@ pub enum OperationKind {
     Delete,
     Inplace,
     IteratorAcquisition,
+    /// Iteration needed to bind this structural target; not the RHS value read.
+    Unpack,
+    /// Truth conversion of the preceding result before the next comparison.
+    ComparisonTruth(u16),
+    /// Invocation result of one comparator after both operands are evaluated.
+    ComparisonValue(u16),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OperationPoint {
@@ -341,6 +347,7 @@ struct Walker<'a> {
     /// Private acquisition-time returned value modes: factory-await then callback-await.
     factory_results: FxHashMap<TextRange, [[bool; 2]; 2]>,
     acquired_awaited_calls: FxHashMap<TextRange, bool>,
+    comparison_truth_results: FxHashMap<TextRange, bool>,
     is_class: bool,
     class_namespace_unknown: bool,
     /// Names bound in the scope (minus `global`/`nonlocal` declarations).
@@ -386,6 +393,7 @@ impl<'a> Walker<'a> {
             nonterminal_operations: FxHashSet::default(),
             factory_results: FxHashMap::default(),
             acquired_awaited_calls: FxHashMap::default(),
+            comparison_truth_results: FxHashMap::default(),
             is_class: sc.kind == ScopeKind::Class,
             class_namespace_unknown: false,
             tracked,
@@ -956,7 +964,14 @@ impl<'a> Walker<'a> {
                 if let Some(v) = a.value() {
                     self.visit(v.syntax(), &mut st)?;
                 }
+                let unpack = a
+                    .value()
+                    .map(|value| self.protocol_unpack_contract(&value, &st));
                 for t in a.targets() {
+                    if let Some(contract) = unpack {
+                        let terminal = self.protocol_unpack_terminal(contract, &t);
+                        self.complete_operation(&t, OperationKind::Unpack, terminal, &mut st)?;
+                    }
                     self.target(&t, &mut st)?;
                 }
                 Some(st)
@@ -1210,11 +1225,19 @@ impl<'a> Walker<'a> {
             Some(())
         }
     }
+    fn protocol_truth_terminal(&self, expression: &ast::Expr, state: &State) -> bool {
+        self.implicit_truth_terminal(expression, state)
+            || self
+                .comparison_truth_results
+                .get(&expression.clone().unparen().text_range())
+                .copied()
+                .unwrap_or(false)
+    }
     fn complete_truth(&mut self, expression: &ast::Expr, state: &mut State) -> Option<()> {
         self.complete_operation(
             expression,
             OperationKind::Truth,
-            self.implicit_truth_terminal(expression, state),
+            self.protocol_truth_terminal(expression, state),
             state,
         )
     }
@@ -1648,7 +1671,14 @@ impl<'a> Walker<'a> {
     fn for_stmt(&mut self, f: &ast::ForStmt, mut st: State) -> Option<State> {
         if let Some(it) = f.iter() {
             self.visit(it.syntax(), &mut st)?;
-            if !f.is_async() {
+            if f.is_async() {
+                self.complete_operation(
+                    &it,
+                    OperationKind::IteratorAcquisition,
+                    self.protocol_async_acquisition(&it, &st),
+                    &mut st,
+                )?;
+            } else {
                 self.complete_operation(
                     &it,
                     OperationKind::IteratorAcquisition,
@@ -2020,7 +2050,7 @@ impl<'a> Walker<'a> {
                 let expression = ast::NotExpr::cast(node.clone())?;
                 let operand = expression.operand()?;
                 self.visit(operand.syntax(), st)?;
-                let terminal = self.implicit_truth_terminal(&operand, st);
+                let terminal = self.protocol_truth_terminal(&operand, st);
                 self.record_operation(&ast::Expr::Not(expression), OperationKind::Value, terminal);
                 self.complete_truth(&operand, st)?;
             }
@@ -2033,7 +2063,7 @@ impl<'a> Walker<'a> {
                     SyntaxKind::PLUS => "__pos__",
                     SyntaxKind::TILDE => "__invert__",
                     SyntaxKind::NOT_KW => {
-                        let terminal = self.implicit_truth_terminal(&operand, st);
+                        let terminal = self.protocol_truth_terminal(&operand, st);
                         self.record_operation(
                             &ast::Expr::Unary(unary),
                             OperationKind::Value,
@@ -2121,25 +2151,80 @@ impl<'a> Walker<'a> {
                 *st = self.merge(ends)?;
             }
             SyntaxKind::COMPARE_EXPR => {
-                // The first comparison always evaluates its first two operands.
-                // Subsequent comparators run only if earlier comparisons pass.
                 let comparison = ast::CompareExpr::cast(node.clone())?;
+                let whole = ast::Expr::Compare(comparison.clone());
                 let mut operands = comparison.operands();
-                if let Some(first) = operands.next() {
-                    self.visit(first.syntax(), st)?;
-                }
+                let mut previous = operands.next()?;
+                self.visit(previous.syntax(), st)?;
+                let mut captured = st.clone();
                 let mut skipped = Vec::new();
+                let mut previous_truth = false;
+                let mut operators = comparison.ops();
                 for (index, operand) in operands.enumerate() {
                     if index > 0 {
+                        if index <= 64 {
+                            self.record_operation(
+                                &whole,
+                                OperationKind::ComparisonTruth((index - 1) as u16),
+                                previous_truth,
+                            );
+                        }
+                        if previous_truth {
+                            let _ = self.complete_implicit(true, st);
+                            let normal = self.merge(skipped);
+                            self.record_operation(&whole, OperationKind::Value, normal.is_none());
+                            self.comparison_truth_results
+                                .insert(comparison.text_range(), false);
+                            *st = normal?;
+                            return Some(());
+                        }
                         skipped.push(Some(st.clone()));
                     }
                     if self.visit(operand.syntax(), st).is_none() {
                         *st = self.merge(skipped)?;
                         return Some(());
                     }
+                    let operator = operators.next();
+                    let proof = if index < 64 {
+                        operator.map(|operator| {
+                            self.protocol_comparison(
+                                &previous,
+                                &operand,
+                                &operator.text(),
+                                &captured,
+                                st,
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    let terminal = proof.is_some_and(|proof| proof.invocation_terminal);
+                    if index < 64 {
+                        self.record_operation(
+                            &whole,
+                            OperationKind::ComparisonValue(index as u16),
+                            terminal,
+                        );
+                    }
+                    if terminal {
+                        let _ = self.complete_implicit(true, st);
+                        let normal = self.merge(skipped);
+                        self.record_operation(&whole, OperationKind::Value, normal.is_none());
+                        self.comparison_truth_results
+                            .insert(comparison.text_range(), false);
+                        *st = normal?;
+                        return Some(());
+                    }
+                    previous_truth = proof.is_some_and(|proof| proof.truth_terminal);
+                    previous = operand;
+                    captured = st.clone();
                 }
+                let all_result_paths_terminal_truth = skipped.is_empty() && previous_truth;
                 skipped.push(Some(st.clone()));
                 *st = self.merge(skipped)?;
+                self.comparison_truth_results
+                    .insert(comparison.text_range(), all_result_paths_terminal_truth);
+                self.record_operation(&whole, OperationKind::Value, false);
             }
             SyntaxKind::ARG_LIST => {
                 let arguments = ast::ArgList::cast(node.clone())?;
@@ -2167,9 +2252,23 @@ impl<'a> Walker<'a> {
                 // may rebind its name. Proof uses exactly that captured state.
                 let expression = ast::Expr::Call(call.clone());
                 let modes = self.acquired_call_modes(&call, st);
-                let terminal = modes[0];
+                let mut terminal = modes[0];
+                let protocol = self.protocol_builtin_call(&call, st);
                 self.capture_factory_result(&call, st);
-                if let Some(arguments) = call.arg_list() {
+                if let Some((kind, arguments)) = protocol {
+                    let first = arguments.first()?;
+                    self.visit(first.syntax(), st)?;
+                    let receiver_state = st.clone();
+                    for argument in arguments.iter().skip(1) {
+                        self.visit(argument.syntax(), st)?;
+                    }
+                    terminal |= self.protocol_builtin_terminal(
+                        kind,
+                        first,
+                        &receiver_state,
+                        arguments.len() == 2,
+                    );
+                } else if let Some(arguments) = call.arg_list() {
                     self.visit(arguments.syntax(), st)?;
                 }
                 self.acquired_awaited_calls
@@ -2431,65 +2530,98 @@ fn compact(rs: &mut Vec<Reach>) {
     }
 }
 
-/// Names a condition can narrow: tested names, `isinstance`/`callable`
-/// subjects, compared names, walrus targets.
+/// Potential names for a predicate. This discovers syntax only; narrowing owns
+/// canonical callable/member/alias authority. Exhaustion discards the whole set.
 fn subjects(cond: &ast::Expr, out: &mut Vec<SmolStr>, depth: usize) {
-    if depth > 16 {
-        return;
-    }
-    match cond.clone().unparen() {
-        ast::Expr::Not(n) => {
-            if let Some(o) = n.operand() {
-                subjects(&o, out, depth + 1);
-            }
-        }
-        ast::Expr::BoolOp(b) => {
-            for o in b.operands() {
-                subjects(&o, out, depth + 1);
-            }
-        }
-        ast::Expr::Name(n) => out.push(SmolStr::new(n.name_text())),
-        ast::Expr::Named(w) => {
-            if let Some(t) = w.target() {
-                out.push(SmolStr::new(t.name_text()));
-            }
-        }
-        ast::Expr::Call(c) => {
-            let callee = match c.callee() {
-                Some(ast::Expr::Name(n)) => n.name_text(),
-                _ => return,
-            };
-            if matches!(
-                callee.as_str(),
-                "isinstance" | "issubclass" | "callable" | "type"
-            ) {
-                if let Some(a) = c.arg_list().and_then(|a| a.positional().next()) {
-                    subject_name(&a, out);
-                }
-            }
-        }
-        ast::Expr::Compare(c) => {
-            for o in c.operands() {
-                match o.clone().unparen() {
-                    ast::Expr::Call(call) => subjects(&ast::Expr::Call(call), out, depth + 1),
-                    other => subject_name(&other, out),
-                }
-            }
-        }
-        _ => {}
+    let original = out.len();
+    let mut remaining = 256usize;
+    if !collect_subjects(cond, out, depth, &mut remaining) {
+        out.truncate(original);
     }
 }
-
-fn subject_name(e: &ast::Expr, out: &mut Vec<SmolStr>) {
-    match e.clone().unparen() {
-        ast::Expr::Name(n) => out.push(SmolStr::new(n.name_text())),
-        ast::Expr::Named(w) => {
-            if let Some(t) = w.target() {
-                out.push(SmolStr::new(t.name_text()));
+fn collect_subjects(
+    expression: &ast::Expr,
+    out: &mut Vec<SmolStr>,
+    depth: usize,
+    remaining: &mut usize,
+) -> bool {
+    if depth > 16 || *remaining == 0 {
+        return false;
+    }
+    *remaining -= 1;
+    match expression.clone().unparen() {
+        ast::Expr::Name(name) => {
+            let name = SmolStr::new(name.name_text());
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        ast::Expr::Named(named) => {
+            if let Some(target) = named.target() {
+                let name = SmolStr::new(target.name_text());
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+            if let Some(value) = named.value() {
+                if !collect_subjects(&value, out, depth + 1, remaining) {
+                    return false;
+                }
+            }
+        }
+        ast::Expr::Not(not) => {
+            if let Some(operand) = not.operand() {
+                if !collect_subjects(&operand, out, depth + 1, remaining) {
+                    return false;
+                }
+            }
+        }
+        ast::Expr::BoolOp(boolean) => {
+            for operand in boolean.operands() {
+                if !collect_subjects(&operand, out, depth + 1, remaining) {
+                    return false;
+                }
+            }
+        }
+        ast::Expr::Call(call) => {
+            // Signature binding and guard identity are deliberately not decided
+            // here. Keyword and positional argument values may carry the subject.
+            if let Some(arguments) = call.arg_list() {
+                for argument in arguments.args() {
+                    if let Some(value) = argument.value() {
+                        if !collect_subjects(&value, out, depth + 1, remaining) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        ast::Expr::Attribute(attribute) => {
+            if let Some(owner) = attribute.object() {
+                if !collect_subjects(&owner, out, depth + 1, remaining) {
+                    return false;
+                }
+            }
+        }
+        ast::Expr::Subscript(subscript) => {
+            // Owners carry member/key predicates. A dynamic index is not itself
+            // the tested container and receives no invented type refinement.
+            if let Some(owner) = subscript.object() {
+                if !collect_subjects(&owner, out, depth + 1, remaining) {
+                    return false;
+                }
+            }
+        }
+        ast::Expr::Compare(compare) => {
+            for operand in compare.operands() {
+                if !collect_subjects(&operand, out, depth + 1, remaining) {
+                    return false;
+                }
             }
         }
         _ => {}
     }
+    true
 }
 
 /// `True`/`1` → `Some(true)`, `False`/`0` → `Some(false)`.

@@ -78,7 +78,7 @@ impl Walker<'_> {
     }
     // Named-expression stores have their own binding role. Resolve only the
     // actual current Walrus RHS, never the replaced earlier parameter/value.
-    fn implicit_receiver_mro<'a>(
+    pub(super) fn implicit_receiver_mro<'a>(
         &'a self,
         receiver: &ast::Expr,
         state: &State,

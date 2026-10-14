@@ -26,6 +26,7 @@ mod protocol_compat;
 mod synth;
 mod tuple_pack_contracts;
 mod typevar_contracts;
+mod yield_results;
 pub use synth::{SynthKind, SynthSpec};
 
 pub(crate) type ScopeFlowCache =
@@ -1056,7 +1057,7 @@ impl<'a> Inferer<'a> {
     }
 
     /// Literal types widen to their classes for variable inference.
-    fn widen(&self, t: Type) -> Type {
+    pub(crate) fn widen(&self, t: Type) -> Type {
         match t {
             Type::Literal(LiteralValue::Int(_)) => self.instance_of("int"),
             Type::Literal(LiteralValue::Str(_)) => self.instance_of("str"),
@@ -1400,9 +1401,14 @@ impl<'a> Inferer<'a> {
                             .dunder_call(&operand, "__neg__", &[])
                             .unwrap_or_else(|| self.widen(operand.clone())),
                     },
-                    Some(SyntaxKind::PLUS) => self
-                        .dunder_call(&operand, "__pos__", &[])
-                        .unwrap_or_else(|| self.widen(operand.clone())),
+                    Some(SyntaxKind::PLUS) => match &operand {
+                        Type::Literal(LiteralValue::Int(value)) => {
+                            Type::Literal(LiteralValue::Int(*value))
+                        }
+                        _ => self
+                            .dunder_call(&operand, "__pos__", &[])
+                            .unwrap_or_else(|| self.widen(operand.clone())),
+                    },
                     Some(SyntaxKind::TILDE) => self
                         .dunder_call(&operand, "__invert__", &[])
                         .unwrap_or_else(|| self.widen(operand.clone())),
@@ -1469,7 +1475,9 @@ impl<'a> Inferer<'a> {
                 }))
             }
             ast::Expr::Slice(_) => self.instance_of("slice"),
-            ast::Expr::Star(_) | ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) => Type::Unknown,
+            ast::Expr::Yield(expression) => self.yield_expression_result(file, expression),
+            ast::Expr::YieldFrom(expression) => self.yield_from_expression_result(file, expression),
+            ast::Expr::Star(_) => Type::Unknown,
         }
     }
 

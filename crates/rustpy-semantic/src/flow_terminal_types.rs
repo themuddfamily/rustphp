@@ -1,6 +1,9 @@
 //! Bounded declared callable contracts; no inference, VM or body execution.
 use super::*;
 
+#[path = "flow_terminal_protocols.rs"]
+mod standard_protocols;
+
 #[path = "flow_terminal_implicit.rs"]
 mod implicit_slots;
 

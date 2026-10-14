@@ -326,6 +326,46 @@ fn precise_arg(inf: &Inferer<'_>, file: &Arc<FileInfo>, arg: &ast::Expr) -> bool
     }
     match &e {
         ast::Expr::Name(_) => single_binding(inf, file, &e),
+        ast::Expr::Subscript(subscript) => {
+            let Some(object) = subscript.object() else {
+                return false;
+            };
+            let object = object.unparen();
+            if !matches!(object, ast::Expr::Name(_)) || !single_binding(inf, file, &object) {
+                return false;
+            }
+            let Type::Tuple(elements) = inf.type_of_expr(file, &object) else {
+                return false;
+            };
+            if elements.len() > 256 {
+                return false;
+            }
+            let Some(index) = subscript.index_expr() else {
+                return false;
+            };
+            let index = index.unparen();
+            let literal_integer = match &index {
+                ast::Expr::Literal(literal) => literal.kind() == Some(SyntaxKind::INT_NUMBER),
+                ast::Expr::Unary(unary) => {
+                    matches!(unary.op().map(|token| token.kind()), Some(SyntaxKind::PLUS | SyntaxKind::MINUS))
+                        && unary.operand().is_some_and(|operand| matches!(operand,
+                            ast::Expr::Literal(literal) if literal.kind() == Some(SyntaxKind::INT_NUMBER)))
+                }
+                _ => false,
+            };
+            if !literal_integer {
+                return false;
+            }
+            let Type::Literal(LiteralValue::Int(index)) = inf.type_of_expr(file, &index) else {
+                return false;
+            };
+            let index = if index < 0 {
+                (elements.len() as i64).checked_add(index)
+            } else {
+                Some(index)
+            };
+            index.is_some_and(|index| index >= 0 && (index as usize) < elements.len())
+        }
         ast::Expr::Call(c) => c
             .callee()
             .is_some_and(|callee| matches!(inf.type_of_expr(file, &callee), Type::Class(..))),
