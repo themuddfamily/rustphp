@@ -80,12 +80,26 @@ impl Inferer<'_> {
                 SyntaxKind::ASSIGN_STMT => ast::AssignStmt::cast(parent)
                     .and_then(|statement| statement.value())
                     .map(|value| self.type_of_expr(file, &value)),
-                SyntaxKind::FOR_STMT => ast::ForStmt::cast(parent)
-                    .and_then(|statement| statement.iter())
-                    .map(|value| self.iter_type(&self.type_of_expr(file, &value))),
-                SyntaxKind::COMP_FOR => ast::CompFor::cast(parent)
-                    .and_then(|statement| statement.iter())
-                    .map(|value| self.iter_type(&self.type_of_expr(file, &value))),
+                SyntaxKind::FOR_STMT => ast::ForStmt::cast(parent).and_then(|statement| {
+                    statement.iter().map(|value| {
+                        self.iteration_source_type(
+                            file,
+                            &self.type_of_expr(file, &value),
+                            statement.is_async(),
+                            value.text_range().start(),
+                        )
+                    })
+                }),
+                SyntaxKind::COMP_FOR => ast::CompFor::cast(parent).and_then(|statement| {
+                    statement.iter().map(|value| {
+                        self.iteration_source_type(
+                            file,
+                            &self.type_of_expr(file, &value),
+                            statement.is_async(),
+                            value.text_range().start(),
+                        )
+                    })
+                }),
                 _ => None,
             };
             let mut value = source.unwrap_or(Type::Unknown);

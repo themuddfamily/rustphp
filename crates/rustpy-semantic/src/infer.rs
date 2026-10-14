@@ -15,6 +15,8 @@ use crate::db::{Analysis, FileInfo};
 use crate::scope::{BindingId, BindingKind, ScopeId, ScopeKind};
 use crate::types::{ClassRef, FunctionRef, LiteralValue, Param, ParamKind, Signature, Type};
 
+mod async_iteration;
+mod builtin_type_call;
 mod class_decorators;
 mod constructor_result;
 mod dataclass_members;
@@ -23,6 +25,7 @@ mod generic_defaults;
 mod module_exports;
 mod paramspec_contracts;
 mod protocol_compat;
+mod slice_results;
 mod synth;
 mod target_projection;
 mod tuple_pack_contracts;
@@ -746,10 +749,7 @@ impl<'a> Inferer<'a> {
                 };
                 self.aug_assign_result(file, b, old)
             }
-            BindingKind::For | BindingKind::CompTarget => match b.value {
-                Some(v) => self.iter_type(&self.type_of_range(file, v)),
-                None => self.unpacked_target_type(file, b),
-            },
+            BindingKind::For | BindingKind::CompTarget => self.iteration_target_type(file, b),
             BindingKind::With => match b.value {
                 Some(v) => {
                     let ctx = self.type_of_range(file, v);
@@ -1281,27 +1281,15 @@ impl<'a> Inferer<'a> {
                 ) {
                     return self.declared_typevar_call(file, c).unwrap_or(Type::Unknown);
                 }
+                if let Some(result) = self.reflected_builtin_type_call(file, c, &callee_ty) {
+                    return result;
+                }
                 // Special forms.
                 if let ast::Expr::Name(n) = &callee {
-                    match n.name_text().as_str() {
-                        "type" if c.arg_list().map(|a| a.positional().count()) == Some(1) => {
-                            let arg = c.arg_list().unwrap().positional().next().unwrap();
-                            return match self.type_of_expr(file, &arg) {
-                                Type::Instance(cr, args) => Type::Class(cr, args),
-                                Type::Literal(l) => Type::Class(
-                                    self.builtin_class(literal_class_name(&l))
-                                        .unwrap_or_else(unknown_class),
-                                    vec![],
-                                ),
-                                _ => self.instance_of("type"),
-                            };
+                    if n.name_text().as_str() == "super" {
+                        if let Some(t) = self.super_call_type(file, c, &callee_ty) {
+                            return t;
                         }
-                        "super" => {
-                            if let Some(t) = self.super_call_type(file, c, &callee_ty) {
-                                return t;
-                            }
-                        }
-                        _ => {}
                     }
                 }
                 // `object.__new__(cls)` / `super().__new__(cls)` create a `cls` instance.
@@ -1334,6 +1322,9 @@ impl<'a> Inferer<'a> {
                         Type::Class(c, args)
                     }
                     base => {
+                        if let Some(result) = self.slice_subscript_result(file, s, &base) {
+                            return result;
+                        }
                         let idx_ty = s
                             .index_expr()
                             .map(|i| self.type_of_expr(file, &i))
@@ -1428,7 +1419,7 @@ impl<'a> Inferer<'a> {
                     ret_inferred: true,
                 }))
             }
-            ast::Expr::Slice(_) => self.instance_of("slice"),
+            ast::Expr::Slice(slice) => self.slice_value_type(file, slice),
             ast::Expr::Yield(expression) => self.yield_expression_result(file, expression),
             ast::Expr::YieldFrom(expression) => self.yield_from_expression_result(file, expression),
             ast::Expr::Star(_) => Type::Unknown,

@@ -245,7 +245,7 @@ impl Inferer<'_> {
     /// Union of the narrowed types of the values that can reach a point.
     /// `None` when nothing reaches it (unbound): callers fall back to name
     /// resolution.
-    fn reach_type(
+    pub(crate) fn reach_type(
         &self,
         file: &Arc<FileInfo>,
         scope: ScopeId,

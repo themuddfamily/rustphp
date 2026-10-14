@@ -171,6 +171,8 @@ mod settings_ui;
 mod shell_lifecycle;
 mod signature_ui;
 #[cfg(test)]
+mod smart_completion_rendered_keyboard_tests;
+#[cfg(test)]
 mod smartkeys_tests;
 mod string_paste_prompt;
 #[cfg(test)]

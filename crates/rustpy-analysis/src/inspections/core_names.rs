@@ -16,7 +16,7 @@ use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use smol_str::SmolStr;
 
-use super::{indent_at, line_end_incl, QuickFix, Sink};
+use super::{QuickFix, Sink, indent_at, line_end_incl};
 use rustpy_semantic::db::{Analysis, FileInfo};
 use rustpy_semantic::infer::Inferer;
 use rustpy_semantic::scope::{BindingKind, ScopeId, ScopeKind};
@@ -1682,12 +1682,57 @@ impl Unbound<'_, '_> {
                         {
                             return true;
                         }
-                        if self
-                            .locals
-                            .get(token.text())
-                            .is_some_and(|index| !state[*index])
-                        {
-                            merge_completion(&mut self.abrupt, ExitReason::Raise, state.clone());
+                        // Reconcile this actual local load with the authoritative,
+                        // source-bound semantic CFG before manufacturing an exception
+                        // edge or reporting a read. Empty/unknown reaches prove nothing.
+                        if let Some(index) = self.locals.get(token.text()).copied() {
+                            if !state[index]
+                                && self.class_outer_locals.is_empty()
+                                && reference.is_some_and(|reference| {
+                                    !reference.is_write
+                                        && reference.range == token.text_range()
+                                        && reference.name.as_str() == token.text()
+                                        && matches!(
+                                            self.file.scopes.scope(reference.scope).kind,
+                                            ScopeKind::Function | ScopeKind::Lambda
+                                        )
+                                        && self.inf.reaching_bindings(self.file, &name).is_some_and(
+                                            |bindings| {
+                                                !bindings.is_empty()
+                                                    && bindings.iter().all(|id| {
+                                                        let binding = self.file.scopes.binding(*id);
+                                                        binding.scope == reference.scope
+                                                            && binding.name.as_str() == token.text()
+                                                            && matches!(
+                                                                binding.kind,
+                                                                BindingKind::Assignment
+                                                                    | BindingKind::AugAssignment
+                                                                    | BindingKind::Param
+                                                                    | BindingKind::StarParam
+                                                                    | BindingKind::StarStarParam
+                                                                    | BindingKind::Function
+                                                                    | BindingKind::Class
+                                                                    | BindingKind::Import(_)
+                                                                    | BindingKind::For
+                                                                    | BindingKind::With
+                                                                    | BindingKind::Except
+                                                                    | BindingKind::Walrus
+                                                                    | BindingKind::MatchCapture
+                                                            )
+                                                    })
+                                            },
+                                        )
+                                })
+                            {
+                                state[index] = true;
+                            }
+                            if !state[index] {
+                                merge_completion(
+                                    &mut self.abrupt,
+                                    ExitReason::Raise,
+                                    state.clone(),
+                                );
+                            }
                         }
                         self.read(&token, state);
                     }
@@ -2360,11 +2405,7 @@ fn protected_members(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode,
                                 }),
                             _ => false,
                         };
-                        if imported {
-                            "module"
-                        } else {
-                            "class"
-                        }
+                        if imported { "module" } else { "class" }
                     }
                 };
                 sink.push(
@@ -3185,7 +3226,7 @@ mod tests {
 
     use std::path::Path;
 
-    use crate::inspections::{inspect, InspectionOptions, Problem};
+    use crate::inspections::{InspectionOptions, Problem, inspect};
     use rustpy_semantic::db::Analysis;
 
     fn run_in(path: &str, src: &str) -> Vec<Problem> {
@@ -3489,9 +3530,11 @@ mod tests {
         let src = "from abc import ABCMeta as Meta\nimport abc as a\nclass DerivedMeta(Meta): pass\nclass Real(metaclass=DerivedMeta):\n    @a.abstractmethod\n    def f(self): pass\nReal()\n";
         let hits = found(src, &run(src), "PyAbstractClass");
         assert_eq!(hits.len(), 1, "{hits:?}");
-        assert!(hits[0]
-            .1
-            .starts_with("Cannot instantiate abstract class 'Real'"));
+        assert!(
+            hits[0]
+                .1
+                .starts_with("Cannot instantiate abstract class 'Real'")
+        );
         let output = std::process::Command::new("python3")
             .args(["-c", src])
             .output()
@@ -3502,11 +3545,13 @@ mod tests {
         assert_eq!(found(src, &run(src), "PyAbstractClass").len(), 1);
         let src = "import abc\nclass Protocol: pass\nclass Custom(Protocol):\n    @abc.abstractmethod\n    def f(self): pass\nclass Derived(Custom): pass\nCustom()\nDerived()\n";
         assert!(found(src, &run(src), "PyAbstractClass").is_empty());
-        assert!(std::process::Command::new("python3")
-            .args(["-c", src])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            std::process::Command::new("python3")
+                .args(["-c", src])
+                .status()
+                .unwrap()
+                .success()
+        );
         let src = "from typing import Protocol as P\nfrom abc import abstractmethod\nclass Interface(P):\n    @abstractmethod\n    def f(self): pass\nclass Derived(Interface): pass\nDerived()\n";
         let hits = found(src, &run(src), "PyAbstractClass");
         assert_eq!(hits.len(), 2, "{hits:?}");
@@ -3547,9 +3592,10 @@ mod tests {
         let id = db.set_file_text(Path::new("/proj/m.py"), src);
         let f = db.file(id).unwrap();
         let on = inspect(&db, &f, &InspectionOptions::default());
-        assert!(on
-            .iter()
-            .any(|p| p.diagnostic.code == "PyUnboundLocalVariable"));
+        assert!(
+            on.iter()
+                .any(|p| p.diagnostic.code == "PyUnboundLocalVariable")
+        );
         let off = inspect(
             &db,
             &f,
@@ -3558,8 +3604,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(!off
-            .iter()
-            .any(|p| p.diagnostic.code == "PyUnboundLocalVariable"));
+        assert!(
+            !off.iter()
+                .any(|p| p.diagnostic.code == "PyUnboundLocalVariable")
+        );
     }
 }

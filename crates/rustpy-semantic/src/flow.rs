@@ -16,8 +16,11 @@ use smol_str::SmolStr;
 
 use crate::db::FileInfo;
 
+#[path = "flow_cursor.rs"]
+mod cursor;
 #[path = "flow_terminal.rs"]
 mod terminal;
+pub use cursor::reaching_at_with_db;
 
 #[path = "flow_query.rs"]
 mod query;
@@ -259,6 +262,12 @@ const MAX_PRECISE_LOOP_DEPTH: usize = 3;
 
 type State = FxHashMap<SmolStr, Vec<Reach>>;
 
+struct ComprehensionReplay {
+    exact: bool,
+    remaining: usize,
+    truncated: bool,
+}
+
 // NUL cannot occur in a Python identifier. Captured external namespaces stay
 // per-path without sharing names with the current class dictionary.
 fn scoped_key(scope: ScopeId, name: &str) -> SmolStr {
@@ -291,9 +300,18 @@ struct PendingExit {
 }
 
 fn analyze(file: &FileInfo, scope: ScopeId, authority: terminal::Authority) -> FlowInfo {
+    analyze_observed(file, scope, authority, None)
+}
+fn analyze_observed(
+    file: &FileInfo,
+    scope: ScopeId,
+    authority: terminal::Authority,
+    cursor: Option<cursor::Observer>,
+) -> FlowInfo {
     let scope = execution_scope(file, scope).unwrap_or(scope);
     let sc = file.scopes.scope(scope);
     let mut w = Walker::new(file, scope, authority);
+    w.cursor = cursor;
     let root = file.parse.syntax_node();
     match sc.kind {
         ScopeKind::Module => {
@@ -339,6 +357,7 @@ fn node_at(root: &SyntaxNode, range: TextRange, kind: SyntaxKind) -> Option<Synt
 }
 
 struct Walker<'a> {
+    cursor: Option<cursor::Observer>,
     file: &'a FileInfo,
     scope: ScopeId,
     authority: terminal::Authority,
@@ -386,6 +405,7 @@ impl<'a> Walker<'a> {
             }
         }
         Self {
+            cursor: None,
             file,
             scope,
             authority,
@@ -598,6 +618,7 @@ impl<'a> Walker<'a> {
             .scope_for_node(class.syntax().text_range())?;
         let mut body = Walker::new(self.file, scope, self.authority.clone());
         body.record_reads = self.record_reads;
+        body.cursor = self.cursor.clone();
         body.class_namespace_unknown = class
             .arguments()
             .is_some_and(|arguments| arguments.args().next().is_some());
@@ -953,6 +974,9 @@ impl<'a> Walker<'a> {
             )
         {
             self.exception_point(&st);
+        }
+        if let Some(observer) = &self.cursor {
+            observer.observe(self, &st, s.syntax());
         }
         match s {
             ast::Stmt::Expr(e) => {
@@ -1693,8 +1717,19 @@ impl<'a> Walker<'a> {
                 };
             }
         }
+        let cardinality = if f.is_async() {
+            None
+        } else {
+            f.iter()
+                .and_then(|expression| literal_iterable_cardinality(&expression))
+        };
+        let first_required = cardinality.is_some_and(|count| count > 0);
         let precise = self.loops.len() < MAX_PRECISE_LOOP_DEPTH;
-        let passes = if precise { 2 } else { 1 };
+        let passes = if precise && cardinality != Some(1) {
+            2
+        } else {
+            1
+        };
         let mut head = if precise {
             st.clone()
         } else {
@@ -1702,6 +1737,7 @@ impl<'a> Walker<'a> {
         };
         let mut exit = None;
         let mut last = LoopCtx::default();
+        let mut first_breaks = Vec::new();
         for pass in 0..passes {
             let mut body_in = head.clone();
             let target_completed = match f.target() {
@@ -1725,7 +1761,21 @@ impl<'a> Walker<'a> {
                 end,
             ];
             all.extend(ctx.continues.iter().cloned().map(Some));
+            if pass == 0 && first_required {
+                // The normally evaluated exact literal must produce its first
+                // element: only body completion/continue can reach exhaustion.
+                all.remove(0);
+            }
             let merged = self.merge(all);
+            if pass == 0 && first_required && merged.is_none() {
+                // Return/raise/break cannot be replaced by an invented later
+                // zero-iteration path. Break exits are joined below, bypassing else.
+                last = ctx;
+                break;
+            }
+            if pass == 0 && first_required && pass + 1 < passes {
+                first_breaks.extend(ctx.breaks.iter().cloned());
+            }
             if pass + 1 < passes {
                 head = merged.unwrap_or_else(|| st.clone());
             } else {
@@ -1739,6 +1789,7 @@ impl<'a> Walker<'a> {
             None => exit,
         };
         let mut ends = vec![after];
+        ends.extend(first_breaks.into_iter().map(Some));
         ends.extend(last.breaks.into_iter().map(Some));
         self.merge(ends)
     }
@@ -1936,6 +1987,11 @@ impl<'a> Walker<'a> {
     /// Evaluate now, retaining only normal completion. Deferred bodies are not
     /// invocation sites; each actual invocation records the shared AND proof.
     fn visit(&mut self, node: &SyntaxNode, st: &mut State) -> Option<()> {
+        if node.kind() != SyntaxKind::ARG_LIST {
+            if let Some(observer) = &self.cursor {
+                observer.observe(self, st, node);
+            }
+        }
         match node.kind() {
             SyntaxKind::NAME_EXPR => {
                 if let Some(tok) = ast::NameExpr::cast(node.clone()).and_then(|n| n.name_token()) {
@@ -2262,6 +2318,11 @@ impl<'a> Walker<'a> {
                     for argument in arguments.iter().skip(1) {
                         self.visit(argument.syntax(), st)?;
                     }
+                    // The protocol fast path evaluates arguments directly;
+                    // expose the same post-operand cursor phase as ARG_LIST.
+                    if let (Some(observer), Some(list)) = (&self.cursor, call.arg_list()) {
+                        observer.observe(self, st, list.syntax());
+                    }
                     terminal |= self.protocol_builtin_terminal(
                         kind,
                         first,
@@ -2332,6 +2393,11 @@ impl<'a> Walker<'a> {
                 }
             }
         }
+        if node.kind() == SyntaxKind::ARG_LIST {
+            if let Some(observer) = &self.cursor {
+                observer.observe(self, st, node);
+            }
+        }
         Some(())
     }
 
@@ -2387,6 +2453,9 @@ impl<'a> Walker<'a> {
                     self.comprehension_target(&target, state)?;
                 }
             }
+            ast::Expr::Attribute(_) | ast::Expr::Subscript(_) => {
+                self.target(target, state)?;
+            }
             other => {
                 self.visit(other.syntax(), state)?;
             }
@@ -2394,7 +2463,253 @@ impl<'a> Walker<'a> {
         Some(())
     }
 
+    fn comprehension_assignable_target(
+        target: &ast::Expr,
+        depth: usize,
+        remaining: &mut usize,
+    ) -> bool {
+        if depth > 16 || *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        match target.clone().unparen() {
+            ast::Expr::Name(name) => name.name_token().is_some(),
+            ast::Expr::Attribute(attribute) => {
+                attribute.object().is_some() && attribute.attr().is_some()
+            }
+            ast::Expr::Subscript(subscript) => {
+                subscript.object().is_some() && subscript.index().is_some()
+            }
+            ast::Expr::Tuple(tuple) => tuple.elements().all(|element| {
+                Self::comprehension_assignable_target(&element, depth + 1, remaining)
+            }),
+            ast::Expr::List(list) => list.elements().all(|element| {
+                Self::comprehension_assignable_target(&element, depth + 1, remaining)
+            }),
+            ast::Expr::Star(star) => star.expr().is_some_and(|element| {
+                Self::comprehension_assignable_target(&element, depth + 1, remaining)
+            }),
+            _ => false,
+        }
+    }
+
+    /// Widen only states that already completed a mandatory iteration. Never
+    /// reintroduce the pre-loop zero-iteration state for a known nonempty shape.
+    fn comprehension_successor(&self, state: State, range: TextRange) -> State {
+        let before = state.clone();
+        let mut widened = self.with_bindings_in(state, range);
+        for (name, values) in &mut widened {
+            if before.get(name).is_none_or(|values| values.is_empty()) {
+                let unbound = Reach {
+                    binding: None,
+                    preds: Vec::new(),
+                };
+                if !values.contains(&unbound) {
+                    values.push(unbound);
+                }
+            }
+            for value in values.iter_mut() {
+                value.preds.clear();
+            }
+            compact(values);
+        }
+        widened
+    }
+
     fn comprehension(&mut self, node: &SyntaxNode, st: &mut State) -> Option<()> {
+        if node.kind() == SyntaxKind::GENERATOR_EXPR {
+            return self.comprehension_fallback(node, st);
+        }
+        let clauses: Vec<_> = node
+            .children()
+            .filter(|child| matches!(child.kind(), SyntaxKind::COMP_FOR | SyntaxKind::COMP_IF))
+            .take(17)
+            .collect();
+        let mut product = 1usize;
+        let mut exact_replay = true;
+        let mut target_budget = 256usize;
+        if clauses.is_empty() || clauses.len() > 16 {
+            return self.comprehension_fallback(node, st);
+        }
+        for clause in &clauses {
+            if let Some(clause) = ast::CompFor::cast(clause.clone()) {
+                if clause.is_async()
+                    || clause.target().is_none_or(|target| {
+                        !Self::comprehension_assignable_target(&target, 0, &mut target_budget)
+                    })
+                    || clause.iter().is_none()
+                {
+                    return self.comprehension_fallback(node, st);
+                }
+                let cardinality = clause
+                    .iter()
+                    .and_then(|expression| literal_iterable_cardinality(&expression))
+                    .unwrap_or(1);
+                product = product.saturating_mul(cardinality.max(1));
+                exact_replay &= cardinality <= 16 && product <= 64;
+            } else if clause.children().find_map(ast::Expr::cast).is_none() {
+                // Missing recovery fields cannot establish abrupt completion.
+                return self.comprehension_fallback(node, st);
+            }
+        }
+        // The outer iterable belongs to the surrounding scope, before the
+        // comprehension's target names begin shadowing that scope.
+        let first = ast::CompFor::cast(clauses[0].clone())?;
+        let iterable = first.iter()?;
+        self.visit(iterable.syntax(), st)?;
+        self.complete_operation(
+            &iterable,
+            OperationKind::IteratorAcquisition,
+            self.implicit_slot_terminal(&iterable, "__iter__", st),
+            st,
+        )?;
+        let own = self
+            .file
+            .scopes
+            .scope_for_node(node.text_range())
+            .map(|scope| {
+                self.file
+                    .scopes
+                    .scope(scope)
+                    .bindings
+                    .keys()
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.shadowed.push(own);
+        let mut replay = ComprehensionReplay {
+            exact: exact_replay,
+            remaining: 2048,
+            truncated: false,
+        };
+        let result = self.comprehension_clauses(node, &clauses, 0, st.clone(), true, &mut replay);
+        if result.is_some() && replay.truncated && self.record_reads {
+            // Unreplayed visits cannot supply universal operation-point proof.
+            let range = node.text_range();
+            let calls: Vec<_> = self
+                .info
+                .terminal_calls
+                .iter()
+                .copied()
+                .filter(|point| range.contains_range(*point))
+                .collect();
+            self.nonterminal_calls.extend(calls);
+            self.info
+                .terminal_calls
+                .retain(|point| !range.contains_range(*point));
+            let operations: Vec<_> = self
+                .info
+                .terminal_operations
+                .iter()
+                .copied()
+                .filter(|point| range.contains_range(point.range))
+                .collect();
+            self.nonterminal_operations.extend(operations);
+            self.info
+                .terminal_operations
+                .retain(|point| !range.contains_range(point.range));
+        }
+        self.shadowed.pop();
+        *st = result?;
+        Some(())
+    }
+
+    fn comprehension_clauses(
+        &mut self,
+        node: &SyntaxNode,
+        clauses: &[SyntaxNode],
+        index: usize,
+        mut state: State,
+        first_acquired: bool,
+        replay: &mut ComprehensionReplay,
+    ) -> Option<State> {
+        if replay.remaining == 0 {
+            replay.truncated = true;
+            return Some(self.comprehension_successor(state, node.text_range()));
+        }
+        replay.remaining -= 1;
+        let Some(clause) = clauses.get(index) else {
+            for element in node
+                .children()
+                .filter(|child| !matches!(child.kind(), SyntaxKind::COMP_FOR | SyntaxKind::COMP_IF))
+            {
+                self.visit(&element, &mut state)?;
+            }
+            return Some(state);
+        };
+        if let Some(clause) = ast::CompFor::cast(clause.clone()) {
+            let iterable = clause.iter()?;
+            if !first_acquired {
+                self.visit(iterable.syntax(), &mut state)?;
+                self.complete_operation(
+                    &iterable,
+                    OperationKind::IteratorAcquisition,
+                    self.implicit_slot_terminal(&iterable, "__iter__", &state),
+                    &mut state,
+                )?;
+            }
+            let count = literal_iterable_cardinality(&iterable);
+            if count == Some(0) {
+                return Some(state);
+            }
+            // Unknown iterables retain the zero-iteration alternative. Exact
+            // small cardinalities execute every required iteration in order.
+            let skipped = count.is_none().then(|| state.clone());
+            let mut current = Some(state);
+            let iterations = if replay.exact {
+                count.unwrap_or(1)
+            } else {
+                count.unwrap_or(1).min(2)
+            };
+            for pass in 0..iterations {
+                if pass > 0 && replay.remaining <= clauses.len() + 1 {
+                    replay.truncated = true;
+                    current =
+                        current.map(|state| self.comprehension_successor(state, node.text_range()));
+                    break;
+                }
+                if pass > 0 && !replay.exact {
+                    current =
+                        current.map(|state| self.comprehension_successor(state, node.text_range()));
+                }
+                let Some(mut iteration) = current.take() else {
+                    break;
+                };
+                if let Some(target) = clause.target() {
+                    if self.comprehension_target(&target, &mut iteration).is_none() {
+                        current = None;
+                        break;
+                    }
+                }
+                current =
+                    self.comprehension_clauses(node, clauses, index + 1, iteration, false, replay);
+            }
+            if count.is_some_and(|count| count > iterations) {
+                replay.truncated = true;
+                current =
+                    current.map(|state| self.comprehension_successor(state, node.text_range()));
+            }
+            self.merge(vec![skipped, current])
+        } else {
+            let condition = clause.children().find_map(ast::Expr::cast)?;
+            self.visit_truth(&condition, &mut state)?;
+            match is_constant(&condition) {
+                Some(false) => Some(state),
+                Some(true) => {
+                    self.comprehension_clauses(node, clauses, index + 1, state, false, replay)
+                }
+                None => {
+                    let skipped = state.clone();
+                    let taken =
+                        self.comprehension_clauses(node, clauses, index + 1, state, false, replay);
+                    self.merge(vec![Some(skipped), taken])
+                }
+            }
+        }
+    }
+
+    fn comprehension_fallback(&mut self, node: &SyntaxNode, st: &mut State) -> Option<()> {
         let own: FxHashSet<SmolStr> = self
             .file
             .scopes
@@ -2637,6 +2952,39 @@ fn exception_matches(raised: &str, caught: &str) -> bool {
                 "BaseException" | "SystemExit" | "KeyboardInterrupt" | "GeneratorExit"
             )
         || caught == "LookupError" && matches!(raised, "KeyError" | "IndexError")
+}
+
+/// Cardinality of finite, nonexpanding builtin literals after normal evaluation.
+/// Unknown/oversized shapes preserve the ordinary possibly-empty loop model.
+fn literal_iterable_cardinality(expression: &ast::Expr) -> Option<usize> {
+    fn count(elements: impl Iterator<Item = ast::Expr>) -> Option<usize> {
+        let mut size = 0;
+        for element in elements.take(257) {
+            if matches!(element.unparen(), ast::Expr::Star(_)) || size == 256 {
+                return None;
+            }
+            size += 1;
+        }
+        Some(size)
+    }
+    match expression.clone().unparen() {
+        ast::Expr::Tuple(tuple) => count(tuple.elements()),
+        ast::Expr::List(list) => count(list.elements()),
+        ast::Expr::String(string) => {
+            use rustpy_syntax::string_literal::{self, Decoded};
+            if string.syntax().text().len() > TextSize::from(4096) {
+                return None;
+            }
+            let raw = string.raw_text();
+            let size = match string_literal::string(&raw).ok()? {
+                Decoded::Text(text, _) => text.chars().count(),
+                Decoded::Bytes(bytes) => bytes.len(),
+                Decoded::SurrogateText(points, _) => points.len(),
+            };
+            (size <= 256).then_some(size)
+        }
+        _ => None,
+    }
 }
 
 fn statically_empty_iterable(expression: &ast::Expr) -> bool {

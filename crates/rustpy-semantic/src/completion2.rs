@@ -835,6 +835,59 @@ fn stable_local_completion_binding(
     }
 }
 
+/// Read original-AST reaching values at the cursor's evaluation phase.
+fn current_completion_variables(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    _prefix_start: usize,
+    items: &[CompletionItem],
+) -> std::collections::HashMap<SmolStr, Type> {
+    let mut out = std::collections::HashMap::new();
+    let epoch = inf.db.revision_excluding(&file.path);
+    let mut names = Vec::new();
+    for item in items {
+        if !matches!(
+            item.kind,
+            CompletionKind::Variable | CompletionKind::Parameter
+        ) {
+            continue;
+        }
+        if !names.contains(&item.label) {
+            names.push(item.label.clone());
+        }
+        if names.len() > 128 {
+            return out;
+        }
+    }
+    let Some(scope) = crate::flow::flow_scope(file, file.scopes.scope_at(offset)) else {
+        return out;
+    };
+    let Some(reaches) = crate::flow::reaching_at_with_db(inf.db, file, scope, offset, &names)
+    else {
+        return out;
+    };
+    for (name, values) in reaches {
+        if values.is_empty() || values.iter().any(|reach| reach.binding.is_none()) {
+            continue;
+        }
+        if let Some(ty) = inf.reach_type(file, file.scopes.scope_at(offset), &name, &values) {
+            if !ty.is_unknown() && !matches!(ty, Type::Any) {
+                out.insert(name, ty);
+            }
+        }
+    }
+    if inf.db.revision_excluding(&file.path) != epoch
+        || !inf
+            .db
+            .file(file.id)
+            .is_some_and(|current| Arc::ptr_eq(&current, file))
+    {
+        out.clear();
+    }
+    out
+}
+
 /// PyCharm's *Smart Type Completion*: the regular lookup reordered so that
 /// items compatible with the expected type come first (priority 0), followed
 /// by type-derived suggestions, then everything else.
@@ -860,6 +913,11 @@ pub fn smart_complete(
     let (prefix_start, prefix) = typed_prefix(text, offset);
     let scope = file.scopes.scope_at(offset);
     let member = member_base(&inf, file, prefix_start);
+    let current_variables = if member.is_none() {
+        current_completion_variables(&inf, file, offset, prefix_start, &base)
+    } else {
+        std::collections::HashMap::new()
+    };
     let mut compatible: Vec<CompletionItem> = Vec::new();
     let mut rest: Vec<CompletionItem> = Vec::new();
     let mut awaited = Vec::new();
@@ -895,7 +953,50 @@ pub fn smart_complete(
                 }
             }
         }
-        match item_type(&inf, file, scope, member.as_ref(), &item) {
+        if member.is_none()
+            && matches!(
+                item.kind,
+                CompletionKind::Variable | CompletionKind::Parameter
+            )
+            && !features::is_keyword_argument(&item)
+        {
+            if let Some(current) = current_variables.get(&item.label) {
+                // Display the same original-AST value used for ranking. Keep
+                // existing callable/class presentation and insertion metadata.
+                item.detail = match current {
+                    Type::Function(signature) | Type::BoundMethod(signature, _) => {
+                        format!("({}) -> {}", signature.display_params(), signature.ret)
+                    }
+                    Type::Overloaded(signatures) => signatures
+                        .first()
+                        .map(|signature| {
+                            format!("({}) -> {}", signature.display_params(), signature.ret)
+                        })
+                        .unwrap_or_default(),
+                    Type::Class(class, _) => format!("class {}", class.name),
+                    Type::Module(_) => "module".to_owned(),
+                    Type::Unknown => String::new(),
+                    other => other.to_string(),
+                };
+            } else {
+                // No current-flow proof means a lexical detail would falsely
+                // advertise a known current type. The symbol remains in lookup.
+                item.detail.clear();
+            }
+        }
+        let current_type = if member.is_none()
+            && matches!(
+                item.kind,
+                CompletionKind::Variable | CompletionKind::Parameter
+            ) {
+            current_variables
+                .get(&item.label)
+                .map(value_type)
+                .filter(|ty| !ty.is_unknown() && !matches!(ty, Type::Any | Type::TypeVar(_)))
+        } else {
+            item_type(&inf, file, scope, member.as_ref(), &item)
+        };
+        match current_type {
             Some(t) if inf.is_compatible(&t, &expected) => {
                 item.priority = 0;
                 compatible.push(item);
