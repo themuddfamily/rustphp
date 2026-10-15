@@ -167,10 +167,12 @@ fn a_racing_creator_keeps_exact_bytes_and_failed_dialog_keeps_existing_editor() 
     let set = TemplateSet::merged(&TemplateStore::default(), None);
     let path = root.path().join("race.py");
     let result = create_prepared_file(
-        &set,
-        root.path(),
-        "Python File",
-        "race",
+        FileTemplateRequest {
+            set: &set,
+            dir: root.path(),
+            template: "Python File",
+            typed: "race",
+        },
         |_| Ok(BTreeMap::new()),
         |path, _| {
             std::fs::write(path, "external π").unwrap();

@@ -233,7 +233,9 @@ mod tests {
                 }
                 if app.bottom.is_some() && !app.floating_bottom {
                     let maximized = app.bottom_maximized;
-                    bottom_dock::show_bottom_dock(ui, maximized, |ui| app.bottom_panel(ui));
+                    bottom_dock::show_bottom_dock(ui, maximized, app.layout.bottom_height, |ui| {
+                        app.bottom_panel(ui)
+                    });
                 }
                 if !app.editor_behind_tool_window() {
                     egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));

@@ -24,7 +24,7 @@ enum Data {
     Notifications(Vec<github::Notification>),
     Written(Value),
     Shared {
-        repository: github::Repository,
+        repository: Box<github::Repository>,
         branch: Option<String>,
         error: Option<String>,
         remote: String,
@@ -550,13 +550,13 @@ impl IdeApp {
                     })();
                     Ok(match publish {
                         Ok(branch) => Data::Shared {
-                            repository,
+                            repository: Box::new(repository),
                             branch,
                             error: None,
                             remote: remote.clone(),
                         },
                         Err(error) => Data::Shared {
-                            repository,
+                            repository: Box::new(repository),
                             branch: None,
                             error: Some(error),
                             remote: remote.clone(),
