@@ -23,7 +23,7 @@ use rustpy_text::{
 };
 
 use super::syntax_support::{self, FoldKind, FoldRegion, StructureItem};
-use super::textmate::{FRAME_BUDGET, LOOKAHEAD_LINES, TextMateHighlight};
+use super::textmate::{TextMateHighlight, FRAME_BUDGET, LOOKAHEAD_LINES};
 
 /// Lines Copy as Rich Text may tokenize beyond what the view already has.
 const RICH_COPY_EXTRA_LINES: usize = 3_000;
@@ -925,6 +925,32 @@ impl EditorState {
                 });
             } else {
                 spans.extend(super::language_injections::highlights(&source, &injection));
+            }
+        }
+        for test in rustpy_syntax::doctest::discover(&source, &parse) {
+            for line in test.lines {
+                let code = &source[usize::from(line.code.start())..usize::from(line.code.end())];
+                if !test.raw && !super::language_injections::valid_decoding(code, false) {
+                    continue;
+                }
+                let (decoded, map) = super::language_injections::decoded_map(code, test.raw);
+                spans.extend(
+                    rustpy_highlight::highlight_python(&decoded)
+                        .into_iter()
+                        .filter_map(|span| {
+                            let from = usize::from(span.range.start());
+                            let to = usize::from(span.range.end());
+                            if from >= to || to > map.len() {
+                                return None;
+                            }
+                            let start = line.code.start() + TextSize::new(map[from].0 as u32);
+                            let end = line.code.start() + TextSize::new(map[to - 1].1 as u32);
+                            (start < end && end <= line.code.end()).then_some(Span {
+                                range: rustpy_core::TextRange::new(start, end),
+                                tag: span.tag,
+                            })
+                        }),
+                );
             }
         }
         self.injection_cache = Some((
@@ -2284,3 +2310,30 @@ mod overlay_tests {
 #[cfg(test)]
 #[path = "fold_marker_tests.rs"]
 mod fold_marker_tests;
+
+#[cfg(test)]
+mod doctest_injection_tests {
+    use super::*;
+    #[test]
+    fn actual_editor_overlay_colors_only_source_owned_example_code() {
+        let source="def f():\n    r\"\"\"Examples.\n    >>> for value in [1, 2]:\n    ...     print(value)\n    expected output\n    \"\"\"\nnot_doc = '>>> for fake in []:'\n";
+        let mut state = EditorState::from_text(source, Language::Python);
+        let spans = state.highlight_spans().to_vec();
+        let code = TextSize::new(source.find("for value").unwrap() as u32);
+        assert_eq!(
+            rustpy_highlight::python::tag_at(&spans, code),
+            Some(rustpy_highlight::HighlightTag::Keyword)
+        );
+        let output = TextSize::new(source.find("expected output").unwrap() as u32);
+        assert_eq!(
+            rustpy_highlight::python::tag_at(&spans, output),
+            Some(rustpy_highlight::HighlightTag::Docstring)
+        );
+        let fake = TextSize::new(source.find("for fake").unwrap() as u32);
+        assert_ne!(
+            rustpy_highlight::python::tag_at(&spans, fake),
+            Some(rustpy_highlight::HighlightTag::Keyword)
+        );
+        assert_eq!(state.doc.text().as_str(), source);
+    }
+}

@@ -788,6 +788,10 @@ def main(argv):
     except OSError:
         pass
     install_equality_capture()
+    if framework == "doctest":
+        import runpy
+        adapter = runpy.run_path(os.path.join(os.path.dirname(__file__), "rustpy_doctest_reporter.py"))
+        return adapter["run_doctest"](root, rest, emit, import_test_file)
     if framework == "unittest":
         return run_unittest(root, rest)
     return run_pytest(root, rest)

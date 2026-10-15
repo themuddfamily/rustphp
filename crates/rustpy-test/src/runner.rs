@@ -21,6 +21,7 @@ const PREFIX: &str = "##rustpy-test## ";
 pub enum Framework {
     Pytest,
     Unittest,
+    Doctest,
     /// behave (BDD): `python -m behave` with a JSON report; features are
     /// suites, scenarios (and outline rows) tests.
     Behave,
@@ -33,6 +34,7 @@ impl Framework {
         match self {
             Framework::Pytest => "pytest",
             Framework::Unittest => "unittest",
+            Framework::Doctest => "doctest",
             Framework::Behave => "behave",
             Framework::Trial => "trial",
         }
@@ -528,7 +530,7 @@ impl TestRun {
             .collect();
         let mut extra_pythonpath: Vec<PathBuf> = Vec::new();
         let reporter_cwd = match framework {
-            Framework::Pytest | Framework::Unittest => options
+            Framework::Pytest | Framework::Unittest | Framework::Doctest => options
                 .cwd
                 .as_ref()
                 .filter(|d| !d.as_os_str().is_empty())
@@ -543,9 +545,14 @@ impl TestRun {
             Framework::Behave | Framework::Trial => None,
         };
         let (args, mode, pending) = match framework {
-            Framework::Pytest | Framework::Unittest => {
+            Framework::Pytest | Framework::Unittest | Framework::Doctest => {
                 let script = reporter_dir.path().join("rustpy_test_reporter.py");
                 std::fs::write(&script, REPORTER).context("cannot write the test reporter")?;
+                std::fs::write(
+                    reporter_dir.path().join("rustpy_doctest_reporter.py"),
+                    include_str!("doctest_reporter.py"),
+                )
+                .context("cannot write the doctest adapter")?;
                 if targets.is_empty()
                     && framework == Framework::Unittest
                     && !unittest_discovery_requested(extra_args)
@@ -2471,5 +2478,97 @@ def test_teardown_error(broken_teardown):
             "/other/test_a.py"
         );
         assert_eq!(relative_target(root, "pkg.mod.Case"), "pkg.mod.Case");
+    }
+    #[test]
+    fn doctest_stdlib_results_preserve_failure_diff_selection_and_shared_example_globals() {
+        let Some(py) = python() else { return };
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("examples.py"),"def passing():\n    \"\"\"Examples.\n    >>> values = ['π']\n    >>> values[0].upper()\n    'Π'\n    \"\"\"\n\ndef failing():\n    \"\"\"Example.\n    >>> 1 + 1\n    3\n    \"\"\"\n").unwrap();
+        let mut run = TestRun::start(
+            501,
+            Framework::Doctest,
+            &py,
+            root.path(),
+            &["examples.py".into()],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let events = run_to_end(&mut run);
+        assert_eq!(
+            result(&events, "examples.py::passing").outcome,
+            Outcome::Passed
+        );
+        let bad = result(&events, "examples.py::failing");
+        assert_eq!(bad.outcome, Outcome::Failed);
+        assert_eq!(bad.expected.as_deref(), Some("3\n"));
+        assert_eq!(bad.actual.as_deref(), Some("2\n"));
+        assert_started_before_result(&events, "examples.py::passing");
+        assert!(events.iter().any(
+            |event| matches!(event,TestEvent::Done(summary)if summary.passed==1&&summary.failed==1)
+        ));
+        let mut selected = TestRun::start(
+            502,
+            Framework::Doctest,
+            &py,
+            root.path(),
+            &["examples.py::passing".into()],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let events = run_to_end(&mut selected);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, TestEvent::Result(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            result(&events, "examples.py::passing").outcome,
+            Outcome::Passed
+        );
+    }
+    #[test]
+    fn doctest_option_flags_skips_errors_and_package_members_are_real_runner_nodes() {
+        let Some(py) = python() else { return };
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("pkg")).unwrap();
+        std::fs::write(root.path().join("pkg/__init__.py"), "").unwrap();
+        std::fs::write(root.path().join("pkg/examples.py"),"class Sample:\n    def ellipsis(self):\n        \"\"\"Example.\n        >>> print('abcdef')\n        abc...\n        \"\"\"\n    def skipped(self):\n        \"\"\"Example.\n        >>> 1 / 0 # doctest: +SKIP\n        0\n        \"\"\"\n").unwrap();
+        let mut run = TestRun::start(
+            503,
+            Framework::Doctest,
+            &py,
+            root.path(),
+            &["pkg/examples.py".into()],
+            &["-o".into(), "ELLIPSIS".into()],
+            &[],
+        )
+        .unwrap();
+        let events = run_to_end(&mut run);
+        assert_eq!(
+            result(&events, "pkg/examples.py::Sample.ellipsis").outcome,
+            Outcome::Passed
+        );
+        assert_eq!(
+            result(&events, "pkg/examples.py::Sample.skipped").outcome,
+            Outcome::Skipped
+        );
+        let mut missing = TestRun::start(
+            504,
+            Framework::Doctest,
+            &py,
+            root.path(),
+            &["pkg/examples.py::missing".into()],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let events = run_to_end(&mut missing);
+        assert!(events
+            .iter()
+            .any(|event| matches!(event,TestEvent::Done(summary)if summary.errors==1)));
     }
 }
