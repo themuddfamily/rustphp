@@ -238,6 +238,7 @@ impl IdeApp {
             self.refresh_project_files();
             self.fs_dirty_since = Some(now);
         }
+        for path in &touched { self.queue_file_watchers(path, true); }
         if !touched.is_empty() {
             self.note_history_disk_paths(&touched);
             self.invalidate_analysis_paths(&touched);

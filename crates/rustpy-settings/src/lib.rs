@@ -4,6 +4,7 @@
 //! lives in `<project>/.rustpy/workspace.json` (the `.idea` equivalent), and
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
+pub mod file_watchers;
 pub mod bundle;
 pub mod code_style_schemes;
 pub mod copyright;
@@ -723,17 +724,7 @@ pub struct ExternalDocUrl {
     pub url: String,
 }
 
-/// Settings › Tools › File Watchers entry: runs a program when a matching file is saved.
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct FileWatcher {
-    pub name: String,
-    /// Glob on the file name, e.g. `*.py`.
-    pub pattern: String,
-    pub program: String,
-    pub arguments: String,
-    pub enabled: bool,
-}
+pub use file_watchers::FileWatcher;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CompletionCaseMatch {

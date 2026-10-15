@@ -87,13 +87,17 @@ impl IdeApp {
         if !self.save_all() {
             return true;
         }
-        let steps = match self.prepare_before_steps(cfg, plan) {
+        let steps = match self.prepare_before_steps(cfg, plan.clone()) {
             Ok(steps) => steps,
             Err(error) => {
                 self.set_status(error);
                 return true;
             }
         };
+        if let Err(error) = self.prepare_watcher_prerequisites(&plan) {
+            self.set_status(error);
+            return true;
+        }
         let Some(project) = &self.project else {
             return true;
         };
@@ -332,19 +336,12 @@ impl IdeApp {
                                 )
                             }
                             Task::FileWatcher { name } => {
-                                let watcher = self
-                                    .settings
-                                    .file_watchers
-                                    .iter()
-                                    .find(|watcher| watcher.name == name && watcher.enabled)
-                                    .ok_or_else(|| {
-                                        format!("Enabled file watcher '{name}' does not exist")
-                                    })?;
+                                let invocation = self.named_watcher_invocation(&name, file)?;
                                 (
                                     format!("File watcher {name}"),
-                                    PathBuf::from(expand(&watcher.program)),
-                                    RunConfig::split_args(&expand(&watcher.arguments)),
-                                    file.and_then(Path::parent).unwrap_or(root).to_path_buf(),
+                                    invocation.program,
+                                    invocation.args,
+                                    invocation.working_dir.map(|path|directory(&path)).unwrap_or_else(||root.clone()),
                                 )
                             }
                             Task::Npm {

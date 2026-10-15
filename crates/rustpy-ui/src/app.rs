@@ -275,6 +275,7 @@ mod tasks_workspace_ui;
 mod textmate_bundles;
 mod tool_stripes;
 mod tools_ui;
+mod file_watchers;
 mod undo_history;
 mod updates_ui;
 mod vcs_gutter;
@@ -938,6 +939,7 @@ pub struct IdeApp {
     /// Bottom tool window shown in its own OS window.
     floating_bottom: bool,
     bottom_maximized: bool,
+    watcher_runtime: file_watchers::Runtime,
     pending_tool: Option<rustpy_settings::ExternalTool>,
     startup_tasks_done: bool,
     macro_playing: bool,
@@ -1159,6 +1161,7 @@ impl IdeApp {
             safe_mode: false,
             floating_bottom: false,
             bottom_maximized: false,
+            watcher_runtime: file_watchers::Runtime::default(),
             pending_tool: None,
             startup_tasks_done: false,
             input_player: None,

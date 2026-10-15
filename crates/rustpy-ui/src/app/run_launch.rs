@@ -1115,6 +1115,9 @@ impl IdeApp {
         items.extend(self.py_console.configuration_stop_items());
         items.extend(self.before_launch_stop_items());
         items.extend(self.measured_stop_items());
+        if !self.file_watcher_pending_labels().is_empty() {
+            items.push(StopItem::FileWatchers(self.file_watcher_lifecycle_stamp()));
+        }
         items.extend(
             self.http_panel
                 .running()
@@ -1153,6 +1156,13 @@ impl IdeApp {
                     }
                 }
                 StopItem::BeforeLaunch(id, _) => self.stop_before_launch(id),
+                StopItem::FileWatchers(stamp) => {
+                    if stamp == self.file_watcher_lifecycle_stamp() {
+                        self.stop_file_watchers();
+                    } else {
+                        self.set_status("Pending file watchers changed; open Stop again to select the current jobs");
+                    }
+                }
                 StopItem::Http(id, _) => {
                     self.stop_http_request(id);
                 }

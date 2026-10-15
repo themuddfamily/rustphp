@@ -564,6 +564,8 @@ impl IdeApp {
             labels.push("Debug session".into());
         }
         labels.extend(self.retained_measurement_labels());
+        labels.extend(self.file_watcher_pending_labels());
+        labels.extend(self.other_vcs_process_labels());
         labels.extend(
             self.http_panel
                 .running()
@@ -671,7 +673,11 @@ impl IdeApp {
                         (
                             self.interpreter_management_stamps(),
                             self.run_workflow_stamps(),
-                            self.git_panel.log_lifecycle_stamp(),
+                            (
+                                self.git_panel.log_lifecycle_stamp(),
+                                self.file_watcher_lifecycle_stamp(),
+                                self.other_vcs_lifecycle_stamp()
+                            ),
                             (
                                 self.git_panel.branch_workspace.job_stamp(),
                                 self.github.stamp()
@@ -1224,6 +1230,7 @@ mod tests {
                 program: python.to_string_lossy().into_owned(),
                 arguments: format!("\"{}\" \"{}\"", provider.display(), started.display()),
                 enabled: true,
+                ..Default::default()
             });
         assert!(app.run_panel.sessions.is_empty());
         assert!(matches!(

@@ -34,6 +34,56 @@ pub(super) struct OtherVcsWorkspace {
     export: Option<(String, String)>,
 }
 impl IdeApp {
+    pub(super) fn other_vcs_process_labels(&self) -> Vec<String> {
+        let mut labels = Vec::new();
+        if let Some(running) = &self.other_vcs_workspace.running {
+            labels.push(format!(
+                "{} {} ({})",
+                running.request.provider.label(),
+                running.request.operation.label(),
+                running.request.root.display()
+            ));
+        }
+        labels.extend(self.other_vcs_workspace.queue.iter().map(|request| {
+            format!(
+                "Queued {} {}",
+                request.provider.label(),
+                request.operation.label()
+            )
+        }));
+        if !self.other_vcs_workspace.file_changes.is_empty() {
+            labels.push("Queued VCS file changes".into());
+        }
+        labels
+    }
+    pub(super) fn other_vcs_lifecycle_stamp(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.other_vcs_workspace
+                    .running
+                    .as_ref()
+                    .map(|running| (running.id, &running.request.root)),
+                self.other_vcs_workspace
+                    .queue
+                    .iter()
+                    .map(|request| (&request.root, request.provider, request.operation))
+                    .collect::<Vec<_>>(),
+                self.other_vcs_workspace
+                    .file_changes
+                    .iter()
+                    .map(|change| (&change.root, &change.path, change.removed))
+                    .collect::<Vec<_>>()
+            )
+        )
+    }
+    pub(super) fn stop_other_vcs_operations(&mut self) {
+        if let Some(running) = &self.other_vcs_workspace.running {
+            running.job.stop();
+        }
+        self.other_vcs_workspace.queue.clear();
+        self.other_vcs_workspace.file_changes.clear();
+    }
     pub(super) fn route_other_vcs_action(&mut self, action: Action) -> bool {
         if !matches!(
             action,

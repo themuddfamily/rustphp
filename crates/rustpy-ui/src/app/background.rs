@@ -587,6 +587,8 @@ impl IdeApp {
         if let Some(project) = &self.project {
             self.http_panel.stop_project(&project.root);
         }
+        self.cancel_file_watchers();
+        self.stop_other_vcs_operations();
         self.git_panel.cancel_log_project();
         self.git_panel.cancel_commit_project();
         self.git_panel.cancel_operation_project();

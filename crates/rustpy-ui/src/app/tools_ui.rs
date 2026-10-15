@@ -155,38 +155,13 @@ impl IdeApp {
 
     /// File Watchers: runs the enabled watchers whose pattern matches the saved file.
     pub(super) fn run_file_watchers(&mut self, path: &Path) {
-        if self.safe_mode { return; }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let watchers: Vec<rustpy_settings::FileWatcher> = self
-            .settings
-            .file_watchers
-            .iter()
-            .filter(|w| w.enabled && rustpy_settings::editorconfig::glob_match(&w.pattern, &name))
-            .cloned()
-            .collect();
-        for w in watchers {
-            let ctx = self.macro_context(Some(path));
-            match external_tools::build_invocation(&w.program, &w.arguments, "", &ctx, |p| {
-                p.is_file()
-            }) {
-                Ok(inv) => self.run_invocation(&format!("File watcher: {}", w.name), inv, false),
-                Err(InvocationError::NeedsPrompt) => self.set_status(format!(
-                    "File watcher \"{}\": $Prompt$ cannot be used in a file watcher",
-                    w.name
-                )),
-                Err(InvocationError::NoProgram) => {
-                    self.set_status(format!("File watcher \"{}\" has no program", w.name))
-                }
-            }
-        }
+        self.queue_file_watchers(path, false);
     }
 
     /// Once per frame: offers the tools to the context menus, runs a tool
     /// chosen in a menu.
     pub(super) fn external_tools_tick(&mut self, ctx: &egui::Context) {
+        self.file_watchers_tick(ctx);
         external_tools::publish(ctx, &self.settings.external_tools, &self.keymap);
         if let Some(t) = self.pending_tool.take() {
             self.run_tool(t, None, None);

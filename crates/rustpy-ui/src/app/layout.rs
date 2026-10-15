@@ -708,6 +708,8 @@ impl IdeApp {
             out.push("Debug session".into());
         }
         out.extend(self.retained_measurement_labels());
+        out.extend(self.file_watcher_pending_labels());
+        out.extend(self.other_vcs_process_labels());
         out.extend(
             self.http_panel
                 .running()
@@ -923,6 +925,8 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        self.stop_file_watchers();
+        self.stop_other_vcs_operations();
         self.http_panel.stop_all();
         self.git_panel.stop_log_job();
         for s in self

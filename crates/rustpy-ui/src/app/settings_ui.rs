@@ -293,6 +293,8 @@ pub(super) struct SettingsUi {
 /// What the Settings dialog can change in place: restored on Cancel.
 pub(super) struct SettingsSnapshot {
     pub settings: Settings,
+    pub project_watchers: Vec<rustpy_settings::FileWatcher>,
+    pub watcher_root: Option<PathBuf>,
     pub theme: UiTheme,
     pub scheme: ColorScheme,
     pub keymap: Keymap,
@@ -800,8 +802,11 @@ impl IdeApp {
     }
 
     fn take_settings_snapshot(&mut self) {
+        self.load_file_watchers();
         self.settings_ui.snapshot = Some(Box::new(SettingsSnapshot {
             settings: self.settings.clone(),
+            project_watchers: self.watcher_runtime.project.clone(),
+            watcher_root: self.project.as_ref().map(|p|p.root.clone()),
             theme: self.theme.clone(),
             scheme: self.scheme.clone(),
             keymap: self.keymap.clone(),
@@ -815,6 +820,7 @@ impl IdeApp {
         let Some(snap) = self.settings_ui.snapshot.take() else {
             return;
         };
+        if self.project.as_ref().map(|p|p.root.clone()) == snap.watcher_root {self.watcher_runtime.project = snap.project_watchers;}
         self.settings = snap.settings;
         self.scheme = snap.scheme;
         self.keymap = snap.keymap;
@@ -1089,7 +1095,8 @@ impl IdeApp {
                 .iter()
                 .flat_map(|(_, pages)| pages.iter().map(|(_, p)| *p))
                 .filter(|p| {
-                    page_modified(*p, &s.settings, &self.settings)
+                    (*p == SettingsPage::FileWatchers && s.project_watchers != self.watcher_runtime.project)
+                        || page_modified(*p, &s.settings, &self.settings)
                         || (*p == SettingsPage::ColorScheme && s.scheme != self.scheme)
                 })
                 .collect(),
@@ -1276,29 +1283,7 @@ impl IdeApp {
                         self.plugin_external_tools_list(ui);
                     }
                     SettingsPage::FileWatchers => {
-                        ui.heading("File Watchers");
-                        ui.label(egui::RichText::new("Run a program when a file matching the pattern is saved (e.g. `black $FilePath$`).").color(self.theme.text_dim).small());
-                        if ui.button("+ Add watcher").clicked() {
-                            self.settings.file_watchers.push(rustpy_settings::FileWatcher { name: "Black".into(), pattern: "*.py".into(), program: "python3".into(), arguments: "-m black -q $FilePath$".into(), enabled: true });
-                        }
-                        let mut remove: Option<usize> = None;
-                        for (i, w) in self.settings.file_watchers.iter_mut().enumerate() {
-                            egui::Frame::new().fill(self.theme.hover_bg).inner_margin(egui::Margin::same(6)).corner_radius(4).show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.checkbox(&mut w.enabled, "");
-                                    ui.add(egui::TextEdit::singleline(&mut w.name).desired_width(120.0).hint_text("Name"));
-                                    ui.add(egui::TextEdit::singleline(&mut w.pattern).desired_width(80.0).hint_text("*.py"));
-                                    ui.add(egui::TextEdit::singleline(&mut w.program).desired_width(120.0).hint_text("program"));
-                                    ui.add(egui::TextEdit::singleline(&mut w.arguments).desired_width(220.0).hint_text("arguments"));
-                                    if ui.button("Remove").clicked() {
-                                        remove = Some(i);
-                                    }
-                                });
-                            });
-                        }
-                        if let Some(i) = remove {
-                            self.settings.file_watchers.remove(i);
-                        }
+                        self.file_watchers_settings(ui);
                     }
                     SettingsPage::StartupTasks => {
                         ui.heading("Startup Tasks");
@@ -1419,6 +1404,9 @@ impl IdeApp {
             });
         });
         if ok || apply {
+            if self.settings_ui.snapshot.as_ref().is_some_and(|s|s.project_watchers != self.watcher_runtime.project) {
+                if let Err(error) = self.save_project_watchers() {self.settings_ui.message=Some(error.to_string());return;}
+            }
             if let Some(project) = &self.project {
                 if self.settings.code_style_schemes.selected == "Project" {
                     if let Err(error) = rustpy_settings::code_style_schemes::save_project(
@@ -1451,6 +1439,9 @@ impl IdeApp {
         }
         if let Some(d) = self.pending_dialog.take() {
             // Another dialog takes over (Add Remote Interpreter…): keep the edits.
+            if self.settings_ui.snapshot.as_ref().is_some_and(|s|s.project_watchers != self.watcher_runtime.project) {
+                if let Err(error) = self.save_project_watchers() {self.settings_ui.message=Some(error.to_string());self.pending_dialog=Some(d);return;}
+            }
             let _ = self.settings.save();
             if let Some(old) = self
                 .settings_ui
