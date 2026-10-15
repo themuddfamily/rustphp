@@ -65,7 +65,7 @@ pub struct VarInfo {
     pub has_children: bool,
 }
 
-/// A bounded rectangular view; strings preserve target-interpreter reprs.
+/// A bounded rectangular view using target-interpreter display text for cells.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DataPage {
     pub expression: String,
