@@ -6,7 +6,7 @@ use rustpy_syntax::{
 };
 use std::sync::Arc;
 
-pub(super) fn identity(
+pub(in crate::inspections) fn identity(
     inf: &Inferer<'_>,
     file: &Arc<FileInfo>,
     expr: &ast::Expr,

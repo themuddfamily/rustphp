@@ -363,6 +363,7 @@ pub enum LastOp {
 #[derive(Debug)]
 pub struct EditorState {
     data_syntax: data_syntax::Cache,
+    pub framework_inputs: std::sync::Arc<rustpy_analysis::inspections::framework_tools::Inputs>,
     pub doc: Document,
     pub(super) shared_anchors: Option<super::shared_views::Anchors>,
     pub path: Option<PathBuf>,
@@ -457,6 +458,7 @@ impl EditorState {
         let fold_document = doc.identity();
         let mut s = Self {
             data_syntax: Default::default(),
+            framework_inputs: Default::default(),
             doc,
             shared_anchors: None,
             path,
@@ -1462,9 +1464,12 @@ impl EditorState {
     /// True only after diagnostics captured this exact authority without a limit.
     pub fn data_syntax_current(&self) -> bool {
         self.has_data_syntax()
-            && self
-                .data_syntax
-                .current(&self.doc, self.language, self.path.as_deref())
+            && self.data_syntax.current(
+                &self.doc,
+                self.language,
+                self.path.as_deref(),
+                &self.framework_inputs,
+            )
     }
 
     pub fn diagnostics(&mut self) -> Vec<Diagnostic> {
@@ -1478,9 +1483,20 @@ impl EditorState {
             return syntax_support::diagnostics(self.syntax());
         }
         if data_syntax::supports(self.language) {
-            return self
-                .data_syntax
-                .diagnostics(&self.doc, self.language, self.path.as_deref());
+            let mut diagnostics = self.data_syntax.diagnostics(
+                &self.doc,
+                self.language,
+                self.path.as_deref(),
+                &self.framework_inputs,
+            );
+            if self.inspection_level == HighlightingLevel::Syntax {
+                diagnostics
+                    .retain(|d| d.code.ends_with("-syntax") || d.code.starts_with("data-syntax"));
+                self.quick_fixes.clear();
+            } else {
+                self.quick_fixes = self.data_syntax.fixes.clone();
+            }
+            return diagnostics;
         }
         let mut diagnostics = if self.semantic_version == Some(self.doc.version()) {
             self.extra_diagnostics.clone()

@@ -8,7 +8,7 @@ use rustpy_syntax::ast::{self, AstNode};
 
 use super::{InspectionOptions, Sink};
 use rustpy_semantic::infer::Inferer;
-mod authority;
+pub(super) mod authority;
 mod calls;
 use rustpy_semantic::db::FileInfo;
 
@@ -223,3 +223,5 @@ fn check_secret(name: &str, value: &ast::Expr, sink: &mut Sink) {
         Vec::new(),
     );
 }
+
+pub(super) fn calls_text(expr: &ast::Expr) -> Option<String> { calls::text(expr) }

@@ -13,10 +13,12 @@ struct Key {
     version: u64,
     language: Language,
     path: Option<PathBuf>,
+    framework: u64,
 }
 #[derive(Debug, Default)]
 pub(super) struct Cache {
     value: Option<(Key, Vec<Diagnostic>)>,
+    pub(super) fixes: Vec<(TextRange, Vec<rustpy_analysis::inspections::QuickFix>)>,
 }
 pub(super) fn supports(language: Language) -> bool {
     matches!(
@@ -27,12 +29,24 @@ pub(super) fn supports(language: Language) -> bool {
             | Language::Yaml
             | Language::Template
             | Language::Rst
+            | Language::Requirements
+            | Language::Dockerfile
+            | Language::Markdown
+            | Language::GitIgnore
+            | Language::DotEnv
     )
 }
 impl Cache {
-    pub(super) fn current(&self, doc: &Document, language: Language, path: Option<&Path>) -> bool {
+    pub(super) fn current(
+        &self,
+        doc: &Document,
+        language: Language,
+        path: Option<&Path>,
+        inputs: &rustpy_analysis::inspections::framework_tools::Inputs,
+    ) -> bool {
         self.value.as_ref().is_some_and(|(key, diagnostics)| {
-            key.document == doc.identity()
+            key.framework == inputs_key(inputs)
+                && key.document == doc.identity()
                 && key.version == doc.version()
                 && key.language == language
                 && key.path.as_deref() == path
@@ -47,12 +61,14 @@ impl Cache {
         doc: &Document,
         language: Language,
         path: Option<&Path>,
+        inputs: &rustpy_analysis::inspections::framework_tools::Inputs,
     ) -> Vec<Diagnostic> {
         let key = Key {
             document: doc.identity(),
             version: doc.version(),
             language,
             path: path.map(Path::to_path_buf),
+            framework: inputs_key(inputs),
         };
         if let Some((old, diagnostics)) = &self.value {
             if old == &key {
@@ -76,7 +92,28 @@ impl Cache {
                     "Syntax checking skipped: document exceeds 2 MiB",
                 )];
             }
-            parse(&source, language, path)
+            if language == Language::Json {
+                if let Some(url) =
+                    path.and_then(|path| rustpy_project::schema_store::schema_url(&source, path))
+                {
+                    rustpy_project::schema_store::request(&url, inputs.trusted);
+                }
+            }
+            let mut diagnostics = parse(&source, language, path);
+            self.fixes.clear();
+            if let Some(path) = path {
+                for problem in
+                    rustpy_analysis::inspections::framework_tools::documents::inspect_with_inputs(
+                        &source, path, inputs,
+                    )
+                {
+                    if !problem.fixes.is_empty() {
+                        self.fixes.push((problem.diagnostic.range, problem.fixes));
+                    }
+                    diagnostics.push(problem.diagnostic);
+                }
+            }
+            diagnostics
         };
         if doc.identity() != key.document || doc.version() != key.version {
             // A shared editor changed during snapshot/parse: never publish an old
@@ -261,17 +298,21 @@ mod tests {
         ));
         let version = state.doc.version();
         let errors = state.diagnostics();
-        assert!(errors
-            .iter()
-            .any(|d| { d.code.as_str() == "template-syntax" && d.message == "InvalidStatement" }));
+        assert!(
+            errors.iter().any(|d| {
+                d.code.as_str() == "template-syntax" && d.message == "InvalidStatement"
+            })
+        );
         assert_eq!(state.doc.version(), version);
         assert!(state.data_syntax_current());
         for error in errors {
-            assert!(state
-                .doc
-                .text()
-                .get(usize::from(error.range.start())..usize::from(error.range.end()))
-                .is_some());
+            assert!(
+                state
+                    .doc
+                    .text()
+                    .get(usize::from(error.range.start())..usize::from(error.range.end()))
+                    .is_some()
+            );
         }
         assert!(state.undo());
         assert_eq!(state.doc.text(), source);
@@ -290,8 +331,8 @@ mod tests {
         assert!(!state.doc.can_undo());
     }
     #[test]
-    fn actual_editor_json_edit_undo_and_language_change_recompute_diagnostics_without_extra_history(
-    ) {
+    fn actual_editor_json_edit_undo_and_language_change_recompute_diagnostics_without_extra_history()
+     {
         let mut state = EditorState::from_text("{\"π\": 1}", Language::Json);
         let identity = state.doc.identity();
         let version = state.doc.version();
@@ -314,11 +355,13 @@ mod tests {
         assert!(state.data_syntax_current());
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].code.as_str(), "json-syntax");
-        assert!(state
-            .doc
-            .text()
-            .get(usize::from(errors[0].range.start())..usize::from(errors[0].range.end()))
-            .is_some());
+        assert!(
+            state
+                .doc
+                .text()
+                .get(usize::from(errors[0].range.start())..usize::from(errors[0].range.end()))
+                .is_some()
+        );
         assert_eq!(state.doc.version(), invalid_version);
         assert!(state.undo());
         assert!(!state.data_syntax_current());
@@ -344,10 +387,12 @@ mod tests {
         assert!(state.diagnostics().is_empty());
         let version = state.doc.version();
         state.path = Some(PathBuf::from("setup.cfg"));
-        assert!(state
-            .diagnostics()
-            .iter()
-            .any(|d| d.message == "MissingSection"));
+        assert!(
+            state
+                .diagnostics()
+                .iter()
+                .any(|d| d.message == "MissingSection")
+        );
         assert_eq!(state.doc.version(), version);
         state.path = Some(PathBuf::from(".editorconfig"));
         assert!(state.diagnostics().is_empty());
@@ -408,4 +453,11 @@ mod tests {
             TextRange::new(TextSize::new(6), TextSize::new(12))
         );
     }
+}
+
+fn inputs_key(inputs: &rustpy_analysis::inspections::framework_tools::Inputs) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    inputs.hash(&mut hasher);
+    hasher.finish()
 }

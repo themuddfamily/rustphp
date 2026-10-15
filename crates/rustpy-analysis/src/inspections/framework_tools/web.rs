@@ -1,0 +1,442 @@
+use super::*;
+use std::collections::HashSet;
+fn keyword(call: &ast::CallExpr, name: &str) -> Option<ast::Expr> {
+    call.arg_list()?
+        .keywords()
+        .find(|k| k.name_text() == name)?
+        .value()
+}
+fn positional(call: &ast::CallExpr) -> Vec<ast::Expr> {
+    call.arg_list()
+        .map(|l| {
+            l.args()
+                .filter_map(|a| match a {
+                    ast::AnyArg::Positional(p) => p.expr(),
+                    _ => None,
+                })
+                .take(128)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+fn family(id: &str, prefix: &str) -> bool {
+    id == prefix || id.starts_with(&format!("{prefix}."))
+}
+pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink: &mut Sink) {
+    catalog_checks(inf, file, inputs, sink);
+    let mut endpoints = HashSet::new();
+    for function in file
+        .parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::FuncDef::cast)
+        .take(2048)
+    {
+        for decorator in function.decorators().take(32).filter_map(|d| d.expr()) {
+            let ast::Expr::Call(call) = decorator else {
+                continue;
+            };
+            let Some(head) = call.callee() else {
+                continue;
+            };
+            let Some(id) = identity(inf, file, &head) else {
+                continue;
+            };
+            let method = id.rsplit('.').next().unwrap_or("");
+            let route = (family(&id, "flask") && method == "route")
+                || (family(&id, "fastapi")
+                    && matches!(
+                        method,
+                        "get"
+                            | "post"
+                            | "put"
+                            | "patch"
+                            | "delete"
+                            | "options"
+                            | "head"
+                            | "api_route"
+                            | "websocket"
+                    ));
+            if route {
+                let arguments = positional(&call);
+                let path = arguments
+                    .first()
+                    .cloned()
+                    .or_else(|| keyword(&call, "path"));
+                if let Some(path) = path.and_then(|e| literal(&e)) {
+                    if !path.starts_with('/') {
+                        warn(
+                            call.syntax(),
+                            "PyRoute",
+                            "Route paths must begin with '/'",
+                            vec![],
+                            sink,
+                        );
+                    }
+                    let mut parameters = Vec::new();
+                    let (open, close) = if id.starts_with("flask.") {
+                        ('<', '>')
+                    } else {
+                        ('{', '}')
+                    };
+                    let mut rest = path.as_str();
+                    while let Some(start) = rest.find(open) {
+                        let after = &rest[start + 1..];
+                        let Some(end) = after.find(close) else {
+                            warn(
+                                call.syntax(),
+                                "PyRoute",
+                                "Unclosed route parameter",
+                                vec![],
+                                sink,
+                            );
+                            break;
+                        };
+                        parameters.push(
+                            if id.starts_with("flask.") {
+                                after[..end].rsplit(':').next().unwrap_or("")
+                            } else {
+                                after[..end].split(':').next().unwrap_or("")
+                            }
+                            .to_string(),
+                        );
+                        rest = &after[end + 1..];
+                        if parameters.len() > 128 {
+                            break;
+                        }
+                    }
+                    let formals: HashSet<_> = function
+                        .params()
+                        .into_iter()
+                        .flat_map(|p| p.params().collect::<Vec<_>>())
+                        .filter_map(|p| p.name())
+                        .map(|n| n.text().to_string())
+                        .collect();
+                    let catchall = function.params().is_some_and(|p| {
+                        p.params().any(|p| matches!(p, ast::AnyParam::StarStar(_)))
+                    });
+                    for parameter in parameters {
+                        if !catchall && !formals.contains(&parameter) {
+                            warn(
+                                call.syntax(),
+                                "PyRoute",
+                                format!(
+                                    "Route parameter '{parameter}' is not declared by the endpoint"
+                                ),
+                                vec![],
+                                sink,
+                            );
+                        }
+                    }
+                    let methods = keyword(&call, "methods")
+                        .and_then(|e| match e {
+                            ast::Expr::List(list) => Some(
+                                list.elements()
+                                    .map(|e| literal(&e))
+                                    .collect::<Option<Vec<_>>>()?
+                                    .join(","),
+                            ),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| method.to_string());
+                    if !endpoints.insert((format!("{}:{methods}", head.syntax().text()), path)) {
+                        warn(
+                            call.syntax(),
+                            "PyRoute",
+                            "Duplicate route path and method in this module",
+                            vec![],
+                            sink,
+                        );
+                    }
+                }
+            }
+            if (family(&id, "pydantic")
+                && matches!(method, "validator" | "field_validator" | "root_validator"))
+                && function
+                    .params()
+                    .is_some_and(|p| p.params().filter(|p| p.name().is_some()).count() < 2)
+            {
+                warn(
+                    function.syntax(),
+                    "PyPydantic",
+                    "Validator must accept its class/instance and value arguments",
+                    vec![],
+                    sink,
+                );
+            }
+        }
+    }
+    for call in file
+        .parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .take(4096)
+    {
+        let Some(callee) = call.callee() else {
+            continue;
+        };
+        let Some(id) = identity(inf, file, &callee) else {
+            continue;
+        };
+        let name = id.rsplit('.').next().unwrap_or("");
+        if matches!(id.as_str(), "setuptools.setup" | "distutils.core.setup") {
+            for key in ["name", "version", "description", "url"] {
+                if let Some(value) = keyword(&call, key) {
+                    if matches!(
+                        value,
+                        ast::Expr::Literal(_) | ast::Expr::List(_) | ast::Expr::Dict(_)
+                    ) {
+                        warn(
+                            value.syntax(),
+                            "PySetupSchema",
+                            format!("setup {key} must be a string"),
+                            vec![],
+                            sink,
+                        );
+                    }
+                }
+            }
+            for key in [
+                "install_requires",
+                "extras_require",
+                "packages",
+                "py_modules",
+            ] {
+                if let Some(value) = keyword(&call, key) {
+                    if literal(&value).is_some() {
+                        warn(
+                            value.syntax(),
+                            "PySetupSchema",
+                            format!("setup {key} must be a collection"),
+                            vec![],
+                            sink,
+                        );
+                    }
+                }
+            }
+            if let Some(ast::Expr::List(values)) = keyword(&call, "install_requires") {
+                for value in values.elements().take(1024) {
+                    if let Some(requirement) = literal(&value) {
+                        if rustpy_packages::requirements_file::parse_named(&requirement).is_err() {
+                            warn(
+                                value.syntax(),
+                                "PyRequirementSpecifier",
+                                "Invalid package requirement",
+                                vec![],
+                                sink,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if family(&id, "fastapi") && name == "Depends" {
+            if let Some(value) = positional(&call).first() {
+                if matches!(value, ast::Expr::Call(_)) && noncallable(inf, file, value) {
+                    warn(
+                        value.syntax(),
+                        "PyFastApiDependency",
+                        "Depends expects a dependency callable, not its evaluated result",
+                        vec![],
+                        sink,
+                    );
+                }
+            }
+        }
+        if family(&id, "pydantic") && name == "Field" {
+            if keyword(&call, "default_factory").is_some()
+                && (keyword(&call, "default").is_some() || !positional(&call).is_empty())
+            {
+                warn(
+                    call.syntax(),
+                    "PyPydantic",
+                    "Field cannot specify both default and default_factory",
+                    vec![],
+                    sink,
+                );
+            }
+            if keyword(&call, "default_factory").is_some_and(|e| noncallable(inf, file, &e)) {
+                warn(
+                    call.syntax(),
+                    "PyPydantic",
+                    "default_factory expects a callable, not its result",
+                    vec![],
+                    sink,
+                );
+            }
+        }
+        if family(&id, "django.db.models") {
+            if name == "CharField"
+                && keyword(&call, "max_length").is_some_and(|e| {
+                    e.syntax()
+                        .text()
+                        .to_string()
+                        .parse::<i64>()
+                        .is_ok_and(|v| v <= 0)
+                })
+            {
+                warn(
+                    call.syntax(),
+                    "PyDjangoModel",
+                    "CharField max_length must be positive",
+                    vec![],
+                    sink,
+                );
+            }
+            if matches!(name, "ForeignKey" | "OneToOneField")
+                && keyword(&call, "on_delete").is_none()
+                && positional(&call).len() < 2
+            {
+                warn(
+                    call.syntax(),
+                    "PyDjangoModel",
+                    "Relational field requires on_delete",
+                    vec![],
+                    sink,
+                );
+            }
+            for boolean in ["null", "blank", "unique", "primary_key"] {
+                if let Some(value) = keyword(&call, boolean) {
+                    if literal(&value).is_some() {
+                        warn(
+                            value.syntax(),
+                            "PyDjangoModel",
+                            format!("Field option '{boolean}' requires a boolean"),
+                            vec![],
+                            sink,
+                        );
+                    }
+                }
+            }
+        }
+        if family(&id, "sqlalchemy") && matches!(name, "relationship" | "Column" | "mapped_column")
+        {
+            if name == "relationship"
+                && positional(&call)
+                    .first()
+                    .is_some_and(|e| e.syntax().text().to_string().parse::<f64>().is_ok())
+            {
+                warn(
+                    call.syntax(),
+                    "PySqlAlchemyModel",
+                    "relationship target must be a mapped class or class name",
+                    vec![],
+                    sink,
+                );
+            }
+            if keyword(&call, "nullable").is_some_and(|e| literal(&e).is_some()) {
+                warn(
+                    call.syntax(),
+                    "PySqlAlchemyModel",
+                    "nullable requires a boolean",
+                    vec![],
+                    sink,
+                );
+            }
+        }
+    }
+}
+
+fn catalog_checks(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink: &mut Sink) {
+    if !inputs.django_complete {
+        return;
+    }
+    if file
+        .path
+        .file_name()
+        .is_some_and(|name| name == "models.py")
+    {
+        for app in &inputs.pending_migrations {
+            sink.push(
+                TextRange::empty(TextSize::new(0)),
+                Severity::Warning,
+                "PyDjangoMigration",
+                format!("Model changes in '{app}' require migrations"),
+                vec![],
+            );
+        }
+    }
+    for (path, id, message) in &inputs.model_issues {
+        if Path::new(path) == file.path {
+            sink.push(
+                TextRange::empty(TextSize::new(0)),
+                Severity::Warning,
+                "PyDjangoModel",
+                format!("{id}: {message}"),
+                vec![],
+            );
+        }
+    }
+    for attribute in file
+        .parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::AttributeExpr::cast)
+        .take(10000)
+    {
+        let Some(object) = attribute.object() else {
+            continue;
+        };
+        if identity(inf, file, &object).as_deref() == Some("django.conf.settings")
+            && !inputs
+                .settings_keys
+                .iter()
+                .any(|key| key == &attribute.attr_text())
+        {
+            warn(
+                attribute.syntax(),
+                "PyDjangoSetting",
+                format!("Unknown Django setting '{}'", attribute.attr_text()),
+                vec![],
+                sink,
+            );
+        }
+    }
+    for call in file
+        .parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .take(4096)
+    {
+        if call
+            .callee()
+            .and_then(|e| identity(inf, file, &e))
+            .is_some_and(|id| {
+                matches!(
+                    id.as_str(),
+                    "django.urls.reverse"
+                        | "django.urls.reverse_lazy"
+                        | "django.shortcuts.redirect"
+                )
+            })
+        {
+            if let Some(name) = positional(&call).first().and_then(literal) {
+                if !name.contains(['/', ':']) && !inputs.url_names.contains(&name) {
+                    warn(
+                        call.syntax(),
+                        "PyDjangoUrl",
+                        format!("Unknown URL name '{name}'"),
+                        vec![],
+                        sink,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn noncallable(inf: &Inferer<'_>, file: &Arc<FileInfo>, expr: &ast::Expr) -> bool {
+    use rustpy_semantic::types::Type;
+    match inf.type_of_expr(file, expr) {
+        Type::None | Type::Literal(_) | Type::Tuple(_) => true,
+        Type::Instance(class, _) if !inf.has_unknown_base(&class) => {
+            inf.mro(&class).iter().all(|owner| {
+                inf.class_info(owner)
+                    .is_some_and(|info| !info.members.contains_key("__call__"))
+            })
+        }
+        _ => false,
+    }
+}

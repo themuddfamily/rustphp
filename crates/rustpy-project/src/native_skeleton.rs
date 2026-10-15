@@ -1,5 +1,5 @@
 //! Explicit trusted-library native skeleton producer; run only in a managed task.
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use rustpy_core::CancellationToken;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -347,4 +347,16 @@ mod tests {
         assert!(err.is_empty());
         absent(&pid);
     }
+}
+
+/// Run an IDE-owned inspection tool using the same portable cancellation,
+/// deadline, output-limit and exact-child cleanup authority as introspection.
+/// Project trust must be admitted by the caller before executing project code.
+pub fn supervise_tool(
+    command: &mut std::process::Command,
+    cancel: &rustpy_core::CancellationToken,
+    deadline: std::time::Duration,
+    output_limit: u64,
+) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    portable_child::supervised(command, cancel, deadline, output_limit)
 }
