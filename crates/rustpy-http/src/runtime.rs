@@ -228,17 +228,20 @@ pub fn execute(mut request: HttpRequest, mut options: Options, control: &Control
             return Err("Request has unresolved URL variables".into());
         }
         if let Some(path) = &request.body_file {
+            let body_path = options.base.join(path);
             request.binary_body = Some(
                 rustpy_core::vfs::Vfs::new()
                     .read(
-                        &options.base.join(path),
+                        &body_path,
                         rustpy_core::vfs::ReadLimits {
                             max_file_bytes: 16 * 1024 * 1024,
                             max_cached_bytes: 0,
                             max_cached_files: 0,
                         },
                     )
-                    .map_err(|error| error.to_string())?
+                    .map_err(|error| {
+                        format!("Cannot read request body {}: {error}", body_path.display())
+                    })?
                     .bytes
                     .to_vec(),
             );

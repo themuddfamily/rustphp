@@ -1416,7 +1416,7 @@ mod tests {
         assert_eq!(up.program, "rsync");
         assert_eq!(
             strs(&up.args),
-            ["-az", "-L", "-s", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -p 2222 -i '/home/me/.ssh/my key'", "--", "/p/a b.py", "deploy@example.com:/srv/it's here/"],
+            ["-az", "-L", "-s", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes -p 2222 -i '/home/me/.ssh/my key'", "--", "/p/a b.py", "deploy@example.com:/srv/it's here/"],
             "the file goes into its parent directory and keeps its name"
         );
         let down = rsync_download_command(
@@ -1425,7 +1425,7 @@ mod tests {
             "rel/x.py",
             Path::new("/p/x.py"),
         );
-        assert_eq!(strs(&down.args[3..]), ["-e", "'/opt/my ssh' -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -p 2200 -i '/k/o''brien'", "--", "h:rel/x.py", "/p/x.py"]);
+        assert_eq!(strs(&down.args[3..]), ["-e", "'/opt/my ssh' -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes -p 2200 -i '/k/o''brien'", "--", "h:rel/x.py", "/p/x.py"]);
 
         // Only segments containing `*?[` are escaped; backslashes elsewhere stay single.
         assert_eq!(
