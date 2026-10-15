@@ -843,3 +843,48 @@ impl DbPanel {
         self.workspace.save();
     }
 }
+impl DbPanel {
+    pub(crate) fn database_diagram_snapshot(&self) -> Result<(String, Vec<Object>), String> {
+        let console = self
+            .workspace
+            .owners
+            .iter()
+            .find(|c| Some(c.owner.id) == self.workspace.active)
+            .ok_or("Select an admitted database console first")?;
+        let objects = self
+            .workspace
+            .objects
+            .get(&console.owner.id)
+            .ok_or("Refresh database introspection before opening its ER diagram")?;
+        Ok((
+            serde_json::to_string(&console.owner.source).map_err(|e| e.to_string())?,
+            objects.clone(),
+        ))
+    }
+    pub(crate) fn open_diagram_object(
+        &mut self,
+        identity: &str,
+        object: &str,
+    ) -> Result<(), String> {
+        if !self.select_service(identity) {
+            return Err(
+                "Captured data source changed or was removed; refresh the ER diagram".into(),
+            );
+        }
+        let node = self
+            .workspace
+            .active
+            .and_then(|id| self.workspace.objects.get(&id))
+            .and_then(|nodes| nodes.iter().find(|o| o.qualified() == object))
+            .cloned()
+            .ok_or("Captured database object is no longer in the admitted catalog")?;
+        self.workspace.table = Some(node);
+        self.workspace.offset = 0;
+        self.workspace.page();
+        if self.workspace.last_error.is_empty() {
+            Ok(())
+        } else {
+            Err(self.workspace.last_error.clone())
+        }
+    }
+}

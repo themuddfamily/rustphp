@@ -8,6 +8,8 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use rustpy_core::TextRange;
 
 use crate::theme::UiTheme;
+pub(crate) mod models;
+mod workspace;
 
 #[derive(Clone, Debug)]
 pub struct DiagramClass {
@@ -23,10 +25,12 @@ pub struct DiagramClass {
 
 pub enum DiagramEvent {
     Navigate(PathBuf, TextRange),
+    DatabaseObject(String, String),
 }
 
 #[derive(Default)]
 pub struct DiagramPanel {
+    workspace: workspace::Workspace,
     pub title: String,
     pub classes: Vec<DiagramClass>,
     pub show_members: bool,
@@ -47,6 +51,10 @@ pub struct DiagramPanel {
 
 impl DiagramPanel {
     pub fn set(&mut self, title: String, classes: Vec<DiagramClass>) {
+        self.workspace.relations.clear();
+        self.workspace.er_source = None;
+        self.workspace.er_nodes.clear();
+        self.workspace.fingerprints.clear();
         self.selected = 0;
         self.focus_requested = true;
         self.title = title;
@@ -115,7 +123,7 @@ impl DiagramPanel {
         for (li, layer) in layers.iter().enumerate() {
             for (ci, n) in layer.iter().enumerate() {
                 let x = 30.0 + ci as f32 * 230.0;
-                let y = 20.0 + li as f32 * 150.0;
+                let y = 20.0 + li as f32 * 380.0;
                 self.positions.insert(n.clone(), Pos2::new(x, y));
             }
         }
@@ -174,6 +182,23 @@ impl DiagramPanel {
                 }
             }
         }
+        for relation in &self.workspace.relations {
+            if let (Some(from), Some(to)) = (
+                self.positions.get(&relation.source),
+                self.positions.get(&relation.target),
+            ) {
+                image.push_str(&format!("<path d=\"M{} {} L{} {}\" stroke=\"#267080\" fill=\"none\" marker-end=\"url(#arrow)\"/>",from.x+210.0,from.y+20.0,to.x,to.y+20.0));
+                if self.workspace.preferences.labels {
+                    image.push_str(&format!(
+                        "<text x=\"{}\" y=\"{}\" font-size=\"11\">{} [{}]</text>",
+                        (from.x + to.x + 210.0) / 2.0,
+                        (from.y + to.y) / 2.0,
+                        escape(&relation.label),
+                        escape(&relation.cardinality)
+                    ));
+                }
+            }
+        }
         for class in &self.classes {
             let pos = self.positions.get(&class.id).copied().unwrap_or_default();
             let fields = if self.show_members && self.show_fields {
@@ -208,6 +233,7 @@ impl DiagramPanel {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme) -> Vec<DiagramEvent> {
         let mut events = Vec::new();
+        self.workspace_toolbar(ui);
         if self.classes.is_empty() {
             ui.label(egui::RichText::new("Diagram: open a Python file and use Navigate → Show Diagram (Ctrl+Alt+Shift+U).").color(theme.text_dim));
             return events;
@@ -220,21 +246,45 @@ impl DiagramPanel {
             ui.checkbox(&mut self.show_methods, "Methods");
             ui.checkbox(&mut self.show_dependencies, "Dependencies");
             ui.checkbox(&mut self.show_implementations, "Implementations");
-            if ui.button("Export image…").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("SVG image", &["svg"])
-                    .set_file_name("class-diagram.svg")
-                    .save_file()
-                {
-                    self.export_message = Some(match std::fs::write(&path, self.svg_image()) {
-                        Ok(()) => format!("Exported {}", path.display()),
+            ui.add(
+                egui::TextEdit::singleline(&mut self.workspace.preferences.export_path)
+                    .hint_text("Export new SVG or .dot file path"),
+            );
+            if ui.button("Export image / Graphviz").clicked() {
+                use std::io::Write;
+                let path = self.workspace.preferences.export_path.clone();
+                let content = if path.ends_with(".dot") {
+                    self.graphviz()
+                } else {
+                    self.svg_image()
+                };
+                self.export_message = Some(
+                    match std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                        .and_then(|mut file| file.write_all(content.as_bytes()))
+                    {
+                        Ok(()) => format!("Exported {path}"),
                         Err(error) => format!("Export failed: {error}"),
-                    });
-                }
+                    },
+                );
             }
             if ui.button("Fit").clicked() {
-                self.zoom = 1.0;
-                self.pan = Vec2::ZERO;
+                let min = self.positions.values().fold(Pos2::new(0.0, 0.0), |p, n| {
+                    Pos2::new(p.x.min(n.x), p.y.min(n.y))
+                });
+                let max = self
+                    .positions
+                    .values()
+                    .fold(Pos2::new(240.0, 380.0), |p, n| {
+                        Pos2::new(p.x.max(n.x + 240.0), p.y.max(n.y + 380.0))
+                    });
+                let size = ui.available_size();
+                self.zoom = ((size.x - 20.0) / (max.x - min.x).max(1.0))
+                    .min((size.y - 80.0) / (max.y - min.y).max(1.0))
+                    .clamp(0.01, 3.5);
+                self.pan = Vec2::new(10.0 - min.x * self.zoom, 10.0 - min.y * self.zoom);
             }
             ui.label(
                 egui::RichText::new("Drag boxes to rearrange · double-click to open")
@@ -263,7 +313,7 @@ impl DiagramPanel {
                 open.request_focus();
             }
             keyboard_navigation = open.clicked();
-            ui.add(egui::Slider::new(&mut self.zoom, 0.4..=2.5).text("Diagram zoom"));
+            ui.add(egui::Slider::new(&mut self.zoom, 0.01..=3.5).text("Diagram zoom"));
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("Diagram pan");
@@ -294,7 +344,7 @@ impl DiagramPanel {
         });
         if keyboard_navigation {
             let class = &self.classes[self.selected];
-            events.push(DiagramEvent::Navigate(class.path.clone(), class.range));
+            events.push(self.navigation_event(self.selected));
         }
         ui.separator();
         let avail = ui.available_rect_before_wrap();
@@ -387,6 +437,35 @@ impl DiagramPanel {
                 );
             }
         }
+        for relation in &self.workspace.relations {
+            if let (Some(from), Some(to)) =
+                (rects.get(&relation.source), rects.get(&relation.target))
+            {
+                let color = match relation.kind {
+                    models::Kind::ManyToMany => theme.accent,
+                    models::Kind::OneToOne => Color32::LIGHT_GREEN,
+                    _ => theme.text_dim,
+                };
+                let a = from.right_center();
+                let b = to.left_center();
+                if relation.source == relation.target {
+                    let center = a + Vec2::new(35.0, -25.0);
+                    painter.line_segment([a, center], Stroke::new(1.5, color));
+                    painter.arrow(center, from.right_top() - center, Stroke::new(1.5, color));
+                } else {
+                    painter.arrow(a, b - a, Stroke::new(1.5, color));
+                }
+                if self.workspace.preferences.labels {
+                    painter.text(
+                        a.lerp(b, 0.5),
+                        egui::Align2::CENTER_BOTTOM,
+                        format!("{} [{}]", relation.label, relation.cardinality),
+                        egui::FontId::proportional(11.0 * zoom),
+                        color,
+                    );
+                }
+            }
+        }
         // Boxes.
         let mut navigate: Option<(PathBuf, TextRange)> = None;
         let mut drag_update: Option<(String, Vec2)> = None;
@@ -426,8 +505,25 @@ impl DiagramPanel {
             }
             if box_resp.double_clicked() {
                 navigate = Some((c.path.clone(), c.range));
+                self.selected = self
+                    .classes
+                    .iter()
+                    .position(|node| node.id == c.id)
+                    .unwrap_or(0);
             }
-            painter.rect_filled(r, 4.0, theme.panel_bg);
+            painter.rect_filled(
+                r,
+                4.0,
+                if !self.workspace.preferences.search.is_empty()
+                    && c.name
+                        .to_lowercase()
+                        .contains(&self.workspace.preferences.search.to_lowercase())
+                {
+                    theme.accent.gamma_multiply(0.3)
+                } else {
+                    theme.panel_bg
+                },
+            );
             painter.rect_stroke(
                 r,
                 4.0,
@@ -524,13 +620,13 @@ impl DiagramPanel {
                 *p += delta;
             }
         }
-        if let Some((p, r)) = navigate {
-            events.push(DiagramEvent::Navigate(p, r));
+        if navigate.is_some() {
+            events.push(self.navigation_event(self.selected));
         }
         // Zoom with the wheel.
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if resp.hovered() && scroll != 0.0 {
-            self.zoom = (self.zoom * if scroll > 0.0 { 1.1 } else { 0.9 }).clamp(0.4, 2.5);
+            self.zoom = (self.zoom * if scroll > 0.0 { 1.1 } else { 0.9 }).clamp(0.01, 3.5);
         }
         events
     }

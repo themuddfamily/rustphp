@@ -214,6 +214,8 @@ actions! {
     GenerateDocstring => ("GenerateDocstring", "Generate Docstring", []),
     UpdateCopyright => ("UpdateCopyright", "Update Copyright", []),
     CopyFile => ("CopyElement", "Copy File…", ["F5"]),
+    ShowDjangoDiagram => ("Diagrams.DjangoModels", "Show Django Model Diagram", []),
+    ShowErDiagram => ("Diagrams.DatabaseER", "Show Database ER Diagram", []),
     ShowUmlDiagram => ("ShowUmlDiagram", "Show Diagram (classes)", ["Ctrl+Alt+Shift+U"]),
     ToggleDiagramView => ("ActivateDiagramToolWindow", "Diagram", []),
     ToggleEndpointsView => ("ActivateEndpointsToolWindow", "Endpoints", []),

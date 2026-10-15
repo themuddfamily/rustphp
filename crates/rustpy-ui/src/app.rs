@@ -154,6 +154,7 @@ mod intentions_accessibility;
 mod language_injections_connected_tests;
 mod language_injections_ui;
 mod database_workspace;
+mod diagrams_workspace;
 mod layout;
 mod local_history;
 mod markdown_ui;
@@ -6221,6 +6222,8 @@ impl IdeApp {
             }
             ToggleEndpointsView => self.toggle_bottom(BottomTool::Endpoints),
             ShowUmlDiagram => self.show_diagram(),
+            ShowDjangoDiagram=>self.django_model_diagram(),
+            ShowErDiagram=>self.database_er_diagram(),
             UpdateCopyright => self.update_copyright(),
             CopyFile => {
                 if let Some(p) = self
@@ -7175,7 +7178,7 @@ impl IdeApp {
             });
             ui.menu_button("Navigate", |ui| {
                 ui.checkbox(&mut self.settings.editor.prefer_source_navigation,"Prefer source declarations over stubs");
-                for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToSourceOrStub, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::GoToRelatedSymbol, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::RecentlyChangedFiles, Action::RecentlyEditedFiles, Action::LastEditLocation, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::ShowErrorDescription, Action::NextTab, Action::PreviousTab, Action::SelectIn, Action::JumpToSource, Action::OpenInRightSplit, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
+                for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToSourceOrStub, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::GoToRelatedSymbol, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::RecentlyChangedFiles, Action::RecentlyEditedFiles, Action::LastEditLocation, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::ShowErrorDescription, Action::NextTab, Action::PreviousTab, Action::SelectIn, Action::JumpToSource, Action::OpenInRightSplit, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram,Action::ShowDjangoDiagram,Action::ShowErDiagram] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -9093,12 +9096,15 @@ impl IdeApp {
                 }
             }
             BottomTool::Diagram => {
+                if let Some(project)=&self.project{self.diagram_panel.project_context(&project.root);}
                 let events = self.diagram_panel.ui(ui, &theme);
                 for ev in events {
                     match ev {
-                        DiagramEvent::Navigate(p, r) => self.navigate_to(&p, r),
+                        DiagramEvent::Navigate(p,r)=>self.diagram_navigate(p,r),
+                        DiagramEvent::DatabaseObject(source,object)=>{match self.db_panel.open_diagram_object(&source,&object){Ok(())=>self.bottom=Some(BottomTool::Database),Err(error)=>self.set_status(error)}},
                     }
                 }
+                self.consume_diagram_request();
             }
             BottomTool::Database => {
                 let mono = egui::FontId::new(
