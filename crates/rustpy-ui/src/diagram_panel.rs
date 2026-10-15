@@ -51,6 +51,11 @@ pub struct DiagramPanel {
 
 impl DiagramPanel {
     pub fn set(&mut self, title: String, classes: Vec<DiagramClass>) {
+        if let Some(job) = &self.workspace.job {
+            job.cancelled
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.workspace.issues.clear();
         self.workspace.relations.clear();
         self.workspace.er_source = None;
         self.workspace.er_nodes.clear();
@@ -63,10 +68,10 @@ impl DiagramPanel {
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
         self.show_members = true;
-        self.show_fields = true;
-        self.show_methods = true;
-        self.show_dependencies = true;
-        self.show_implementations = true;
+        self.show_fields = self.workspace.preferences.fields;
+        self.show_methods = self.workspace.preferences.methods;
+        self.show_dependencies = self.workspace.preferences.dependencies;
+        self.show_implementations = self.workspace.preferences.implementations;
         self.dependencies.clear();
         self.implementations.clear();
         self.export_message = None;
@@ -182,7 +187,12 @@ impl DiagramPanel {
                 }
             }
         }
-        for relation in &self.workspace.relations {
+        for relation in self
+            .workspace
+            .relations
+            .iter()
+            .filter(|_| self.workspace.preferences.relations)
+        {
             if let (Some(from), Some(to)) = (
                 self.positions.get(&relation.source),
                 self.positions.get(&relation.target),
@@ -343,7 +353,6 @@ impl DiagramPanel {
             }
         });
         if keyboard_navigation {
-            let class = &self.classes[self.selected];
             events.push(self.navigation_event(self.selected));
         }
         ui.separator();
@@ -437,7 +446,12 @@ impl DiagramPanel {
                 );
             }
         }
-        for relation in &self.workspace.relations {
+        for relation in self
+            .workspace
+            .relations
+            .iter()
+            .filter(|_| self.workspace.preferences.relations)
+        {
             if let (Some(from), Some(to)) =
                 (rects.get(&relation.source), rects.get(&relation.target))
             {

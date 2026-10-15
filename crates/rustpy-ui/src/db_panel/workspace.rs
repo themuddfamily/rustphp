@@ -864,8 +864,9 @@ impl DbPanel {
     pub(crate) fn open_diagram_object(
         &mut self,
         identity: &str,
-        object: &str,
+        captured_json: &str,
     ) -> Result<(), String> {
+        let captured: Object = serde_json::from_str(captured_json).map_err(|e| e.to_string())?;
         if !self.select_service(identity) {
             return Err(
                 "Captured data source changed or was removed; refresh the ER diagram".into(),
@@ -875,9 +876,19 @@ impl DbPanel {
             .workspace
             .active
             .and_then(|id| self.workspace.objects.get(&id))
-            .and_then(|nodes| nodes.iter().find(|o| o.qualified() == object))
+            .and_then(|nodes| {
+                nodes
+                    .iter()
+                    .find(|node| node.qualified() == captured.qualified())
+            })
             .cloned()
             .ok_or("Captured database object is no longer in the admitted catalog")?;
+        if serde_json::to_string(&node).map_err(|e| e.to_string())? != captured_json {
+            return Err(
+                "Database introspection changed; refresh the ER diagram before opening this object"
+                    .into(),
+            );
+        }
         self.workspace.table = Some(node);
         self.workspace.offset = 0;
         self.workspace.page();

@@ -21,6 +21,11 @@ pub enum Layout {
 pub struct Preferences {
     pub layout: Layout,
     pub labels: bool,
+    pub relations: bool,
+    pub fields: bool,
+    pub methods: bool,
+    pub dependencies: bool,
+    pub implementations: bool,
     pub search: String,
     pub export_path: String,
     pub horizontal: bool,
@@ -31,6 +36,11 @@ impl Default for Preferences {
         Self {
             layout: Layout::Layered,
             labels: true,
+            relations: true,
+            fields: true,
+            methods: true,
+            dependencies: true,
+            implementations: true,
             search: String::new(),
             export_path: String::new(),
             horizontal: false,
@@ -119,89 +129,124 @@ impl DiagramPanel {
                 vec!["Wait for or cancel the current captured model job before refreshing".into()];
             return;
         }
+        self.workspace.issues.clear();
         let (cancelled, receiver, thread) = {
             let token = Arc::new(AtomicBool::new(false));
             let cancel = token.clone();
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             let project = root.clone();
-            let thread = std::thread::spawn(move || {
-                let mut facts = vec![];
-                let mut fingerprints = HashMap::new();
-                let mut truncated = paths.len() > 2048;
-                for path in paths.into_iter().take(2048) {
-                    if cancel.load(Ordering::Acquire) {
-                        return;
-                    }
-                    let Some(file) = analysis.file_for_path(&path) else {
-                        continue;
-                    };
-                    if file.text.len() > 2 * 1024 * 1024 {
-                        truncated = true;
-                        continue;
-                    }
-                    fingerprints.insert(path.clone(), fingerprint(&file.text));
-                    for model in rustpy_semantic::frameworks::models(&file)
-                        .into_iter()
-                        .filter(|m| m.family == rustpy_semantic::frameworks::Family::Django)
-                    {
-                        let parts = path
-                            .strip_prefix(&project)
-                            .unwrap_or(&path)
-                            .components()
-                            .map(|c| c.as_os_str().to_string_lossy().to_string())
-                            .collect::<Vec<_>>();
-                        let app = parts
-                            .iter()
-                            .position(|p| p == "models" || p == "models.py")
-                            .and_then(|i| i.checked_sub(1))
-                            .and_then(|i| parts.get(i))
-                            .cloned()
-                            .unwrap_or_else(|| "app".into());
-                        let mut links = vec![];
-                        for field in &model.fields {
-                            if let Some(target) = &field.related {
-                                let (kind, nullable) = relation_metadata(&file, field.range);
-                                links.push(Link {
-                                    field: field.name.clone(),
-                                    target: target.clone(),
-                                    reverse: field.reverse.clone(),
-                                    nullable,
-                                    kind,
-                                });
+            let thread = std::thread::Builder::new()
+                .name("diagram-model-capture".into())
+                .spawn(move || {
+                    let mut facts = vec![];
+                    let mut fingerprints = HashMap::new();
+                    let mut truncated = paths.len() > 2048;
+                    for path in paths.into_iter().take(2048) {
+                        if cancel.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let Some(file) = analysis.file_for_path(&path) else {
+                            continue;
+                        };
+                        if file.text.len() > 2 * 1024 * 1024 {
+                            truncated = true;
+                            continue;
+                        }
+                        fingerprints.insert(path.clone(), fingerprint(&file.text));
+                        for model in
+                            rustpy_semantic::frameworks::models_in_analysis(&analysis, &file)
+                                .into_iter()
+                                .filter(|m| m.family == rustpy_semantic::frameworks::Family::Django)
+                        {
+                            let parts = path
+                                .strip_prefix(&project)
+                                .unwrap_or(&path)
+                                .components()
+                                .map(|c| c.as_os_str().to_string_lossy().to_string())
+                                .collect::<Vec<_>>();
+                            let app = parts
+                                .iter()
+                                .position(|p| p == "models" || p == "models.py")
+                                .and_then(|i| i.checked_sub(1))
+                                .and_then(|i| parts.get(i))
+                                .cloned()
+                                .unwrap_or_else(|| "app".into());
+                            let mut links = vec![];
+                            for field in &model.fields {
+                                if let Some(target) = &field.related {
+                                    let (kind, nullable) = relation_metadata(&file, field.range);
+                                    links.push(Link {
+                                        field: field.name.clone(),
+                                        target: target.clone(),
+                                        reverse: field.reverse.clone(),
+                                        nullable,
+                                        kind,
+                                    });
+                                }
+                            }
+                            let inf = rustpy_semantic::infer::Inferer::new(&analysis);
+                            let mut bases = vec![];
+                            if let Some(info) = inf.class_info(&model.class) {
+                                use rustpy_syntax::ast::{self, AstNode};
+                                for range in &info.base_exprs {
+                                    if let Some(expression) = file
+                                        .parse
+                                        .syntax_node()
+                                        .descendants()
+                                        .filter_map(ast::Expr::cast)
+                                        .find(|e| e.syntax().text_range() == *range)
+                                    {
+                                        if let rustpy_semantic::types::Type::Class(base, _) =
+                                            inf.type_of_expr(&file, &expression)
+                                        {
+                                            if let Some(source) = analysis.file(base.file) {
+                                                bases.push(format!(
+                                                    "{}:{}",
+                                                    source.path.display(),
+                                                    usize::from(base.range.start())
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            facts.push(ModelFact {
+                                id: format!(
+                                    "{}:{}",
+                                    path.display(),
+                                    usize::from(model.class.range.start())
+                                ),
+                                app,
+                                name: model.class.name.to_string(),
+                                path: path.clone(),
+                                range: model.class.range,
+                                bases,
+                                fields: model
+                                    .fields
+                                    .iter()
+                                    .map(|f| format!("{}: {}", f.name, f.scalar))
+                                    .collect(),
+                                links,
+                            });
+                            if facts.len() >= 2000 {
+                                truncated = true;
+                                break;
                             }
                         }
-                        facts.push(ModelFact {
-                            id: format!(
-                                "{}:{}",
-                                path.display(),
-                                usize::from(model.class.range.start())
-                            ),
-                            app,
-                            name: model.class.name.to_string(),
-                            path: path.clone(),
-                            range: model.class.range,
-                            fields: model
-                                .fields
-                                .iter()
-                                .map(|f| format!("{}: {}", f.name, f.scalar))
-                                .collect(),
-                            links,
-                        });
                         if facts.len() >= 2000 {
-                            truncated = true;
                             break;
                         }
                     }
-                    if facts.len() >= 2000 {
-                        break;
-                    }
-                }
-                let _ = tx.send(Capture {
-                    facts,
-                    fingerprints,
-                    truncated,
+                    let _ = tx.send(Capture {
+                        facts,
+                        fingerprints,
+                        truncated,
+                    });
                 });
-            });
+            let Ok(thread) = thread else {
+                self.workspace.issues = vec!["Unable to start model capture worker".into()];
+                return;
+            };
             (token, rx, thread)
         };
         self.workspace.job = Some(Job {
@@ -218,7 +263,12 @@ impl DiagramPanel {
         self.workspace.issues = issues;
         self.workspace.er_nodes = objects
             .iter()
-            .map(|o| (format!("{source}/{}", o.qualified()), o.qualified()))
+            .map(|o| {
+                (
+                    format!("{source}/{}", o.qualified()),
+                    serde_json::to_string(o).unwrap_or_default(),
+                )
+            })
             .collect();
         self.workspace.er_source = Some(source);
         self.apply_layout();
@@ -302,11 +352,19 @@ impl DiagramPanel {
                 self.apply_layout();
             }
             ui.checkbox(
+                &mut self.workspace.preferences.relations,
+                "Model / ER relations",
+            );
+            ui.checkbox(
                 &mut self.workspace.preferences.labels,
                 "Relationship labels",
             );
             ui.text_edit_singleline(&mut self.workspace.preferences.search);
             if ui.button("Save diagram settings/layout").clicked() {
+                self.workspace.preferences.fields = self.show_fields;
+                self.workspace.preferences.methods = self.show_methods;
+                self.workspace.preferences.dependencies = self.show_dependencies;
+                self.workspace.preferences.implementations = self.show_implementations;
                 self.workspace.preferences.positions = self
                     .positions
                     .iter()
@@ -484,7 +542,12 @@ impl DiagramPanel {
                 ));
             }
         }
-        for link in &self.workspace.relations {
+        for link in self
+            .workspace
+            .relations
+            .iter()
+            .filter(|_| self.workspace.preferences.relations)
+        {
             graph.push_str(&format!(
                 "{} -> {} [label={}];\n",
                 quote(&link.source),
@@ -613,7 +676,7 @@ mod tests {
         assert_eq!(panel.classes.len(), 2);
         assert_eq!(panel.workspace.relations.len(), 1);
         assert!(
-            matches!(panel.navigation_event(1),DiagramEvent::DatabaseObject(source,object)if source=="captured-source"&&object=="orders")
+            matches!(panel.navigation_event(1),DiagramEvent::DatabaseObject(source,object)if source=="captured-source"&&serde_json::from_str::<rustpy_db::workspace::Object>(&object).unwrap().name=="orders")
         );
     }
 }

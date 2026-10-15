@@ -167,6 +167,55 @@ fn models_uncached(file: &Arc<FileInfo>) -> Vec<Model> {
     {
         return Vec::new();
     }
+    models_with_classifier(file, |class| family(file, class))
+}
+thread_local! {static INHERITANCE_QUERY:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+/// Live dependency-aware family query. Direct facts retain their exact-FileInfo cache;
+/// inherited family is recomputed against current Analysis/MRO, never cached by child alone.
+pub fn models_in_analysis(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Model> {
+    if INHERITANCE_QUERY.with(|active| active.replace(true)) {
+        return models(file);
+    }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            INHERITANCE_QUERY.with(|active| active.set(false));
+        }
+    }
+    let _reset = Reset;
+    let inf = Inferer::new(db);
+    models_with_classifier(file, |class| {
+        family(file, class).or_else(|| {
+            let name = class.name()?;
+            let reference = ClassRef {
+                file: file.id,
+                range: class.syntax().text_range(),
+                name: name.text().into(),
+            };
+            for (ancestor, _) in inf
+                .mro_with_args(&reference, &[])
+                .into_iter()
+                .skip(1)
+                .take(64)
+            {
+                let Some(source) = db.file(ancestor.file) else {
+                    continue;
+                };
+                if let Some(model) = models(&source).into_iter().find(|m| m.class == ancestor) {
+                    return Some(model.family);
+                }
+            }
+            None
+        })
+    })
+}
+fn models_with_classifier(
+    file: &Arc<FileInfo>,
+    classify: impl Fn(&ast::ClassDef) -> Option<Family>,
+) -> Vec<Model> {
+    if file.text.len() > 2 * 1024 * 1024 {
+        return vec![];
+    }
     let mut out = Vec::new();
     for class in file
         .parse
@@ -176,7 +225,7 @@ fn models_uncached(file: &Arc<FileInfo>) -> Vec<Model> {
         .filter_map(ast::ClassDef::cast)
         .take(256)
     {
-        let Some(family) = family(file, &class) else {
+        let Some(family) = classify(&class) else {
             continue;
         };
         let Some(name) = class.name() else {
@@ -306,7 +355,11 @@ fn known(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Model> {
             }
         }
     }
-    files.iter().flat_map(models).take(2048).collect()
+    files
+        .iter()
+        .flat_map(|file| models_in_analysis(db, file))
+        .take(2048)
+        .collect()
 }
 fn model_for_type<'a>(models: &'a [Model], ty: &Type) -> Option<&'a Model> {
     let class = match ty {
@@ -1184,4 +1237,55 @@ fn flask_names(file: &Arc<FileInfo>) -> Vec<(String, TextRange)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod inherited_diagram_models {
+    use super::*;
+    use crate::module::ModuleResolver;
+    #[test]
+    fn inherited_family_uses_current_base_dependency_while_child_arc_stays_identical() {
+        let dir = tempdir::TempDir::new("rustpy-diagram-models").unwrap();
+        let base = dir.path().join("base.py");
+        let child = dir.path().join("models.py");
+        let base_text =
+            "from django.db import models\nclass Base(models.Model):\n title=models.CharField()\n";
+        let child_text = "from base import Base\nclass Child(Base):\n pass\n";
+        std::fs::write(&base, base_text).unwrap();
+        std::fs::write(&child, child_text).unwrap();
+        let db = Analysis::new(ModuleResolver::new(
+            vec![dir.path().to_path_buf()],
+            vec![],
+            (3, 13),
+        ));
+        db.set_file_text(&base, base_text);
+        let id = db.set_file_text(&child, child_text);
+        let captured = db.file(id).unwrap();
+        assert!(models(&captured).is_empty());
+        let live = models_in_analysis(&db, &captured);
+        assert!(live
+            .iter()
+            .any(|m| m.class.name.as_str() == "Child" && m.family == Family::Django));
+        db.set_file_text(&base, "class Base:\n pass\n");
+        assert!(Arc::ptr_eq(&captured, &db.file(id).unwrap()));
+        assert!(models_in_analysis(&db, &captured).is_empty());
+    }
+    #[test]
+    fn same_file_multilevel_models_keep_declared_fields_without_duplicate_class_nodes() {
+        let db = Analysis::new(ModuleResolver::new(vec![], vec![], (3, 13)));
+        let id=db.set_file_text(std::path::Path::new("/project/models.py"),"from django.db import models as m\nclass Parent(m.Model):\n id=m.IntegerField()\nclass Child(Parent):\n parent=m.ForeignKey('Parent',on_delete=m.CASCADE)\nclass Leaf(Child):\n label=m.CharField()\n");
+        let file = db.file(id).unwrap();
+        let models = models_in_analysis(&db, &file);
+        assert_eq!(models.len(), 3);
+        assert_eq!(
+            models
+                .iter()
+                .find(|m| m.class.name.as_str() == "Child")
+                .unwrap()
+                .fields[0]
+                .related
+                .as_deref(),
+            Some("Parent")
+        );
+    }
 }

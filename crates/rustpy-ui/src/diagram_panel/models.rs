@@ -24,6 +24,7 @@ pub struct ModelFact {
     pub path: PathBuf,
     pub range: rustpy_core::TextRange,
     pub fields: Vec<String>,
+    pub bases: Vec<String>,
     pub links: Vec<Link>,
 }
 #[derive(Clone)]
@@ -42,7 +43,7 @@ pub fn django(facts: &[ModelFact]) -> (Vec<DiagramClass>, Vec<Relation>, Vec<Str
             name: format!("{}.{}", m.app, m.name),
             path: m.path.clone(),
             range: m.range,
-            bases: vec![],
+            bases: m.bases.clone(),
             fields: m.fields.clone(),
             methods: vec![],
         })
@@ -150,10 +151,11 @@ pub fn er(
             let targets = objects
                 .iter()
                 .filter(|o| {
-                    o.qualified() == key.target
-                        || (o.name == key.target
-                            && o.schema == object.schema
-                            && o.catalog == object.catalog)
+                    !o.columns.is_empty()
+                        && (o.qualified() == key.target
+                            || (o.name == key.target
+                                && o.schema == object.schema
+                                && o.catalog == object.catalog))
                 })
                 .collect::<Vec<_>>();
             if targets.len() != 1 {
@@ -196,6 +198,7 @@ mod tests {
             path: format!("/{app}/models.py").into(),
             range: rustpy_core::TextRange::empty(0.into()),
             fields: vec![],
+            bases: vec![],
             links: vec![],
         }
     }

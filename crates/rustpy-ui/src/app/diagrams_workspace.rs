@@ -15,7 +15,7 @@ impl IdeApp {
         let Some(project) = &self.project else {
             return;
         };
-        if !project.tree.model().frameworks.django {
+        if !project.tree.model().frameworks.enabled(&project.root) {
             self.set_status(
                 "Enable the canonical Django project facet before capturing Django model diagrams",
             );
