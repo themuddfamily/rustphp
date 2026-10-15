@@ -53,13 +53,13 @@ impl BlinkState {
     }
 
     pub fn visible(&self, now: f64, settings: &EditorSettings) -> bool {
-        !settings.caret_blinking || self.phase(now, settings) < self.period(settings)
+        crate::a11y::reduced_motion() || !settings.caret_blinking || self.phase(now, settings) < self.period(settings)
     }
 
     /// Repaint exactly at the next phase boundary, rather than delaying a
     /// boundary by a whole period when a frame arrives midway through a phase.
     pub fn next_repaint(&self, now: f64, settings: &EditorSettings) -> Option<Duration> {
-        if !settings.caret_blinking {
+        if crate::a11y::reduced_motion() || !settings.caret_blinking {
             return None;
         }
         let period = self.period(settings);

@@ -61,7 +61,7 @@ pub fn show(ui: &mut egui::Ui, session: &mut DebugSession) -> Option<(std::path:
             });
         }
         if session.backend.pending_view {
-            ui.spinner();
+            crate::a11y::spinner(ui);
         }
         if let Some((expression, kind, text)) = session.backend.value_view.clone() {
             ui.label(format!("{expression} ({kind})"));

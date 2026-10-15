@@ -995,7 +995,7 @@ impl IdeApp {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| match loading {
                     Some(fraction) => {
-                        ui.add(egui::Spinner::new().size(14.0));
+                        crate::a11y::spinner_sized(ui,14.0);
                         let pct = fraction
                             .map(|f| format!(" {:.0}%", f * 100.0))
                             .unwrap_or_default();

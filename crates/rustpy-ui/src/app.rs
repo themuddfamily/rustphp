@@ -31,6 +31,7 @@ use rustpy_semantic::Analysis;
 use rustpy_syntax::ast::AstNode;
 
 mod a11y_ui;
+mod accessibility_workspace;
 #[cfg(test)]
 mod accessibility_connected_tests;
 mod analysis_jobs;
@@ -804,6 +805,7 @@ pub struct IdeApp {
     emmet_ui: emmet_ui::EmmetUi,
     editor_accessibility: editor_accessibility_ui::EditorAccessibility,
     intentions_accessibility: intentions_accessibility::IntentionsAccessibility,
+    accessibility_workspace: accessibility_workspace::AccessibilityWorkspace,
     quick_doc: Option<HoverInfo>,
     run_panel: RunPanel,
     terminal_panel: TerminalPanel,
@@ -1105,6 +1107,7 @@ impl IdeApp {
             emmet_ui: Default::default(),
             editor_accessibility: Default::default(),
             intentions_accessibility: Default::default(),
+            accessibility_workspace: Default::default(),
             quick_doc: None,
             run_panel: RunPanel::default(),
             terminal_panel: TerminalPanel::default(),
@@ -5403,7 +5406,9 @@ impl IdeApp {
     }
 
     fn set_status(&mut self, msg: impl Into<String>) {
-        self.status = Some((msg.into(), 0.0));
+        let message=msg.into();
+        self.accessibility_status(&message);
+        self.status = Some((message, 0.0));
     }
 
     /// Edit options of the active editor (see `edit_options_for`).
@@ -10541,7 +10546,7 @@ impl IdeApp {
                         Ok(Err(error)) => self.dialog = Dialog::RemoteInterpreter { kind: "wsl".into(), target: String::new(), python, error: Some(error) },
                         Err(crossbeam_channel::TryRecvError::Empty) => {
                             let mut cancel = false;
-                            egui::Window::new(crate::i18n::tr_static("WSL distributions")).collapsible(false).show(ctx, |ui| { ui.spinner(); ui.label("Listing registered distributions…"); cancel = ui.button(crate::i18n::tr_static("Cancel")).clicked(); });
+                            egui::Window::new(crate::i18n::tr_static("WSL distributions")).collapsible(false).show(ctx, |ui| { crate::a11y::spinner(ui); ui.label("Listing registered distributions…"); cancel = ui.button(crate::i18n::tr_static("Cancel")).clicked(); });
                             if !cancel { self.dialog = Dialog::WslDistributions { root, python, job }; }
                             ctx.request_repaint_after(std::time::Duration::from_millis(50));
                         }
@@ -10568,7 +10573,7 @@ impl IdeApp {
                         Err(crossbeam_channel::TryRecvError::Empty) => {
                             let mut cancel = false;
                             egui::Window::new(crate::i18n::tr_static("Discovering interpreter")).collapsible(false).show(ctx, |ui| {
-                                ui.spinner(); ui.label("Checking interpreter version, architecture and library paths…");
+                                crate::a11y::spinner(ui); ui.label("Checking interpreter version, architecture and library paths…");
                                 cancel = ui.button(crate::i18n::tr_static("Cancel")).clicked();
                             });
                             if !cancel { self.dialog = Dialog::InterpreterProbe { root, job }; }
@@ -11096,6 +11101,7 @@ impl eframe::App for IdeApp {
         if !THEME_APPLIED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             self.theme.apply(&ctx);
         }
+        self.accessibility_frame(&ctx);
         crate::fonts::update(
             &ctx,
             &crate::fonts::FontChoice::from_settings(&self.settings),

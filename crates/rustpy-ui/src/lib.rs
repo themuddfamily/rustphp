@@ -1,6 +1,9 @@
 //! RustPy IDE — egui/eframe front-end (roadmap §0.3, §1, §5).
 
 pub mod a11y;
+mod accessibility_policy;
+mod accessibility_announcements;
+mod accessibility_palette;
 pub mod actions;
 pub mod ai_panel;
 pub mod app;

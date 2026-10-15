@@ -685,7 +685,7 @@ impl IdeApp {
                     dismiss = true;
                 }
                 if st.busy {
-                    ui.spinner();
+                    crate::a11y::spinner(ui);
                 }
             });
         });
@@ -831,7 +831,7 @@ impl IdeApp {
                 self.settings_ui.netsec.check_result = None;
             }
             if busy {
-                ui.spinner();
+                crate::a11y::spinner(ui);
             }
         });
         message_label(ui, &theme, &self.settings_ui.netsec.check_result);
@@ -1046,7 +1046,7 @@ impl IdeApp {
         match &status {
             None => {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::a11y::spinner(ui);
                     ui.label(RichText::new("Checking the password storage…").color(theme.text_dim));
                 });
             }
@@ -1169,7 +1169,7 @@ impl IdeApp {
                 self.settings_ui.netsec.password_message = None;
             }
             if busy {
-                ui.spinner();
+                crate::a11y::spinner(ui);
             }
         });
         message_label(ui, &theme, &self.settings_ui.netsec.password_message);

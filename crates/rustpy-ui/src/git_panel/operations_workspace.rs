@@ -170,7 +170,7 @@ impl Workspace {
             } else {
                 let cancel = ui
                     .horizontal(|ui| {
-                        ui.spinner();
+                        crate::a11y::spinner(ui);
                         ui.label(format!(
                             "Loading revision data… {} commits",
                             inspection

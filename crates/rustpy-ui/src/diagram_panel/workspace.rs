@@ -337,7 +337,7 @@ impl DiagramPanel {
                 }
             }
             if self.workspace.job.is_some() {
-                ui.spinner();
+                crate::a11y::spinner(ui);
                 if ui.button("Cancel capture").clicked() {
                     if let Some(job) = &self.workspace.job {
                         job.cancelled.store(true, Ordering::Release);

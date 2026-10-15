@@ -375,7 +375,7 @@ impl IdeApp {
                     ui.label(error);
                 }
                 if state.rx.is_some() {
-                    ui.spinner();
+                    crate::a11y::spinner(ui);
                     ui.label("Reading bounded comparison operands…");
                 }
                 match &state.value {

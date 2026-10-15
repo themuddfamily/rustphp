@@ -181,7 +181,7 @@ impl IdeApp {
                         });
                     ui.text_edit_singleline(&mut dialog.value);
                     if dialog.versions_rx.is_some() {
-                        ui.spinner();
+                        crate::a11y::spinner(ui);
                         ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     }
                 }

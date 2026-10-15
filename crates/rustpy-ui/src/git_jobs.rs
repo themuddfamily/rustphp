@@ -420,7 +420,7 @@ impl GitJobs {
         let Some(r) = &self.running else { return };
         let mut cancel = false;
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.spinner();
+            crate::a11y::spinner(ui);
             ui.label(egui::RichText::new(format!("{}…", r.op.title())).color(theme.text));
             if let Some(p) = &r.job.progress {
                 ui.label(egui::RichText::new(p).color(theme.text_dim).small());

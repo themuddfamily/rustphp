@@ -462,7 +462,7 @@ impl IdeApp {
         ui.horizontal(|ui| {
             match (&running, self.bg.problems.summary) {
                 (Some((_, details, fraction)), _) => {
-                    ui.add(egui::Spinner::new().size(12.0));
+                    crate::a11y::spinner_sized(ui,12.0);
                     cancel = ui.button("Cancel inspection").clicked();
                     let pct = fraction
                         .map(|f| format!(" {:.0}%", f * 100.0))

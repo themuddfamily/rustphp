@@ -355,7 +355,7 @@ impl DebugPanel {
                     self.setup_task = Some(rustpy_debug::backend_tasks::BackendTask::processes());
                 }
                 if self.setup_task.is_some() {
-                    ui.spinner();
+                    crate::a11y::spinner(ui);
                     if ui.button("Cancel").clicked() {
                         self.setup_task = None;
                     }

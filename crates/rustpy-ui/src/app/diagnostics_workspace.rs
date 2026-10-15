@@ -257,7 +257,7 @@ impl IdeApp {
                 .show(ctx, |ui| {
                     ui.label(&self.diagnostics_workspace.message);
                     if let Some((id, title)) = self.ide_capture_owner() {
-                        ui.spinner();
+                        crate::a11y::spinner(ui);
                         ui.label(title);
                         if ui.button(crate::i18n::tr_static("Cancel capture")).clicked() {
                             cancel = Some(id);

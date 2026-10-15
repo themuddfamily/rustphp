@@ -952,7 +952,7 @@ impl IdeApp {
                 tm.requested = None;
             }
             if tm.busy() {
-                ui.spinner();
+                crate::a11y::spinner(ui);
             }
         });
         if add {

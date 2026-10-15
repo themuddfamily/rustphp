@@ -612,7 +612,7 @@ impl NotebookData {
                     task.started.elapsed().as_secs_f32()
                 ));
                 if task.running() {
-                    ui.spinner();
+                    crate::a11y::spinner(ui);
                     if ui.button("Cancel operation").clicked() {
                         task.cancel();
                     }
@@ -1123,7 +1123,7 @@ impl NotebookData {
                     ctx.request_repaint();
                 });
                 self.workspace.svg_jobs.insert(key, rx);
-                ui.spinner();
+                crate::a11y::spinner(ui);
             }
 
             if let Some(text) = data.get("text/plain") {

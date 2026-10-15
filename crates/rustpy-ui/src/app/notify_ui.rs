@@ -123,8 +123,9 @@ impl IdeApp {
     ) {
         let (title, body) = (title.into(), body.into());
         self.set_status(status_text(&title, &body));
-        self.notifications
+        let id=self.notifications
             .notify(notification_clock(), kind, group, &title, &body, actions);
+        self.accessibility_notification(id,kind,&title,&body);
     }
 
     /// An error notification without actions.
@@ -255,6 +256,7 @@ impl IdeApp {
             "github" => settings_ui::SettingsPage::GitHub,
             "notifications" => settings_ui::SettingsPage::Notifications,
             "todo" => settings_ui::SettingsPage::Todo,
+            "accessibility" => settings_ui::SettingsPage::Accessibility,
             _ => settings_ui::SettingsPage::Appearance,
         };
         self.dialog = Dialog::Settings;

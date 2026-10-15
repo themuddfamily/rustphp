@@ -4,6 +4,7 @@
 //! show only an icon.
 
 use egui::accesskit::Role;
+pub use crate::accessibility_policy::{reduced_motion,spinner,spinner_sized};
 
 /// Accessible names for icon-only widgets.
 pub trait Accessible {

@@ -191,7 +191,7 @@ impl PackagesPanel {
         events: &mut Vec<PackagesEvent>,
     ) {
         if self.search_rx.is_some() {
-            ui.spinner();
+            crate::a11y::spinner(ui);
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }

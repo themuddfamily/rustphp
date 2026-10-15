@@ -623,7 +623,7 @@ impl Resources {
                 )
                 .is_err()
             {
-                ui.spinner();
+                crate::a11y::spinner(ui);
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(100));
                 return;
@@ -725,7 +725,7 @@ impl Resources {
                 ui.label(format!("Image {url}: {error}"));
             }
             _ => {
-                ui.spinner();
+                crate::a11y::spinner(ui);
             }
         }
     }

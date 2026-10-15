@@ -17,6 +17,7 @@ pub(super) enum SettingsPage {
     #[default]
     Appearance,
     Notifications,
+    Accessibility,
     Scopes,
     Keymap,
     EditorGeneral,
@@ -76,6 +77,7 @@ impl SettingsPage {
             SettingsPage::Scopes => "Appearance & Behavior › Scopes",
             SettingsPage::Appearance => "Appearance & Behavior › Appearance",
             SettingsPage::Notifications => "Appearance & Behavior › Notifications",
+            SettingsPage::Accessibility => "Appearance & Behavior › Accessibility",
             SettingsPage::Keymap => "Keymap",
             SettingsPage::EditorGeneral => "Editor › General",
             SettingsPage::EditorFont => "Editor › Font",
@@ -146,6 +148,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("System Settings/Updates", SettingsPage::Updates),
             ("System Settings/Data Sharing", SettingsPage::DataSharing),
             ("Notifications", SettingsPage::Notifications),
+            ("Accessibility", SettingsPage::Accessibility),
         ],
     ),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
@@ -572,6 +575,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
             )
         }
         SettingsPage::ReaderMode => a.reader_mode != b.reader_mode,
+        SettingsPage::Accessibility => old.accessibility != new.accessibility || old.chrome.scale != new.chrome.scale || old.appearance.theme != new.appearance.theme,
         SettingsPage::Inspections => old.inspections != new.inspections,
         SettingsPage::NaturalLanguages => old.inspections != new.inspections || a.unicode_bidi != b.unicode_bidi || a.unicode_base_direction != b.unicode_base_direction,
         SettingsPage::CodeCompletion => old.completion != new.completion,
@@ -1409,6 +1413,7 @@ impl IdeApp {
                         self.testing_settings_page(ui);
                         self.test_generation_settings(ui);
                     }
+                    SettingsPage::Accessibility => self.page_accessibility(ui),
                     SettingsPage::Inspections => self.page_inspections(ui),
                     SettingsPage::NaturalLanguages => self.page_natural_languages(ui),
                     SettingsPage::LiveTemplates => self.page_live_templates(ui),

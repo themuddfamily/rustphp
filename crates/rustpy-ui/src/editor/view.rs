@@ -954,14 +954,15 @@ pub fn show(
         });
     // A changed preference cancels any previous scroll-to animation while
     // retaining this view's actual offset. Other views have independent state.
-    if view.smooth_scrolling != Some(cfg.settings.smooth_scrolling) {
+    let smooth_scrolling=cfg.settings.smooth_scrolling&&!crate::a11y::reduced_motion();
+    if view.smooth_scrolling != Some(smooth_scrolling) {
         let id = ui.make_persistent_id(egui::IdSalt::new(view.id.with("scroll")));
         if let Some(previous) = egui::scroll_area::State::load(ui.ctx(), id) {
             let mut fresh = egui::scroll_area::State::default();
             fresh.offset = previous.offset;
             fresh.store(ui.ctx(), id);
         }
-        view.smooth_scrolling = Some(cfg.settings.smooth_scrolling);
+        view.smooth_scrolling = Some(smooth_scrolling);
     }
     // egui smooths wheel input independently of ScrollArea::animated. Disable
     // that easing only under this editor's pointer, keeping zoom and other panes
@@ -989,7 +990,7 @@ pub fn show(
         view.wheel_gesture
             .immediate_wheel(&input.events, &options, input.viewport_rect().height())
     });
-    if !cfg.settings.smooth_scrolling
+    if !smooth_scrolling
         && ui.rect_contains_pointer(avail)
         && ui.input(|input| !input.modifiers.ctrl && !input.modifiers.command)
     {
@@ -1017,7 +1018,7 @@ pub fn show(
         .id_salt(view.id.with("scroll"))
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-        .animated(cfg.settings.smooth_scrolling && !super::doc_render::renders_any(state));
+        .animated(smooth_scrolling && !super::doc_render::renders_any(state));
     let restoring = if view.pending_session_caret.is_none() {
         view.pending_scroll_line
     } else {

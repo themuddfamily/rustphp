@@ -260,7 +260,7 @@ impl IdeApp {
                 }
                 if !self.data_files.preview.is_empty(){egui::ScrollArea::both().max_height(420.0).show(ui,|ui|{ui.add(egui::TextEdit::multiline(&mut self.data_files.preview).code_editor().interactive(false).desired_width(f32::INFINITY));});}
                 ui.label(&self.data_files.message);
-                if self.data_files.busy(){ui.spinner();if ui.button("Cancel task").clicked(){self.data_files.cancel();}}
+                if self.data_files.busy(){crate::a11y::spinner(ui);if ui.button("Cancel task").clicked(){self.data_files.cancel();}}
             });
         if let Some(offset) = jump {
             if let Some((view, document, version)) = self.data_files.owner {

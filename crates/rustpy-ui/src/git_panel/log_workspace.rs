@@ -829,7 +829,7 @@ impl GitPanel {
         if let Some(job) = &mut self.log_workspace.job {
             if job.is_running() {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::a11y::spinner(ui);
                     ui.label(&job.command_line);
                     if ui.button("Cancel operation").clicked() {
                         job.stop();
@@ -1172,7 +1172,7 @@ impl GitPanel {
                 self.log_workspace.index = None;
             } else {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::a11y::spinner(ui);
                     ui.label(format!(
                         "Indexing: {} commits · {:.1}s",
                         index.visited.load(std::sync::atomic::Ordering::Relaxed),

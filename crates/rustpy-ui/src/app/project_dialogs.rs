@@ -1214,7 +1214,7 @@ impl IdeApp {
             ui.add_enabled_ui(!running,|ui|{ui.checkbox(&mut st.recurse_submodules,"Initialize submodules recursively");});
             if let Some((_, job, target)) = &st.job {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::a11y::spinner(ui);
                     let line = job.progress.clone().or_else(|| job.lines.last().cloned()).unwrap_or_else(|| format!("Cloning into {}…", target.display()));
                     ui.label(egui::RichText::new(line).color(theme.text_dim).small());
                 });

@@ -291,7 +291,7 @@ impl IdeApp {
             egui::Window::new("Downloading IDE update")
                 .collapsible(false)
                 .show(ctx, |ui| {
-                    ui.spinner();
+                    crate::a11y::spinner(ui);
                     ui.label(format!(
                         "{} MiB downloaded",
                         owner.downloaded() / 1024 / 1024
@@ -638,7 +638,7 @@ impl IdeApp {
         win.show(ctx, |ui| match &window {
             UpdateWindow::Checking => {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::a11y::spinner(ui);
                     ui.label("Checking for updates…");
                 });
                 ui.add_space(6.0);
@@ -878,7 +878,7 @@ impl IdeApp {
                 check = true;
             }
             if checking {
-                ui.spinner();
+                crate::a11y::spinner(ui);
             }
             ui.label(format!(
                 "Last checked: {}",

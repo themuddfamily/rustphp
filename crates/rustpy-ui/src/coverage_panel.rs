@@ -593,7 +593,7 @@ impl CoveragePanel {
                     .clicked();
                 cancel = ui.button("Cancel").clicked();
                 if self.import_rx.is_some() {
-                    ui.spinner();
+                    crate::a11y::spinner(ui);
                 }
                 if let Some(e) = &self.import_error {
                     ui.label(egui::RichText::new(e).color(theme.error));

@@ -1397,8 +1397,8 @@ impl TerminalPanel {
                 _ => 1,
             }
         };
-        let blink_on = !self.preferences.cursor_blink || ui.input(|i| i.time) % 1.0 < 0.5;
-        if self.preferences.cursor_blink {
+        let blink_on = crate::a11y::reduced_motion() || !self.preferences.cursor_blink || ui.input(|i| i.time) % 1.0 < 0.5;
+        if self.preferences.cursor_blink && !crate::a11y::reduced_motion() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }

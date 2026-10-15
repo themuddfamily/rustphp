@@ -324,7 +324,7 @@ impl Workspace {
         });
         ui.label("rustphp Space is discontinued.");
         if busy {
-            ui.spinner();
+            crate::a11y::spinner(ui);
             if ui.button("Cancel sign-in / request").clicked() {
                 events.push(Event::Cancel);
             }
@@ -420,7 +420,7 @@ impl Workspace {
         });
         if busy {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::a11y::spinner(ui);
                 ui.label(&self.status);
                 if ui.button("Cancel").clicked() {
                     events.push(Event::Cancel);
