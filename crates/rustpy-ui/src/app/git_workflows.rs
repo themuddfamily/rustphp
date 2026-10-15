@@ -479,9 +479,6 @@ impl IdeApp {
             self.report_git_status(format!("Commit cancelled: {error}"));
             return;
         }
-        if let Some(repo)=self.project.as_ref().and_then(|project|project.git.as_ref()) {
-            crate::git_panel::snapshot_working_tree(repo, &root, "Before commit", false);
-        }
         let message = self.git_panel.message.trim().to_string();
         let amend = self.git_panel.amend;
         let mut paths = self.git_panel.checked.iter().cloned().collect::<Vec<_>>();

@@ -685,6 +685,16 @@ impl GitPanel {
             ("GIT_AUTHOR_EMAIL".into(), email.into()),
         ])
     }
+    /// Close project-owned previews and invalidate pending preparation before
+    /// another project can consume the queued paths or apply a patch.
+    pub(crate) fn cancel_commit_project(&mut self) {
+        self.commit_workspace = Workspace::default();
+    }
+    pub(crate) fn commit_modal_active(&self) -> bool {
+        self.commit_workspace.failure.is_some()
+            || self.commit_workspace.rollback.is_some()
+            || !self.commit_workspace.resolutions.is_empty()
+    }
     pub fn commit_uses_index(&self) -> bool {
         self.commit_workspace.index_commit || rustpy_vcs::policy::current().staging_area
     }
