@@ -179,6 +179,11 @@ impl egui::plugin::Plugin for AppearancePlugin {
     fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
         let settings = &self.settings;
         ui.ctx().style_mut(|style| {
+            style.scroll_animation = if settings.appearance.animate_scrolling(crate::a11y::reduced_motion()) {
+                egui::style::ScrollAnimation::default()
+            } else {
+                egui::style::ScrollAnimation::none()
+            };
             style.interaction.tooltip_delay = if settings.appearance.tooltip_delay.is_finite() {
                 settings.appearance.tooltip_delay.clamp(0.0, 5.0)
             } else {

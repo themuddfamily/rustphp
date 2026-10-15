@@ -47,8 +47,16 @@ pub struct Appearance {
     pub tooltip_shortcuts: bool,
     pub menu_mnemonics: bool,
     pub menu_icons: bool,
+    /// Animation of ordinary IDE scroll areas; editor scrolling is separate.
+    pub smooth_scrolling: bool,
     pub smooth_shapes: bool,
     pub pixel_aligned_text: bool,
+}
+impl Appearance {
+    /// Accessibility overrides the preference, regardless of plugin ordering.
+    pub fn animate_scrolling(&self, reduced_motion: bool) -> bool {
+        self.smooth_scrolling && !reduced_motion
+    }
 }
 impl Default for Appearance {
     fn default() -> Self {
@@ -62,6 +70,7 @@ impl Default for Appearance {
             tooltip_shortcuts: true,
             menu_mnemonics: false,
             menu_icons: false,
+            smooth_scrolling: true,
             smooth_shapes: true,
             pixel_aligned_text: true,
         }
@@ -147,6 +156,23 @@ mod tests {
         assert_eq!(loaded, settings);
         assert!(loaded.overrides.contains_key("project.popup"));
         assert!(validate(&loaded.overrides["editor.popup"]).is_ok());
+    }
+    #[test]
+    fn ide_scroll_defaults_persist_and_reduced_motion_always_wins() {
+        let legacy: Appearance = serde_json::from_str("{}").unwrap();
+        assert!(legacy.smooth_scrolling);
+        assert!(legacy.animate_scrolling(false));
+        assert!(!legacy.animate_scrolling(true));
+        let mut disabled = legacy;
+        disabled.smooth_scrolling = false;
+        let loaded: Appearance = serde_json::from_str(&serde_json::to_string(&disabled).unwrap()).unwrap();
+        assert!(!loaded.animate_scrolling(false));
+        assert!(!loaded.animate_scrolling(true));
+        // This IDE policy does not mutate the separate editor preference.
+        let editor = crate::EditorSettings::default();
+        let before = editor.smooth_scrolling;
+        let _ = loaded.animate_scrolling(false);
+        assert_eq!(editor.smooth_scrolling, before);
     }
     #[test]
     fn recursive_input_is_bounded() {

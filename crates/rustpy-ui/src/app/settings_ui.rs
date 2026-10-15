@@ -1895,6 +1895,8 @@ impl IdeApp {
         self.appearance_extras_page(ui);
         ui.add_space(8.0);
         ui.heading(tr_static("UI Options"));
+        ui.checkbox(&mut self.settings.menus.appearance.smooth_scrolling, "Smooth scrolling in IDE panels")
+            .on_hover_text("Animate ordinary IDE scroll areas. Reduced motion takes precedence. Editor scrolling has its own setting.");
         let before = self.settings.appearance.ui_font_size;
         ui.horizontal(|ui| {
             ui.label("UI font size");
