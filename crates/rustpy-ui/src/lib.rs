@@ -14,6 +14,7 @@ pub mod debug_console;
 pub mod debug_editor;
 pub mod debug_panel;
 pub mod debug_protocol_workspace;
+pub mod debug_backend_workspace;
 pub mod deploy_ui;
 pub mod diagram_panel;
 mod documentation_assets;

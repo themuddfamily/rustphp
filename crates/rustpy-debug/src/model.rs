@@ -178,6 +178,7 @@ impl ExceptionBreakpoints {
 /// Debugger options sent with `attach` (Settings › Build, Execution, Deployment › Python Debugger).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DebugOptions {
+    pub backend: rustpy_settings::debugger_workspace::DebuggerWorkspaceSettings,
     /// Do not step into library scripts (debugpy `justMyCode`). debugpy then also
     /// ignores exceptions raised in library files; files with breakpoints are
     /// counted as the user's code (see [`DebugOptions::attach_args`]).
@@ -191,6 +192,7 @@ pub struct DebugOptions {
 impl Default for DebugOptions {
     fn default() -> Self {
         DebugOptions {
+            backend: Default::default(),
             just_my_code: true,
             show_return_value: true,
             gevent: false,
@@ -204,12 +206,22 @@ impl DebugOptions {
     /// counted as the user's code: their breakpoints keep working, as they do in
     /// PyCharm with "Do not step into library scripts".
     pub fn attach_args(&self, breakpoint_files: &[PathBuf]) -> Value {
-        let mut args = json!({ "justMyCode": self.just_my_code, "redirectOutput": false, "showReturnValue": self.show_return_value, "subProcess": false });
+        let mut args = json!({ "justMyCode": self.just_my_code, "redirectOutput": false, "showReturnValue": self.show_return_value, "subProcess": self.backend.sub_process, "django":self.backend.django, "jinja":self.backend.jinja, "stopAllThreadsOnSuspend":self.backend.suspend_all_threads, "qt":self.backend.qt_support, "variablePresentation":{"special":if self.backend.show_special{"group"}else{"hide"},"protected":if self.backend.show_protected{"group"}else{"hide"}} });
         if self.just_my_code && !breakpoint_files.is_empty() {
             args["rules"] = breakpoint_files
                 .iter()
                 .map(|p| json!({ "path": p.to_string_lossy(), "include": true }))
                 .collect();
+        }
+        let mut rules = args["rules"].as_array().cloned().unwrap_or_default();
+        rules.extend(
+            self.backend
+                .step_filters
+                .iter()
+                .map(|path| json!({"path":path,"include":false})),
+        );
+        if !rules.is_empty() {
+            args["rules"] = json!(rules);
         }
         args
     }
@@ -262,6 +274,14 @@ pub fn debug_command(
         "--listen".into(),
         format!("127.0.0.1:{port}"),
         "--wait-for-client".into(),
+    ]);
+    args.extend([
+        "--configure-subProcess".into(),
+        if options.backend.sub_process {
+            "true".into()
+        } else {
+            "false".into()
+        },
     ]);
     args.extend(cmd.target.iter().cloned());
     let mut env = cmd.env.clone();
@@ -605,6 +625,7 @@ mod tests {
             &dir,
             1,
             &DebugOptions {
+                backend: Default::default(),
                 gevent: true,
                 ..Default::default()
             },
@@ -646,6 +667,7 @@ mod tests {
             "files with breakpoints count as the user's code"
         );
         let v = DebugOptions {
+            backend: Default::default(),
             just_my_code: false,
             show_return_value: false,
             gevent: false,

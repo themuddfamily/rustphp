@@ -13,6 +13,7 @@ pub mod documentation;
 pub mod python_console;
 pub mod run_console;
 pub mod python_testing;
+pub mod debugger_workspace;
 pub mod editorconfig;
 pub mod inspection_profiles;
 pub mod macro_shortcuts;
@@ -1273,6 +1274,7 @@ pub struct Workspace {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DebuggerSettings {
+    pub workspace: debugger_workspace::DebuggerWorkspaceSettings,
     /// Do not step into library scripts (debugpy `justMyCode`): Step Into skips
     /// the standard library and site-packages, and exceptions raised there are
     /// ignored. Breakpoints set in library files before a session still work.
@@ -1288,6 +1290,7 @@ pub struct DebuggerSettings {
 impl Default for DebuggerSettings {
     fn default() -> Self {
         Self {
+            workspace: Default::default(),
             just_my_code: true,
             show_return_values: true,
             gevent_compatible: false,
@@ -1300,6 +1303,7 @@ impl Default for DebuggerSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LineBreakpointState {
+    pub metadata:debugger_workspace::BreakpointMetadata,
     pub path: PathBuf,
     /// 1-based line.
     pub line: usize,
@@ -1321,6 +1325,7 @@ pub struct LineBreakpointState {
 impl Default for LineBreakpointState {
     fn default() -> Self {
         Self {
+            metadata:Default::default(),
             path: PathBuf::new(),
             line: 1,
             enabled: true,

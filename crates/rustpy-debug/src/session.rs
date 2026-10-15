@@ -146,6 +146,16 @@ enum Pending {
     ExceptionInfo,
     Control,
     Disconnect,
+    BackendView {
+        expression: String,
+        kind: String,
+        epoch: u64,
+    },
+    VariablesPage {
+        reference: i64,
+        start: usize,
+        epoch: u64,
+    },
     Protocol {
         command: String,
         epoch: Option<u64>,
@@ -198,6 +208,7 @@ pub struct DebugSession {
     pub stop_epoch: u64,
     pub started: Instant,
     pub protocol: crate::protocol::ProtocolState,
+    pub backend: crate::backend_workspace::BackendWorkspace,
     child: Option<Child>,
     client: Option<DapClient>,
     pending: HashMap<u64, Pending>,
@@ -305,6 +316,7 @@ impl DebugSession {
         Ok(Self {
             id: 0,
             protocol,
+            backend: Default::default(),
             name: "Python Console".into(),
             config: RunConfig::default(),
             state: DebugState::Starting,
@@ -395,6 +407,15 @@ impl DebugSession {
         if !cfg.workflow.inherit_environment {
             cmd.env_clear();
         }
+        if !setup.options.backend.use_cython {
+            cmd.env("PYDEVD_USE_CYTHON", "NO");
+        }
+        if !setup.options.backend.use_frame_eval {
+            cmd.env("PYDEVD_USE_FRAME_EVAL", "NO");
+        }
+        if !setup.options.backend.use_monitoring {
+            cmd.env("PYDEVD_USE_SYS_MONITORING", "NO");
+        }
         // A "Redirect input from" file replaces the console's input pipe.
         let stdin =
             rustpy_run::process::config_stdin(cfg, project_root).unwrap_or_else(Stdio::piped);
@@ -426,6 +447,7 @@ impl DebugSession {
             .join(" ");
         let mut session = DebugSession {
             protocol: Default::default(),
+            backend: Default::default(),
             id,
             name: cfg.name.clone(),
             config: cfg.clone(),
@@ -682,6 +704,12 @@ impl DebugSession {
         self.variables.clear();
         self.vars_in_flight.clear();
         self.exception_info = None;
+        self.backend.page_counts.clear();
+        self.backend.page_more.clear();
+        self.backend.async_tasks = None;
+        self.backend.value_view = None;
+        self.backend.data_view = None;
+        self.backend.pending_view = false;
         self.protocol.custom_results.remove("dataBreakpointInfo");
         self.hover_result = None;
         self.completions = None;
@@ -770,6 +798,8 @@ impl DebugSession {
                 self.state = DebugState::Failed(msg.clone());
                 self.output.push(OutputChunk { kind: OutputKind::Stderr, text: format!("{msg}\n") });
             }
+            Pending::BackendView {expression,kind,..}=>{self.backend.pending_view=false;self.backend.value_view=Some((expression,kind,format!("Error: {msg}")));},
+            Pending::VariablesPage {reference,..}=>{self.vars_in_flight.remove(&reference);self.backend.page_more.remove(&reference);self.errors.push(msg);},
             Pending::Variables { reference, epoch } => {
                 if epoch == self.stop_epoch {
                     self.vars_in_flight.remove(&reference);
@@ -794,6 +824,11 @@ impl DebugSession {
 
     fn handle_event(&mut self, event: &str, body: Value) {
         match event {
+            "debugpyAttach" => {
+                if self.options.backend.sub_process && self.backend.subprocesses.len() < 64 {
+                    self.backend.subprocesses.push(body);
+                }
+            }
             "capabilities" => self.protocol.update_capabilities(&body["capabilities"]),
             "module" => {
                 let module = &body["module"];
@@ -1134,6 +1169,9 @@ impl DebugSession {
                 self.request(&request, args, Pending::Attach);
             }
             Pending::Attach => {
+                if !self.is_javascript_adapter() {
+                    self.debugger_system_info();
+                }
                 self.state = DebugState::Running;
                 self.maybe_configuration_done();
             }
@@ -1253,9 +1291,22 @@ impl DebugSession {
                         })
                         .collect();
                     // Expand the first (Locals) scope eagerly.
-                    if let Some(first) = self.scopes.first() {
-                        let r = first.variables_reference;
-                        self.request_variables(r);
+                    use rustpy_settings::debugger_workspace::LoadingPolicy;
+                    if self.options.backend.loading == LoadingPolicy::Synchronous {
+                        let references = self
+                            .scopes
+                            .iter()
+                            .filter(|scope| !scope.expensive)
+                            .map(|scope| scope.variables_reference)
+                            .collect::<Vec<_>>();
+                        for reference in references {
+                            self.request_variables(reference);
+                        }
+                    } else if self.options.backend.loading == LoadingPolicy::Asynchronous {
+                        if let Some(first) = self.scopes.first() {
+                            let reference = first.variables_reference;
+                            self.request_variables(reference);
+                        }
                     }
                 }
             }
@@ -1466,6 +1517,16 @@ impl DebugSession {
                     self.request_stack_trace(thread_id);
                 }
             }
+            Pending::BackendView {
+                expression,
+                kind,
+                epoch,
+            } => self.backend_view_response(expression, kind, epoch, body),
+            Pending::VariablesPage {
+                reference,
+                start,
+                epoch,
+            } => self.backend_variables_response(reference, start, epoch, body),
             Pending::Protocol {
                 command,
                 epoch,
@@ -1495,6 +1556,7 @@ impl DebugSession {
             }
         }
         let mut resend: Vec<PathBuf> = Vec::new();
+        self.apply_breakpoint_dependencies(&hits);
         for (path, line) in hits {
             let Some(list) = self.breakpoints.get_mut(&path) else {
                 continue;
@@ -1600,6 +1662,13 @@ impl DebugSession {
         // accepted until it answers.
         let old = self.breakpoints.get(path);
         for b in &mut bps {
+            if self
+                .backend
+                .dependencies
+                .contains(&(path.to_path_buf(), b.line))
+            {
+                b.enabled = true;
+            }
             b.verified = old
                 .and_then(|old| old.iter().find(|o| o.line == b.line))
                 .is_none_or(|o| o.verified);
@@ -1758,18 +1827,13 @@ impl DebugSession {
         {
             return;
         }
-        self.refresh_variables(reference);
+        self.request_variables_page(reference, 0);
     }
 
     /// Loads the children of `reference` again.
     fn refresh_variables(&mut self, reference: i64) {
-        self.vars_in_flight.insert(reference);
-        let epoch = self.stop_epoch;
-        self.request(
-            "variables",
-            json!({ "variablesReference": reference }),
-            Pending::Variables { reference, epoch },
-        );
+        self.vars_in_flight.remove(&reference);
+        self.request_variables_page(reference, 0);
     }
 
     /// Shows the frames of another suspended thread.
@@ -1777,6 +1841,12 @@ impl DebugSession {
         if !self.is_stopped() || self.selected_thread == Some(thread) {
             return;
         }
+        self.stop_epoch += 1;
+        self.backend.value_view = None;
+        self.backend.data_view = None;
+        self.backend.pending_view = false;
+        self.backend.page_counts.clear();
+        self.backend.page_more.clear();
         self.selected_thread = Some(thread);
         self.frames.clear();
         self.scopes.clear();
@@ -1787,7 +1857,13 @@ impl DebugSession {
     }
 
     pub fn select_frame(&mut self, idx: usize) {
-        if idx < self.frames.len() {
+        if idx < self.frames.len() && idx != self.selected_frame {
+            self.stop_epoch += 1;
+            self.backend.value_view = None;
+            self.backend.data_view = None;
+            self.backend.pending_view = false;
+            self.backend.page_counts.clear();
+            self.backend.page_more.clear();
             self.selected_frame = idx;
             self.variables.clear();
             self.vars_in_flight.clear();
@@ -2567,6 +2643,7 @@ mod tests {
         LaunchSetup {
             breakpoints: map,
             options: DebugOptions {
+                backend: Default::default(),
                 just_my_code: false,
                 ..Default::default()
             },
@@ -3611,3 +3688,5 @@ mod port_handoff_tests;
 mod bootstrap_tests;
 
 mod protocol_requests;
+
+mod backend_requests;

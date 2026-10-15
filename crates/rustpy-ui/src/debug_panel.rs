@@ -24,6 +24,8 @@ pub enum DebugTab {
 }
 
 pub enum DebugEvent {
+    InstallDebugger(PathBuf),
+    AttachProcess(u32, Option<PathBuf>),
     Navigate(PathBuf, usize, usize),
     Status(String),
     /// Run an IDE action (Restart, Run to Cursor, Mute Breakpoints, …).
@@ -85,6 +87,11 @@ fn hover_popup_key(frame: HoverFrame, expression: &str) -> String {
 }
 
 pub struct DebugPanel {
+    pub setup_task: Option<rustpy_debug::backend_tasks::BackendTask>,
+    setup_interpreter: String,
+    setup_processes: Vec<rustpy_debug::backend_tasks::PythonProcess>,
+    setup_filter: String,
+    setup_message: String,
     pub tab: DebugTab,
     /// Expanded tree rows by path (`s/Locals/items/0`): kept across steps.
     pub expanded: HashSet<String>,
@@ -127,6 +134,11 @@ pub struct DebugPanel {
 impl Default for DebugPanel {
     fn default() -> Self {
         Self {
+            setup_task: None,
+            setup_interpreter: "python".into(),
+            setup_processes: Vec::new(),
+            setup_filter: String::new(),
+            setup_message: String::new(),
             tab: DebugTab::Debugger,
             expanded: HashSet::new(),
             watch_input: String::new(),
@@ -296,6 +308,77 @@ impl DebugPanel {
         mono: egui::FontId,
     ) -> Vec<DebugEvent> {
         let mut events = Vec::new();
+        if let Some(result) = self.setup_task.as_ref().and_then(|task| task.poll()) {
+            self.setup_task = None;
+            match result {
+                Ok(rustpy_debug::backend_tasks::TaskResult::Installed(path)) => {
+                    self.setup_message = format!("debugpy installed for {}", path.display())
+                }
+                Ok(rustpy_debug::backend_tasks::TaskResult::Processes(rows)) => {
+                    self.setup_processes = rows
+                }
+                Err(error) => self.setup_message = error,
+            }
+        }
+        ui.collapsing("Debugger setup and attach", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Interpreter");
+                ui.text_edit_singleline(&mut self.setup_interpreter);
+                if ui
+                    .add_enabled(
+                        self.setup_task.is_none() && !self.setup_interpreter.trim().is_empty(),
+                        egui::Button::new("Install debugpy"),
+                    )
+                    .clicked()
+                {
+                    events.push(DebugEvent::InstallDebugger(
+                        self.setup_interpreter.trim().into(),
+                    ));
+                }
+                if ui
+                    .add_enabled(
+                        self.setup_task.is_none(),
+                        egui::Button::new("Refresh Python processes"),
+                    )
+                    .clicked()
+                {
+                    self.setup_task = Some(rustpy_debug::backend_tasks::BackendTask::processes());
+                }
+                if self.setup_task.is_some() {
+                    ui.spinner();
+                    if ui.button("Cancel").clicked() {
+                        self.setup_task = None;
+                    }
+                }
+            });
+            ui.label(&self.setup_message);
+            if !self.setup_processes.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label("Filter");
+                    ui.text_edit_singleline(&mut self.setup_filter);
+                });
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        for process in &self.setup_processes {
+                            let text = format!("{} {}", process.pid, process.command);
+                            if !self.setup_filter.is_empty() && !text.contains(&self.setup_filter) {
+                                continue;
+                            }
+                            if ui.button(text).clicked() {
+                                events.push(DebugEvent::AttachProcess(
+                                    process.pid,
+                                    Some(self.setup_interpreter.trim().into()),
+                                ));
+                            }
+                        }
+                    });
+            }
+            if self.setup_task.is_some() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        });
         let Some(session) = session else {
             ui.label(
                 egui::RichText::new(
@@ -321,7 +404,12 @@ impl DebugPanel {
         }
         self.inline.update(session);
         self.toolbar(ui, theme, session, &mut events);
-        if let Some(path)=crate::debug_protocol_workspace::show(ui,session){events.push(DebugEvent::Navigate(path,1,1));}
+        if let Some(path) = crate::debug_protocol_workspace::show(ui, session) {
+            events.push(DebugEvent::Navigate(path, 1, 1));
+        }
+        if let Some((path, line)) = crate::debug_backend_workspace::show(ui, session) {
+            events.push(DebugEvent::Navigate(path, line, 1));
+        }
         ui.separator();
         match self.tab {
             DebugTab::Debugger => self.debugger_tab(ui, theme, session, &mut events),
@@ -592,8 +680,12 @@ impl DebugPanel {
                 if let Some(i) = select {
                     session.select_frame(i);
                     if let Some(f) = session.frames.get(i) {
-                        if let Some(p) = &f.path {events.push(DebugEvent::Navigate(p.clone(), f.line, f.column));}
-                        else {let id=f.id;session.request_frame_source(id);}
+                        if let Some(p) = &f.path {
+                            events.push(DebugEvent::Navigate(p.clone(), f.line, f.column));
+                        } else {
+                            let id = f.id;
+                            session.request_frame_source(id);
+                        }
                     }
                 }
             });
@@ -830,7 +922,7 @@ impl DebugPanel {
         changed: &HashSet<String>,
         events: &mut Vec<DebugEvent>,
     ) {
-        let Some(vars) = session.variables.get(&reference).cloned() else {
+        let Some(mut vars) = session.variables.get(&reference).cloned() else {
             ui.horizontal(|ui| {
                 ui.add_space(20.0 + depth as f32 * 14.0);
                 ui.label(egui::RichText::new("…").color(theme.text_dim));
@@ -842,6 +934,15 @@ impl DebugPanel {
                 ui.add_space(20.0 + depth as f32 * 14.0);
                 ui.label(egui::RichText::new("(empty)").color(theme.text_dim));
             });
+        }
+        vars.retain(|v| {
+            (!v.name.starts_with("__") || session.options.backend.show_special)
+                && (!v.name.starts_with('_')
+                    || v.name.starts_with("__")
+                    || session.options.backend.show_protected)
+        });
+        if session.options.backend.sort_variables {
+            vars.sort_by(|a, b| a.name.cmp(&b.name));
         }
         let stopped = session.is_stopped();
         for v in vars {
@@ -860,6 +961,17 @@ impl DebugPanel {
                 stopped,
                 events,
             );
+        }
+        if session.backend.page_more.contains(&reference)
+            && ui.button("Load more variables").clicked()
+        {
+            let start = session
+                .backend
+                .page_counts
+                .get(&reference)
+                .copied()
+                .unwrap_or(0);
+            session.request_variables_page(reference, start);
         }
     }
 
@@ -1224,6 +1336,33 @@ impl DebugPanel {
                 events.push(DebugEvent::Evaluate(expr.clone()));
                 ui.close();
             }
+            ui.menu_button("View value", |ui| {
+                for (label, kind) in [
+                    ("Text", "text"),
+                    ("JSON", "json"),
+                    ("Bytes", "bytes"),
+                    ("HTML source", "html"),
+                    ("Array / dataframe / tensor", "table"),
+                    ("Referrers", "referrers"),
+                    ("Object source", "source"),
+                    ("Type source", "type_source"),
+                ] {
+                    if ui.button(label).clicked() {
+                        session.inspect_value(&expr, kind);
+                        ui.close();
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Object label");
+                ui.text_edit_singleline(&mut session.backend.label_input);
+                if ui.button("Mark").clicked() {
+                    let label = session.backend.label_input.clone();
+                    if !label.trim().is_empty() {
+                        session.mark_object(&expr, &label);
+                    }
+                }
+            });
         });
     }
 

@@ -1,6 +1,8 @@
 //! RustPy IDE — debugger: DAP client speaking to `debugpy` (roadmap §3.3).
 
 mod bootstrap;
+pub mod backend_tasks;
+pub mod backend_workspace;
 pub mod dap;
 pub mod model;
 pub mod protocol;

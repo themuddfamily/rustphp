@@ -65,11 +65,31 @@ impl IdeApp {
     /// What a new debug session starts with: breakpoints and Settings › Python Debugger.
     pub(super) fn debug_launch_setup(&self) -> LaunchSetup {
         let s = &self.settings.debugger;
+        let mut backend = s.workspace.clone();
+        backend.breakpoints = self
+            .breakpoints
+            .all()
+            .into_iter()
+            .map(
+                |(path, line, bp)| rustpy_settings::debugger_workspace::AdvancedBreakpoint {
+                    path,
+                    line,
+                    metadata: bp.metadata,
+                },
+            )
+            .collect();
+        if backend.breakpoints.iter().any(|point| {
+            point.metadata.suspend_policy
+                == rustpy_settings::debugger_workspace::SuspendPolicy::Thread
+        }) {
+            backend.suspend_all_threads = false;
+        }
         LaunchSetup {
             breakpoints: self.breakpoints.debug_map(),
             exceptions: self.breakpoints.debug_exceptions(),
             muted: self.breakpoints.muted,
             options: DebugOptions {
+                backend,
                 just_my_code: s.just_my_code,
                 show_return_value: s.show_return_values,
                 gevent: s.gevent_compatible,
@@ -507,6 +527,8 @@ impl IdeApp {
                     }
                 }
             });
+            let groups=store.all().into_iter().map(|(_,_,bp)|bp.metadata.group).filter(|group|!group.is_empty()).collect::<std::collections::BTreeSet<_>>();
+            ui.horizontal_wrapped(|ui|{for group in groups {ui.menu_button(&group,|ui|{for(label,enabled)in [("Enable group",true),("Disable group",false)]{if ui.button(label).clicked(){for(path,line,mut bp)in store.all(){if bp.metadata.group==group{bp.enabled=enabled;store.set(&path,line,bp);}}ui.close();}}if ui.button("Remove group breakpoints").clicked(){for(path,line,bp)in store.all(){if bp.metadata.group==group{store.remove(&path,line);}}ui.close();}});}});
             ui.separator();
             egui::Panel::left("breakpoints_list").resizable(true).default_size(340.0).min_size(220.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("breakpoints_list_scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -524,6 +546,7 @@ impl IdeApp {
                             let rel = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
                             let summary = bp.summary();
                             let text = if summary.is_empty() { format!("{rel}:{line}") } else { format!("{rel}:{line}  ({summary})") };
+                            let text=if bp.metadata.group.is_empty(){text}else{format!("[{}] {text}",bp.metadata.group)};
                             let sel = state.selected == Some(Selection::Line(path.clone(), line));
                             let r = ui.selectable_label(sel, egui::RichText::new(text).color(if bp.enabled { theme.text } else { theme.text_dim }));
                             if r.clicked() {
@@ -690,6 +713,58 @@ impl IdeApp {
         ui.heading("Compatibility");
         ui.checkbox(&mut s.gevent_compatible, "Gevent compatible")
             .on_hover_text("Sets GEVENT_SUPPORT=True for programs that use gevent monkey-patching");
+        ui.heading("Python backend");
+        let workspace = &mut s.workspace;
+        ui.checkbox(
+            &mut workspace.sub_process,
+            "Debug subprocesses and multiprocessing",
+        );
+        ui.checkbox(&mut workspace.django, "Django template debugging");
+        ui.checkbox(&mut workspace.jinja, "Jinja template debugging");
+        ui.horizontal(|ui| {
+            ui.label("Qt support");
+            egui::ComboBox::from_id_salt("debug_qt")
+                .selected_text(&workspace.qt_support)
+                .show_ui(ui, |ui| {
+                    for value in ["none", "auto", "pyqt5", "pyqt6", "pyside2", "pyside6"] {
+                        ui.selectable_value(&mut workspace.qt_support, value.into(), value);
+                    }
+                });
+        });
+        ui.checkbox(
+            &mut workspace.use_cython,
+            "Allow Cython acceleration when available",
+        );
+        ui.checkbox(
+            &mut workspace.use_frame_eval,
+            "Allow frame evaluation when available",
+        );
+        ui.checkbox(
+            &mut workspace.use_monitoring,
+            "Allow Python monitoring when available",
+        );
+        ui.horizontal(|ui| {
+            ui.label("Variable loading");
+            use rustpy_settings::debugger_workspace::LoadingPolicy;
+            egui::ComboBox::from_id_salt("debug_loading")
+                .selected_text(format!("{:?}", workspace.loading))
+                .show_ui(ui, |ui| {
+                    for policy in [
+                        LoadingPolicy::OnDemand,
+                        LoadingPolicy::Asynchronous,
+                        LoadingPolicy::Synchronous,
+                    ] {
+                        ui.selectable_value(&mut workspace.loading, policy, format!("{policy:?}"));
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            ui.label("Children per page");
+            ui.add(egui::DragValue::new(&mut workspace.max_children).range(1..=1000));
+        });
+        ui.checkbox(&mut workspace.show_special, "Show special variables");
+        ui.checkbox(&mut workspace.show_protected, "Show protected variables");
+        ui.checkbox(&mut workspace.sort_variables, "Sort variables by name");
         ui.add_space(8.0);
         ui.label(egui::RichText::new("Stepping, return values and gevent apply to the next debug session; inline values update at once.").color(dim));
     }

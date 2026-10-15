@@ -12,6 +12,7 @@ use crate::editor::view::BpGlyph;
 /// A line breakpoint's properties (the breakpoint popup and the Breakpoints dialog).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineBp {
+    pub metadata: rustpy_settings::debugger_workspace::BreakpointMetadata,
     pub enabled: bool,
     /// Suspend the program when hit; otherwise the breakpoint only logs.
     pub suspend: bool,
@@ -29,6 +30,7 @@ pub struct LineBp {
 impl Default for LineBp {
     fn default() -> Self {
         LineBp {
+            metadata: Default::default(),
             enabled: true,
             suspend: true,
             condition: String::new(),
@@ -93,6 +95,7 @@ impl LineBp {
 
     fn from_state(s: &LineBreakpointState) -> LineBp {
         LineBp {
+            metadata: s.metadata.clone(),
             enabled: s.enabled,
             suspend: s.suspend,
             condition: s.condition.clone(),
@@ -105,6 +108,7 @@ impl LineBp {
 
     fn to_state(&self, path: &Path, line: usize) -> LineBreakpointState {
         LineBreakpointState {
+            metadata: self.metadata.clone(),
             path: path.to_path_buf(),
             line,
             enabled: self.enabled,
@@ -128,6 +132,9 @@ impl LineBp {
                 .unwrap_or_default();
             log.push(format!("Breakpoint reached: {file}:{line}"));
         }
+        if self.metadata.log_stack {
+            log.push("{''.join(__import__('traceback').format_stack())}".into());
+        }
         if !self.log_message.trim().is_empty() {
             log.push(self.log_message.trim_end().to_string());
         }
@@ -137,8 +144,10 @@ impl LineBp {
             condition: non_blank(&self.condition),
             log_message: (!log.is_empty()).then(|| log.join("\n")),
             hit_condition: non_blank(&self.hit_condition),
-            enabled: self.enabled,
-            suspend: self.suspend,
+            enabled: self.enabled && self.metadata.depends_on.is_none(),
+            suspend: self.suspend
+                && self.metadata.suspend_policy
+                    != rustpy_settings::debugger_workspace::SuspendPolicy::None,
             temporary: self.temporary,
             verified: true,
         }
@@ -585,6 +594,56 @@ pub fn properties_ui(
     });
     ui.checkbox(&mut bp.log_hit, "Log \"Breakpoint hit\" message");
     ui.checkbox(&mut bp.temporary, "Remove once hit");
+    ui.horizontal(|ui| {
+        ui.label("Group");
+        ui.text_edit_singleline(&mut bp.metadata.group);
+    });
+    ui.horizontal(|ui| {
+        ui.label("Description");
+        ui.text_edit_singleline(&mut bp.metadata.description);
+    });
+    ui.checkbox(&mut bp.metadata.log_stack, "Log stack trace");
+    ui.horizontal(|ui| {
+        ui.label("Suspend policy");
+        use rustpy_settings::debugger_workspace::SuspendPolicy;
+        egui::ComboBox::from_id_salt("bp_suspend_policy")
+            .selected_text(format!("{:?}", bp.metadata.suspend_policy))
+            .show_ui(ui, |ui| {
+                for policy in [
+                    SuspendPolicy::All,
+                    SuspendPolicy::Thread,
+                    SuspendPolicy::None,
+                ] {
+                    ui.selectable_value(
+                        &mut bp.metadata.suspend_policy,
+                        policy,
+                        format!("{policy:?}"),
+                    );
+                }
+            });
+    });
+    ui.label(
+        "Thread suspension policy applies to the session because debugpy configures it globally.",
+    );
+    let mut dependent = bp.metadata.depends_on.is_some();
+    if ui
+        .checkbox(&mut dependent, "Enable after another breakpoint is hit")
+        .changed()
+    {
+        bp.metadata.depends_on = dependent.then(|| (std::path::PathBuf::new(), 1));
+    }
+    if let Some((path, line)) = &mut bp.metadata.depends_on {
+        let mut text = path.to_string_lossy().into_owned();
+        ui.horizontal(|ui| {
+            ui.label("Master file");
+            if ui.text_edit_singleline(&mut text).changed() {
+                *path = text.clone().into();
+            }
+            ui.label("Line");
+            ui.add(egui::DragValue::new(line).range(1..=usize::MAX));
+        });
+    }
+
     if !bp.suspend && !bp.log_hit && bp.log_message.trim().is_empty() {
         ui.label(
             egui::RichText::new("Without Suspend or a log message this breakpoint does nothing.")

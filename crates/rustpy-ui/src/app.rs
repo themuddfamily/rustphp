@@ -8848,6 +8848,8 @@ impl IdeApp {
                                 self.navigate_debug_frame(&path, line, column, encoding);
                             }
                         }
+                        DebugEvent::InstallDebugger(interpreter)=>{if self.safe_mode {self.set_status("Trust the project before installing debugpy");}else{self.debug_panel.setup_task=Some(rustpy_debug::backend_tasks::BackendTask::install(interpreter));}},
+                        DebugEvent::AttachProcess(pid,interpreter)=>self.attach_run_process(pid,interpreter),
                         DebugEvent::Status(m) => self.set_status(m),
                         DebugEvent::Action(a) => {
                             let ctx = ui.ctx().clone();
