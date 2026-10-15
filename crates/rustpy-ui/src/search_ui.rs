@@ -20,6 +20,9 @@ use rustpy_index::{RootKind, SymbolKind};
 #[path = "search_ui/everywhere_features.rs"]
 mod everywhere_features;
 pub use everywhere_features::{Destination, ExtraItem};
+#[path = "search_ui/file_features.rs"]
+mod file_features;
+pub use file_features::{FileFeatures, Grouping, SavedSearch};
 
 /// File edits `(path, [(range, new text)])`, ranges in the editor's (or the
 /// file's) current text.
@@ -44,6 +47,10 @@ pub enum NavEvent {
         edits: FileEdits,
         label: String,
     },
+    ShowFileSearch {
+        search: Box<SavedSearch>,
+        new_tab: bool,
+    },
     /// Pin search results in the Find tool window.
     ShowInFindWindow {
         title: String,
@@ -60,6 +67,12 @@ pub enum SearchScope {
     /// The directory chosen in the Project view, else the current file's.
     CurrentDirectory,
     Tests,
+    Module,
+    Custom,
+    Named,
+    Changed,
+    Libraries,
+    Pattern,
 }
 
 impl SearchScope {
@@ -69,6 +82,12 @@ impl SearchScope {
             SearchScope::OpenFiles => "Open Files",
             SearchScope::CurrentDirectory => "Directory",
             SearchScope::Tests => "Project Test Files",
+            SearchScope::Module => "Module / content root",
+            SearchScope::Custom => "Custom paths",
+            SearchScope::Named => "Named scope",
+            SearchScope::Changed => "Changed files",
+            SearchScope::Libraries => "Library files",
+            SearchScope::Pattern => "Custom scope pattern",
         }
     }
 }
@@ -108,6 +127,8 @@ pub struct FindInFiles {
     /// The project's scope: its attached content roots are searched with the project.
     project_scope: Option<ProjectScope>,
     pub history: Vec<String>,
+    pub features: FileFeatures,
+    last_feature_key: u64,
     pub query: String,
     pub replacement: String,
     pub options: SearchOptions,
@@ -201,7 +222,10 @@ impl FindInFiles {
         let mut excluded = self.excluded.clone();
         let mut content_roots = Vec::new();
         match self.scope {
-            SearchScope::Project | SearchScope::Tests => {
+            SearchScope::Project
+            | SearchScope::Tests
+            | SearchScope::Named
+            | SearchScope::Pattern => {
                 if let Some(scope) = self
                     .project_scope
                     .as_ref()
@@ -218,7 +242,11 @@ impl FindInFiles {
                 }
             }
             SearchScope::CurrentDirectory => excluded.retain(|x| !search_root.starts_with(x)),
-            SearchScope::OpenFiles => {}
+            SearchScope::OpenFiles
+            | SearchScope::Module
+            | SearchScope::Custom
+            | SearchScope::Changed
+            | SearchScope::Libraries => {}
         }
         (content_roots, excluded)
     }
@@ -255,6 +283,21 @@ impl FindInFiles {
                 .clone()
                 .or_else(|| self.current_dir.clone())
                 .unwrap_or_else(|| root.to_path_buf()),
+            SearchScope::Module => self
+                .project_scope
+                .as_ref()
+                .and_then(|scope| {
+                    scope
+                        .walk_roots()
+                        .into_iter()
+                        .filter(|path| {
+                            self.current_dir
+                                .as_ref()
+                                .is_some_and(|directory| directory.starts_with(path))
+                        })
+                        .max_by_key(|path| path.components().count())
+                })
+                .unwrap_or_else(|| root.to_path_buf()),
             _ => root.to_path_buf(),
         }
     }
@@ -283,6 +326,15 @@ impl FindInFiles {
             self.history.insert(0, q);
             self.history.truncate(15);
         }
+        if !self.options.file_mask.trim().is_empty() {
+            self.features
+                .masks
+                .retain(|mask| mask != &self.options.file_mask);
+            self.features
+                .masks
+                .insert(0, self.options.file_mask.clone());
+            self.features.masks.truncate(20);
+        }
         let mut options = self.options.clone();
         if self.scope == SearchScope::Tests && options.file_mask.trim().is_empty() {
             options.file_mask = "test_*.py, *_test.py, tests.py".into();
@@ -296,14 +348,35 @@ impl FindInFiles {
             .iter()
             .filter_map(|p| buffer_text(p).map(|t| (p.clone(), t)))
             .collect();
-        let only = (self.scope == SearchScope::OpenFiles).then(|| self.open_files.clone());
+        let only = self.extra_only(root);
         let search_root = self.search_root(root);
-        let (content_roots, excluded) = self.walk_extent(&search_root);
+        let (mut content_roots, excluded) = self.walk_extent(&search_root);
+        let scope_filter = match self.scope {
+            SearchScope::Named => self
+                .features
+                .scope_filters
+                .get(&self.features.named_scope)
+                .cloned(),
+            SearchScope::Pattern => self.features.custom_filter.clone(),
+            _ => None,
+        };
+        if matches!(self.scope, SearchScope::Named | SearchScope::Pattern) {
+            if let Some(error) = &self.features.scope_error {
+                self.error = Some(error.clone());
+                return;
+            }
+        }
+        if let Some(filter) = &scope_filter {
+            content_roots.extend(self.features.library_roots.iter().cloned());
+            content_roots.extend(filter.context.scratch_roots.iter().cloned());
+        }
+
         let sources = SearchSources {
             overrides,
             excluded,
             only,
             content_roots,
+            scope_filter,
         };
         let control = Arc::new(SearchControl::default());
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -406,7 +479,8 @@ impl FindInFiles {
         }
         let mut out = Vec::new();
         for (path, wanted) in keep {
-            let Some(text) = buffer_text(&path).or_else(|| std::fs::read_to_string(&path).ok())
+            let Some(text) = buffer_text(&path)
+                .or_else(|| rustpy_search::file_search::read_text(&path, options.max_file_bytes))
             else {
                 continue;
             };
@@ -540,6 +614,7 @@ impl FindInFiles {
         let mut close = false;
         let mut pin = false;
         let mut replace_all = false;
+        let mut replace_selected = false;
         let mut open_match: Option<usize> = None;
         let mut toggles: Vec<(PathBuf, usize, usize, bool)> = Vec::new();
         if self.replace_mode {
@@ -655,6 +730,7 @@ impl FindInFiles {
                         ui.label(egui::RichText::new(shown).monospace().color(theme.text));
                     }
                 });
+                self.extended_controls(ui);
                 if self.replace_mode {
                     ui.horizontal(|ui| {
                         let resp =
@@ -663,6 +739,15 @@ impl FindInFiles {
                             self.keyboard_field = Some(resp.id);
                         }
                         let n = self.included_count();
+                        if ui
+                            .add_enabled(
+                                self.selected < self.results.matches.len() && !self.is_searching(),
+                                egui::Button::new("Replace selected"),
+                            )
+                            .clicked()
+                        {
+                            replace_selected = true;
+                        }
                         let ready = n > 0 && self.job.is_none() && self.pending_since.is_none();
                         if ui
                             .add_enabled(ready, egui::Button::new(format!("Replace All ({n})")))
@@ -806,7 +891,10 @@ impl FindInFiles {
                                     }
                                     let selected = idx == self.selected;
                                     let (rect, resp) = ui.allocate_exact_size(
-                                        Vec2::new(ui.available_width(), 20.0),
+                                        Vec2::new(
+                                            ui.available_width(),
+                                            20.0 * m.line_text.lines().count().clamp(1, 32) as f32,
+                                        ),
                                         Sense::click(),
                                     );
                                     resp.widget_info(|| {
@@ -993,18 +1081,27 @@ impl FindInFiles {
             } else {
                 self.scope.label().to_string()
             };
-            events.push(NavEvent::ShowInFindWindow {
-                title: format!(
-                    "Occurrences of '{}' in {scope} ({})",
-                    self.query,
-                    self.results.matches.len()
-                ),
-                matches: self.results.matches.clone(),
+            let title = format!(
+                "Occurrences of '{}' in {scope} ({})",
+                self.query,
+                self.results.matches.len()
+            );
+            events.push(NavEvent::ShowFileSearch {
+                search: Box::new(self.snapshot(title)),
+                new_tab: self.features.new_tab,
             });
             close = true;
         }
-        if replace_all {
-            let edits = self.replace_edits(buffer_text);
+        if replace_all || replace_selected {
+            let edits = if replace_selected {
+                Self::saved_edits(
+                    &self.snapshot(self.query.clone()),
+                    Some(self.selected),
+                    buffer_text,
+                )
+            } else {
+                self.replace_edits(buffer_text)
+            };
             if !edits.is_empty() {
                 events.push(NavEvent::ApplyEdits {
                     edits,
@@ -1019,8 +1116,9 @@ impl FindInFiles {
             || self.options != self.last_options
             || self.scope != self.last_scope
             || self.directory != self.last_directory
+            || self.feature_key() != self.last_feature_key
         {
-            self.last_scope_filter = self.scope_filter.clone();
+            self.last_feature_key = self.feature_key();
             self.last_query = self.query.clone();
             self.last_options = self.options.clone();
             self.last_scope = self.scope;
@@ -1142,7 +1240,10 @@ impl EverywhereTab {
 /// One row in Search Everywhere / Go to File / Recent Files.
 #[derive(Clone, Debug)]
 pub enum NavItem {
-    Extra { item: ExtraItem, score: i32 },
+    Extra {
+        item: ExtraItem,
+        score: i32,
+    },
     File {
         path: PathBuf,
         score: i32,
@@ -1342,8 +1443,15 @@ impl Default for SearchEverywhere {
             project_scope: None,
             file_index_generation: 0,
             file_indexing: false,
-            memory: Default::default(), scope_filter: String::new(), last_scope_filter: String::new(),
-            preview: true, providers: Default::default(), provider_job: None, provider_buffers: HashMap::new(), git_limit: 100, abbreviation: String::new(),
+            memory: Default::default(),
+            scope_filter: String::new(),
+            last_scope_filter: String::new(),
+            preview: true,
+            providers: Default::default(),
+            provider_job: None,
+            provider_buffers: HashMap::new(),
+            git_limit: 100,
+            abbreviation: String::new(),
         }
     }
 }
@@ -1444,7 +1552,9 @@ impl SearchEverywhere {
             }
             if matches!(tab, EverywhereTab::Files) {
                 self.add_pinned(&mut items);
-                self.items = items; self.selected = 0; return;
+                self.items = items;
+                self.selected = 0;
+                return;
             }
         }
         if !q.is_empty() && matches!(tab, EverywhereTab::All | EverywhereTab::Files) {
@@ -1489,10 +1599,12 @@ impl SearchEverywhere {
                 }
             }
         }
-        if !q.is_empty() && matches!(
-            tab,
-            EverywhereTab::All | EverywhereTab::Classes | EverywhereTab::Symbols
-        ) {
+        if !q.is_empty()
+            && matches!(
+                tab,
+                EverywhereTab::All | EverywhereTab::Classes | EverywhereTab::Symbols
+            )
+        {
             let classes_only = tab == EverywhereTab::Classes;
             let unsaved = &self.unsaved_paths;
             if self.index.project.is_some()
@@ -1550,7 +1662,10 @@ impl SearchEverywhere {
                 let english = (text != a.english_text())
                     .then(|| everywhere_features::match_score(a.english_text(), q))
                     .flatten();
-                if let Some(s) = everywhere_features::match_score(text, q).max(english).max(everywhere_features::match_score(a.id(), q)) {
+                if let Some(s) = everywhere_features::match_score(text, q)
+                    .max(english)
+                    .max(everywhere_features::match_score(a.id(), q))
+                {
                     let _ = keymap;
                     items.push(NavItem::Action {
                         action: *a,
@@ -1574,12 +1689,23 @@ impl SearchEverywhere {
         self.additional_items(root, q, tab, &mut items);
         if !self.scope_filter.is_empty() {
             items.retain(|item| match item {
-                NavItem::File { path, .. } | NavItem::Symbol { path, .. } => path.strip_prefix(root).unwrap_or(path).to_string_lossy().contains(&self.scope_filter),
-                NavItem::Extra { item, .. } => match &item.destination { Destination::File(path, _) => path.strip_prefix(root).unwrap_or(path).to_string_lossy().contains(&self.scope_filter), _ => true },
+                NavItem::File { path, .. } | NavItem::Symbol { path, .. } => path
+                    .strip_prefix(root)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .contains(&self.scope_filter),
+                NavItem::Extra { item, .. } => match &item.destination {
+                    Destination::File(path, _) => path
+                        .strip_prefix(root)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .contains(&self.scope_filter),
+                    _ => true,
+                },
                 _ => true,
             });
         }
-        items.sort_by(|a,b| self.ranked_score(b).total_cmp(&self.ranked_score(a)));
+        items.sort_by(|a, b| self.ranked_score(b).total_cmp(&self.ranked_score(a)));
 
         items.truncate(80);
         self.items = items;
@@ -1598,17 +1724,41 @@ impl SearchEverywhere {
             return events;
         }
         if let Some(result) = self.provider_job.as_mut().and_then(|job| job.try_result()) {
-            if let Ok(snapshot) = result { self.providers = snapshot; self.last_query = "\0".into(); }
+            if let Ok(snapshot) = result {
+                self.providers = snapshot;
+                self.last_query = "\0".into();
+            }
             self.provider_job = None;
         }
-        if self.provider_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(80)); }
+        if self.provider_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
         let file_index_changed = self
             .file_index
             .as_ref()
             .is_some_and(|i| i.generation() != self.file_index_generation);
         if file_index_changed || self.scope_filter != self.last_scope_filter {
-            if let Some(paths) = self.file_index.as_ref().zip(self.project_scope.as_ref()).and_then(|(index,scope)| index.files_for(scope)) {
-                self.start_providers(root, paths.iter().filter(|path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().contains(&self.scope_filter)).take(256).cloned().collect(), self.provider_buffers.clone());
+            if let Some(paths) = self
+                .file_index
+                .as_ref()
+                .zip(self.project_scope.as_ref())
+                .and_then(|(index, scope)| index.files_for(scope))
+            {
+                self.start_providers(
+                    root,
+                    paths
+                        .iter()
+                        .filter(|path| {
+                            path.strip_prefix(root)
+                                .unwrap_or(path)
+                                .to_string_lossy()
+                                .contains(&self.scope_filter)
+                        })
+                        .take(256)
+                        .cloned()
+                        .collect(),
+                    self.provider_buffers.clone(),
+                );
             }
         }
         if self.query != self.last_query
@@ -1876,7 +2026,9 @@ impl SearchEverywhere {
         }
         if close {
             self.visible = false;
-            if let Some(job) = &self.provider_job { job.cancel(); }
+            if let Some(job) = &self.provider_job {
+                job.cancel();
+            }
         }
         events
     }
@@ -2686,7 +2838,9 @@ mod tests {
             "status is linked to actual query owner"
         );
         let (_, events) = paint(&mut popup, 0.3, Some(egui::Key::Enter));
-        assert!(matches!(events.as_slice(), [NavEvent::SearchMemory(_), NavEvent::OpenFile { path, .. }] if path == &second));
+        assert!(
+            matches!(events.as_slice(), [NavEvent::SearchMemory(_), NavEvent::OpenFile { path, .. }] if path == &second)
+        );
         assert!(!popup.visible);
         let (update, _) = paint(&mut popup, 0.4, None);
         assert!(!update

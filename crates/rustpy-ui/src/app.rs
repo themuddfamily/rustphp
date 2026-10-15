@@ -88,6 +88,7 @@ mod file_comparisons;
 mod file_permissions;
 #[cfg(test)]
 mod file_permissions_tests;
+mod file_results_ui;
 mod file_sync;
 mod file_templates_ui;
 mod find_bar;
@@ -170,12 +171,12 @@ mod scheme_editor;
 #[cfg(test)]
 mod scratch_todo_connected_tests;
 mod scratches_ui;
-mod search_navigation;
 mod search_everywhere_gesture;
 #[cfg(test)]
 mod search_everywhere_gesture_ownership_tests;
 #[cfg(test)]
 mod search_everywhere_gesture_tests;
+mod search_navigation;
 #[cfg(test)]
 mod service_profile_accessibility_tests;
 mod session_ui;
@@ -720,6 +721,7 @@ pub struct IdeApp {
     /// Find Usages results shown in the Find tool window.
     usages: Vec<Usage>,
     usages_title: String,
+    file_results: file_results_ui::FileResults,
     usage_ui: usage_results_ui::UsageUi,
     /// Line and exception breakpoints.
     breakpoints: crate::breakpoints::BreakpointStore,
@@ -975,6 +977,7 @@ impl IdeApp {
             quick_doc_at: None,
             usages: Vec::new(),
             usages_title: String::new(),
+            file_results: Default::default(),
             usage_ui: Default::default(),
             breakpoints: Default::default(),
             debug: None,
@@ -5179,12 +5182,19 @@ impl IdeApp {
         match ev {
             NavEvent::SearchMemory(memory) => {
                 self.settings.navigation_search = memory;
-                if let Err(error) = self.settings.save() { self.set_status(format!("Cannot save search preferences: {error}")); }
+                if let Err(error) = self.settings.save() {
+                    self.set_status(format!("Cannot save search preferences: {error}"));
+                }
             }
-            NavEvent::SearchDestination(destination) => self.handle_search_destination(destination, ctx),
+            NavEvent::SearchDestination(destination) => {
+                self.handle_search_destination(destination, ctx)
+            }
             NavEvent::OpenFile { path, line, column } => {
                 if path.is_dir() {
-                    if let Some(project) = &mut self.project { project.tree.reveal(&path); project.tree.selected = Some(path); }
+                    if let Some(project) = &mut self.project {
+                        project.tree.reveal(&path);
+                        project.tree.selected = Some(path);
+                    }
                     self.left_tool = LeftTool::Project;
                     self.layout.left_visible = true;
                     return;
@@ -5236,6 +5246,7 @@ impl IdeApp {
             }
             NavEvent::ApplyEdits { edits, label } => self.apply_file_edits(edits, &label),
             NavEvent::ShowInFindWindow { title, matches } => self.pin_find_results(title, matches),
+            NavEvent::ShowFileSearch { search, new_tab } => self.show_file_search(*search, new_tab),
         }
     }
 
@@ -12600,6 +12611,51 @@ impl eframe::App for IdeApp {
                 .as_ref()
                 .map(|p| p.tree.excluded.iter().cloned().collect())
                 .unwrap_or_default();
+            let mut changed: Vec<PathBuf> = self
+                .project
+                .as_ref()
+                .map(|project| {
+                    project
+                        .tree
+                        .vcs_status
+                        .iter()
+                        .filter(|(_, status)| {
+                            !matches!(
+                                status,
+                                rustpy_vcs::FileStatus::Unmodified
+                                    | rustpy_vcs::FileStatus::Deleted
+                                    | rustpy_vcs::FileStatus::Ignored
+                            )
+                        })
+                        .map(|(path, _)| path.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            changed.extend(
+                self.tabs
+                    .iter()
+                    .filter(|tab| tab.state.doc.is_modified())
+                    .filter_map(|tab| tab.state.path.clone()),
+            );
+            changed.sort();
+            changed.dedup();
+            let libraries = self
+                .project
+                .as_ref()
+                .map(|project| {
+                    project
+                        .analysis
+                        .resolver
+                        .search_paths
+                        .iter()
+                        .chain(&project.analysis.resolver.stub_roots)
+                        .filter(|path| !path.starts_with(&project.root))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.find_in_files.set_extra_sources(changed, libraries);
+            self.refresh_find_scope_filters();
             let tabs = &self.tabs;
             let buffer_text = |p: &Path| Self::buffer_text(tabs, p);
             let evs: Vec<NavEvent> = self

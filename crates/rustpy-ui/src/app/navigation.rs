@@ -838,19 +838,23 @@ impl IdeApp {
                 }
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let ranges: Vec<(std::ops::Range<usize>, String)> = file_edits
-                .into_iter()
-                .map(|(r, s)| (usize::from(r.start())..usize::from(r.end()), s))
-                .collect();
-            let new_text = rustpy_search::apply_edits(&text, &ranges);
-            if new_text == text {
-                continue;
-            }
-            self.snapshot_text(&path, &text, &before);
-            if std::fs::write(&path, new_text).is_ok() {
+            let python = matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("py" | "pyi")
+            );
+            let result = super::refactor_ui::transform_closed_file(&path, python, |text| {
+                let ranges: Vec<_> = file_edits
+                    .into_iter()
+                    .map(|(r, s)| (usize::from(r.start())..usize::from(r.end()), s))
+                    .collect();
+                let next = rustpy_search::apply_edits(text, &ranges);
+                let changed = next != text;
+                if changed {
+                    self.snapshot_text(&path, text, &before);
+                }
+                Ok((next, changed))
+            });
+            if matches!(result, Ok(true)) {
                 count += n;
                 files += 1;
                 on_disk += 1;
@@ -882,6 +886,7 @@ impl IdeApp {
 
     /// Keeps Find in Files results in the Find tool window.
     pub(super) fn pin_find_results(&mut self, title: String, matches: Vec<SearchMatch>) {
+        self.file_results.active = None;
         self.nav.pinned = Some((title, matches));
         self.nav.find_tab = FindTab::Text;
         self.bottom = Some(BottomTool::Find);
@@ -940,6 +945,10 @@ impl IdeApp {
     }
 
     fn pinned_results_view(&mut self, ui: &mut egui::Ui) {
+        if self.file_results.active.is_some() {
+            self.file_search_results_view(ui);
+            return;
+        }
         let Some((_, matches)) = &self.nav.pinned else {
             return;
         };

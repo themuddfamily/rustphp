@@ -7,7 +7,9 @@
 //! UI thread.
 
 pub mod code_vision;
+pub mod file_search;
 mod index;
+pub use file_search::ContextFilter;
 pub mod structural;
 pub mod usages;
 mod words;
@@ -32,6 +34,7 @@ use rustpy_core::ProgressReporter;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SearchOptions {
     pub case_sensitive: bool,
     pub whole_words: bool,
@@ -39,6 +42,11 @@ pub struct SearchOptions {
     /// File masks such as `*.py, !*test*` (empty = all text files).
     pub file_mask: String,
     pub max_results: usize,
+    pub context: ContextFilter,
+    pub multiline: bool,
+    pub max_file_bytes: usize,
+    pub include_generated: bool,
+    pub include_excluded: bool,
 }
 
 impl Default for SearchOptions {
@@ -49,6 +57,11 @@ impl Default for SearchOptions {
             regex: false,
             file_mask: String::new(),
             max_results: 5000,
+            context: ContextFilter::Anywhere,
+            multiline: false,
+            max_file_bytes: 4 * 1024 * 1024,
+            include_generated: false,
+            include_excluded: false,
         }
     }
 }
@@ -83,6 +96,8 @@ pub fn build_regex(query: &str, opts: &SearchOptions) -> Result<regex::Regex, St
     }
     regex::RegexBuilder::new(&pattern)
         .case_insensitive(!opts.case_sensitive)
+        .multi_line(opts.multiline)
+        .dot_matches_new_line(opts.multiline)
         .build()
         .map_err(|e| e.to_string())
 }
@@ -163,6 +178,7 @@ pub struct SearchSources {
     pub only: Option<Vec<PathBuf>>,
     /// Folders walked besides the root (content roots attached to the project).
     pub content_roots: Vec<PathBuf>,
+    pub scope_filter: Option<file_search::CapturedScope>,
 }
 
 /// Cancellation flag and progress counters of a running search, shared with
@@ -289,17 +305,48 @@ fn search_here(
     let keep = mask_filter(root, opts);
     let scope = ProjectScope::new(root)
         .with_content_roots(sources.content_roots.iter().cloned())
-        .with_excluded(sources.excluded.iter().cloned());
+        .with_excluded(
+            sources
+                .excluded
+                .iter()
+                .filter(|_| !opts.include_excluded)
+                .cloned(),
+        );
     let mut files: Vec<PathBuf> = match &sources.only {
-        Some(only) => only
-            .iter()
-            .filter(|p| keep(p) && !scope.is_excluded(p))
-            .cloned()
-            .collect(),
-        None => project_files_in(&scope)
-            .into_iter()
-            .filter(|p| keep(p))
-            .collect(),
+        Some(only) => {
+            let mut files = Vec::new();
+            for path in only {
+                if control.is_cancelled() {
+                    break;
+                }
+                if path.is_dir() {
+                    let nested =
+                        ProjectScope::new(path).with_excluded(scope.excluded.iter().cloned());
+                    let found = if opts.include_generated {
+                        file_search::expanded_files(&nested, opts, &|| control.is_cancelled())
+                    } else {
+                        rustpy_project::files::project_files_in_with_cancel(&nested, &|| {
+                            control.is_cancelled()
+                        })
+                    };
+                    files.extend(found);
+                } else {
+                    files.push(path.clone());
+                }
+            }
+            files.retain(|path| keep(path) && !scope.is_excluded(path));
+            files
+        }
+        None => {
+            let files = if opts.include_generated {
+                file_search::expanded_files(&scope, opts, &|| control.is_cancelled())
+            } else {
+                rustpy_project::files::project_files_in_with_cancel(&scope, &|| {
+                    control.is_cancelled()
+                })
+            };
+            files.into_iter().filter(|p| keep(p)).collect()
+        }
     };
     if sources.only.is_none() {
         // Open editors whose file is not on disk (any more) are searched too.
@@ -312,6 +359,25 @@ fn search_here(
         extra.sort();
         files.extend(extra);
     }
+    if let Some(filter) = &sources.scope_filter {
+        let mut context = filter.context.clone();
+        if context.project_files.is_empty() {
+            let mut project: Vec<_> = files
+                .iter()
+                .filter(|path| {
+                    path.starts_with(&context.root)
+                        || context.modules.values().any(|root| path.starts_with(root))
+                })
+                .cloned()
+                .collect();
+            project.sort();
+            project.dedup();
+            context.project_files = Arc::new(project);
+        }
+        files.retain(|path| filter.compiled.matches(path, &context));
+    }
+    files.sort();
+    files.dedup();
     control.files_total.store(files.len(), Ordering::Relaxed);
     let cancelled =
         || control.is_cancelled() || extra_cancel.is_some_and(|c| c.load(Ordering::Relaxed));
@@ -325,39 +391,31 @@ fn search_here(
         let disk;
         let text: &str = match sources.overrides.get(path) {
             Some(t) => t,
-            None => match std::fs::read(path) {
-                Ok(bytes)
-                    if bytes.len() <= 4 * 1024 * 1024
-                        && !bytes.iter().take(8000).any(|b| *b == 0) =>
-                {
-                    disk = String::from_utf8_lossy(&bytes).into_owned();
+            None => match file_search::read_text(path, opts.max_file_bytes.min(64 * 1024 * 1024)) {
+                Some(text) => {
+                    disk = text;
                     &disk
                 }
-                _ => {
+                None => {
                     control.files_done.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
             },
         };
-        if opts.whole_words && !opts.regex && !words::may_match(path, text, query, &re) {
+        if text.len() > opts.max_file_bytes.min(64 * 1024 * 1024) {
             control.files_done.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        let mut local = Vec::new();
-        for (i, (_, line)) in lines_with_offsets(text).enumerate() {
-            for m in re.find_iter(line) {
-                local.push(SearchMatch {
-                    path: path.clone(),
-                    line: i,
-                    start: m.start(),
-                    end: m.end(),
-                    line_text: line.to_string(),
-                });
-                if local.len() > 500 {
-                    break;
-                }
-            }
+
+        if opts.whole_words
+            && !opts.regex
+            && !opts.multiline
+            && !words::may_match(path, text, query, &re)
+        {
+            control.files_done.fetch_add(1, Ordering::Relaxed);
+            return;
         }
+        let mut local = file_search::matches(path, text, &re, opts);
         control.files_done.fetch_add(1, Ordering::Relaxed);
         if !local.is_empty() {
             let n = count.fetch_add(local.len(), Ordering::Relaxed);
@@ -494,16 +552,26 @@ pub fn replace_edits(
 ) -> Result<Vec<(std::ops::Range<usize>, String)>, String> {
     let re = build_regex(query, opts)?;
     let mut out = Vec::new();
-    for (i, (off, line)) in lines_with_offsets(text).enumerate() {
-        for m in re.find_iter(line) {
-            if !keep(i, m.start()) {
-                continue;
-            }
-            out.push((
-                off + m.start()..off + m.end(),
-                replacement_text(&re, line, m.start(), replacement, opts.regex),
-            ));
+    let starts = file_search::line_starts(text);
+    for range in file_search::ranges(text, &re, opts) {
+        let line = starts
+            .partition_point(|start| *start <= range.start)
+            .saturating_sub(1);
+        let line_start = starts[line];
+        if !keep(line, range.start - line_start) {
+            continue;
         }
+        let replacement = if opts.multiline {
+            replacement_text(&re, text, range.start, replacement, opts.regex)
+        } else {
+            let line = text[line_start..]
+                .split('\n')
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('\r');
+            replacement_text(&re, line, range.start - line_start, replacement, opts.regex)
+        };
+        out.push((range, replacement));
     }
     Ok(out)
 }
@@ -704,14 +772,28 @@ pub fn find_files_among(
 /// File and symbol navigation patterns retain ordinary camel-hump scoring.
 /// Wildcards match the entire name/path, with bounded dynamic programming.
 pub fn navigation_score(candidate: &str, query: &str) -> Option<i32> {
-    if !query.contains(['*', '?']) { return fuzzy_score(candidate, query); }
-    if candidate.len()>4096 || query.len()>256 {return None;}
-    let value:Vec<_>=candidate.to_lowercase().chars().collect();
-    let mut row=vec![false;value.len()+1];row[0]=true;
+    if !query.contains(['*', '?']) {
+        return fuzzy_score(candidate, query);
+    }
+    if candidate.len() > 4096 || query.len() > 256 {
+        return None;
+    }
+    let value: Vec<_> = candidate.to_lowercase().chars().collect();
+    let mut row = vec![false; value.len() + 1];
+    row[0] = true;
     for token in query.to_lowercase().chars() {
-        let mut next=vec![false;row.len()];if token=='*'{next[0]=row[0];}
-        for i in 1..row.len(){next[i]=if token=='*'{row[i]||next[i-1]}else{row[i-1]&&(token=='?'||token==value[i-1])};}
-        row=next;
+        let mut next = vec![false; row.len()];
+        if token == '*' {
+            next[0] = row[0];
+        }
+        for i in 1..row.len() {
+            next[i] = if token == '*' {
+                row[i] || next[i - 1]
+            } else {
+                row[i - 1] && (token == '?' || token == value[i - 1])
+            };
+        }
+        row = next;
     }
     row[value.len()].then_some(600)
 }
@@ -734,14 +816,22 @@ mod tests {
 
     #[test]
     fn wildcard_navigation_and_line_suffix_use_cached_file_authority() {
-        let root=Path::new("/project");
-        let files=vec![root.join("src/UserModel.py"),root.join("src/UserView.py"),root.join("other.txt")];
-        let wildcard=find_files_among(root,&files,"src/*Model.py:12:3",10);
-        assert_eq!(wildcard.len(),1);assert_eq!(wildcard[0].0,files[0]);
-        assert!(navigation_score("UserModel","UM").is_some());
-        assert!(navigation_score("UserModel.py","UserM?del.*").is_some());
-        assert!(navigation_score("UserView.py","*Model.py").is_none());
-        assert_eq!(split_line_suffix("src/UserModel.py:12:3"),("src/UserModel.py",Some((12,Some(3)))));
+        let root = Path::new("/project");
+        let files = vec![
+            root.join("src/UserModel.py"),
+            root.join("src/UserView.py"),
+            root.join("other.txt"),
+        ];
+        let wildcard = find_files_among(root, &files, "src/*Model.py:12:3", 10);
+        assert_eq!(wildcard.len(), 1);
+        assert_eq!(wildcard[0].0, files[0]);
+        assert!(navigation_score("UserModel", "UM").is_some());
+        assert!(navigation_score("UserModel.py", "UserM?del.*").is_some());
+        assert!(navigation_score("UserView.py", "*Model.py").is_none());
+        assert_eq!(
+            split_line_suffix("src/UserModel.py:12:3"),
+            ("src/UserModel.py", Some((12, Some(3))))
+        );
     }
 
     #[test]
