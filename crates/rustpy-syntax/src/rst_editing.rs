@@ -45,6 +45,8 @@ pub const DIRECTIVES: &[&str] = &[
     "role",
     "rubric",
     "sectionauthor",
+    "sectnum",
+    "section-numbering",
     "seealso",
     "sidebar",
     "table",
@@ -114,6 +116,9 @@ pub fn complete(
     }
     let trimmed = before.trim_start();
     let indent = before.len() - trimmed.len();
+    if let Some(completion) = complete_option(source, start, caret, indent, trimmed) {
+        return Some(completion);
+    }
     let (range, prefix, values, suffix) = if let Some(prefix) = trimmed.strip_prefix(".. ") {
         if !prefix
             .chars()
@@ -347,5 +352,278 @@ mod tests {
         assert!(preview.contains("> **note**"));
         assert!(preview.contains("```python"));
         assert!(preview.contains("print(1)"));
+    }
+}
+
+/// Builtin directive option names follow the Docutils reference. Sphinx-specific
+/// directives are included without executing project extension code.
+/// https://docutils.sourceforge.io/docs/ref/rst/directives.html
+fn options(name: &str) -> Vec<&'static str> {
+    let mut names = match name {
+        "image" | "figure" => vec![
+            "alt", "height", "width", "scale", "align", "target", "loading",
+        ],
+        "table" | "list-table" | "csv-table" => vec!["widths", "width", "align"],
+        "code" | "code-block" | "sourcecode" => vec!["number-lines"],
+        "contents" => vec!["depth", "local", "backlinks"],
+        "sectnum" | "section-numbering" => vec!["depth", "prefix", "suffix", "start"],
+        "include" | "literalinclude" => vec![
+            "encoding",
+            "literal",
+            "code",
+            "start-line",
+            "end-line",
+            "start-after",
+            "end-before",
+            "number-lines",
+            "tab-width",
+        ],
+        "toctree" => vec![
+            "maxdepth",
+            "caption",
+            "glob",
+            "hidden",
+            "includehidden",
+            "titlesonly",
+            "numbered",
+            "reversed",
+            "name",
+        ],
+        _ => Vec::new(),
+    };
+    match name {
+        "figure" => names.extend(["figwidth", "figclass"]),
+        "list-table" | "csv-table" => names.extend(["header-rows", "stub-columns"]),
+        _ => (),
+    }
+    if name == "csv-table" {
+        names.extend([
+            "header",
+            "file",
+            "url",
+            "encoding",
+            "delim",
+            "quote",
+            "escape",
+            "keepspace",
+        ]);
+    }
+    if DIRECTIVES.contains(&name) {
+        names.extend(["class", "name"]);
+    }
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+fn complete_option(
+    source: &str,
+    start: usize,
+    caret: usize,
+    indent: usize,
+    trimmed: &str,
+) -> Option<Completion> {
+    if indent == 0 {
+        return None;
+    }
+    let prefix = trimmed.strip_prefix(':')?;
+    if !prefix
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return None;
+    }
+    let mut used = Vec::new();
+    let mut directive = None;
+    for line in source[..start].lines().rev().take(256) {
+        let content = line.trim_start();
+        if content.is_empty() {
+            return None;
+        } // A blank separates directive content from options.
+        let depth = line.len() - content.len();
+        if depth < indent {
+            directive = content
+                .strip_prefix(".. ")?
+                .split_once("::")
+                .map(|(name, _)| name.trim().to_ascii_lowercase());
+            break;
+        }
+        let option = content.strip_prefix(':')?.split_once(':')?.0;
+        used.push(option.to_owned());
+    }
+    let names = options(directive.as_deref()?)
+        .into_iter()
+        .filter(|name| name.starts_with(prefix) && !used.iter().any(|used| used == name))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return None;
+    }
+    Some(Completion {
+        range: start + indent + 1..caret,
+        names,
+        suffix: if source[caret..].starts_with(':') {
+            ""
+        } else {
+            ": "
+        },
+    })
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceEdit {
+    pub range: Range<usize>,
+    pub replacement: String,
+}
+/// Changes the current heading, or promotes the current text line to a heading.
+pub fn section_edit(
+    source: &str,
+    caret: usize,
+    adornment: char,
+    overline: bool,
+) -> Result<SourceEdit, String> {
+    if source.len() > 2 * 1024 * 1024 || caret > source.len() || !source.is_char_boundary(caret) {
+        return Err("Invalid or oversized reStructuredText source".into());
+    }
+    if !matches!(adornment, '=' | '-' | '~' | '^' | '"' | '+' | '#') {
+        return Err("Unsupported section adornment".into());
+    }
+    let heading = crate::rst::parse(source)
+        .blocks
+        .into_iter()
+        .find_map(|block| {
+            if block.range.start <= caret && caret < block.range.end {
+                if let crate::rst::Kind::Heading { title, .. } = block.kind {
+                    return Some((block.range, title));
+                }
+            }
+            None
+        });
+    let (range, title, indent) = if let Some((range, title)) = heading {
+        let line_start = source[..title.start].rfind('\n').map_or(0, |i| i + 1);
+        let indent = source[line_start..title.start].to_owned();
+        (range, source[title].trim().to_owned(), indent)
+    } else {
+        let start = source[..caret].rfind('\n').map_or(0, |i| i + 1);
+        let end = source[caret..]
+            .find('\n')
+            .map_or(source.len(), |i| caret + i + 1);
+        let line = &source[start..end];
+        let indent = line[..line.len() - line.trim_start().len()].to_owned();
+        (start..end, line.trim().to_owned(), indent)
+    };
+    if title.is_empty() || title.contains(['\n', '\r']) {
+        return Err("Choose a nonempty title line".into());
+    }
+    let border = adornment
+        .to_string()
+        .repeat(unicode_width::UnicodeWidthStr::width(title.as_str()).max(3));
+    let mut replacement = String::new();
+    if overline {
+        replacement.push_str(&indent);
+        replacement.push_str(&border);
+        replacement.push('\n');
+    }
+    replacement.push_str(&indent);
+    replacement.push_str(&title);
+    replacement.push('\n');
+    replacement.push_str(&indent);
+    replacement.push_str(&border);
+    if range.end < source.len() || source[range.clone()].ends_with('\n') {
+        replacement.push('\n');
+    }
+    Ok(SourceEdit { range, replacement })
+}
+/// A source-preserving helper for selected tab-separated rows (including empty cells).
+pub fn grid_table(text: &str, header: bool) -> Result<String, String> {
+    if text.len() > 256 * 1024 {
+        return Err("Table input exceeds 256 KiB".into());
+    }
+    let rows = text
+        .trim_end_matches(['\r', '\n'])
+        .lines()
+        .map(|line| {
+            line.trim_end_matches('\r')
+                .split('\t')
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if rows.is_empty()
+        || rows.len() > 200
+        || columns == 0
+        || columns > 30
+        || rows.iter().any(|row| row.len() != columns)
+    {
+        return Err("Select 1–200 tab-separated rows with the same 1–30 column count".into());
+    }
+    let widths = (0..columns)
+        .map(|column| {
+            rows.iter()
+                .map(|row| unicode_width::UnicodeWidthStr::width(row[column].as_str()))
+                .max()
+                .unwrap_or(0)
+                .max(1)
+        })
+        .collect::<Vec<_>>();
+    if widths.iter().sum::<usize>() > 4096 {
+        return Err("Table is too wide".into());
+    }
+    let border = |fill: char| {
+        format!(
+            "+{}+\n",
+            widths
+                .iter()
+                .map(|width| fill.to_string().repeat(width + 2))
+                .collect::<Vec<_>>()
+                .join("+")
+        )
+    };
+    let mut result = border('-');
+    for (index, row) in rows.iter().enumerate() {
+        result.push('|');
+        for (cell, width) in row.iter().zip(&widths) {
+            result.push(' ');
+            result.push_str(cell);
+            result.push_str(
+                &" ".repeat(width - unicode_width::UnicodeWidthStr::width(cell.as_str()) + 1),
+            );
+            result.push('|');
+        }
+        result.push('\n');
+        result.push_str(&border(if header && index == 0 { '=' } else { '-' }));
+    }
+    Ok(result)
+}
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+    #[test]
+    fn options_belong_to_directive_not_body_roles_and_preserve_existing_delimiters() {
+        let input = ".. image:: picture.png\n   :alt: image\n   :wi";
+        let c = complete(input, input.len(), &[], &[], &[]).unwrap();
+        assert_eq!(c.names, ["width"]);
+        assert_eq!(&input[c.range], "wi");
+        assert_eq!(c.suffix, ": ");
+        let input = ".. image:: picture.png\n   :width:";
+        let c = complete(input, input.len() - 1, &[], &[], &[]).unwrap();
+        assert_eq!(c.suffix, "");
+        let input = ".. note::\n\n   :py:fu";
+        let c = complete(input, input.len(), &[], &["py:func".into()], &[]).unwrap();
+        assert_eq!(c.names, ["py:func"]);
+    }
+    #[test]
+    fn heading_replacement_retains_surroundings_and_unicode_display_width() {
+        let text = "before\n\n界e\u{301}\n\nend\n";
+        let edit = section_edit(text, text.find('界').unwrap(), '=', true).unwrap();
+        let mut changed = text.to_owned();
+        changed.replace_range(edit.range, &edit.replacement);
+        assert_eq!(changed, "before\n\n===\n界e\u{301}\n===\n\nend\n");
+    }
+    #[test]
+    fn grid_table_keeps_unicode_and_empty_cells_and_refuses_ragged_rows() {
+        let table = grid_table("Name\tValue\n界\t\n", true).unwrap();
+        assert!(table.contains("| 界   |       |"));
+        assert!(table.contains("+======+=======+"));
+        assert!(grid_table("a\tb\nc", false).is_err());
     }
 }

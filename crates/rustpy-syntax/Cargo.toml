@@ -12,6 +12,7 @@ rowan.workspace = true
 smol_str.workspace = true
 rustc-hash.workspace = true
 unicode-ident.workspace = true
+unicode-width.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 

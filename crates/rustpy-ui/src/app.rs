@@ -246,6 +246,7 @@ mod stub_edit_connected_tests;
 mod svg_preview_connected_tests;
 mod svg_preview_ui;
 mod sphinx_ui;
+mod rst_workspace;
 #[cfg(test)]
 mod terminal_accessibility_tests;
 mod terminal_workspace;

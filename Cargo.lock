@@ -4553,6 +4553,7 @@ dependencies = [
  "smol_str 0.3.6",
  "thiserror 2.0.21",
  "unicode-ident",
+ "unicode-width",
  "unicode-normalization",
  "yaml-rust2",
 ]
