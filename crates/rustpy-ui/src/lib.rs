@@ -43,6 +43,7 @@ pub mod packages_panel;
 pub mod parsed_field;
 pub mod plugin_host;
 pub mod profiler_panel;
+mod concurrency_panel;
 pub mod progress_ui;
 pub mod project_tree;
 pub mod refactor_preview;

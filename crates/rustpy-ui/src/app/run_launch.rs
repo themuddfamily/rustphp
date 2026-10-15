@@ -209,7 +209,7 @@ impl IdeApp {
         }
     }
 
-    fn report_env_errors(&mut self, launch: &RunConfig) {
+    pub(super) fn report_env_errors(&mut self, launch: &RunConfig) {
         let (_, errors) = launch.load_env(&self.project_root());
         if let Some(e) = errors.into_iter().next() {
             self.set_status(e);
@@ -828,6 +828,7 @@ impl IdeApp {
         if self.profiler_panel.is_running() {
             items.push(StopItem::Profiler);
         }
+        if self.concurrency_panel.is_running() { items.push(StopItem::Concurrency); }
         if items.len() > 1 {
             self.run_panel.launcher.open_stop(items);
         } else {
@@ -854,6 +855,7 @@ impl IdeApp {
                         r.stop();
                     }
                 }
+                StopItem::Concurrency => self.concurrency_panel.stop(),
                 StopItem::Profiler => {
                     if let Some(r) = &mut self.profiler_panel.run {
                         r.stop();

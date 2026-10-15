@@ -49,6 +49,7 @@ const BOTTOM: &[(BottomTool, Action)] = &[
     (BottomTool::Hierarchy, Action::ToggleHierarchyView),
     (BottomTool::Coverage, Action::ToggleCoverageView),
     (BottomTool::Profiler, Action::ToggleProfilerView),
+    (BottomTool::Concurrency, Action::ToggleConcurrencyView),
     (BottomTool::HttpClient, Action::ToggleHttpClientView),
     (BottomTool::Database, Action::ToggleDatabaseView),
     (BottomTool::Diagram, Action::ToggleDiagramView),

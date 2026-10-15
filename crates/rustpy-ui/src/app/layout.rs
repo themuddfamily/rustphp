@@ -125,6 +125,7 @@ const BOTTOM_TOOLS: &[BottomTool] = &[
     BottomTool::Services,
     BottomTool::Coverage,
     BottomTool::Profiler,
+    BottomTool::Concurrency,
     BottomTool::HttpClient,
     BottomTool::Database,
     BottomTool::Diagram,
@@ -712,6 +713,7 @@ impl IdeApp {
         if self.profiler_panel.is_running() {
             out.push("Profiler run".into());
         }
+        if self.concurrency_panel.is_running() { out.push("Concurrency capture".into()); }
         if self.py_console.is_running() {
             out.push("Python Console".into());
         }
@@ -925,6 +927,7 @@ impl IdeApp {
         if let Some(run) = self.profiler_panel.run.as_mut().filter(|r| r.is_running()) {
             run.stop();
         }
+        self.concurrency_panel.stop();
         if self.py_console.is_running() {
             self.py_console.stop();
         }

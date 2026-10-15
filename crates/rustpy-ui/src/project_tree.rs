@@ -1331,6 +1331,7 @@ impl ProjectTree {
         {
             invoke(ui, "Run with Coverage", Action::RunWithCoverage, action);
             invoke(ui, "Profile", Action::ProfileRun, action);
+            invoke(ui, "Run with Concurrency Diagram", Action::RunWithConcurrencyDiagram, action);
             invoke(
                 ui,
                 "Create Run Configuration…",

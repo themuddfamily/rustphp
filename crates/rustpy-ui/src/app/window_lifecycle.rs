@@ -542,6 +542,7 @@ impl IdeApp {
         if self.profiler_panel.is_running() {
             labels.push("Profiler run".into());
         }
+        if self.concurrency_panel.is_running() { labels.push("Concurrency capture".into()); }
         if self.py_console.any_running() {
             labels.push("Python Console".into());
         }
@@ -581,7 +582,7 @@ impl IdeApp {
                     .as_ref()
                     .map(|session| (session.id, &session.state)),
                 self.coverage_panel.run.as_ref().map(|run| run.id),
-                self.profiler_panel.run.as_ref().map(|run| run.id),
+                (self.profiler_panel.run.as_ref().map(|run| run.id), self.concurrency_panel.run.as_ref().map(|run| run.lifecycle_stamp())),
                 self.terminal_panel
                     .tabs
                     .iter()

@@ -167,6 +167,7 @@ mod project_problems;
 mod project_setup;
 mod project_structure;
 mod testing_ui;
+mod concurrency_ui;
 mod project_view_features;
 mod push_dialog;
 #[cfg(test)]
@@ -270,6 +271,7 @@ use crate::hierarchy_panel::{HierarchyEvent, HierarchyKind, HierarchyPanel};
 use crate::http_panel::{HttpEvent, HttpPanel};
 use crate::packages_panel::{PackagesEvent, PackagesPanel};
 use crate::profiler_panel::{ProfilerEvent, ProfilerPanel};
+use crate::concurrency_panel::{ConcurrencyEvent, ConcurrencyPanel};
 use crate::run_panel::{RunPanel, RunPanelEvent};
 use crate::search_ui::{EverywhereTab, FindInFiles, NavEvent, SearchEverywhere};
 use crate::services_panel::{ProcessRow, ServicesEvent, ServicesInput, ServicesPanel};
@@ -476,6 +478,7 @@ enum BottomTool {
     Services,
     Coverage,
     Profiler,
+    Concurrency,
     HttpClient,
     Database,
     Diagram,
@@ -511,6 +514,7 @@ impl BottomTool {
             BottomTool::Services => "Services",
             BottomTool::Coverage => "Coverage",
             BottomTool::Profiler => "Profiler",
+            BottomTool::Concurrency => "Concurrency Diagram",
             BottomTool::HttpClient => "HTTP Client",
             BottomTool::Database => "Database",
             BottomTool::Diagram => "Diagram",
@@ -766,6 +770,7 @@ pub struct IdeApp {
     services_panel: ServicesPanel,
     coverage_panel: CoveragePanel,
     profiler_panel: ProfilerPanel,
+    concurrency_panel: ConcurrencyPanel,
     http_panel: HttpPanel,
     db_panel: DbPanel,
     diagram_panel: DiagramPanel,
@@ -1025,6 +1030,7 @@ impl IdeApp {
             services_panel: ServicesPanel::default(),
             coverage_panel: CoveragePanel::default(),
             profiler_panel: ProfilerPanel::default(),
+            concurrency_panel: ConcurrencyPanel::default(),
             http_panel: HttpPanel::default(),
             db_panel: DbPanel::default(),
             diagram_panel: DiagramPanel::default(),
@@ -6167,6 +6173,8 @@ impl IdeApp {
                     self.run_http_at(i, line);
                 }
             }
+            RunWithConcurrencyDiagram => self.launch_selected_or_context(false, crate::run_context::RunMode::Concurrency),
+            ToggleConcurrencyView => self.toggle_bottom(BottomTool::Concurrency),
             ToggleProfilerView => self.toggle_bottom(BottomTool::Profiler),
             RunWithCoverage | ProfileRun => {
                 let mode = if action == RunWithCoverage {
@@ -7111,7 +7119,7 @@ impl IdeApp {
                 });
             });
             ui.menu_button("Run", |ui| {
-                for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::ChooseRunConfiguration, Action::ChooseDebugConfiguration, Action::Rerun, Action::RunAnything, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunDoctests, Action::RunWithCoverage, Action::ProfileRun, Action::RestartDebug, Action::ToggleTemporaryLineBreakpoint, Action::MuteBreakpoints, Action::SmartStepInto, Action::RunToCursor, Action::JumpToCursor, Action::ShowExecutionPoint, Action::QuickEvaluateExpression] {
+                for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::ChooseRunConfiguration, Action::ChooseDebugConfiguration, Action::Rerun, Action::RunAnything, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunDoctests, Action::RunWithCoverage, Action::ProfileRun, Action::RunWithConcurrencyDiagram, Action::RestartDebug, Action::ToggleTemporaryLineBreakpoint, Action::MuteBreakpoints, Action::SmartStepInto, Action::RunToCursor, Action::JumpToCursor, Action::ShowExecutionPoint, Action::QuickEvaluateExpression] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -7266,7 +7274,7 @@ impl IdeApp {
                     || self.debug.as_ref().is_some_and(|d| d.is_active())
                     || self.test_panel.is_running()
                     || self.coverage_panel.is_running()
-                    || self.profiler_panel.is_running();
+                    || self.profiler_panel.is_running() || self.concurrency_panel.is_running();
                 if ui
                     .add_enabled(
                         running,
@@ -9027,6 +9035,7 @@ impl IdeApp {
                     }
                 }
             }
+            BottomTool::Concurrency => self.concurrency_panel_ui(ui, &theme),
             BottomTool::Profiler => {
                 let mono = egui::FontId::new(
                     self.settings.editor.font_size.max(10.0),
@@ -11214,8 +11223,11 @@ impl eframe::App for IdeApp {
                 Err(e) => self.set_status(format!("Cannot view as table: {e}")),
             }
         }
-        if self.coverage_panel.poll()
-            || self.profiler_panel.poll()
+        let coverage_changed = self.coverage_panel.poll();
+        let profiler_changed = self.profiler_panel.poll();
+        let concurrency_changed = self.concurrency_panel.poll();
+        if coverage_changed || profiler_changed || concurrency_changed
+            || self.concurrency_panel.is_running()
             || self.coverage_panel.is_running()
             || self.profiler_panel.is_running()
         {
@@ -11906,6 +11918,7 @@ impl eframe::App for IdeApp {
                     "reader" => settings_ui::SettingsPage::ReaderMode,
                     "updates" => settings_ui::SettingsPage::Updates,
                     "debugger" => settings_ui::SettingsPage::Debugger,
+                    "concurrency" => settings_ui::SettingsPage::Concurrency,
                     "project-structure" => settings_ui::SettingsPage::ProjectStructure,
                     "notifications" => settings_ui::SettingsPage::Notifications,
                     _ => settings_ui::SettingsPage::Appearance,
@@ -11991,6 +12004,7 @@ impl eframe::App for IdeApp {
                     Some(BottomTool::Packages)
                 }
                 "profiler" => Some(BottomTool::Profiler),
+                "concurrency" => Some(BottomTool::Concurrency),
                 "gitlog" => {
                     self.git_panel.tab = crate::git_panel::GitTab::Log;
                     Some(BottomTool::Git)

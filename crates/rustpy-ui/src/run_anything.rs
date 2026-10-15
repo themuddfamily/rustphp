@@ -28,6 +28,7 @@ pub enum StopItem {
     Tests,
     Coverage,
     Profiler,
+    Concurrency,
 }
 
 impl StopItem {
@@ -38,6 +39,7 @@ impl StopItem {
             StopItem::Tests => "Tests".into(),
             StopItem::Coverage => "Run with Coverage".into(),
             StopItem::Profiler => "Profiler".into(),
+            StopItem::Concurrency => "Concurrency capture".into(),
         }
     }
 }

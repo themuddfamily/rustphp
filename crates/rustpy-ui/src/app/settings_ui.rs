@@ -46,6 +46,7 @@ pub(super) enum SettingsPage {
     TrustedLocations,
     SharedIndexes,
     Debugger,
+    Concurrency,
     PythonConsole,
     Plugins,
     HttpProxy,
@@ -91,6 +92,7 @@ impl SettingsPage {
             SettingsPage::TrustedLocations => "Build, Execution, Deployment › Trusted Locations",
             SettingsPage::SharedIndexes => "Tools › Shared Indexes",
             SettingsPage::PythonConsole => "Build, Execution, Deployment › Python Console",
+            SettingsPage::Concurrency => "Build, Execution, Deployment › Thread Concurrency Visualization",
             SettingsPage::Debugger => "Build, Execution, Deployment › Python Debugger",
             SettingsPage::Plugins => "Plugins",
             SettingsPage::HttpProxy => "Appearance & Behavior › System Settings › HTTP Proxy",
@@ -147,6 +149,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         "Build, Execution, Deployment",
         &[
             ("Python Debugger", SettingsPage::Debugger),
+            ("Thread Concurrency Visualization", SettingsPage::Concurrency),
             ("Python Console", SettingsPage::PythonConsole),
             ("Trusted Locations", SettingsPage::TrustedLocations),
         ],
@@ -535,6 +538,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 || old.trusted_projects != new.trusted_projects
         }
         SettingsPage::PythonConsole => old.python_console != new.python_console,
+        SettingsPage::Concurrency => old.concurrency != new.concurrency,
         SettingsPage::Debugger => old.debugger != new.debugger,
         SettingsPage::TextMateBundles => old.textmate_bundles != new.textmate_bundles,
         SettingsPage::Plugins => old.plugin_catalog_url != new.plugin_catalog_url,
@@ -1370,6 +1374,7 @@ impl IdeApp {
                         if let Some(key) = remove { s.environment.remove(&key); }
                         if ui.button("Add environment variable").clicked() { s.environment.entry("NEW_VARIABLE".into()).or_default(); }
                     }
+                    SettingsPage::Concurrency => self.page_concurrency(ui),
                     SettingsPage::Debugger => self.page_debugger(ui),
                     SettingsPage::Plugins => self.page_plugins(ui),
                     SettingsPage::HttpProxy => self.page_http_proxy(ui),
