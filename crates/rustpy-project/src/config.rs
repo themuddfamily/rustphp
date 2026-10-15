@@ -665,17 +665,15 @@ impl RunConfigStore {
         };
         let mut store: Self = std::fs::read_to_string(path)
             .ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        if let Ok(bytes) = std::fs::read(rustpy_settings::Workspace::path_for(project)) {
-            if let Ok(workspace) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                if let Some(value) = workspace.get("run_configurations") {
-                    if let Ok(private) = serde_json::from_value::<RunConfigStore>(value.clone()) {
-                        for mut configuration in private.configs {
-                            configuration.shared = false;
-                            store.configs.retain(|existing| existing.name != configuration.name);
-                            store.configs.push(configuration);
-                        }
-                        if private.selected.is_some() { store.selected = private.selected; }
+        if let Ok(snapshot) = rustpy_settings::WorkspaceStore::new(project).load() {
+            if let Some(value) = snapshot.run_configurations() {
+                if let Ok(private) = serde_json::from_value::<RunConfigStore>(value.clone()) {
+                    for mut configuration in private.configs {
+                        configuration.shared = false;
+                        store.configs.retain(|existing| existing.name != configuration.name);
+                        store.configs.push(configuration);
                     }
+                    if private.selected.is_some() { store.selected = private.selected; }
                 }
             }
         }
@@ -703,24 +701,20 @@ impl RunConfigStore {
                 .collect(),
             selected: self.selected.clone(),
         };
-        let workspace_path = rustpy_settings::Workspace::path_for(project);
-        let mut workspace = match std::fs::read(&workspace_path) {
-            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-            Err(error) => return Err(error.into()),
-        };
+        let workspace_store = rustpy_settings::WorkspaceStore::new(project);
+        let workspace_baseline = workspace_store.load()?;
         let private = RunConfigStore {
             configs: self.configs.iter().filter(|configuration| !configuration.temporary && !configuration.shared).cloned().collect(),
             selected: self.selected.clone(),
         };
-        let object = workspace.as_object_mut().ok_or_else(|| anyhow::anyhow!("workspace.json must be an object"))?;
-        object.insert("run_configurations".into(), serde_json::to_value(private)?);
-        let workspace_stage = workspace_path.with_extension("json.run-configurations.tmp");
-        std::fs::write(&workspace_stage, serde_json::to_vec_pretty(&workspace)?)?;
+        let workspace_patch = rustpy_settings::WorkspacePatch {
+            run_configurations: Some(serde_json::to_value(private)?),
+            ..Default::default()
+        };
         let stage = path.with_extension("json.tmp");
         std::fs::write(&stage, serde_json::to_string_pretty(&persistent)?)?;
         std::fs::rename(stage, &path)?;
-        std::fs::rename(workspace_stage, workspace_path)?;
+        workspace_store.commit(&workspace_baseline, &workspace_patch, None)?;
         Ok(())
     }
 
