@@ -81,12 +81,12 @@ impl DatabaseWorkspace {
                     .map(|range| {
                         let start = sql
                             .char_indices()
-                            .nth(range.sorted_cursors()[0].index)
+                            .nth(usize::from(range.sorted_cursors()[0].index))
                             .map(|(i, _)| i)
                             .unwrap_or(sql.len());
                         let end = sql
                             .char_indices()
-                            .nth(range.sorted_cursors()[1].index)
+                            .nth(usize::from(range.sorted_cursors()[1].index))
                             .map(|(i, _)| i)
                             .unwrap_or(sql.len());
                         (start, end)
