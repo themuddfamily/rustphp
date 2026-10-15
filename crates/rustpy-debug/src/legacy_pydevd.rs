@@ -197,7 +197,8 @@ impl State {
    "setVariable"=>{let Some(reference)=args["variablesReference"].as_i64().and_then(|id|self.refs.get(&id)).cloned()else{self.response(&request,json!({}),Some("Expired variable reference"));return;};let name=args["name"].as_str().unwrap_or("").to_owned();if !field(&name){self.response(&request,json!({}),Some("Variable name contains protocol delimiters"));return;}let attrs=if reference.attrs.is_empty(){name.clone()}else{format!("{}\t{name}",reference.attrs)};let value=format!("eval(compile({}, '<RustPy value>', 'eval'), globals(), locals())",serde_json::to_string(args["value"].as_str().unwrap_or("")).unwrap());let text=format!("{}\t{}\t{}\t{attrs}\t{value}",reference.thread,reference.frame,reference.scope);self.pending(request,117,&text,Reply::SetValue{reference,name});},
    "completions"=>{let Some(reference)=self.frame(&args)else{self.response(&request,json!({"targets":[]}),None);return;};let text=args["text"].as_str().unwrap_or("");if !field(text){self.response(&request,json!({"targets":[]}),Some("Complete one line at a time"));return;}let text=format!("{}\t{}\tLOCAL\t{text}",reference.thread,reference.frame);self.pending(request,120,&text,Reply::Completions);},
    "setBreakpoints"=>self.set_breakpoints(&request,&args),
-   "setExceptionBreakpoints"=>{let filters=args["filters"].as_array().cloned().unwrap_or_default();let mut raised=filters.iter().any(|value|value=="raised");let mut uncaught=filters.iter().any(|value|value=="uncaught"||value=="userUnhandled");let mut names=Vec::new();if let Some(options)=args["exceptionOptions"].as_array(){for option in options{raised|=option["breakMode"]=="always";uncaught|=option["breakMode"]=="unhandled"||option["breakMode"]=="userUnhandled";if let Some(path)=option["path"].as_array(){if let Some(last)=path.last(){if let Some(values)=last["names"].as_array(){for value in values{if let Some(name)=value.as_str().filter(|name|field(name)&&!name.contains(';')){names.push(name.to_owned());}}}}}}}if names.is_empty(){names.push("BaseException".into());}self.send(131,&format!("{uncaught};{raised};true;false;{};{}",self.just_my_code,names.join(";")));self.response(&request,json!({}),None);},
+   "setExceptionBreakpoints"=>{let filters=args["filters"].as_array().cloned().unwrap_or_default();let mut raised=filters.iter().any(|value|value=="raised");let mut uncaught=filters.iter().any(|value|value=="uncaught"||value=="userUnhandled");let mut names=Vec::new();if let Some(options)=args["exceptionOptions"].as_array(){for option in options{raised|=option["breakMode"]=="always";uncaught|=option["breakMode"]=="unhandled"||option["breakMode"]=="userUnhandled";if let Some(path)=option["path"].as_array(){if let Some(last)=path.last(){if let Some(values)=last["names"].as_array(){for value in values{if let Some(name)=value.as_str().filter(|name|field(name)&&!name.contains(';')){names.push(name.to_owned());}}}}}}}
+    if names.is_empty(){names.push("BaseException".into());}self.send(131,&format!("{uncaught};{raised};true;false;{};{}",self.just_my_code,names.join(";")));self.response(&request,json!({}),None);},
    "continue"|"next"|"stepIn"|"stepOut"|"pause"|"rustpyForceStepInto"=>{let thread=if command=="continue"||command=="pause"{"*".into()}else{args["threadId"].as_i64().and_then(|id|self.wire_thread(id)).unwrap_or_else(||"*".into())};let wire_command=match command.as_str(){"continue"=>106,"next"=>108,"stepIn" if self.just_my_code=>144,"stepIn"=>107,"stepOut"=>109,"rustpyForceStepInto"=>107,_=>105};self.send(wire_command,&thread);self.response(&request,json!({"allThreadsContinued":true}),None);if command!="pause"{self.refs.clear();self.frames.clear();self.stacks.clear();self.event("continued",json!({"allThreadsContinued":true}));}},
    "exceptionInfo"=>{let thread=args["threadId"].as_i64().and_then(|id|self.wire_thread(id)).unwrap_or_else(||"*".into());self.pending(request,155,&thread,Reply::Exception);},
    "source"=>{let path=args["source"]["path"].as_str().unwrap_or("");if field(path){self.pending(request,132,path,Reply::Source);}else{self.response(&request,json!({}),Some("Invalid source path"));}},
@@ -529,6 +530,37 @@ fn log_expression(text: &str) -> String {
     format!("print({})", parts.join(" + "))
 }
 
+fn evaluate_name(parent: &Reference, name: &str) -> Option<String> {
+    let mut parts = parent
+        .attrs
+        .split('\t')
+        .filter(|part| !part.is_empty())
+        .chain(std::iter::once(name));
+    let mut expression = parts.next()?.to_owned();
+    if !expression
+        .chars()
+        .all(|character| character.is_alphanumeric() || character == '_')
+    {
+        return None;
+    }
+    for part in parts {
+        if part.starts_with('[') && part.ends_with(']') {
+            expression.push_str(part);
+        } else if part.parse::<usize>().is_ok() || part.starts_with(['\'', '"']) {
+            expression.push_str(&format!("[{part}]"));
+        } else if part
+            .chars()
+            .all(|character| character.is_alphanumeric() || character == '_')
+        {
+            expression.push('.');
+            expression.push_str(part);
+        } else {
+            return None;
+        }
+    }
+    Some(expression)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -644,33 +676,3 @@ mod tests {
     }
 }
 
-fn evaluate_name(parent: &Reference, name: &str) -> Option<String> {
-    let mut parts = parent
-        .attrs
-        .split('\t')
-        .filter(|part| !part.is_empty())
-        .chain(std::iter::once(name));
-    let mut expression = parts.next()?.to_owned();
-    if !expression
-        .chars()
-        .all(|character| character.is_alphanumeric() || character == '_')
-    {
-        return None;
-    }
-    for part in parts {
-        if part.starts_with('[') && part.ends_with(']') {
-            expression.push_str(part);
-        } else if part.parse::<usize>().is_ok() || part.starts_with(['\'', '"']) {
-            expression.push_str(&format!("[{part}]"));
-        } else if part
-            .chars()
-            .all(|character| character.is_alphanumeric() || character == '_')
-        {
-            expression.push('.');
-            expression.push_str(part);
-        } else {
-            return None;
-        }
-    }
-    Some(expression)
-}

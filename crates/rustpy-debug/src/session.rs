@@ -128,10 +128,6 @@ enum Pending {
         frame: i64,
         epoch: u64,
     },
-    Variables {
-        reference: i64,
-        epoch: u64,
-    },
     Evaluate(EvalTarget, u64),
     SetVariable {
         reference: i64,
@@ -330,8 +326,10 @@ impl DebugSession {
         let (_, rx) = unbounded();
         let mut pending = HashMap::new();
         pending.insert(seq, Pending::Initialize);
-        let mut protocol = crate::protocol::ProtocolState::default();
-        protocol.endpoint = Some((host.to_string(), port, adapter_id.to_string()));
+        let mut protocol = crate::protocol::ProtocolState {
+            endpoint: Some((host.to_string(), port, adapter_id.to_string())),
+            ..Default::default()
+        };
         protocol.deadlines.insert(
             seq,
             (
@@ -853,12 +851,6 @@ impl DebugSession {
             Pending::BackendCommand{kind,..}=>{self.backend.force_step=false;self.errors.push(format!("{kind}: {msg}"));},
             Pending::BackendView {expression,kind,epoch}=>{if epoch==self.stop_epoch{self.backend.pending_view=false;self.backend.value_view=Some((expression,kind,format!("Error: {msg}")));}},
             Pending::VariablesPage {reference,epoch,..}=>{if epoch==self.stop_epoch{self.vars_in_flight.remove(&reference);self.backend.page_more.remove(&reference);self.errors.push(msg);}},
-            Pending::Variables { reference, epoch } => {
-                if epoch == self.stop_epoch {
-                    self.vars_in_flight.remove(&reference);
-                    self.variables.insert(reference, Vec::new());
-                }
-            }
             Pending::SetVariable { name, .. } => self.errors.push(format!("Cannot set {name}: {msg}")),
             Pending::Completions { .. } | Pending::StackTrace { .. } | Pending::Scopes { .. } => {}
             Pending::StepInTargets(_) => {
@@ -1380,16 +1372,6 @@ impl DebugSession {
                             self.request_variables(reference);
                         }
                     }
-                }
-            }
-            Pending::Variables { reference, epoch } => {
-                if epoch != self.stop_epoch {
-                    return;
-                }
-                self.vars_in_flight.remove(&reference);
-                if let Some(arr) = body["variables"].as_array() {
-                    let vars: Vec<Variable> = arr.iter().map(parse_variable).collect();
-                    self.variables.insert(reference, vars);
                 }
             }
             Pending::Evaluate(target, epoch) => {

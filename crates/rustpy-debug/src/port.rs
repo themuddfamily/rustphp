@@ -57,8 +57,8 @@ impl DebugPortLease {
         for _ in 0..128 {
             let listener = bind()?;
             let port = listener.local_addr()?.port();
-            if !ports.contains_key(&port) {
-                ports.insert(port, 1);
+            if let std::collections::hash_map::Entry::Vacant(entry) = ports.entry(port) {
+                entry.insert(1);
                 return Ok(Self {
                     port,
                     listener: Some(listener),
@@ -69,6 +69,7 @@ impl DebugPortLease {
         anyhow::bail!("Cannot allocate an unleased debug adapter port")
     }
 
+    #[cfg(test)]
     pub(crate) fn port(&self) -> u16 {
         self.port
     }

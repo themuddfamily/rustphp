@@ -202,20 +202,6 @@ fn decode_python_string(text: &str) -> String {
     output
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn python_renderer_results_decode_without_target_execution() {
-        assert_eq!(
-            decode_python_string(r#"'{"rows": [["hello"]]}\n'"#),
-            "{\"rows\": [[\"hello\"]]}\n"
-        );
-        assert_eq!(decode_python_string(r#"'\u03bb\tvalue'"#), "λ\tvalue");
-        assert_eq!(decode_python_string("unquoted"), "unquoted");
-    }
-}
-
 impl DebugSession {
     /// debugpy advertises an already connected child with a new DAP connection
     /// to the parent's adapter and its exact subProcessId (clients.py).
@@ -299,3 +285,18 @@ impl DebugSession {
         self.run_to_cursor(path, line);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn python_renderer_results_decode_without_target_execution() {
+        assert_eq!(
+            decode_python_string(r#"'{"rows": [["hello"]]}\n'"#),
+            "{\"rows\": [[\"hello\"]]}\n"
+        );
+        assert_eq!(decode_python_string(r#"'\u03bb\tvalue'"#), "λ\tvalue");
+        assert_eq!(decode_python_string("unquoted"), "unquoted");
+    }
+}
+
