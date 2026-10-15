@@ -1876,6 +1876,15 @@ impl SearchEverywhere {
                     resp.request_focus();
                     self.focus = !ui.is_visible();
                 }
+                // Single-line TextEdit only locks Tab via lock_focus. Keep its
+                // arrow filter after the widget configures focus, so egui's
+                // end-of-pass navigation cannot move Enter onto another row.
+                ui.memory_mut(|memory| memory.set_focus_lock_filter(resp.id, egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                }));
                 let (up, down, enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
                 let (up, down, enter) = (up && resp.has_focus(), down && resp.has_focus(), enter && resp.has_focus());
                 if down && self.selected + 1 < self.items.len() {
@@ -2858,9 +2867,15 @@ mod tests {
         };
         paint(&mut popup, 0.0, None);
         paint(&mut popup, 0.1, None);
+        let query_owner = ctx.memory(|memory| memory.focused()).unwrap();
         let (update, events) = paint(&mut popup, 0.2, Some(egui::Key::ArrowDown));
         assert!(events.is_empty());
         assert_eq!(popup.selected, 1);
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(query_owner),
+            "ArrowDown selects a result while the query retains keyboard ownership"
+        );
         let status = update
             .nodes
             .iter()
