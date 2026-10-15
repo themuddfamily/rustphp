@@ -17,14 +17,27 @@ impl RuntimeDocs {
     /// Parses a dump `{"format": 1, "version": "3.12.3", "docs": {"builtins.len": "…"}}`
     /// (empty when it is not one).
     pub fn from_json(text: &str) -> Self {
+        if text.len() > 32 * 1024 * 1024 {
+            return Self::default();
+        }
         let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
             return Self::default();
         };
+        if v.get("format")
+            .is_some_and(|format| format.as_u64() != Some(1))
+            || v["docs"].as_object().is_some_and(|docs| docs.len() > 32768)
+        {
+            return Self::default();
+        }
         let docs = v["docs"]
             .as_object()
             .map(|m| {
                 m.iter()
-                    .filter_map(|(k, d)| Some((k.clone(), d.as_str()?.to_string())))
+                    .filter_map(|(k, d)| {
+                        let doc = d.as_str()?;
+                        (k.len() <= 1024 && doc.len() <= 32768)
+                            .then(|| (k.clone(), doc.to_string()))
+                    })
                     .collect()
             })
             .unwrap_or_default();

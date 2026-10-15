@@ -6,8 +6,8 @@
 //! `json` or `subprocess`, and the runtime package of a PEP 561 stub package).
 
 use rustpy_core::TextRange;
-use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::SyntaxKind;
+use rustpy_syntax::ast::{self, AstNode};
 
 use crate::db::Analysis;
 use crate::types::Type;
@@ -25,8 +25,12 @@ pub fn doc_for_type(db: &Analysis, ty: &Type) -> Option<String> {
         Some(r) => qualname_at(&file.parse.syntax_node(), r)?,
         None => Vec::new(),
     };
-    if let Some(doc) = db.runtime_docs().get(module, &qualname) {
-        return Some(doc.to_string());
+    // An identically named project stub is not the interpreter's builtin/
+    // stdlib module. Its own source docs remain eligible below.
+    if crate::usages::is_library_file(db, &file) {
+        if let Some(doc) = db.runtime_docs().get(module, &qualname) {
+            return Some(doc.to_string());
+        }
     }
     source_docstring(db, module, &qualname)
 }
@@ -159,11 +163,9 @@ pub fn source_defines(db: &Analysis, module: &str, name: &str) -> bool {
 /// `module` found on the interpreter's search paths.
 pub fn source_docstring(db: &Analysis, module: &str, qualname: &[String]) -> Option<String> {
     let path = db.resolver.resolve_source(module)?;
-    let parse = if db.is_snapshot() {
-        db.file_for_path(&path)?.parse.clone()
-    } else {
-        parsed_source(&path)?
-    };
+    // Analysis owns open-buffer overlays and captured snapshot authority;
+    // documentation must not bypass them by reopening the source from disk.
+    let parse = db.file_for_path(&path)?.parse.clone();
     let root = ast::Module::cast(parse.syntax_node())?;
     if qualname.is_empty() {
         return root.docstring().map(|d| d.value());
@@ -188,4 +190,83 @@ pub fn source_docstring(db: &Analysis, module: &str, qualname: &[String]) -> Opt
         }
     }
     doc
+}
+
+#[cfg(test)]
+mod documentation_source_tests {
+    use super::*;
+    #[test]
+    fn stub_counterpart_documentation_uses_open_source_overlay() {
+        let root = tempdir::TempDir::new("rustpy-doc-source").unwrap();
+        let source = root.path().join("library.py");
+        std::fs::write(
+            &source,
+            "\"\"\"Disk module.\"\"\"\ndef call():\n    \"\"\"Disk function.\"\"\"\n    pass\n",
+        )
+        .unwrap();
+        std::fs::write(root.path().join("library.pyi"), "def call() -> None: ...\n").unwrap();
+        let db = Analysis::for_project(root.path());
+        assert_eq!(
+            source_docstring(&db, "library", &["call".into()]).as_deref(),
+            Some("Disk function.")
+        );
+        db.set_file_text(&source,"\"\"\"Unsaved module.\"\"\"\ndef call():\n    \"\"\"Unsaved function.\"\"\"\n    pass\n");
+        assert_eq!(
+            source_docstring(&db, "library", &[]).as_deref(),
+            Some("Unsaved module.")
+        );
+        assert_eq!(
+            source_docstring(&db, "library", &["call".into()]).as_deref(),
+            Some("Unsaved function.")
+        );
+        assert!(
+            std::fs::read_to_string(&source)
+                .unwrap()
+                .contains("Disk function.")
+        );
+    }
+    #[test]
+    fn project_shadow_stub_does_not_borrow_interpreter_standard_library_docs() {
+        let root = tempdir::TempDir::new("rustpy-doc-shadow").unwrap();
+        let path = root.path().join("math.pyi");
+        std::fs::write(&path, "def sqrt(value: int) -> int: ...\n").unwrap();
+        let db = Analysis::for_project(root.path());
+        db.set_runtime_docs(std::sync::Arc::new(
+            crate::runtime_docs::RuntimeDocs::from_json(
+                r#"{"format":1,"docs":{"math.sqrt":"Interpreter square root documentation"}}"#,
+            ),
+        ));
+        let source = "from math import sqrt\nsqrt(1)\n";
+        let id = db.set_file_text(&root.path().join("main.py"), source);
+        let file = db.file(id).unwrap();
+        let info = crate::features::hover_at(
+            &db,
+            &file,
+            rustpy_core::TextSize::new(source.rfind("sqrt(").unwrap() as u32),
+        )
+        .unwrap();
+        assert_eq!(info.docstring, None);
+    }
+    #[test]
+    fn generated_native_stub_docstring_literals_reach_module_class_and_method_hover() {
+        let db = Analysis::for_project(std::path::Path::new("/project"));
+        let stub = "'Native C module documentation.'\nfrom typing import Any\nclass Native:\n    'Native class documentation.'\n    def read(self, /) -> Any:\n        'Read native values; unicode π.'\n        ...\n";
+        db.set_file_text(std::path::Path::new("/project/native.pyi"), stub);
+        let source = "import native\nvalue = native.Native()\nvalue.read()\n";
+        let id = db.set_file_text(std::path::Path::new("/project/main.py"), source);
+        let file = db.file(id).unwrap();
+        for (needle, expected) in [
+            ("native\n", "Native C module documentation."),
+            ("Native()", "Native class documentation."),
+            ("read()", "Read native values; unicode π."),
+        ] {
+            let info = crate::features::hover_at(
+                &db,
+                &file,
+                rustpy_core::TextSize::new(source.find(needle).unwrap() as u32),
+            )
+            .unwrap();
+            assert_eq!(info.docstring.as_deref(), Some(expected), "{needle}");
+        }
+    }
 }

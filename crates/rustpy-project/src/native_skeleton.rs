@@ -371,3 +371,27 @@ pub fn supervise_tool(
 ) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
     portable_child::supervised(command, cancel, deadline, output_limit)
 }
+
+#[cfg(test)]
+mod documentation_source_tests {
+    use super::*;
+    #[test]
+    fn admitted_real_extension_producer_retains_module_and_routine_documentation() {
+        let Ok(python)=which::which("python3") else { return };
+        let Ok(python)=python.canonicalize() else { return };
+        let cancel=CancellationToken::new();let mut probe=Command::new(&python);
+        probe.args(["-I","-S","-c","import json,math,sys;print(json.dumps({'path':getattr(math,'__file__',None),'version':'.'.join(map(str,sys.version_info[:3])),'module':math.__doc__.splitlines()[0],'routine':math.sqrt.__doc__}))"]);
+        let (bytes,_)=supervised_tool(&mut probe,&cancel,Duration::from_secs(5),65536).unwrap();
+        let value:serde_json::Value=serde_json::from_slice(&bytes).unwrap();
+        let Some(module_path)=value["path"].as_str() else { return };
+        let module=fs::canonicalize(module_path).unwrap();
+        let artifact=prepare_and_produce(&python,value["version"].as_str().unwrap(),&module,"math",module.parent().unwrap(),&cancel).unwrap();
+        assert!(artifact.pyi.starts_with('\'')||artifact.pyi.starts_with('"'));
+        assert!(artifact.pyi.contains(value["module"].as_str().unwrap()));
+        let function=artifact.pyi.find("def sqrt(").unwrap();
+        let body=&artifact.pyi[function..];
+        let end=body.find("\ndef ").unwrap_or(body.len());
+        assert!(body[..end].contains(value["routine"].as_str().unwrap()));
+        assert!(artifact.pyi.len()<=MAX_STUB);
+    }
+}

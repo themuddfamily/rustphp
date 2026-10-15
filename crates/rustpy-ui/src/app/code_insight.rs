@@ -112,7 +112,7 @@ pub(super) fn rename_fix_target(
 #[derive(Default)]
 pub(super) struct DocsState {
     /// Interpreter (path, version) whose docstrings are loaded or loading.
-    for_interpreter: Option<(PathBuf, String)>,
+    for_interpreter: Option<(String, bool)>,
     docs: Option<Arc<rustpy_semantic::runtime_docs::RuntimeDocs>>,
     pending: Option<crossbeam_channel::Receiver<rustpy_semantic::runtime_docs::RuntimeDocs>>,
     /// External Documentation URL of the symbol shown by Quick Documentation.
@@ -130,19 +130,33 @@ impl IdeApp {
     /// Loads (or dumps) the docstrings of a newly selected interpreter in the
     /// background, and gives them to every new analysis database.
     pub(super) fn poll_runtime_docs(&mut self) {
-        let Some(p) = &self.project else { return };
+        let Some(p) = &self.project else {
+            self.docs = DocsState::default();
+            return;
+        };
+        if p.interpreter.is_none() {
+            self.docs.pending = None;
+            self.docs.docs = None;
+            self.docs.for_interpreter = None;
+            if !p.analysis.runtime_docs().is_empty() {
+                p.analysis.set_runtime_docs(Arc::new(Default::default()));
+            }
+            return;
+        }
         if let Some(i) = &p.interpreter {
+            let allowed = rustpy_run::docs::supports(i) && !(self.safe_mode && inside_project(&i.path,&p.root));
+            let identity = rustpy_run::docs::cache_file_name(i);
             let known = self
                 .docs
                 .for_interpreter
                 .as_ref()
-                .is_some_and(|(path, version)| *path == i.path && *version == i.version);
+                .is_some_and(|(key, permitted)| *key == identity && *permitted == allowed);
             if !known {
-                self.docs.for_interpreter = Some((i.path.clone(), i.version.clone()));
+                self.docs.for_interpreter = Some((identity, allowed));
                 self.docs.pending = None;
-                if rustpy_run::docs::supports(i)
-                    && !(self.safe_mode && inside_project(&i.path, &p.root))
-                {
+                self.docs.docs = None;
+                p.analysis.set_runtime_docs(Arc::new(Default::default()));
+                if allowed {
                     let (tx, rx) = crossbeam_channel::bounded(1);
                     let interpreter = i.clone();
                     let cache = Settings::config_dir().join("runtime_docs");
@@ -232,7 +246,7 @@ impl IdeApp {
     pub(super) fn page_external_documentation(&mut self, ui: &mut egui::Ui) {
         let dim = self.theme.text_dim;
         ui.heading("Python External Documentation");
-        ui.label(egui::RichText::new("External Documentation (Shift+F1, and the link in Quick Documentation) opens the standard library on docs.python.org for the interpreter's version. Other packages use these URL patterns, matched by module or package prefix; packages without one open their PyPI page.").color(dim).small());
+        ui.label(egui::RichText::new("External Documentation (Shift+F1, and the link in Quick Documentation) opens the standard library on docs.python.org for the interpreter's version. Explicit URL patterns apply to modules and members, including project documentation and stdlib mirrors; the most specific package prefix wins. Installed packages without a pattern open their PyPI page.").color(dim).small());
         ui.label(egui::RichText::new("Placeholders: {module.name} {module.basename} {element.name} {element.qname} {class.name} {function.name} {package} {python.version}").color(dim).small());
         ui.add_space(6.0);
         if ui.button("+ Add pattern").clicked() {
@@ -260,6 +274,9 @@ impl IdeApp {
                     remove = Some(i);
                 }
             });
+            if let Some(message) = rustpy_semantic::external_docs::pattern_error(u.module.trim(),u.url.trim()) {
+                ui.colored_label(self.theme.error,message);
+            }
         }
         if let Some(i) = remove {
             self.settings.external_doc_urls.remove(i);
@@ -498,5 +515,20 @@ mod selected_interpreter_excluded_container_regression {
             .tabs
             .iter()
             .any(|tab| tab.state.path.as_deref() == Some(api.as_path())));
+    }
+}
+
+#[cfg(test)]
+mod documentation_interpreter_selection_tests {
+    use super::*;
+    #[test]
+    fn changing_or_removing_interpreter_clears_prior_docs_before_any_new_worker_result() {
+        let (_root,mut app,_)=super::super::quick_documentation_ui::tests::fixture();
+        let old=Arc::new(rustpy_semantic::runtime_docs::RuntimeDocs::from_json(r#"{"format":1,"docs":{"builtins.len":"Wrong interpreter docs"}}"#));
+        app.docs.docs=Some(old.clone());app.docs.for_interpreter=Some(("previous".into(),true));
+        app.project.as_ref().unwrap().analysis.set_runtime_docs(old);
+        app.project.as_mut().unwrap().interpreter=Some(Interpreter{path:PathBuf::from("/missing/remote-python"),version:"3.13.0".into(),prefix:PathBuf::from("/remote"),sys_path:vec![],is_venv:false,platform:"linux".into(),kind:"ssh".into()});
+        app.poll_runtime_docs();assert!(app.docs.docs.is_none());assert!(app.docs.pending.is_none());assert!(app.project.as_ref().unwrap().analysis.runtime_docs().is_empty());
+        app.project.as_mut().unwrap().interpreter=None;app.poll_runtime_docs();assert!(app.docs.for_interpreter.is_none());
     }
 }

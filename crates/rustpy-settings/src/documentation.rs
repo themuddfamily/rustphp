@@ -29,12 +29,17 @@ impl DocstringPreferences {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DocumentationSettings {
+    /// Follow caret changes in the unpinned Documentation tool window.
+    pub auto_update: bool,
+    pub font_size: u8,
     pub analyze_doc_comments: bool,
     pub projects: BTreeMap<PathBuf, DocstringPreferences>,
 }
 impl Default for DocumentationSettings {
     fn default() -> Self {
         Self {
+            auto_update: true,
+            font_size: 13,
             analyze_doc_comments: true,
             projects: BTreeMap::new(),
         }
@@ -55,6 +60,20 @@ impl DocumentationSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn documentation_window_preferences_migrate_and_roundtrip_independently_of_docstring_style() {
+        let legacy: DocumentationSettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.auto_update);
+        assert_eq!(legacy.font_size, 13);
+        let mut settings = legacy;
+        settings.auto_update = false;
+        settings.font_size = 19;
+        let restored: DocumentationSettings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert!(!restored.auto_update);
+        assert_eq!(restored.font_size, 19);
+        assert!(restored.analyze_doc_comments);
+    }
     #[test]
     fn project_overrides_and_legacy_defaults_roundtrip_without_cross_project_leaks() {
         let mut settings = DocumentationSettings::default();
