@@ -117,6 +117,18 @@ pub struct ProjectModel {
 }
 
 impl ProjectModel {
+    /// Add ignore hints without changing a user-maintained ignore file.
+    pub fn ensure_gitignore(project: &Path) -> std::io::Result<()> {
+        use std::io::Write;
+        let directory = project.join(PROJECT_DIR_NAME);
+        std::fs::create_dir_all(&directory)?;
+        match std::fs::OpenOptions::new().create_new(true).write(true).open(directory.join(".gitignore")) {
+            Ok(mut file) => file.write_all(DIR_GITIGNORE.as_bytes()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Local project display name; folder names remain the fallback.
     pub fn display_name(project: &Path) -> String {
         std::fs::read_to_string(project.join(PROJECT_DIR_NAME).join(".name"))
@@ -141,7 +153,7 @@ impl ProjectModel {
                 Err(error) => return Err(error.into()),
             }
         } else {
-            std::fs::create_dir_all(directory)?;
+            Self::ensure_gitignore(project)?;
             let staged = path.with_extension("name.tmp");
             std::fs::write(&staged, format!("{name}\n"))?;
             std::fs::rename(staged, path)?;
@@ -266,10 +278,7 @@ impl ProjectModel {
         let path = Self::path_for(project);
         let dir = project.join(PROJECT_DIR_NAME);
         std::fs::create_dir_all(&dir)?;
-        let ignore = dir.join(".gitignore");
-        if !ignore.exists() {
-            std::fs::write(&ignore, DIR_GITIGNORE)?;
-        }
+        Self::ensure_gitignore(project)?;
         let stored = self.relative_to(project);
         // Folder edits own only the root fields. Preserve metadata supplied by
         // other project features (modules, SDK and language level) and newer
