@@ -39,33 +39,81 @@ fn repository(value: Value) -> Repository {
     }
 }
 fn pull(value: Value) -> PullRequest {
-    let mut normalized = value.clone();
-    normalized["number"] = value["iid"].clone();
-    if let Some(object) = normalized.as_object_mut() {
-        object.remove("iid");
+    fn parsed_user(value: &Value) -> User {
+        User {
+            id: value["id"].as_u64().unwrap_or_default(),
+            login: value["username"].as_str().unwrap_or_default().into(),
+            name: value["name"].as_str().map(str::to_owned),
+            avatar_url: value["avatar_url"].as_str().unwrap_or_default().into(),
+        }
     }
-    normalized["state"] = json!(if value["state"] == "opened" {
-        "open"
-    } else {
-        value["state"].as_str().unwrap_or_default()
-    });
-    normalized["merged"] = json!(value["state"] == "merged");
-    normalized["html_url"] = value["web_url"].clone();
-    normalized["user"] = user(&value["author"]);
-    normalized["head"] = json!({"ref":value["source_branch"].as_str().unwrap_or_default(),"sha":value["sha"].as_str().unwrap_or_default()});
-    normalized["base"] = json!({"ref":value["target_branch"].as_str().unwrap_or_default(),"sha":value["diff_refs"]["base_sha"].as_str().unwrap_or_default()});
-    normalized["draft"] = json!(
-        value["draft"].as_bool().unwrap_or(false)
+    let users = |key: &str| {
+        value[key]
+            .as_array()
+            .map(|users| users.iter().map(parsed_user).collect())
+            .unwrap_or_default()
+    };
+    let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+    // GitLab list responses can omit optional detail fields. A null web_url
+    // must not make deserialization discard the MR's iid, branches and author.
+    PullRequest {
+        id: value["id"].as_u64().unwrap_or_default(),
+        node_id: text("node_id"),
+        number: value["iid"].as_u64().unwrap_or_default(),
+        title: text("title"),
+        body: value["description"].as_str().map(str::to_owned),
+        state: if value["state"] == "opened" {
+            "open".into()
+        } else {
+            text("state")
+        },
+        draft: value["draft"].as_bool().unwrap_or(false)
             || value["work_in_progress"].as_bool().unwrap_or(false)
-    );
-    normalized["labels"] = json!(value["labels"]
-        .as_array()
-        .map(|labels| labels
-            .iter()
-            .map(|name| json!({"name":name}))
-            .collect::<Vec<_>>())
-        .unwrap_or_default());
-    serde_json::from_value(normalized).unwrap_or_default()
+            || text("title").starts_with("Draft:")
+            || text("title").starts_with("WIP:"),
+        html_url: text("web_url"),
+        user: parsed_user(&value["author"]),
+        head: Ref {
+            name: text("source_branch"),
+            sha: text("sha"),
+            ..Default::default()
+        },
+        base: Ref {
+            name: text("target_branch"),
+            sha: value["diff_refs"]["base_sha"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            ..Default::default()
+        },
+        labels: value["labels"]
+            .as_array()
+            .map(|labels| {
+                labels
+                    .iter()
+                    .map(|label| Label {
+                        name: label
+                            .as_str()
+                            .or_else(|| label["name"].as_str())
+                            .unwrap_or_default()
+                            .into(),
+                        color: label["color"].as_str().unwrap_or_default().into(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        assignees: users("assignees"),
+        requested_reviewers: users("reviewers"),
+        mergeable: value["mergeable"].as_bool(),
+        mergeable_state: value["detailed_merge_status"]
+            .as_str()
+            .or_else(|| value["merge_status"].as_str())
+            .unwrap_or_default()
+            .into(),
+        merged: value["state"] == "merged",
+        updated_at: text("updated_at"),
+        diff_refs: value["diff_refs"].clone(),
+    }
 }
 pub fn repositories<T: Transport>(
     client: &Client<T>,

@@ -186,4 +186,36 @@ fn gitlab_list_without_diff_refs_retains_merge_request_identity() {
     assert_eq!(pulls[0].number, 19);
     assert_eq!(pulls[0].head.sha, "abc");
     assert_eq!(pulls[0].user.login, "alice");
+    assert_eq!(pulls[0].id, 90);
+    assert_eq!(pulls[0].head.name, "feature");
+    assert_eq!(pulls[0].base.name, "main");
+    assert!(pulls[0].html_url.is_empty());
+    assert!(pulls[0].draft);
+}
+
+#[test]
+fn gitlab_nullable_optional_metadata_does_not_erase_merge_request_identity() {
+    let (client, _) = recorded(
+        Provider::GitLab,
+        vec![(
+            json!([{
+                "iid": 21, "id": 91, "title": "Ready", "source_branch": "feature", "target_branch": "main",
+                "sha": "head-sha", "state": "opened", "web_url": null, "updated_at": null,
+                "author": {"id": 2, "username": "alice", "avatar_url": null},
+                "reviewers": [{"id": 3, "username": "reviewer", "avatar_url": null}],
+                "labels": ["bug"], "description": null, "diff_refs": null
+            }]),
+            None,
+        )],
+    );
+    let pulls = client
+        .pulls("group/repo", &Search::default(), &CancellationToken::new())
+        .unwrap();
+    assert_eq!(pulls[0].number, 21);
+    assert_eq!(pulls[0].head.sha, "head-sha");
+    assert_eq!(pulls[0].user.login, "alice");
+    assert_eq!(pulls[0].requested_reviewers[0].login, "reviewer");
+    assert_eq!(pulls[0].labels[0].name, "bug");
+    assert!(pulls[0].body.is_none());
+    assert!(pulls[0].html_url.is_empty());
 }

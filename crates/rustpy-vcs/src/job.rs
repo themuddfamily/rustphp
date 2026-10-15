@@ -98,14 +98,10 @@ const SIGTERM: i32 = 15;
 /// it removes a partial clone and its `.lock` files, which SIGKILL leaves.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
-/// How long output may still arrive after git ended: a helper it started
-/// (a credential cache daemon, an ssh master) can keep the pipes open.
-const DRAIN_GRACE: Duration = Duration::from_secs(2);
-
 /// Asks the process and its helpers to end (`stop`): SIGTERM to its process
 /// group on Unix. Windows has no such request for console programs, so the
 /// whole process tree is killed at once. Returns whether that was a kill.
-fn terminate(child: &mut Child) -> bool {
+fn terminate(child: &mut Child, _owner: &rustpy_core::process_tree::ProcessTree) -> bool {
     #[cfg(unix)]
     {
         signal_group(child, SIGTERM);
@@ -113,7 +109,7 @@ fn terminate(child: &mut Child) -> bool {
     }
     #[cfg(windows)]
     {
-        kill_tree(child);
+        _owner.force(child);
         true
     }
     #[cfg(not(any(unix, windows)))]
@@ -231,6 +227,8 @@ pub struct GitJob {
     pub progress: Option<String>,
     /// The process, until it has been waited for.
     child: Option<Child>,
+    owner: Option<rustpy_core::process_tree::ProcessTree>,
+    readers: Vec<std::thread::JoinHandle<()>>,
     rx: Receiver<Chunk>,
     readers_done: bool,
     /// Exit code and time once the process was waited for (its output may
@@ -264,6 +262,8 @@ impl GitJob {
                 progress: None,
                 builtin: Some(builtin),
                 child: None,
+                owner: None,
+                readers: Vec::new(),
                 rx,
                 readers_done: false,
                 ended: None,
@@ -276,17 +276,35 @@ impl GitJob {
         }
         let mut cmd = git_command(cwd, args, env);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            // Attach the kill-on-close job before resuming the child.
+            use std::os::windows::process::CommandExt;
+            rustpy_core::process_tree::ProcessTree::prepare(&mut cmd);
+            cmd.creation_flags(0x08000000 | 0x00000004 | 0x00000200);
+        }
         let mut child = cmd
             .spawn()
             .with_context(|| format!("cannot start {} ({})", command_line, git_program()))?;
+        // Unix detach() already established the owned session/group. Do not
+        // setpgid before setsid: that would prevent detaching the terminal.
+        let owner = match rustpy_core::process_tree::ProcessTree::new(&mut child) {
+            Ok(owner) => owner,
+            Err(error) => {
+                kill_hard(&mut child);
+                let _ = child.wait();
+                return Err(error.into());
+            }
+        };
+        let mut readers = Vec::new();
         let (tx, rx) = channel();
         if let Some(out) = child.stdout.take() {
             let tx = tx.clone();
-            std::thread::spawn(move || pump(out, tx));
+            readers.push(std::thread::spawn(move || pump(out, tx)));
         }
         if let Some(err) = child.stderr.take() {
             let tx = tx.clone();
-            std::thread::spawn(move || pump(err, tx));
+            readers.push(std::thread::spawn(move || pump(err, tx)));
         }
         drop(tx);
         Ok(GitJob {
@@ -296,6 +314,8 @@ impl GitJob {
             lines: Vec::new(),
             progress: None,
             child: Some(child),
+            owner: Some(owner),
+            readers,
             rx,
             readers_done: false,
             ended: None,
@@ -352,11 +372,18 @@ impl GitJob {
                 .is_some_and(|t| self.readers_done || t.elapsed() >= self.stop_grace)
                 && !self.killed_hard
             {
-                kill_hard(child);
+                if let Some(owner) = &self.owner {
+                    owner.force(child);
+                }
                 self.killed_hard = true;
             }
             if self.stopped_at.is_none() || self.killed_hard {
-                let code = match child.try_wait() {
+                let code = match self
+                    .owner
+                    .as_ref()
+                    .expect("Git child owns process tree")
+                    .poll(child)
+                {
                     Ok(Some(status)) => {
                         Some(status.code().unwrap_or(if self.stopped_at.is_some() {
                             130
@@ -365,7 +392,20 @@ impl GitJob {
                         }))
                     }
                     Ok(None) => None,
-                    Err(_) => Some(-1),
+                    Err(_) => {
+                        // A failed observation is not proof that the process
+                        // retired. Force through its retained owner, and publish
+                        // only a status actually obtained after reap.
+                        self.owner
+                            .as_ref()
+                            .expect("Git child owns process tree")
+                            .force(child);
+                        child
+                            .try_wait()
+                            .ok()
+                            .flatten()
+                            .map(|status| status.code().unwrap_or(-1))
+                    }
                 };
                 if let Some(code) = code {
                     self.ended = Some((code, Instant::now()));
@@ -373,11 +413,20 @@ impl GitJob {
                 }
             }
         }
-        if let Some((code, at)) = self.ended {
-            if self.readers_done || at.elapsed() >= DRAIN_GRACE {
+        if let Some((code, _)) = self.ended {
+            if self.readers_done
+                && self
+                    .readers
+                    .iter()
+                    .all(std::thread::JoinHandle::is_finished)
+            {
+                for reader in self.readers.drain(..) {
+                    let _ = reader.join();
+                }
                 self.exit = Some(code);
                 self.progress = None;
                 self.reservation = None;
+                self.owner = None;
             }
         }
         new
@@ -447,13 +496,18 @@ impl GitJob {
         let Some(child) = &mut self.child else { return };
         if self.stopped_at.is_some() {
             if !self.killed_hard {
-                kill_hard(child);
+                if let Some(owner) = &self.owner {
+                    owner.force(child);
+                }
                 self.killed_hard = true;
             }
             return;
         }
         self.stopped_at = Some(Instant::now());
-        self.killed_hard = terminate(child);
+        self.killed_hard = terminate(
+            child,
+            self.owner.as_ref().expect("Git child owns process tree"),
+        );
     }
 
     /// Blocks until the process ended (tests, short local commands).
@@ -479,7 +533,7 @@ impl Drop for GitJob {
                 .cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        if self.child.is_none() {
+        if self.child.is_none() && self.readers.is_empty() {
             return;
         }
         if self.stopped_at.is_none() {
@@ -493,6 +547,8 @@ impl Drop for GitJob {
             lines: Vec::new(),
             progress: None,
             child: self.child.take(),
+            owner: self.owner.take(),
+            readers: std::mem::take(&mut self.readers),
             rx: std::mem::replace(&mut self.rx, closed),
             readers_done: self.readers_done,
             ended: self.ended,
@@ -633,8 +689,15 @@ mod tests {
         }
         let env = GitEnv {
             vars: vec![(
-                "GIT_SSH".into(),
-                dir.path().join("slow-ssh").display().to_string(),
+                "GIT_SSH_COMMAND".into(),
+                format!(
+                    "'{}'",
+                    dir.path()
+                        .join("slow-ssh")
+                        .display()
+                        .to_string()
+                        .replace('\'', "'\\''")
+                ),
             )],
         };
         let mut job = GitJob::spawn(
@@ -684,8 +747,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let env = GitEnv {
             vars: vec![(
-                "GIT_SSH".into(),
-                script(dir.path(), "slow-ssh", "#!/bin/sh\nsleep 30\n"),
+                "GIT_SSH_COMMAND".into(),
+                format!(
+                    "'{}'",
+                    script(dir.path(), "slow-ssh", "#!/bin/sh\nsleep 30\n").replace('\'', "'\\''")
+                ),
             )],
         };
         let target = dir.path().join("clone");
@@ -732,14 +798,15 @@ mod tests {
     /// An ssh stand-in that ignores SIGTERM and never answers.
     #[cfg(unix)]
     fn stubborn_ssh(dir: &Path) -> String {
-        script(
+        let path = script(
             dir,
             "stubborn-ssh",
             &format!(
                 "#!/bin/sh\necho $$ >> '{}'\ntrap '' TERM\nexec sleep 30\n",
                 dir.join("pids").display()
             ),
-        )
+        );
+        format!("'{}'", path.replace('\'', "'\\''"))
     }
 
     #[cfg(unix)]
@@ -761,7 +828,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let env = GitEnv {
-            vars: vec![("GIT_SSH".into(), stubborn_ssh(dir.path()))],
+            vars: vec![("GIT_SSH_COMMAND".into(), stubborn_ssh(dir.path()))],
         };
         let mut job = GitJob::spawn(
             dir.path(),
@@ -795,7 +862,7 @@ mod tests {
         // GIT_SSH_VARIANT skips the `ssh -G` probe: the stand-in gets git's stderr.
         let env = GitEnv {
             vars: vec![
-                ("GIT_SSH".into(), stubborn_ssh(dir.path())),
+                ("GIT_SSH_COMMAND".into(), stubborn_ssh(dir.path())),
                 ("GIT_SSH_VARIANT".into(), "ssh".into()),
             ],
         };
@@ -849,7 +916,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let env = GitEnv {
             vars: vec![
-                ("GIT_SSH".into(), stubborn_ssh(dir.path())),
+                ("GIT_SSH_COMMAND".into(), stubborn_ssh(dir.path())),
                 ("GIT_SSH_VARIANT".into(), "ssh".into()),
             ],
         };
@@ -884,6 +951,41 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(10));
         }
+        assert!(crate::RepositoryReservation::try_acquire(dir.path(), "Fetch").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn natural_exit_cleans_owned_helpers_and_joins_pipe_readers_before_retirement() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = GitJob::spawn(
+            dir.path(),
+            &[
+                "-c".into(),
+                "alias.owned-fixture=!sh -c 'sleep 30 & echo $!; exit 0'".into(),
+                "owned-fixture".into(),
+            ],
+            &GitEnv::default(),
+        )
+        .unwrap();
+        assert!(
+            job.wait(Duration::from_secs(5)),
+            "helpers must not hold pipes for their sleep duration"
+        );
+        assert!(job.succeeded(), "{}", job.output());
+        assert!(
+            job.lines.iter().any(|line| line.parse::<u32>().is_ok()),
+            "actual helper PID was captured"
+        );
+        assert!(job.child.is_none());
+        assert!(job.owner.is_none());
+        assert!(
+            job.readers_done && job.readers.is_empty(),
+            "physical pipe workers retired before completion"
+        );
         assert!(crate::RepositoryReservation::try_acquire(dir.path(), "Fetch").is_ok());
     }
 
