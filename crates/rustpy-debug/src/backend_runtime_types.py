@@ -14,7 +14,7 @@ def install(root, output):
         if value not in values and len(values) < 8:
             values.append(value)
     def profile(frame, event, result):
-        if previous is not None:
+        if callable(previous):
             previous(frame, event, result)
         if event not in ('call', 'return'):
             return

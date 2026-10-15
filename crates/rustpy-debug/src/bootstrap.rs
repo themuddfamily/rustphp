@@ -22,6 +22,17 @@ _rustpy_listen = debugpy.listen
 def _rustpy_publish(address, *args, **kwargs):
     endpoint = _rustpy_listen(address, *args, **kwargs)
     debugpy.listen = _rustpy_listen
+    if os.environ.pop('RUSTPY_DEBUG_REPR_ENABLED', '1') == '0':
+        # Use pydevd's presentation provider extension before the first values
+        # request. Avoid calling user __repr__/__str__ for custom objects.
+        from _pydevd_bundle.pydevd_extension_api import StrPresentationProvider
+        from _pydevd_bundle.pydevd_extension_utils import extensions_of_type
+        class RustPyObjectIdentity(StrPresentationProvider):
+            def can_provide(self, type_object, type_name):
+                return getattr(type_object, '__module__', '') != 'builtins'
+            def get_str(self, value):
+                return object.__repr__(value)
+        extensions_of_type(StrPresentationProvider).insert(0, RustPyObjectIdentity())
     import socket, json, time
     host, port = _rustpy_address.rsplit(':', 1)
     deadline = time.monotonic() + 20

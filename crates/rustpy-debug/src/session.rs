@@ -426,6 +426,14 @@ impl DebugSession {
         if !cfg.workflow.inherit_environment {
             cmd.env_clear();
         }
+        cmd.env(
+            "RUSTPY_DEBUG_REPR_ENABLED",
+            if setup.options.backend.enable_repr {
+                "1"
+            } else {
+                "0"
+            },
+        );
         if !setup.options.backend.use_cython {
             cmd.env("PYDEVD_USE_CYTHON", "NO");
         }
@@ -818,8 +826,8 @@ impl DebugSession {
                 self.output.push(OutputChunk { kind: OutputKind::Stderr, text: format!("{msg}\n") });
             }
             Pending::BackendCommand{kind,..}=>{self.backend.force_step=false;self.errors.push(format!("{kind}: {msg}"));},
-            Pending::BackendView {expression,kind,..}=>{self.backend.pending_view=false;self.backend.value_view=Some((expression,kind,format!("Error: {msg}")));},
-            Pending::VariablesPage {reference,..}=>{self.vars_in_flight.remove(&reference);self.backend.page_more.remove(&reference);self.errors.push(msg);},
+            Pending::BackendView {expression,kind,epoch}=>{if epoch==self.stop_epoch{self.backend.pending_view=false;self.backend.value_view=Some((expression,kind,format!("Error: {msg}")));}},
+            Pending::VariablesPage {reference,epoch,..}=>{if epoch==self.stop_epoch{self.vars_in_flight.remove(&reference);self.backend.page_more.remove(&reference);self.errors.push(msg);}},
             Pending::Variables { reference, epoch } => {
                 if epoch == self.stop_epoch {
                     self.vars_in_flight.remove(&reference);

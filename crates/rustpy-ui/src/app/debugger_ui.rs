@@ -800,6 +800,10 @@ impl IdeApp {
             ui.label("Children per page");
             ui.add(egui::DragValue::new(&mut workspace.max_children).range(1..=1000));
         });
+        ui.checkbox(
+            &mut workspace.enable_repr,
+            "Enable custom __repr__ for launched Python types",
+        );
         ui.checkbox(&mut workspace.show_special, "Show special variables");
         ui.checkbox(&mut workspace.show_protected, "Show protected variables");
         ui.checkbox(&mut workspace.sort_variables, "Sort variables by name");
