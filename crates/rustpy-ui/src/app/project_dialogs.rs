@@ -407,7 +407,7 @@ impl IdeApp {
                             .add(egui::Button::new("Open").min_size(Vec2::new(150.0, 34.0)))
                             .clicked()
                         {
-                            self.dialog = Dialog::OpenPath(Box::new(FileBrowser::new(dirs_home())));
+                            self.open_path_chooser(dirs_home());
                         }
                         if ui
                             .add(egui::Button::new("Get from VCS").min_size(Vec2::new(150.0, 34.0)))
@@ -505,6 +505,7 @@ impl IdeApp {
     }
 
     pub(super) fn open_path_dialog(&mut self, ctx: &egui::Context, mut browser: Box<FileBrowser>) {
+        if self.native_open_path_dialog(ctx,&browser){return;}
         let theme = self.theme.clone();
         let mut open = true;
         let mut chosen: Option<PathBuf> = None;

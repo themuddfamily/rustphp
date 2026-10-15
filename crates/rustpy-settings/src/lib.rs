@@ -5,6 +5,7 @@
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
 pub mod accessibility;
+pub mod native_ui;
 pub mod branches;
 pub mod dialogs;
 pub mod help;
@@ -999,6 +1000,7 @@ impl Default for UpdateSettings {
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub native_ui:native_ui::Settings,
     pub accessibility:accessibility::AccessibilitySettings,
     pub web_development:web_development::WebDevelopment,
     pub diagnostics: diagnostics::Settings,

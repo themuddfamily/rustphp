@@ -170,6 +170,7 @@ mod markdown_preview_connected_tests;
 #[cfg(test)]
 mod menu_tests;
 mod native_skeleton_ui;
+mod native_ui;
 mod interpreter_management;
 mod run_configuration_workflows;
 mod run_configuration_sessions;
@@ -784,6 +785,7 @@ struct StartupTerminalDispatch {
 }
 
 pub struct IdeApp {
+    native_ui:native_ui::State,
     settings: Settings,
     theme: UiTheme,
     scheme: ColorScheme,
@@ -1088,6 +1090,7 @@ impl IdeApp {
         documentation.font_size = f32::from(settings.documentation.font_size.clamp(10,24));
         documentation.auto_update = settings.documentation.auto_update;
         let mut app = Self {
+            native_ui:Default::default(),
             settings,
             theme,
             scheme,
@@ -6091,7 +6094,7 @@ impl IdeApp {
                     .map(|p| p.root.clone())
                     .or_else(dirs::home_dir)
                     .unwrap_or_else(|| PathBuf::from("/"));
-                self.dialog = Dialog::OpenPath(Box::new(FileBrowser::new(start)));
+                self.open_path_chooser(start);
             }
             NewProject => {
                 let start = self
