@@ -262,7 +262,7 @@ pub fn completion_prefix(source: &str, offset: usize) -> Range<usize> {
 }
 pub fn file_url(path: &Path) -> String {
     let path = path.to_string_lossy().replace('\\', "/");
-    let mut result = if path.starts_with('/') {
+    let mut result: String = if path.starts_with('/') {
         "file://".into()
     } else {
         "file:///".into()
@@ -581,8 +581,8 @@ pub fn html_document(
             }
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
                 if enhanced
-                    && ((info == "mermaid" && settings.mermaid)
-                        || (info == "plantuml" && settings.plantuml)) =>
+                    && ((info.as_ref() == "mermaid" && settings.mermaid)
+                        || (info.as_ref() == "plantuml" && settings.plantuml)) =>
             {
                 diagram = Some(info.into_string());
                 diagram_text.clear();

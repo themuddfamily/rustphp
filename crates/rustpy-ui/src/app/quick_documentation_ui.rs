@@ -385,7 +385,7 @@ impl IdeApp {
             return;
         };
         if self.documentation.unavailable {
-            ui.label("No documentation at the caret");
+            self.set_status("No documentation at the caret");
             return;
         }
         let Some(entry) = self.documentation.current().cloned() else {

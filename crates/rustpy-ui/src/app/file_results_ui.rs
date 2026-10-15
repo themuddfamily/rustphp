@@ -331,9 +331,9 @@ impl IdeApp {
                     navigate = Some((found.path.clone(), found.line, found.start));
                 }
             }
-            let title = tab.search.title.clone();
-            let replay = rerun.then(|| tab.search.clone());
         }
+        let title = tab.search.title.clone();
+        let replay = rerun.then(|| tab.search.clone());
         let replacement = if replace_all || replace_selected {
             Some(FindInFiles::saved_edits(
                 &tab.search,

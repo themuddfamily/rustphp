@@ -361,6 +361,7 @@ mod tests {
         let before = state.doc.text();
         let before_carets = state.carets.clone();
         let rows = HeaderRows {
+            inline: false,
             headers: vec![HeaderRow { row: 0, line: 0 }],
         };
         let mut events = Vec::new();
@@ -405,6 +406,7 @@ mod tests {
                         20.0,
                         FontId::monospace(13.0),
                         Color32::LIGHT_BLUE,
+                        &[],
                     ));
                 },
             );

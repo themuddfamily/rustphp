@@ -2041,8 +2041,8 @@ mod rendered_resource_paint_tests {
         crate::theme::install_fonts(&ctx);
         let scheme = ColorScheme::darcula();
         let mut result = None;
-        let full = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let full = ctx.run_ui(egui::RawInput::default(), |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
                 let blocks = doc_blocks::render_literal(literal);
                 let doc = layout_with_source(
                     ui,

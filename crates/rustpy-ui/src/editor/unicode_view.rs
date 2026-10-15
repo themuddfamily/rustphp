@@ -38,8 +38,8 @@ pub fn shape(job: LayoutJob) -> LayoutJob {
     output.sections.clear();
     let shaped = text.chars().collect::<Vec<_>>();
     for section in &job.sections {
-        let start = job.text[..section.byte_range.start].chars().count();
-        let end = start + job.text[section.byte_range.clone()].chars().count();
+        let start = job.text[..section.byte_range.start.0].chars().count();
+        let end = start + job.text[section.byte_range.start.0..section.byte_range.end.0].chars().count();
         let part = shaped[start..end].iter().collect::<String>();
         output.append(&part, section.leading_space, section.format.clone());
     }
@@ -158,7 +158,7 @@ pub fn reorder(
             let format = job
                 .sections
                 .iter()
-                .find(|s| s.byte_range.contains(&byte))
+                .find(|s| s.byte_range.start.0 <= byte && byte < s.byte_range.end.0)
                 .map(|s| s.format.clone())
                 .unwrap_or_default();
             let display = text

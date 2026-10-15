@@ -13,7 +13,9 @@ use rustpy_text::util::char_width;
 use super::session::SessionPosition;
 use super::state::{Caret, EditOptions, EditorState};
 use crate::actions::{Action, Keymap};
-use crate::theme::{mono_family, rgb, UiTheme};
+use crate::theme::{rgb, UiTheme};
+#[cfg(test)]
+use crate::theme::mono_family;
 
 #[path = "inspection_widget.rs"]
 mod inspection_widget;
@@ -1054,7 +1056,6 @@ pub fn show(
         };
     if !keymap_wheel_actions.is_empty() {
         ui.input_mut(|input| {
-            input.raw_scroll_delta.y = 0.0;
             input.smooth_scroll_delta.y = 0.0;
             input.events.retain(
                 |event| !matches!(event,egui::Event::MouseWheel {delta,..} if delta.y != 0.0),
@@ -2552,10 +2553,8 @@ pub fn show(
                             view.blink.reset(time);
                         }
                     }
-                    egui::Event::Ime(egui::ImeEvent::Enabled)=>view.ime.enabled(),
-                    egui::Event::Ime(egui::ImeEvent::Preedit(text))=>{view.ime.preedit(state,text);ui.ctx().request_repaint();},
+                    egui::Event::Ime(egui::ImeEvent::Preedit { text, .. })=>{view.ime.enabled();if text.is_empty(){view.ime.commit(state,"",cfg.opts);}else{view.ime.preedit(state,text);}ui.ctx().request_repaint();},
                     egui::Event::Ime(egui::ImeEvent::Commit(text))=>{if view.ime.commit(state,&text,cfg.opts){view.typed.push_str(&text);view.blink.reset(time);}},
-                    egui::Event::Ime(egui::ImeEvent::Disabled)=>view.ime.cancel(),
                     egui::Event::Key{key,pressed:true,modifiers,..} if (view.ime.composing()||!ime_commits.is_empty())&&matches!(key,egui::Key::Enter|egui::Key::Backspace|egui::Key::Delete|egui::Key::Escape|egui::Key::ArrowLeft|egui::Key::ArrowRight|egui::Key::ArrowUp|egui::Key::ArrowDown)=>{if key==egui::Key::Escape{view.ime.cancel();}consumed.push((key,modifiers));},
                     // egui-winit reports every Ctrl+…+V as a paste: let the keymap have
                     // Ctrl+Shift+V (Paste from History) and Ctrl+Alt+Shift+V (Paste as Plain Text).

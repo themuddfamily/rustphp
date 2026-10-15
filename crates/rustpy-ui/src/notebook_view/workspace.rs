@@ -333,7 +333,7 @@ impl NotebookData {
             _ => {}
         }
     }
-    fn record_edit(&mut self) {
+    pub(super) fn record_edit(&mut self) {
         self.workspace.history.push(self.nb.clone());
         while self.workspace.history.len() > 50
             || self
@@ -642,7 +642,7 @@ impl NotebookData {
         ui: &mut egui::Ui,
         python: &Path,
         cwd: &Path,
-        path: &Path,
+        _path: &Path,
         events: &mut Vec<NotebookEvent>,
     ) {
         egui::CollapsingHeader::new("Export / convert / terminal").show(ui, |ui| {
@@ -1118,7 +1118,7 @@ impl NotebookData {
                         include_bytes!("../../assets/fonts/rustphpMono-Regular.ttf").to_vec(),
                     );
                     let result =
-                        crate::editor::svg_preview::rasterize(&source, std::sync::Arc::new(fonts));
+                        crate::editor::svg_preview::rasterize_cancellable(&source, std::sync::Arc::new(fonts), rustpy_core::CancellationToken::new());
                     let _ = tx.send(result);
                     ctx.request_repaint();
                 });
@@ -1196,7 +1196,7 @@ fn notebook_bytes(notebook: &Notebook) -> usize {
                             data.values().map(String::len).sum()
                         }
                         Output::Error { traceback, .. } => traceback.iter().map(String::len).sum(),
-                        Output::Unknown(value) => value.to_string().len(),
+                        Output::Unknown(value) => serde_json::to_vec(value).map(|encoded| encoded.len()).unwrap_or(usize::MAX),
                     })
                     .sum::<usize>()
         })

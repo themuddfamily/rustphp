@@ -332,6 +332,7 @@ fn actual_wrapped_galley_groups_tab_glyphs_by_visual_row_and_places_boundary_spa
         ctx.fonts_mut(|fonts| fonts.layout("abcd    z".into(), font, Color32::WHITE, 25.0));
     assert!(galley.rows.len() > 1);
     let ll = LineLayout {
+        visual: None,
         line: 0,
         galley,
         origin: Pos2::ZERO,

@@ -370,20 +370,20 @@ impl IdeApp {
         let mut events = Vec::new();
         if layout {
             if self.settings.scientific.documentation {
-                egui::SidePanel::right("scientific_documentation")
+                egui::Panel::right("scientific_documentation")
                     .resizable(true)
-                    .default_width(280.0)
-                    .show_inside(ui, |ui| {
+                    .default_size(280.0)
+                    .show(ui, |ui| {
                         ui.heading("Documentation");
                         self.documentation.docked = true;
                         self.refresh_documentation_tool();
                         self.documentation_tool_ui(ui);
                     });
             }
-            egui::TopBottomPanel::bottom("scientific_console")
+            egui::Panel::bottom("scientific_console")
                 .resizable(true)
-                .default_height(180.0)
-                .show_inside(ui, |ui| {
+                .default_size(180.0)
+                .show(ui, |ui| {
                     self.python_console_tabs(ui);
                     if ui.button("Start Python console").clicked() {
                         self.ensure_py_console();

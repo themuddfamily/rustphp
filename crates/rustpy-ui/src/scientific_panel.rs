@@ -392,7 +392,7 @@ impl Workspace {
                             if let Some(texture) = &plot.texture {
                                 if ui
                                     .add(
-                                        egui::ImageButton::new(
+                                        egui::Button::image(
                                             egui::Image::new(texture)
                                                 .fit_to_exact_size(egui::vec2(120.0, 80.0)),
                                         )

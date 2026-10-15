@@ -773,8 +773,8 @@ mod keyboard_tests {
         for (query, command) in [("=2+3", false), ("/settings", true)] {
             popup.open(EverywhereTab::All);
             popup.query = query.into();
-            let _ = context.run(egui::RawInput::default(), |ctx| {
-                popup.ui(ctx, &theme, Path::new("/project"), &keymap);
+            let _ = context.run_ui(egui::RawInput::default(), |ui| {
+                popup.ui(ui.ctx(), &theme, Path::new("/project"), &keymap);
             });
             let input = egui::RawInput {
                 events: vec![
@@ -796,8 +796,8 @@ mod keyboard_tests {
                 ..Default::default()
             };
             let mut events = Vec::new();
-            let _ = context.run(input, |ctx| {
-                events = popup.ui(ctx, &theme, Path::new("/project"), &keymap);
+            let _ = context.run_ui(input, |ui| {
+                events = popup.ui(ui.ctx(), &theme, Path::new("/project"), &keymap);
             });
             if command {
                 assert!(popup.visible);
