@@ -368,3 +368,25 @@ fn generic_aliases_and_union_annotations_do_not_borrow_runtime_operation_checks(
     let p = inspect("class Generic: pass\nBase=Generic()\nBase[int]\n");
     assert!(has(&p, "PyTypeChecker", "not subscriptable"), "{p:?}");
 }
+
+#[test]
+fn evaluated_annotated_metadata_keeps_runtime_checks_without_checking_type_operators() {
+    for source in [
+        "from typing import Annotated\nx:Annotated[int, 1 + 's']\n",
+        "from typing import Annotated as A\nx:list[A[int|None, marker(1 + 's')]]\n",
+        "from typing import Annotated\nx:Annotated[int, (lambda: 1 + 's')()]\n",
+        "def Annotated(kind, metadata): return kind\nx:Annotated(int, 1 + 's')\n",
+        "class Annotated:\n def __class_getitem__(cls, values): return int\nx:Annotated[int, 1 + 's']\n",
+    ] {
+        let problems = inspect(source);
+        assert!(has(&problems, "PyTypeChecker", "Operator '+'"), "{source}: {problems:?}");
+    }
+    for source in [
+        "from typing import Annotated\nx:Annotated[int|None, 1 + 2]\n",
+        "from __future__ import annotations\nfrom typing import Annotated\nx:Annotated[int, 1 + 's']\n",
+        "from typing import Annotated\ndef local():\n x:Annotated[int, 1 + 's']\n",
+        "from typing import Annotated\ntype Deferred = Annotated[int, 1 + 's']\n",
+    ] {
+        no(&inspect(source), "PyTypeChecker");
+    }
+}

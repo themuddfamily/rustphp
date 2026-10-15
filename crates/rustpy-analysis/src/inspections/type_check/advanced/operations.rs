@@ -1,4 +1,98 @@
 use super::*;
+/// Type expressions have dedicated checks, but evaluated annotation metadata
+/// retains ordinary runtime obligations. Never infer roles from source spelling.
+fn runtime_position(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode) -> bool {
+    let ancestors = node.ancestors().take(65).collect::<Vec<_>>();
+    let Some(boundary) = ancestors.iter().position(|ancestor| {
+        matches!(
+            ancestor.kind(),
+            K::ANNOTATION | K::RETURN_ANNOTATION | K::TYPE_ALIAS_STMT
+        )
+    }) else {
+        return true;
+    };
+    if ancestors[boundary].kind() == K::TYPE_ALIAS_STMT {
+        return false;
+    }
+    let postponed = ast::Module::cast(file.parse.syntax_node()).is_some_and(|module| {
+        module.statements().any(|statement| {
+            matches!(statement,
+            ast::Stmt::ImportFrom(import) if import.module_path() == "__future__"
+                && import.aliases().any(|alias| alias.name() == "annotations"))
+        })
+    });
+    if postponed {
+        return false;
+    }
+    // Local variable annotations are not evaluated, unlike class/module fields
+    // and function parameter/return annotations without postponement.
+    if let Some(assignment) = ancestors[boundary]
+        .ancestors()
+        .find_map(ast::AnnAssignStmt::cast)
+    {
+        if assignment
+            .syntax()
+            .ancestors()
+            .skip(1)
+            .find(|owner| matches!(owner.kind(), K::FUNC_DEF | K::CLASS_DEF))
+            .is_some_and(|owner| owner.kind() == K::FUNC_DEF)
+        {
+            return false;
+        }
+    }
+    let target = node.text_range();
+    for expression in ancestors[..boundary]
+        .iter()
+        .rev()
+        .filter_map(|node| ast::Expr::cast(node.clone()))
+    {
+        match expression {
+            ast::Expr::String(_) => return false, // forward annotation payload
+            ast::Expr::Call(_) => return true,
+            ast::Expr::Binary(binary) if binary.op().is_some_and(|op| op.kind() != K::PIPE) => {
+                return true;
+            }
+            ast::Expr::Subscript(subscript) => {
+                let Some(head) = subscript.object() else {
+                    return false;
+                };
+                let scope = file.scopes.scope_at(head.text_range().start());
+                let origin = canonical(inf, file, &head, scope);
+                let Some((module, name)) = origin.filter(|(module, _)| {
+                    matches!(
+                        module.as_str(),
+                        "typing" | "typing_extensions" | "builtins" | "collections.abc"
+                    )
+                }) else {
+                    return true; // user subscriptions retain runtime argument semantics
+                };
+                if matches!(module.as_str(), "typing" | "typing_extensions")
+                    && matches!(name.as_str(), "Annotated" | "Literal")
+                {
+                    let Some(index) = subscript.index() else {
+                        return false;
+                    };
+                    let args = if let Some(ast::Expr::Tuple(tuple)) = ast::Expr::cast(index.clone())
+                    {
+                        tuple.elements().collect::<Vec<_>>()
+                    } else if let Some(expr) = ast::Expr::cast(index.clone()) {
+                        vec![expr]
+                    } else {
+                        index.children().filter_map(ast::Expr::cast).collect()
+                    };
+                    if args.iter().enumerate().any(|(index, argument)| {
+                        (name == "Literal" || index > 0)
+                            && argument.text_range().contains_range(target)
+                    }) {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
 pub(super) fn node(
     inf: &Inferer<'_>,
     file: &Arc<FileInfo>,
@@ -6,14 +100,7 @@ pub(super) fn node(
     version: (u32, u32),
     sink: &mut Sink,
 ) {
-    // Annotation operands describe types, not runtime instance operations.
-    // Their legality is checked by hints; int | None must not dispatch int.__or__.
-    if node.ancestors().any(|ancestor| {
-        matches!(
-            ancestor.kind(),
-            K::ANNOTATION | K::RETURN_ANNOTATION | K::TYPE_ALIAS_STMT
-        )
-    }) {
+    if !runtime_position(inf, file, node) {
         return;
     }
     protocol_results(inf, file, node, version, sink);
@@ -279,14 +366,6 @@ fn subscript_check(
     subscript: &ast::SubscriptExpr,
     sink: &mut Sink,
 ) {
-    if subscript.syntax().ancestors().skip(1).any(|a| {
-        matches!(
-            a.kind(),
-            K::ANNOTATION | K::RETURN_ANNOTATION | K::TYPE_ALIAS_STMT
-        )
-    }) {
-        return;
-    }
     let Some(object) = subscript.object() else {
         return;
     };
