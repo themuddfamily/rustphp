@@ -363,13 +363,15 @@ fn split_line_breaks(s: &str) -> Vec<&str> {
     out
 }
 
-fn expandtabs4(s: &str) -> String {
+// Black/inspect.cleandoc use Python expandtabs() default eight-column stops.
+// This applies only to the leading prefix; inline payload tabs remain literal.
+fn expand_docstring_tabs(s: &str) -> String {
     let mut out = String::new();
     let mut col = 0usize;
     for ch in s.chars() {
         match ch {
             '\t' => {
-                let n = 4 - col % 4;
+                let n = 8 - col % 8;
                 for _ in 0..n {
                     out.push(' ');
                 }
@@ -396,7 +398,7 @@ fn lines_with_leading_tabs_expanded(s: &str) -> Vec<String> {
             lines.push(line.to_string());
         } else {
             let prefix_length = line.len() - stripped.len();
-            let prefix = expandtabs4(&line[..prefix_length]);
+            let prefix = expand_docstring_tabs(&line[..prefix_length]);
             lines.push(format!("{prefix}{stripped}"));
         }
     }

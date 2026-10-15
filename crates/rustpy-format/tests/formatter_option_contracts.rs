@@ -166,3 +166,77 @@ fn oversized_custom_continuation_is_bounded_for_binary_and_from_import_layout() 
     assert!(output.len() < 8192, "unexpected unbounded padding");
     assert!(output.lines().all(|line| line.len() < 4096));
 }
+
+#[test]
+fn ordinary_comment_coalescing_consumes_whole_fragments_in_order() {
+    assert!(comments_preserved(
+        "# first\n# second\n# third\n",
+        "# first  # second  # third\n"
+    ));
+    assert!(!comments_preserved(
+        "# first\n# second\n",
+        "# second  # first\n"
+    ));
+    assert!(!comments_preserved("# first\n# second\n", "# first\n"));
+    assert!(!comments_preserved(
+        "# first\n# second\n",
+        "# first  # second  # second\n"
+    ));
+    assert!(
+        !comments_preserved("# first  # second\n", "# first\n# second\n"),
+        "a hash within one payload cannot be guessed into separate comments"
+    );
+    assert!(
+        !comments_preserved("# first\n# second\n", "# first # second\n"),
+        "only the renderer's exact boundary is valid"
+    );
+}
+
+#[test]
+fn directive_fragments_remain_indivisible_comment_barriers() {
+    for directive in [
+        "# fmt: off",
+        "# isort: skip",
+        "# type: ignore",
+        "# noqa: F401",
+        "# pylint: disable=all",
+        "# pyright: ignore",
+        "# -*- coding: utf-8 -*-",
+        "#!/usr/bin/python3",
+    ] {
+        let source = format!("# explanation\n{directive}\n");
+        assert!(comments_preserved(&source, &source));
+        assert!(
+            !comments_preserved(&source, &format!("# explanation  {directive}\n")),
+            "{directive}"
+        );
+        assert!(
+            !comments_preserved(
+                &format!("{directive}\n# explanation\n"),
+                &format!("{directive}  # explanation\n")
+            ),
+            "{directive}"
+        );
+    }
+}
+
+#[test]
+fn black_function_comment_coalescing_preserves_every_original_fragment() {
+    let source = "def convert(  # first\n    value  # second\n):\n    return value\n";
+    let output = stable(source, &FormatOptions::black());
+    assert_eq!(
+        output,
+        "def convert(value):  # first  # second\n    return value\n"
+    );
+}
+
+#[test]
+fn docstring_leading_tabs_follow_eight_column_stops_without_expanding_inline_tabs() {
+    let source =
+        "def document():\n    \"\"\"Heading\n    \t\tstart\tinline\n    base\n    \"\"\"\n";
+    let output = stable(source, &FormatOptions::black());
+    assert!(
+        output.contains(&format!("\n{}start\tinline\n", " ".repeat(16))),
+        "{output}"
+    );
+}

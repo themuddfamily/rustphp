@@ -605,10 +605,11 @@ fn check_equivalent(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
     Ok(())
 }
 
-/// Normalized comment payloads retain their source order and multiplicity.
-/// Formatting may adjust comment whitespace and placement, but moving a body
-/// past another body can change directive scope or the meaning of documentation.
-/// Strings containing `#` are never treated as comments.
+/// Preserve the ordered ledger of complete normalized source comments. Black
+/// can coalesce adjacent ordinary comments using exactly two spaces, so lexer
+/// token counts alone are not a measure of lost payloads. Each original fragment
+/// must still be consumed once, whole and in order; directives cannot coalesce.
+/// Strings containing `#` are never included in the ledger.
 pub fn comments_preserved(source: &str, formatted: &str) -> bool {
     fn payloads(source: &str) -> Vec<String> {
         let (tokens, _) = rustpy_syntax::tokenize(source);
@@ -618,7 +619,67 @@ pub fn comments_preserved(source: &str, formatted: &str) -> bool {
             .map(|token| black::normalized_comment(&source[token.range]))
             .collect()
     }
-    payloads(source) == payloads(formatted)
+    fn directive(comment: &str) -> bool {
+        if comment.starts_with("#!") {
+            return true;
+        }
+        let lower = comment.to_ascii_lowercase();
+        // A coding cookie may have an editor wrapper, e.g. -*- coding: utf-8 -*-.
+        if lower.contains("coding:") || lower.contains("coding=") {
+            return true;
+        }
+        lower.split(['#', ';']).any(|part| {
+            let body = part.trim_start();
+            [
+                "fmt:",
+                "yapf:",
+                "isort:",
+                "type:",
+                "noqa",
+                "nosec",
+                "noinspection",
+                "pylint:",
+                "pyright:",
+                "mypy:",
+                "ruff:",
+            ]
+            .iter()
+            .any(|prefix| body.starts_with(prefix))
+        })
+    }
+    let before = payloads(source);
+    let after = payloads(formatted);
+    let mut consumed = 0;
+    for comment in &after {
+        if before.get(consumed) == Some(comment) {
+            consumed += 1;
+            continue;
+        }
+        let mut rest = comment.as_str();
+        let mut fragments = 0;
+        while let Some(fragment) = before.get(consumed) {
+            if directive(fragment) {
+                return false;
+            }
+            let Some(suffix) = rest.strip_prefix(fragment.as_str()) else {
+                return false;
+            };
+            rest = suffix;
+            consumed += 1;
+            fragments += 1;
+            if rest.is_empty() {
+                break;
+            }
+            let Some(suffix) = rest.strip_prefix("  ") else {
+                return false;
+            };
+            rest = suffix;
+        }
+        if !rest.is_empty() || fragments < 2 {
+            return false;
+        }
+    }
+    consumed == before.len()
 }
 
 /// Semantic fingerprint (see the `equiv` module): equal fingerprints mean the two
