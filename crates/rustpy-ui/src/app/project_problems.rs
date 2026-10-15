@@ -180,7 +180,7 @@ impl IdeApp {
         }
         inputs.dictionary = (code == "SpellCheckingInspection"
             || (code == "*" && self.settings.inspections.spelling))
-            .then(spell_dictionary);
+            .then(|| spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path())));
         inputs.parameter_hints = false;
         inputs.type_hints = false;
         let open_text: std::collections::BTreeMap<PathBuf, String> = self

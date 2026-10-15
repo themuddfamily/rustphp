@@ -400,7 +400,7 @@ mod tests {
 
 /// Shareable Project scheme, separate from machine/user named schemes.
 pub fn save_project(root: &std::path::Path, scheme: &Scheme) -> Result<(), String> {
-    let directory = root.join(crate::PROJECT_DIR_NAME);
+    let directory = root.join(crate::PROJECT_DIR_NAME).join("codeStyles");
     std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     let text = scheme.export_json()?;
     // Same-directory unique staging file; never truncate an existing scheme.
@@ -419,7 +419,7 @@ pub fn save_project(root: &std::path::Path, scheme: &Scheme) -> Result<(), Strin
             .map_err(|e| e.to_string())?;
         file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
-        std::fs::rename(&stage, directory.join("code-style.json")).map_err(|e| e.to_string())
+        std::fs::rename(&stage, directory.join("Project.json")).map_err(|e| e.to_string())
     })();
     let _ = std::fs::remove_file(stage);
     result
@@ -432,7 +432,10 @@ impl Settings {
                 .named
                 .insert("Default".into(), fallback);
         }
-        let path = root.join(crate::PROJECT_DIR_NAME).join("code-style.json");
+        let canonical = root.join(crate::PROJECT_DIR_NAME).join("codeStyles/Project.json");
+        let path = if canonical.exists() { canonical } else {
+            root.join(crate::PROJECT_DIR_NAME).join("code-style.json")
+        };
         let scheme = match std::fs::metadata(&path) {
             Ok(meta) => {
                 if meta.len() > 1024 * 1024 {

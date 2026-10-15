@@ -1064,7 +1064,7 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                 };
                 for alias in imp.aliases() {
                     let name = alias.name();
-                    if db.import_module(&name).is_none() {
+                    if db.import_module_from(file, &name).is_none() {
                         if let Some(d) = alias
                             .syntax()
                             .children()
@@ -1086,7 +1086,7 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                 };
                 let module = imp.module().map(|m| m.path()).unwrap_or_default();
                 let target = if imp.level() == 0 {
-                    db.import_module(&module)
+                    db.import_module_from(file, &module)
                 } else {
                     db.module_relative(file, imp.level(), &module)
                 };

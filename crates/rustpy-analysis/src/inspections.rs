@@ -288,6 +288,13 @@ pub fn inspect_cancellable(
     opts: &InspectionOptions,
     token: &CancellationToken,
 ) -> Result<Vec<Problem>, Cancelled> {
+    let module_resolver = db.resolver.for_path(&file.path);
+    let mut module_options;
+    let opts = if !std::ptr::eq(module_resolver, &db.resolver) {
+        module_options = opts.clone();
+        module_options.python_version = module_resolver.python_version;
+        &module_options
+    } else { opts };
     let text: &str = &file.text;
     let mut out: Vec<Problem> = Vec::new();
     token.check()?;

@@ -378,7 +378,7 @@ impl<'a> Inferer<'a> {
                 match import {
                     ast::Stmt::Import(import) => {
                         for alias in import.aliases() {
-                            if self.db.module(&alias.name()).is_none() {
+                            if self.db.module_from(file, &alias.name()).is_none() {
                                 failure = Some(alias.text_range().start());
                                 break;
                             }
@@ -518,7 +518,7 @@ impl<'a> Inferer<'a> {
             return self.db.module_relative(&def.file, info.level, &full);
         }
         let first = module.split('.').next().unwrap_or(module);
-        self.db.module(first)
+        self.db.module_from(&def.file, first)
     }
 
     // ----- binding types -----------------------------------------------------
@@ -2651,7 +2651,7 @@ impl<'a> Inferer<'a> {
                     }
                 }
                 if let Some(modname) = &m.module_name {
-                    if let Some(sub) = self.db.module(&format!("{modname}.{name}")) {
+                    if let Some(sub) = self.db.module_from(&m, &format!("{modname}.{name}")) {
                         return Some(Type::Module(sub.id));
                     }
                 }

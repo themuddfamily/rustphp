@@ -1204,6 +1204,9 @@ impl IdeApp {
         if let Err(error) = self.settings.load_project_code_style(&root) {
             self.set_status(format!("Cannot load project code style: {error}"));
         }
+        if let Err(error) = self.settings.inspections.profiles.load_project(&root) {
+            self.set_status(format!("Cannot load project inspection profiles: {error}"));
+        }
         self.reset_documentation();
         self.py_console.reset();
         self.cancel_startup_terminal();
@@ -1685,11 +1688,29 @@ impl IdeApp {
         let roots = p.tree.import_roots();
         // Stub `sys.version_info` / `sys.platform` branches follow the interpreter;
         // source and content roots apply even without one.
-        let analysis = Analysis::new(
-            code_insight::resolver_for(roots, p.interpreter.as_ref())
+        let model = p.tree.model();
+        let selected = model.sdk.as_deref().and_then(|sdk| p.interpreters.iter().find(|interpreter| interpreter.path == sdk))
+            .or_else(|| if model.sdk.is_none() { p.interpreter.as_ref() } else { None });
+        let mut resolver = code_insight::resolver_for(roots.clone(), selected)
+            .with_stub_roots(self.settings.python_stub_roots.iter().cloned())
+            .with_excluded(p.tree.excluded.iter().cloned());
+        if let Some(level) = model.language_level { resolver.python_version = level; }
+        for module in &model.modules {
+            let sdk = module.sdk.as_deref().or(model.sdk.as_deref());
+            let interpreter = sdk.and_then(|sdk| p.interpreters.iter().find(|interpreter| interpreter.path == sdk))
+                .or_else(|| if sdk.is_none() { selected } else { None });
+            let mut module_roots = vec![module.content_root.clone()];
+            module_roots.extend(roots.iter().filter(|root| root.starts_with(&module.content_root) && **root != module.content_root).cloned());
+            module_roots.extend(roots.iter().filter(|root| !root.starts_with(&module.content_root)).cloned());
+            let mut module_resolver = code_insight::resolver_for(module_roots, interpreter)
                 .with_stub_roots(self.settings.python_stub_roots.iter().cloned())
-                .with_excluded(p.tree.excluded.iter().cloned()),
-        );
+                .with_excluded(p.tree.excluded.iter().cloned());
+            if let Some(level) = module.language_level.or(model.language_level) {
+                module_resolver.python_version = level;
+            }
+            resolver = resolver.with_module(module.content_root.clone(), module_resolver);
+        }
+        let analysis = Analysis::new(resolver);
         // Re-sync open files into the new database.
         analysis.set_analyze_doc_comments(self.documentation_preferences().analyze_doc_comments);
         let analysis = Arc::new(analysis);
@@ -1989,7 +2010,7 @@ impl IdeApp {
                     grammar_policy::check(&grammar_settings, &text, context).unwrap_or_default(); // Invalid preferences are explicitly reported above.
                 let (mut diags, mut fixes) = grammar_diagnostics(&issues);
                 if spelling_on {
-                    let typos = rustpy_spell::check_plain_text(&text, &spell_dictionary());
+                    let typos = rustpy_spell::check_plain_text(&text, &spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path())));
                     let (d, f) = spelling_diagnostics(&typos);
                     diags.extend(d);
                     fixes.extend(f);
@@ -4620,7 +4641,9 @@ impl IdeApp {
             .and_then(|r| r.strip_suffix("' to dictionary"))
         {
             let word = word.to_string();
-            match rustpy_spell::add_user_word(user_dictionary_path(), &word) {
+            match rustpy_spell::add_user_word(
+                self.project.as_ref().map(|project| project.root.join(".rustpy/dictionaries/project.txt"))
+                    .unwrap_or_else(user_dictionary_path), &word) {
                 Ok(_) => {
                     // Rebuild the dictionary with the new word and re-check open files.
                     static_reset_dictionary();
@@ -12269,6 +12292,38 @@ fn spell_dictionary() -> std::sync::Arc<rustpy_spell::Dictionary> {
     }
     reload_marker().store(false, std::sync::atomic::Ordering::Relaxed);
     d
+}
+
+/// Project words extend the IDE dictionary without changing another project's
+/// spelling policy. Stable identities keep analysis cache keys reusable.
+fn spell_dictionary_for(root: Option<&Path>) -> Arc<rustpy_spell::Dictionary> {
+    let base = spell_dictionary();
+    let Some(root) = root else { return base };
+    type Entry = (Arc<rustpy_spell::Dictionary>, Vec<(PathBuf, Vec<u8>)>, Arc<rustpy_spell::Dictionary>);
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Entry>>> = std::sync::OnceLock::new();
+    let mut files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(root.join(".rustpy/dictionaries")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) == Some("txt") {
+                if let Ok(bytes) = std::fs::read(&path) { files.push((path, bytes)); }
+            }
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|error| error.into_inner());
+    if let Some((old_base, old_files, dictionary)) = cache.get(root) {
+        if Arc::ptr_eq(old_base, &base) && old_files == &files { return dictionary.clone(); }
+    }
+    let mut dictionary = (*base).clone();
+    for (_, bytes) in &files {
+        for word in String::from_utf8_lossy(bytes).lines().map(str::trim).filter(|word| !word.is_empty() && !word.starts_with('#')) {
+            dictionary.add_word(word);
+        }
+    }
+    let dictionary = Arc::new(dictionary);
+    cache.insert(root.to_path_buf(), (base, files, dictionary.clone()));
+    dictionary
 }
 
 /// Drops the cached dictionary so the next check reloads the user words.

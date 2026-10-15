@@ -74,7 +74,57 @@ impl Default for Profiles {
         }
     }
 }
+#[derive(Serialize, Deserialize)]
+struct ProjectProfiles {
+    profiles: Vec<Profile>,
+    active: Option<String>,
+    #[serde(default)]
+    custom_severities: Vec<CustomSeverity>,
+}
+
 impl Profiles {
+    /// Load shareable profiles, retaining IDE-only legacy entries until a
+    /// project edit explicitly migrates them into the project directory.
+    pub fn load_project(&mut self, root: &Path) -> Result<(), String> {
+        let path = root.join(crate::PROJECT_DIR_NAME).join("inspectionProfiles/profiles.json");
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        };
+        let stored: ProjectProfiles = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        let key = root.to_string_lossy().into_owned();
+        self.project.insert(key.clone(), stored.profiles);
+        if let Some(active) = stored.active { self.project_active.insert(key, active); }
+        for severity in stored.custom_severities {
+            self.custom_severities.retain(|existing| existing.name != severity.name);
+            self.custom_severities.push(severity);
+        }
+        Ok(())
+    }
+
+    pub fn save_project(&self, root: &Path) -> Result<(), String> {
+        let directory = root.join(crate::PROJECT_DIR_NAME).join("inspectionProfiles");
+        let path = directory.join("profiles.json");
+        // A corrupt team file must be repaired explicitly, never replaced by
+        // the fallback state from an earlier settings session.
+        match std::fs::read(&path) {
+            Ok(bytes) => { serde_json::from_slice::<ProjectProfiles>(&bytes).map_err(|error| error.to_string())?; }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error.to_string()),
+        }
+        let key = root.to_string_lossy().into_owned();
+        let stored = ProjectProfiles {
+            profiles: self.project.get(&key).cloned().unwrap_or_default(),
+            active: self.project_active.get(&key).cloned(),
+            custom_severities: self.custom_severities.clone(),
+        };
+        std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        let stage = path.with_extension("json.tmp");
+        std::fs::write(&stage, serde_json::to_vec_pretty(&stored).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+        std::fs::rename(stage, path).map_err(|error| error.to_string())
+    }
+
     pub fn resolved(&self, root: Option<&Path>) -> Result<Profile, String> {
         let key = root.map(|path| path.to_string_lossy().into_owned());
         let project = key.as_ref().and_then(|key| self.project.get(key));
@@ -511,6 +561,27 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_profiles_are_portable_and_corruption_is_not_overwritten() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let key = root.to_string_lossy().into_owned();
+        let mut profiles = Profiles::default();
+        profiles.project.insert(key.clone(), vec![Profile { name: "Team".into(), ..Default::default() }]);
+        profiles.project_active.insert(key.clone(), "Team".into());
+        profiles.save_project(root).unwrap();
+        let path = root.join(".rustpy/inspectionProfiles/profiles.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(&key));
+        let mut restored = Profiles::default();
+        restored.load_project(root).unwrap();
+        assert_eq!(restored.resolved(Some(root)).unwrap().name, "Team");
+        std::fs::write(&path, "broken team profile").unwrap();
+        assert!(restored.load_project(root).is_err());
+        assert!(restored.save_project(root).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "broken team profile");
+    }
+
     #[test]
     fn inherited_project_override_and_cycles() {
         let mut profiles = Profiles::default();

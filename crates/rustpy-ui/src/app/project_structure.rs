@@ -285,6 +285,9 @@ impl IdeApp {
     fn use_project_model(&mut self, model: ProjectModel) {
         let Some(p) = &mut self.project else { return };
         p.tree.set_model(&model);
+        if let Some(sdk) = model.sdk.as_deref() {
+            p.interpreter = p.interpreters.iter().find(|interpreter| interpreter.path == sdk).cloned();
+        }
         p.tree.invalidate_all();
         self.apply_interpreter_paths();
         self.rebuild_file_index();
@@ -375,6 +378,24 @@ impl IdeApp {
             }
         });
 
+        let interpreters = self.project.as_ref().map(|project| project.interpreters.iter()
+            .map(|interpreter| (interpreter.label(), interpreter.path.clone())).collect::<Vec<_>>()).unwrap_or_default();
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Project SDK and language level").strong());
+        changed |= sdk_language_controls(ui, "project-sdk", &interpreters, &mut model.sdk, &mut model.language_level);
+        ui.label(egui::RichText::new("Attached modules inherit these values unless overridden. SDKs must be configured in Python Interpreter settings; safe mode does not execute them.").color(theme.text_dim));
+        for content_root in model.content_roots.clone() {
+            let mut module = model.modules.iter().find(|module| module.content_root == content_root).cloned()
+                .unwrap_or_else(|| rustpy_project::project::ProjectModule { content_root: content_root.clone(), ..Default::default() });
+            ui.push_id(&content_root, |ui| {
+                ui.label(format!("Module: {}", ProjectModel::display_name(&content_root)));
+                if sdk_language_controls(ui, "module-sdk", &interpreters, &mut module.sdk, &mut module.language_level) {
+                    model.modules.retain(|entry| entry.content_root != content_root);
+                    model.modules.push(module);
+                    changed = true;
+                }
+            });
+        }
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Content Roots").strong());
         ui.horizontal(|ui| {
@@ -544,6 +565,33 @@ impl IdeApp {
     }
 }
 
+fn sdk_language_controls(
+    ui: &mut egui::Ui,
+    id: &str,
+    interpreters: &[(String, PathBuf)],
+    sdk: &mut Option<PathBuf>,
+    level: &mut Option<(u32, u32)>,
+) -> bool {
+    let before = (sdk.clone(), *level);
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt((id, "sdk"))
+            .selected_text(sdk.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| "Inherit SDK".into()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(sdk, None, "Inherit SDK");
+                for (label, path) in interpreters {
+                    ui.selectable_value(sdk, Some(path.clone()), format!("{label} — {}", path.display()));
+                }
+            });
+        egui::ComboBox::from_id_salt((id, "language"))
+            .selected_text(level.map(|(major, minor)| format!("Python {major}.{minor}")).unwrap_or_else(|| "SDK language level".into()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(level, None, "SDK language level");
+                for minor in 7..=15 { ui.selectable_value(level, Some((3, minor)), format!("Python 3.{minor}")); }
+            });
+    });
+    before != (sdk.clone(), *level)
+}
+
 /// One folder of the page's tree with its mark menu; children load when it is
 /// expanded. Returns true when a mark changed.
 fn structure_tree_row(
@@ -613,6 +661,23 @@ fn structure_tree_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_dictionaries_are_scoped_and_reload_on_disk_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("one");
+        let second = directory.path().join("two");
+        let path = first.join(".rustpy/dictionaries/project.txt");
+        rustpy_spell::add_user_word(&path, "Rustpyscopedfixtureword").unwrap();
+        let original = spell_dictionary_for(Some(&first));
+        assert!(original.contains("Rustpyscopedfixtureword"));
+        assert!(!spell_dictionary_for(Some(&second)).contains("Rustpyscopedfixtureword"));
+        assert!(Arc::ptr_eq(&original, &spell_dictionary_for(Some(&first))));
+        rustpy_spell::add_user_word(&path, "Rustpysecondfixtureword").unwrap();
+        let changed = spell_dictionary_for(Some(&first));
+        assert!(!Arc::ptr_eq(&original, &changed));
+        assert!(changed.contains("Rustpysecondfixtureword"));
+    }
 
     #[test]
     fn content_roots_and_test_targets() {

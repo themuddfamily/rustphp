@@ -560,6 +560,9 @@ fn form(
             }
         });
         ui.end_row();
+        ui.label("Storage:");
+        changed |= ui.checkbox(&mut cfg.shared, "Store as project file (share through version control)").changed();
+        ui.end_row();
         ui.label("PYTHONPATH:");
         ui.vertical(|ui| {
             changed |= ui.checkbox(&mut cfg.add_content_roots, "Add content roots to PYTHONPATH").changed();
