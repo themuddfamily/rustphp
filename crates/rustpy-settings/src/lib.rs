@@ -896,6 +896,8 @@ pub struct Settings {
     pub run_console: run_console::Settings,
     pub python_testing: python_testing::PythonTestingSettings,
     pub profiler: profiler::ProfilerSettings,
+    /// Opt-in clipboard stack analysis when the application regains focus.
+    pub detect_clipboard_stack_traces: bool,
     pub save_synchronization: save_synchronization::SaveSynchronizationSettings,
     pub vcs: VcsSettings,
     pub local_history: local_history::LocalHistorySettings,

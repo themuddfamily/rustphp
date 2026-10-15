@@ -164,6 +164,7 @@ actions! {
     CreateLauncherScript => ("CreateLauncherScript", "Create Command-line Launcher…", []),
     ShowLogInFiles => ("ShowLogInFiles", "Show Log in Files", []),
     CollectDiagnostics => ("CollectDiagnostics", "Collect Diagnostic Data", []),
+    AnalyzeStackTrace => ("AnalyzeStackTrace", "Analyze Stack Trace or Thread Dump…", []),
     LearnIdeFeatures => ("ShowLearnPanel", "Learn IDE Features", []),
     DeploymentConfiguration => ("Deployment.Configuration", "Configuration…", []),
     DeploymentUpload => ("PublishAction", "Upload to Default Server", ["Ctrl+Alt+Shift+X"]),

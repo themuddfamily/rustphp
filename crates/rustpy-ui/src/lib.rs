@@ -82,3 +82,5 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         _ => anyhow::bail!("not a command that opens a window"),
     }
 }
+
+pub mod stack_trace;
