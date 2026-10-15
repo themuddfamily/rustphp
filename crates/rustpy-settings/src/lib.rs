@@ -18,6 +18,7 @@ pub mod persist;
 pub mod python_style;
 pub mod save_synchronization;
 pub mod scopes;
+pub mod sphinx;
 pub mod style_inspections;
 pub mod tab_policy;
 pub mod tasks;
@@ -918,6 +919,7 @@ pub struct Settings {
     /// Docstring format: "auto" | "plain" | "rest" | "epytext" | "google" | "numpy".
     pub docstring_format: String,
     pub documentation: documentation::DocumentationSettings,
+    pub sphinx: sphinx::SphinxSettings,
     pub recent_projects: Vec<PathBuf>,
     pub reopen_last_project: bool,
     pub confirm_exit: bool,

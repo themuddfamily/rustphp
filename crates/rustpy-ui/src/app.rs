@@ -217,6 +217,7 @@ mod stub_edit_connected_tests;
 #[cfg(test)]
 mod svg_preview_connected_tests;
 mod svg_preview_ui;
+mod sphinx_ui;
 #[cfg(test)]
 mod terminal_accessibility_tests;
 mod todo_settings_ui;
@@ -2659,6 +2660,7 @@ impl IdeApp {
     }
 
     fn open_completion(&mut self, explicit: bool) {
+        if self.open_rst_completion(explicit) { return; }
         if self.open_editorconfig_completion(explicit) { return; }
         if self.open_basic_completion(explicit) {
             return;
@@ -5685,7 +5687,7 @@ impl IdeApp {
                     .and_then(|project| project.tree.selected.clone().filter(|path| path.is_dir()));
                 self.open_comparison_picker(selected_directory.as_deref());
             }
-            ToggleMarkdownPreview => {
+            ToggleMarkdownPreview | ToggleRstPreview => {
                 self.markdown_mode = match self.markdown_mode {
                     MarkdownMode::EditorOnly => MarkdownMode::Split,
                     MarkdownMode::Split => MarkdownMode::PreviewOnly,
@@ -5896,26 +5898,9 @@ impl IdeApp {
                     }
                 }
             }
-            BuildSphinxDocs => {
-                let root = self
-                    .project
-                    .as_ref()
-                    .map(|p| p.root.clone())
-                    .unwrap_or_default();
-                let docs = ["docs", "doc", "."]
-                    .iter()
-                    .map(|d| root.join(d))
-                    .find(|d| d.join("conf.py").exists());
-                match docs {
-                    Some(d) => {
-                        let rel = d.strip_prefix(&root).map(|p| p.display().to_string()).unwrap_or_else(|_| d.display().to_string());
-                        let rel = if rel.is_empty() { ".".to_string() } else { rel };
-                        let cfg = RunConfig { name: "Sphinx docs".into(), kind: rustpy_project::RunConfigKind::PythonModule { module: "sphinx".into() }, parameters: format!("-M html {rel} {rel}/_build"), working_dir: Some(root.clone()), temporary: true, ..Default::default() };
-                        self.run_config(cfg);
-                    }
-                    None => self.set_status("No Sphinx project found (docs/conf.py). Install sphinx and run sphinx-quickstart."),
-                }
-            }
+            BuildSphinxDocs => self.build_sphinx_docs(),
+            RunDocutilsTask => self.run_docutils_task(),
+            OpenDocumentationPreview => self.open_documentation_preview(),
             RunManageTask => {
                 let root = self
                     .project
@@ -7057,7 +7042,7 @@ impl IdeApp {
             });
             ui.menu_button("View", |ui| {
                 ui.menu_button("Inlay Hints", |ui| {
-                    for a in [Action::ToggleInlayParameterHints, Action::ToggleInlayTypeHints, Action::ToggleMarkdownPreview, Action::ToggleSemanticHighlighting] {
+                    for a in [Action::ToggleInlayParameterHints, Action::ToggleInlayTypeHints, Action::ToggleMarkdownPreview, Action::ToggleRstPreview, Action::ToggleSemanticHighlighting] {
                         item(ui, &mut pending, a);
                     }
                 });
@@ -7168,7 +7153,7 @@ impl IdeApp {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
-                for a in [Action::OpenInBrowser, Action::BuildSphinxDocs, Action::RunManageTask, Action::AddRemoteInterpreter, Action::QuickList, Action::SaveFileAsTemplate] {
+                for a in [Action::OpenInBrowser, Action::BuildSphinxDocs, Action::RunDocutilsTask, Action::OpenDocumentationPreview, Action::RunManageTask, Action::AddRemoteInterpreter, Action::QuickList, Action::SaveFileAsTemplate] {
                     item(ui, &mut pending, a);
                 }
                 item(ui, &mut pending, Action::CreateLauncherScript);
