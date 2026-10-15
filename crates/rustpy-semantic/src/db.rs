@@ -611,6 +611,19 @@ impl Analysis {
         {
             self.revisions.lock().changed_by(Some(&path));
         }
+        let module_name = self.resolver.module_name_of(&path);
+        // Browsing/editing a runtime source must not replace the selected
+        // stub in import resolution. The open text remains available by path.
+        let publish_module =
+            module_name
+                .as_deref()
+                .is_none_or(|name| match self.resolver.resolve(name) {
+                    Some(crate::module::ModuleSource::File { path: selected, .. }) => {
+                        selected == path
+                    }
+                    Some(crate::module::ModuleSource::Stub(_)) => false,
+                    _ => true,
+                });
         let mut files = self.files.write();
         let id = match files.by_path.get(&path) {
             Some(id) => *id,
@@ -620,7 +633,6 @@ impl Analysis {
                 id
             }
         };
-        let module_name = self.resolver.module_name_of(&path);
         let is_stub = path.extension().and_then(|e| e.to_str()) == Some("pyi");
         let info = Arc::new(FileInfo::with_parse(
             id,
@@ -635,7 +647,11 @@ impl Analysis {
         files.evicted.remove(&id);
         files.put(id, info);
         if let Some(m) = module_name {
-            files.by_module.insert(m, Some(id));
+            if publish_module {
+                files.by_module.insert(m, Some(id));
+            } else if files.by_module.get(&m) == Some(&Some(id)) {
+                files.by_module.remove(&m);
+            }
         }
         id
     }

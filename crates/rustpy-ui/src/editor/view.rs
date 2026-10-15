@@ -2131,7 +2131,7 @@ pub fn show(
             });
             ui.menu_button("Go To", |ui| {
                 // (Go to Type Declaration has no implementation yet, so it is not offered here.)
-                for a in [Action::GoToDeclaration, Action::GotoImplementation, Action::GotoSuperMethod] {
+                for a in [Action::GoToDeclaration, Action::GoToSourceOrStub, Action::GotoImplementation, Action::GotoSuperMethod] {
                     run(ui, a);
                 }
             });
@@ -2181,7 +2181,7 @@ pub fn show(
         }
         // The gutter next to a rendered docstring only has its toggle.
         let doc_gutter_click = press_pointer.is_some_and(|p| p.x < text_origin.x - 6.0 && line_at_pointer(p).is_some_and(|l| doc_at_line(l).is_some()));
-        if doc_link_click.is_none() && !doc_gutter_click && !view.sticky_consumed_click && !stripe_consumed_pointer && view.dnd.is_none() && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary)) {
+        if doc_link_click.is_none() && !doc_gutter_click && !view.sticky_consumed_click && !stripe_consumed_pointer && view.dnd.is_none() && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary) || resp.clicked_by(egui::PointerButton::Middle)) {
             if let Some(pointer) = press_pointer {
                 let pos = pos_from_pointer(state, pointer);
                 // A click on a rendered docstring edits its source, at the clicked part's line.
@@ -2204,8 +2204,8 @@ pub fn show(
                         events.push(ViewEvent::GutterClick(line));
                     }
                     view.click_count = 0;
-                } else if resp.clicked() && (mods.ctrl || mods.command) && !mods.shift && !mods.alt && doc.is_none() {
-                    // Ctrl+click: go to declaration.
+                } else if (resp.clicked_by(egui::PointerButton::Middle) || (resp.clicked() && (mods.ctrl || mods.command) && !mods.shift && !mods.alt)) && doc.is_none() && cfg.keyboard {
+                    // Ctrl+click and middle-click use the same declaration route.
                     view.ctrl_click = Some(off);
                     view.click_count = 0;
                 } else if resp.clicked() {

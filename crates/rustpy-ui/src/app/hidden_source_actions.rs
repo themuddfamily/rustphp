@@ -166,6 +166,7 @@ pub(crate) fn requires_visible_source(action: Action) -> bool {
             | ParameterInfo
             | ShowErrorDescription
             | GoToDeclaration
+            | GoToSourceOrStub
             | GoToTypeDeclaration
             | GotoImplementation
             | GotoSuperMethod

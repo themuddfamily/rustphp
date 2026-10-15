@@ -188,8 +188,36 @@ pub fn keyword_arg_param(
     }
 }
 
+#[path = "features/declaration_navigation.rs"]
+mod declaration_navigation;
+
+/// Go to Declaration with the user's source preference. Declaration identity
+/// remains available through `definition_at` for Show Usages dispatch.
+pub fn definition_at_with_options(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    prefer_source: bool,
+) -> Vec<Location> {
+    declaration_navigation::definition_at(db, file, offset, prefer_source)
+}
+/// Explicit .pyi/.py counterpart navigation at a declaration or reference.
+pub fn source_stub_counterpart_at(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+) -> Vec<Location> {
+    let targets = definition_at(db, file, offset);
+    targets
+        .iter()
+        .flat_map(|target| declaration_navigation::counterpart(db, target, target.is_stub))
+        .collect()
+}
 /// Go to Declaration: definition(s) of the symbol at `offset`.
 pub fn definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Location> {
+    declaration_navigation::definition_at(db, file, offset, false)
+}
+fn definition_at_ordinary(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Location> {
     let offset = crate::clamp_offset(file, offset);
     let inf = Inferer::new(db);
     let Some(tok) = ident_at(file, offset) else {
@@ -287,7 +315,10 @@ pub fn definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> V
         | SyntaxKind::IMPORT_ALIAS
         | SyntaxKind::GLOBAL_STMT
         | SyntaxKind::NONLOCAL_STMT
-        | SyntaxKind::MATCH_CAPTURE_PATTERN => {
+        | SyntaxKind::MATCH_CAPTURE_PATTERN
+        | SyntaxKind::TYPE_PARAM
+        | SyntaxKind::PARAM_SPEC_PARAM
+        | SyntaxKind::TYPE_VAR_TUPLE_PARAM => {
             vec![Location {
                 path: file.path.clone(),
                 range: tok.text_range(),

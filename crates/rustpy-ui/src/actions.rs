@@ -259,6 +259,7 @@ actions! {
     GoToSymbol => ("GotoSymbol", "Go to Symbol…", ["Ctrl+Alt+Shift+N"]),
     GoToLine => ("GotoLine", "Go to Line:Column…", ["Ctrl+G"]),
     GoToDeclaration => ("GotoDeclaration", "Go to Declaration or Usages", ["Ctrl+B"]),
+    GoToSourceOrStub => ("GotoSourceOrStub", "Go to Source / Stub", []),
     GoToTypeDeclaration => ("GotoTypeDeclaration", "Go to Type Declaration", ["Ctrl+Shift+B"]),
     GoToTest => ("GotoTest", "Go to Test", ["Ctrl+Shift+T"]),
     FileStructure => ("FileStructurePopup", "File Structure", ["Ctrl+F12"]),
