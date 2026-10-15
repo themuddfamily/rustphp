@@ -9152,7 +9152,7 @@ impl IdeApp {
                     .as_ref()
                     .map(|p| p.root.clone())
                     .unwrap_or_default();
-                self.db_panel.set_database_execution_allowed(!self.safe_mode);
+                self.db_panel.set_database_execution_allowed(!self.project_safe_mode());
                 let events = self.db_panel.ui(ui, &theme, mono, &root);
                 for ev in events {
                     match ev {
@@ -11054,6 +11054,7 @@ impl eframe::App for IdeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if !self.coordinated_quit_active() && !self.coordinated_quit_committed { self.refresh_project_trust(); }
         self.web_preview_begin_frame(ui.ctx());
         self.poll_vcs_mappings(ui.ctx());
         self.poll_other_vcs(ui.ctx());
@@ -11178,7 +11179,7 @@ impl eframe::App for IdeApp {
         self.poll_interpreters();
         self.poll_background(&ctx);
         self.poll_data_files(&ctx);
-        self.db_panel.set_database_execution_allowed(!self.safe_mode);
+        self.db_panel.set_database_execution_allowed(!self.project_safe_mode());
         self.db_panel.poll_database();
         if self.diagram_panel.poll_capture() { ctx.request_repaint_after(std::time::Duration::from_millis(80)); }
         if self.db_panel.database_has_owners() { ctx.request_repaint_after(std::time::Duration::from_millis(50)); }
@@ -11741,6 +11742,8 @@ impl eframe::App for IdeApp {
             }
         }
         if self.exit_requested {
+            self.stop_all_settings_sync();
+            self.poll_settings_sync_retirement(&ctx);
             let vault_retirement = self.network_security_retire(&ctx).and_then(|pending| {
                 if !pending { self.finish_network_security_persistence()?; }
                 Ok(pending)
@@ -11784,6 +11787,8 @@ impl eframe::App for IdeApp {
                 || diagnostic_capture_pending
                 || diagram_pending
                 || diagnostic_export_pending
+                || self.settings_sync_busy()
+                || self.network_security_pending()
                 || self.update_transfer_state().is_some()
                 || self.deploy.is_busy()
                 || self.data_files.busy()

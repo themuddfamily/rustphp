@@ -167,7 +167,7 @@ impl IdeApp {
             jobs.push((
                 worker.id() * 2,
                 "Settings Sync".into(),
-                format!("{}:{}", worker.id(), worker.progress().1),
+                format!("worker:{}", worker.id()),
             ));
         }
         jobs
@@ -188,6 +188,9 @@ impl IdeApp {
             }
         }
         false
+    }
+    pub(super) fn stop_all_settings_sync(&mut self) {
+        for (id, _, _) in self.settings_sync_pending() { self.stop_settings_sync(id); }
     }
     pub(crate) fn settings_sync_busy(&self) -> bool {
         self.settings_sync.worker.is_some() || self.settings_sync.git.is_busy()

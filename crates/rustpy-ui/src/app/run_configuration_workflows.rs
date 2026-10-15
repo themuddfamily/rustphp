@@ -538,6 +538,9 @@ impl IdeApp {
         if !cfg.workflow.activate_window && !cfg.workflow.focus_window {
             self.bottom = previous;
         }
+        if cfg.workflow.activate_window || cfg.workflow.focus_window {
+            if let Some(tool) = self.bottom { self.reveal_tool_window_content(layout::ToolRef::Bottom(tool)); }
+        }
         if cfg.workflow.focus_window {
             if self.bottom == Some(BottomTool::Run) {
                 self.run_panel.request_console_focus();

@@ -146,6 +146,9 @@ impl IdeApp {
             };
         }
         if self.coordinated_quit.as_ref().is_some_and(|quit| quit.transaction == transaction) {
+            if self.settings_sync_busy() {
+                return QuitProgress::PendingPersistence {message:"Finishing the cancelled settings operation…".into()};
+            }
             let retirement = self.network_security_retire_poll().and_then(|pending| {
                 if !pending && self.coordinated_quit.as_ref().is_some_and(|quit| quit.guard.is_none()) {
                     self.finish_network_security_persistence()?;
@@ -417,6 +420,7 @@ impl IdeApp {
         }
         self.validate_coordinated_quit(transaction, guard)?;
         if self.network_security_pending() { return Err("Password-store operations must finish before Quit commits".into()); }
+        if self.settings_sync_busy() { return Err("Settings synchronization must finish before Quit commits".into()); }
         verify_checkpoint(transaction, guard)?;
         self.validate_coordinated_quit(transaction, guard)?;
         self.coordinated_quit_committed = true;
@@ -451,6 +455,10 @@ impl IdeApp {
         // Ordinary shortcut dispatch is bypassed while this modal owns input.
         // Cancel must not revive a Shift tap from before the consent prompt.
         self.search_everywhere_gesture.reset();
+        if self.settings_sync_busy() {
+            self.stop_all_settings_sync();
+            self.poll_settings_sync_retirement(ctx);
+        }
         if self.coordinated_quit_committed {
             self.poll_branch_workspace_jobs(ctx);
             self.poll_data_files(ctx);
@@ -474,6 +482,7 @@ impl IdeApp {
                 || diagnostic_capture_pending
                 || diagram_pending
                 || diagnostic_export_pending
+                || self.settings_sync_busy()
                 || self.data_files.busy()
                 || self.db_panel.database_has_owners()
                 || self.github.busy()
@@ -678,6 +687,7 @@ impl IdeApp {
         }
         labels.extend(self.notebook_process_labels());
         labels.extend(self.database_process_labels());
+        labels.extend(self.settings_sync_pending().into_iter().map(|(_,name,_)|name));
         if self.diagram_panel.capture_owner().is_some() { labels.push("Diagram model capture".into()); }
         if let Some((_, title)) = self.ide_capture_owner() { labels.push(title); }
         if self.diagnostic_export.stamp().is_some() { labels.push("Collecting diagnostic data (must finish before exit)".into()); }
@@ -742,7 +752,7 @@ impl IdeApp {
                             ),
                             (
                                 self.git_panel.branch_workspace.job_stamp(),
-                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner()))
+                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner(),self.settings_sync_pending()))
                             )
                         )
                     )

@@ -762,6 +762,7 @@ impl IdeApp {
         out.extend(self.deploy.pending_transfers().into_iter().map(|(_, label, _)| label));
         out.extend(self.notebook_process_labels());
         out.extend(self.database_process_labels());
+        out.extend(self.settings_sync_pending().into_iter().map(|(_, name, _)|name));
         if self.diagram_panel.capture_owner().is_some() { out.push("Diagram model capture".into()); }
         if let Some((_, title)) = self.ide_capture_owner() { out.push(title); }
         if self.diagnostic_export.stamp().is_some() { out.push("Collecting diagnostic data (must finish before exit)".into()); }
@@ -990,6 +991,7 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        self.stop_all_settings_sync();
         self.stop_ide_capture(None);
         self.diagram_panel.cancel_capture();
         self.db_panel.stop_all_database();

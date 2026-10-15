@@ -51,6 +51,7 @@ pub enum ServiceId {
     Tests(u64),
     Database(String),
     DatabaseSession(u64),
+    SettingsSync(u64, String),
     Notebook(u64),
     Console(u64),
     Terminal(u64),
