@@ -12,6 +12,7 @@ rustpy-core.workspace = true
 rustpy-project.workspace = true
 rustpy-settings.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 rustpy-syntax.workspace = true
 rustpy-semantic.workspace = true
 rustpy-format.workspace = true

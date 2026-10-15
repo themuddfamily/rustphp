@@ -146,6 +146,7 @@ impl IdeApp {
                 max_line_length: inputs.inspections.max_line_length,
                 style: inputs.inspections.style.clone(),
                 structural_rules: inputs.inspections.structural_rules.clone(),
+                framework: inputs.inspections.framework.clone(),
                 python_version: inputs.inspections.python_version,
                 project_symbols: inputs.inspections.project_symbols.clone(),
                 missing_docstrings: true,

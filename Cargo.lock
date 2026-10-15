@@ -3707,6 +3707,7 @@ dependencies = [
  "serde_json",
  "smol_str 0.3.6",
  "tempdir",
+ "toml",
 ]
 
 [[package]]
@@ -4016,6 +4017,7 @@ dependencies = [
  "libc",
  "log",
  "rustpy-core",
+ "rustpy-net",
  "rustpy-settings",
  "serde",
  "serde_json",

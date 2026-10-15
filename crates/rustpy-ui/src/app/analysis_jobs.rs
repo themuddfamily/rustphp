@@ -10,8 +10,8 @@
 //! holds at most [`CACHE_CAPACITY`] results and [`CACHE_BYTES`] retained bytes
 //! (least recently used first out).
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Weak;
 use std::time::Instant;
@@ -68,6 +68,7 @@ impl AnalysisInputs {
             max_line_length,
             style,
             structural_rules,
+            framework,
             pep8,
             unused_imports,
             unused_variables,
@@ -86,6 +87,7 @@ impl AnalysisInputs {
         let mut h = DefaultHasher::new();
         policy.hash(&mut h);
         style.hash(&mut h);
+        framework.hash(&mut h);
         rustpy_search::structural::library_key(structural_rules.as_ref()).hash(&mut h);
         (
             max_line_length,
@@ -172,8 +174,26 @@ pub(super) fn analyze_file(
     use rustpy_analysis::file_analysis::{
         self, DictionaryActionPolicy, FileAnalysisOptions, StubSupplementPolicy,
     };
+    let mut inspection_options = inputs.inspections.clone();
+    if let (Some(root), Some(interpreter)) = (
+        &inputs.inspections.framework.root,
+        &inputs.inspections.framework.interpreter,
+    ) {
+        let catalog = rustpy_project::framework_catalog::capture(
+            root,
+            interpreter,
+            analysis.revision_excluding(std::path::Path::new("<framework>")),
+            &file.path,
+            inputs.inspections.framework.trusted,
+            token,
+        );
+        let mut framework = (*inputs.inspections.framework).clone();
+        apply_framework_catalog(&mut framework, catalog);
+        inspection_options.framework = Arc::new(framework);
+    }
+    token.check()?;
     let options = FileAnalysisOptions {
-        inspections: &inputs.inspections,
+        inspections: &inspection_options,
         grammar: inputs.grammar,
         dictionary: inputs.dictionary.as_deref(),
         stub_supplements: StubSupplementPolicy::Include,
@@ -542,7 +562,16 @@ impl AnalysisScheduler {
                         2 * std::mem::size_of::<(CacheKey, Arc<FileAnalysis>, u64, usize)>(),
                     );
                 self.cache.insert_weighted(job.key, r.clone(), bytes);
-                log::debug!("analysis of {} took {ms} ms ({} problems, {} hints; {} runs, {} cache hits, {} cached, {} retained bytes)", job.path.display(), r.diagnostics.len(), r.inlay_hints.len(), self.runs, self.cache_hits, self.cached_results(), self.cache.retained_bytes());
+                log::debug!(
+                    "analysis of {} took {ms} ms ({} problems, {} hints; {} runs, {} cache hits, {} cached, {} retained bytes)",
+                    job.path.display(),
+                    r.diagnostics.len(),
+                    r.inlay_hints.len(),
+                    self.runs,
+                    self.cache_hits,
+                    self.cached_results(),
+                    self.cache.retained_bytes()
+                );
                 Some((job.path, job.version, r))
             }
             Err(TaskError::Cancelled) => {
@@ -566,13 +595,53 @@ impl IdeApp {
     /// Inputs of the active editor's analysis from the settings.
     pub(super) fn analysis_inputs(&self) -> AnalysisInputs {
         let s = &self.settings;
+        let interpreter = self
+            .project
+            .as_ref()
+            .and_then(|p| p.interpreter.as_ref())
+            .map(|i| i.path.clone());
+        let (installed, vulnerabilities) = self
+            .packages_panel
+            .inspection_snapshot(interpreter.as_deref());
+        let policy = rustpy_analysis::inspections::infrastructure::Policy::from_settings(
+            &s.inspections.profiles,
+            self.project.as_ref().map(|p| p.root.as_path()),
+            false,
+        )
+        .ok();
+        let mut framework = rustpy_analysis::inspections::framework_tools::Inputs {
+            root: self.project.as_ref().map(|p| p.root.clone()),
+            document_policy: policy.clone(),
+            disabled: s.inspections.disabled_inspections.clone(),
+            trusted: !self.safe_mode && !self.tabs.iter().any(|t| t.state.doc.is_modified()),
+            interpreter_checked: self.project.is_some(),
+            interpreter,
+            installed,
+            vulnerabilities,
+            schemas: rustpy_project::schema_store::snapshot(),
+            copyright_template: s.copyright.enabled.then(|| s.copyright.text.clone()),
+            copyright_year: chrono::Local::now().format("%Y").to_string(),
+            copyright_user: std::env::var("USER").unwrap_or_default(),
+            ..Default::default()
+        };
+        if framework.trusted {
+            if let (Some(root), Some(interpreter), Some(project)) =
+                (&framework.root, &framework.interpreter, &self.project)
+            {
+                let catalog = rustpy_project::framework_catalog::cached(
+                    root,
+                    interpreter,
+                    project
+                        .analysis
+                        .revision_excluding(std::path::Path::new("<framework>")),
+                );
+                apply_framework_catalog(&mut framework, catalog);
+            }
+        }
+        let framework = Arc::new(framework);
         let inspections = InspectionOptions {
-            policy: rustpy_analysis::inspections::infrastructure::Policy::from_settings(
-                &s.inspections.profiles,
-                self.project.as_ref().map(|project| project.root.as_path()),
-                false,
-            )
-            .ok(),
+            framework,
+            policy,
             max_line_length: s.editor.right_margin,
             style: {
                 let mut style = s.inspections.style.clone();
@@ -651,6 +720,12 @@ impl IdeApp {
     /// else a background run once the typing pauses. Nothing runs in Power
     /// Save Mode or for a file in large-file mode.
     pub(super) fn schedule_analysis(&mut self, i: usize, analysis: &Arc<Analysis>, now: f64) {
+        if self.tabs.get(i).is_some_and(|t| t.state.has_data_syntax()) {
+            let inputs = self.analysis_inputs().inspections.framework;
+            if let Some(tab) = self.tabs.get_mut(i) {
+                tab.state.framework_inputs = inputs;
+            }
+        }
         if !self.analyzed_in_background(i) {
             return;
         }
@@ -948,7 +1023,11 @@ mod tests {
     fn shared_analysis_bridge_preserves_complete_legacy_ui_results() {
         const SOURCE: &str = "import re\n# a apple recieve\nlabel = 'é'\nre.compile(r'[')\nre.compile('[')\ndef f(x):\n    \"\"\"Args:\n        ghost: value\n    \"\"\"\n    return x\n";
         let dictionary = Arc::new(rustpy_spell::Dictionary::bundled());
-        for source in [SOURCE, "# noinspection PyDocstring\ndef f(x):\n    \"\"\"Args:\n        ghost: value\n    \"\"\"\n    return x\n", "# noinspection ALL\n# a apple recieve\nimport re\nre.compile(r'[')\n"] {
+        for source in [
+            SOURCE,
+            "# noinspection PyDocstring\ndef f(x):\n    \"\"\"Args:\n        ghost: value\n    \"\"\"\n    return x\n",
+            "# noinspection ALL\n# a apple recieve\nimport re\nre.compile(r'[')\n",
+        ] {
             let (db, files) = db_with(&[("fixture.py", source), ("fixture.pyi", source)]);
             for file in files {
                 for grammar in [false, true] {
@@ -958,9 +1037,22 @@ mod tests {
                             options.inspections.incorrect_docstrings = incorrect_docstrings;
                             options.grammar = grammar;
                             options.dictionary = spelling.then(|| Arc::clone(&dictionary));
-                            let expected = legacy_analyze_file(&db, &file, &options, &CancellationToken::new()).unwrap();
-                            let actual = analyze_file(&db, &file, &options, &CancellationToken::new()).unwrap();
-                            assert_eq!(actual, expected, "{} grammar={grammar} spelling={spelling} incorrect_docstrings={incorrect_docstrings}", file.path.display());
+                            let expected = legacy_analyze_file(
+                                &db,
+                                &file,
+                                &options,
+                                &CancellationToken::new(),
+                            )
+                            .unwrap();
+                            let actual =
+                                analyze_file(&db, &file, &options, &CancellationToken::new())
+                                    .unwrap();
+                            assert_eq!(
+                                actual,
+                                expected,
+                                "{} grammar={grammar} spelling={spelling} incorrect_docstrings={incorrect_docstrings}",
+                                file.path.display()
+                            );
                         }
                     }
                 }
@@ -998,9 +1090,10 @@ mod tests {
             spelling_diagnostics(&typos),
             legacy_spelling_diagnostics(&typos)
         );
-        assert!(spelling_diagnostics(&typos).1.iter().all(|(_, f)| f
-            .last()
-            .is_some_and(|q| q.title.starts_with("Save '") && q.edits.is_empty())));
+        assert!(spelling_diagnostics(&typos).1.iter().all(|(_, f)| {
+            f.last()
+                .is_some_and(|q| q.title.starts_with("Save '") && q.edits.is_empty())
+        }));
     }
     #[test]
     fn quick_fixes_apply_only_to_the_text_they_were_computed_for() {
@@ -1071,10 +1164,12 @@ mod tests {
             "{:?}",
             direct.diagnostics
         );
-        assert!(direct
-            .diagnostics
-            .iter()
-            .any(|d| d.message.contains("missing_name")));
+        assert!(
+            direct
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("missing_name"))
+        );
         assert!(
             direct
                 .quick_fixes
@@ -1422,4 +1517,20 @@ mod tests {
         assert_eq!(id, id.clone());
         assert_ne!(id, SharedId::of(&others[0]));
     }
+}
+
+fn apply_framework_catalog(
+    inputs: &mut rustpy_analysis::inspections::framework_tools::Inputs,
+    catalog: rustpy_project::framework_catalog::Catalog,
+) {
+    inputs.django_complete = catalog.django_complete;
+    inputs.template_tags = catalog.tags;
+    inputs.template_libraries = catalog.libraries;
+    inputs.template_filters = catalog.filters;
+    inputs.url_names = catalog.urls;
+    inputs.settings_keys = catalog.settings;
+    inputs.pending_migrations = catalog.migrations;
+    inputs.model_issues = catalog.model_issues;
+    inputs.plugin_fixtures.extend(catalog.fixtures);
+    inputs.fixtures_complete |= catalog.fixtures_complete;
 }

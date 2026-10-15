@@ -14,6 +14,7 @@ mod install_tests;
 mod naming;
 mod references_names;
 mod security;
+pub mod framework_tools;
 mod smells;
 mod structural_search;
 mod style;
@@ -87,6 +88,8 @@ pub struct InspectionOptions {
     pub type_checker: bool,
     /// `PySecurity*` weak warnings.
     pub security: bool,
+    /// Captured project/interpreter/package state; no processes run during inspection.
+    pub framework: Arc<framework_tools::Inputs>,
     /// Python version compatibility and Python 2 syntax (`PyCompatibility`).
     pub compatibility: bool,
     /// Code smells: redeclarations, unreachable code, mutable defaults, … .
@@ -120,6 +123,7 @@ impl Default for InspectionOptions {
             project_symbols: Arc::default(),
             type_checker: true,
             security: true,
+            framework: Arc::default(),
             compatibility: true,
             code_smells: true,
             naming: true,
@@ -334,6 +338,7 @@ pub fn inspect_cancellable(
         token.check()?;
         security::run(&inf, file, opts, &mut sink);
     }
+    framework_tools::run(&inf, file, opts, &mut sink);
     if opts.naming {
         token.check()?;
         naming::run(&inf, file, &style::settings(opts), &mut sink);

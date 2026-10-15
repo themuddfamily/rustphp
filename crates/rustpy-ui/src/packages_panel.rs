@@ -100,6 +100,45 @@ impl PackagesPanel {
         self.failure.take()
     }
 
+    /// Immutable, interpreter-bound inspection inputs. Never probe or refresh here.
+    pub(crate) fn inspection_snapshot(
+        &self,
+        interpreter: Option<&std::path::Path>,
+    ) -> (Option<Vec<(String, String)>>, Vec<(String, String, String)>) {
+        if interpreter.is_none()
+            || self.loaded_for.as_deref() != interpreter
+            || self.installed_rx.is_some()
+            || self.error.is_some()
+        {
+            return (None, Vec::new());
+        }
+        let mut installed = self
+            .installed
+            .iter()
+            .map(|p| (p.name.clone(), p.version.clone()))
+            .collect::<Vec<_>>();
+        installed.sort();
+        let mut advisories = Vec::new();
+        for package in &self.installed {
+            if let Some(vulnerabilities) = self
+                .vulns
+                .get(&rustpy_packages::normalize_name(&package.name))
+            {
+                for vulnerability in vulnerabilities {
+                    if vulnerability.affects(&package.version) {
+                        advisories.push((
+                            package.name.clone(),
+                            package.version.clone(),
+                            vulnerability.id.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+        advisories.sort();
+        (Some(installed), advisories)
+    }
+
     pub fn installed(&self) -> &[InstalledPackage] {
         &self.installed
     }

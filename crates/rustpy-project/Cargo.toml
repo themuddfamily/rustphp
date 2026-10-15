@@ -8,6 +8,7 @@ description = "RustPy IDE: project model, interpreter discovery and run configur
 
 [dependencies]
 rustpy-core.workspace = true
+rustpy-net.workspace = true
 ignore.workspace = true
 crossbeam-channel.workspace = true
 rustpy-settings.workspace = true
