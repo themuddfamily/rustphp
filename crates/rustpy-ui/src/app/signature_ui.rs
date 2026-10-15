@@ -333,21 +333,36 @@ mod tests {
         let context = egui::Context::default();
         crate::theme::install_fonts(&context);
         let mut state = Some(state);
-        let output = context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1400.0, 1000.0),
-                )),
-                ..Default::default()
-            },
-            |context| {
-                let context = context.ctx();
-                if let Some(state) = state.take() {
-                    app.draw_change_signature(context, state);
-                }
-            },
-        );
+        let mut shapes = Vec::new();
+        // Render the retained dialog after its invisible Area sizing frame.
+        for pass in 0..2 {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 1000.0),
+                    )),
+                    ..Default::default()
+                },
+                |context| {
+                    let context = context.ctx();
+                    if let Some(state) = state.take() {
+                        app.draw_change_signature(context, state);
+                    }
+                },
+            );
+            shapes = std::mem::take(&mut output.shapes);
+            output.drop_without_applying_deltas();
+            if pass == 0 {
+                let Dialog::ChangeSignature(retained) =
+                    std::mem::replace(&mut app.dialog, Dialog::None)
+                else {
+                    panic!("signature dialog disappeared during its sizing frame")
+                };
+                assert_eq!(retained.path, path);
+                state = Some(retained);
+            }
+        }
         for label in [
             "Annotation",
             "Existing calls",
@@ -355,9 +370,8 @@ mod tests {
             "Propagate to overriding methods and their calls",
             "Preview",
         ] {
-            assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains(label))),"missing {label}");
+            assert!(shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains(label))),"missing {label}");
         }
-        output.drop_without_applying_deltas();
         assert_eq!(std::fs::read_to_string(path).unwrap(), text);
     }
 }

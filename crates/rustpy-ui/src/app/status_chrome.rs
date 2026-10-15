@@ -601,13 +601,17 @@ mod tests {
         let font_size = app.settings.editor.font_size;
         let ctx = egui::Context::default();
         app.handle_action(Action::ZoomIdeIn, &ctx);
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.chrome_frame_start(ui.ctx())
-        });
+        // chrome_frame_start requests egui's deferred zoom update; the next
+        // pass applies it. Both are actual frames, with no renderer in this test.
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.chrome_frame_start(ui.ctx())
+            })
+            .drop_without_applying_deltas();
+        }
         assert!((ctx.zoom_factor() - 1.1).abs() < 0.001);
         assert_eq!(app.settings.editor.font_size, font_size);
         assert_eq!(app.tabs[index].state.doc.text(), before);
-        output.drop_without_applying_deltas();
         app.handle_action(Action::ZoomIdeReset, &ctx);
         assert_eq!(app.settings.chrome.scale, 1.0);
     }
