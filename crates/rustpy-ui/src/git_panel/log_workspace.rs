@@ -30,6 +30,10 @@ struct LogTab {
     selected: Option<String>,
 }
 pub struct Workspace {
+    saved_preferences: String,
+    project_root: PathBuf,
+    job_root: PathBuf,
+    job_project: PathBuf,
     last_selected: Option<String>,
     scroll_to: Option<String>,
     indexed_root: PathBuf,
@@ -78,6 +82,10 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
+            saved_preferences: String::new(),
+            project_root: PathBuf::new(),
+            job_root: PathBuf::new(),
+            job_project: PathBuf::new(),
             last_selected: None,
             scroll_to: None,
             indexed_root: PathBuf::new(),
@@ -128,7 +136,104 @@ impl Default for Workspace {
         }
     }
 }
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Preferences {
+    compact: bool,
+    long_edges: bool,
+    tags: bool,
+    root_names: bool,
+    relative_dates: bool,
+    columns: [bool; 4],
+    collapsed: bool,
+    branches_visible: bool,
+    group_files: bool,
+    issue_pattern: String,
+    issue_url: String,
+    highlight: usize,
+    regex: bool,
+    case_sensitive: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self::from_workspace(&Workspace::default())
+    }
+}
+impl Preferences {
+    fn from_workspace(w: &Workspace) -> Self {
+        Self {
+            compact: w.compact,
+            long_edges: w.long_edges,
+            tags: w.tags,
+            root_names: w.root_names,
+            relative_dates: w.relative_dates,
+            columns: w.columns,
+            collapsed: w.collapsed,
+            branches_visible: w.branches_visible,
+            group_files: w.group_files,
+            issue_pattern: w.issue_pattern.clone(),
+            issue_url: w.issue_url.clone(),
+            highlight: w.highlight,
+            regex: w.regex,
+            case_sensitive: w.case_sensitive,
+        }
+    }
+    fn apply(self, w: &mut Workspace) {
+        w.compact = self.compact;
+        w.long_edges = self.long_edges;
+        w.tags = self.tags;
+        w.root_names = self.root_names;
+        w.relative_dates = self.relative_dates;
+        w.columns = self.columns;
+        w.collapsed = self.collapsed;
+        w.branches_visible = self.branches_visible;
+        w.group_files = self.group_files;
+        w.issue_pattern = self.issue_pattern;
+        w.issue_url = self.issue_url;
+        w.highlight = self.highlight.min(4);
+        w.regex = self.regex;
+        w.case_sensitive = self.case_sensitive;
+    }
+}
+fn preferences_path(root: &Path) -> PathBuf {
+    let hash = root
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(14695981039346656037u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(1099511628211)
+        });
+    rustpy_settings::Settings::config_dir()
+        .join("git-log")
+        .join(format!("{hash:016x}.json"))
+}
 impl Workspace {
+    fn load_preferences(&mut self, root: &Path) {
+        if let Ok(bytes) = std::fs::read(preferences_path(root)) {
+            if let Ok(preferences) = serde_json::from_slice::<Preferences>(&bytes) {
+                preferences.apply(self);
+            }
+        }
+        self.saved_preferences =
+            serde_json::to_string(&Preferences::from_workspace(self)).unwrap_or_default();
+    }
+    fn save_preferences(&mut self) {
+        let Ok(text) = serde_json::to_string(&Preferences::from_workspace(self)) else {
+            return;
+        };
+        if text == self.saved_preferences {
+            return;
+        }
+        let path = preferences_path(&self.project_root);
+        if let Some(parent) = path.parent() {
+            if std::fs::create_dir_all(parent).is_err() {
+                return;
+            }
+        }
+        if std::fs::write(path, &text).is_ok() {
+            self.saved_preferences = text;
+        }
+    }
     pub fn take_scroll(&mut self, id: &str) -> bool {
         if self.scroll_to.as_deref() == Some(id) {
             self.scroll_to = None;
@@ -578,6 +683,26 @@ impl Workspace {
     }
 }
 impl GitPanel {
+    pub fn cancel_log_project(&mut self) {
+        let mut job = self.log_workspace.job.take();
+        if let Some(job) = &mut job {
+            job.stop();
+        }
+        let job_root = self.log_workspace.job_root.clone();
+        let job_project = self.log_workspace.job_project.clone();
+        self.log_workspace = Workspace::default();
+        self.log_workspace.job = job;
+        self.log_workspace.job_root = job_root;
+        self.log_workspace.job_project = job_project;
+        self.log.clear();
+        self.graph.clear();
+        self.selected_commit = None;
+        self.selected_file = None;
+        self.commit_files.clear();
+        self.diff_text.clear();
+        self.log_filter = None;
+        self.log_query.clear();
+    }
     pub fn log_job_label(&self) -> Option<String> {
         self.log_workspace
             .job
@@ -623,6 +748,9 @@ impl GitPanel {
         let status = job.summary_line();
         self.log_workspace.job = None;
         self.log_workspace.indexed_root = PathBuf::new();
+        if self.log_workspace.project_root != self.log_workspace.job_project {
+            return Vec::new();
+        }
         vec![GitEvent::Status(status), GitEvent::FilesChanged]
     }
     pub(super) fn log_workspace_ui(
@@ -632,6 +760,10 @@ impl GitPanel {
         original: &GitRepo,
         events: &mut Vec<GitEvent>,
     ) {
+        if self.log_workspace.project_root != original.root() {
+            self.log_workspace.load_preferences(original.root());
+        }
+        self.log_workspace.project_root = original.root().to_path_buf();
         let other = self
             .log_workspace
             .active_root
@@ -1074,6 +1206,7 @@ impl GitPanel {
         self.all_branches = self.log_workspace.query.all;
         let available = !self.log_modal_active();
         ui.add_enabled_ui(available, |ui| self.log_ui(ui, theme, repo, events));
+        self.log_workspace.save_preferences();
     }
     fn log_dialogs(&mut self, ui: &mut egui::Ui, repo: &GitRepo, events: &mut Vec<GitEvent>) {
         if let Some((label, args)) = self.log_workspace.pending.clone() {
@@ -1092,7 +1225,12 @@ impl GitPanel {
                     {
                         snapshot_working_tree(repo, repo.root(), &format!("Before {label}"), true);
                         match repo.start_log_command(args) {
-                            Ok(job) => self.log_workspace.job = Some(job),
+                            Ok(job) => {
+                                self.log_workspace.job = Some(job);
+                                self.log_workspace.job_root = repo.root().to_path_buf();
+                                self.log_workspace.job_project =
+                                    self.log_workspace.project_root.clone();
+                            }
                             Err(e) => self.log_workspace.error = e.to_string(),
                         }
                         close = true;
@@ -1110,7 +1248,7 @@ impl GitPanel {
             let mut start = false;
             let mut cancel = false;
             let mut move_row = None;
-            egui::Window::new("Interactive Rebase").resizable(true).show(ui.ctx(),|ui|{ui.label("Rewrites current-branch history. Commit or stash changes first. Edit stops for manual amendments; Continue/Abort remain in Git operations.");egui::ScrollArea::vertical().max_height(400.0).show(ui,|ui|{for (n,entry) in plan.entries.iter_mut().enumerate(){ui.push_id(n,|ui|{ui.horizontal(|ui|{egui::ComboBox::from_id_salt("action").selected_text(entry.action.label()).show_ui(ui,|ui|{for action in RebaseAction::ALL{ui.selectable_value(&mut entry.action,action,action.label());}});ui.monospace(&entry.id[..8]);if ui.button("↑").clicked()&&n>0 {move_row=Some((n,n-1));}if ui.button("↓").clicked(){move_row=Some((n,n+1));}});ui.text_edit_multiline(&mut entry.message);});}});start=ui.add_enabled(can_start,egui::Button::new("Start Rebasing")).clicked();cancel=ui.button("Cancel").clicked();});
+            egui::Window::new("Interactive Rebase").resizable(true).show(ui.ctx(),|ui|{ui.label("Rewrites current-branch history. Commit or stash changes first. Edit stops for amendments; Continue/Abort remain in Git operations.");ui.checkbox(&mut plan.preserve_merges,"Preserve merges and branch topology (--rebase-merges)");if !plan.preserve_merges {ui.label("Flatten mode omits merge commits and their merge-only resolutions; non-merge commits replay in the chosen order.");}egui::ScrollArea::vertical().max_height(400.0).show(ui,|ui|{for (n,entry) in plan.entries.iter_mut().enumerate(){ui.push_id(n,|ui|{ui.horizontal(|ui|{egui::ComboBox::from_id_salt("action").selected_text(entry.action.label()).show_ui(ui,|ui|{for action in RebaseAction::ALL{ui.selectable_value(&mut entry.action,action,action.label());}});ui.monospace(&entry.id[..8]);if ui.button("↑").clicked()&&n>0 {move_row=Some((n,n-1));}if ui.button("↓").clicked(){move_row=Some((n,n+1));}});ui.text_edit_multiline(&mut entry.message);});}});start=ui.add_enabled(can_start,egui::Button::new("Start Rebasing")).clicked();cancel=ui.button("Cancel").clicked();});
             if let Some((a, b)) = move_row {
                 if b < plan.entries.len() {
                     plan.entries.swap(a, b);
@@ -1120,6 +1258,8 @@ impl GitPanel {
                 match repo.start_log_rebase(plan) {
                     Ok(job) => {
                         self.log_workspace.job = Some(job);
+                        self.log_workspace.job_root = repo.root().to_path_buf();
+                        self.log_workspace.job_project = self.log_workspace.project_root.clone();
                         cancel = true;
                     }
                     Err(e) => self.log_workspace.error = e.to_string(),

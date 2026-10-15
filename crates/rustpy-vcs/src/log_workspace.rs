@@ -429,6 +429,7 @@ pub struct RebaseEntry {
     pub message: String,
 }
 pub struct RebasePlan {
+    pub preserve_merges: bool,
     pub base: String,
     pub original_head: String,
     pub entries: Vec<RebaseEntry>,
@@ -458,17 +459,20 @@ impl GitRepo {
         let mut entries = Vec::new();
         for id in walk {
             let c = self.repo.find_commit(id?)?;
-            anyhow::ensure!(
-                c.parent_count() <= 1,
-                "Interactive rewriting of merges is not supported; select a linear range"
-            );
             entries.push(RebaseEntry {
                 id: c.id().to_string(),
                 action: RebaseAction::Pick,
                 message: c.message().unwrap_or("").into(),
             });
         }
+        let preserve_merges = entries.iter().any(|entry| {
+            self.repo
+                .find_commit(git2::Oid::from_str(&entry.id).unwrap())
+                .map(|c| c.parent_count() > 1)
+                .unwrap_or(false)
+        });
         Ok(RebasePlan {
+            preserve_merges,
             base,
             original_head,
             entries,
@@ -514,22 +518,80 @@ impl GitRepo {
         std::fs::create_dir_all(&folder)?;
         let mut todo = String::new();
         let mut kept = false;
+        let mut previous_kept = None::<git2::Oid>;
         for (n, entry) in plan.entries.iter().enumerate() {
             let id = git2::Oid::from_str(&entry.id)?;
-            self.repo.find_commit(id)?;
+            let commit = self.repo.find_commit(id)?;
+            let parents = commit.parent_ids().collect::<Vec<_>>();
+            let merging = parents.len() > 1;
+            let combined = matches!(entry.action, RebaseAction::Squash | RebaseAction::Fixup);
             anyhow::ensure!(seen.insert(id), "Duplicate commit in rebase plan");
-            anyhow::ensure!(
-                !matches!(entry.action, RebaseAction::Squash | RebaseAction::Fixup) || kept,
-                "Squash/fixup needs a preceding commit"
-            );
-            let action = if entry.action == RebaseAction::Reword {
-                "pick"
-            } else {
-                entry.action.label()
-            };
-            todo.push_str(&format!("{action} {id}\n"));
+            anyhow::ensure!(!combined || kept, "Squash/fixup needs a preceding commit");
+            if !plan.preserve_merges && merging {
+                anyhow::ensure!(
+                    matches!(entry.action, RebaseAction::Pick | RebaseAction::Drop),
+                    "Enable Preserve merges to reword or edit a merge commit"
+                );
+                todo.push_str(&format!("drop {id}\n"));
+                continue;
+            }
+            if plan.preserve_merges {
+                for parent in &parents {
+                    anyhow::ensure!(
+                        !actual.contains(parent) || seen.contains(parent),
+                        "Preserving topology requires parents before children; disable Preserve merges to flatten and freely reorder"
+                    );
+                }
+                anyhow::ensure!(
+                    !merging || !combined,
+                    "A merge commit cannot be squashed/fixed up while preserving topology"
+                );
+                if combined {
+                    anyhow::ensure!(
+                        parents.first().copied() == previous_kept,
+                        "Squash/fixup must immediately follow its first parent when preserving topology"
+                    );
+                } else {
+                    let first = parents
+                        .first()
+                        .map(|p| {
+                            if actual.contains(p) {
+                                format!("rustpy-{p}")
+                            } else {
+                                p.to_string()
+                            }
+                        })
+                        .unwrap_or_else(|| "[new root]".into());
+                    todo.push_str(&format!("reset {first}\n"));
+                }
+            }
             if entry.action != RebaseAction::Drop {
+                if merging {
+                    todo.push_str(&format!("merge -C {id}"));
+                    for parent in parents.iter().skip(1) {
+                        todo.push(' ');
+                        todo.push_str(&if actual.contains(parent) {
+                            format!("rustpy-{parent}")
+                        } else {
+                            parent.to_string()
+                        });
+                    }
+                    todo.push('\n');
+                    if entry.action == RebaseAction::Edit {
+                        todo.push_str("break\n");
+                    }
+                } else {
+                    let action = if entry.action == RebaseAction::Reword {
+                        "pick"
+                    } else {
+                        entry.action.label()
+                    };
+                    todo.push_str(&format!("{action} {id}\n"));
+                }
                 kept = true;
+                previous_kept = Some(id);
+            } else if !plan.preserve_merges {
+                todo.push_str(&format!("drop {id}\n"));
             }
             if entry.action == RebaseAction::Reword {
                 anyhow::ensure!(!entry.message.trim().is_empty(), "Reword message is empty");
@@ -541,6 +603,17 @@ impl GitRepo {
                     shell_quote(&path.to_string_lossy().replace('\\', "/"))
                 ));
             }
+            if plan.preserve_merges {
+                if combined {
+                    if let Some(parent) = parents.first() {
+                        todo.push_str(&format!("label rustpy-{parent}\n"));
+                    }
+                }
+                todo.push_str(&format!("label rustpy-{id}\n"));
+            }
+        }
+        if plan.preserve_merges {
+            todo.push_str(&format!("reset rustpy-{}\n", plan.original_head));
         }
         let path = folder.join("todo");
         std::fs::write(&path, todo)?;
@@ -550,6 +623,11 @@ impl GitRepo {
                 "rebase".into(),
                 "--interactive".into(),
                 "--no-autosquash".into(),
+                if plan.preserve_merges {
+                    "--rebase-merges".into()
+                } else {
+                    "--no-rebase-merges".into()
+                },
                 if plan.base.is_empty() {
                     "--root".into()
                 } else {
@@ -700,5 +778,35 @@ mod tests {
             sorted.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
             vec!["merge", "main", "side", "base"]
         );
+    }
+    #[test]
+    fn interactive_plan_includes_merges_and_defaults_to_preserving_topology() {
+        let dir = tempfile::tempdir().unwrap();
+        let native = git2::Repository::init(dir.path()).unwrap();
+        let base = commit(&native, "a.py", "a=1\n", "Base");
+        let main = commit(&native, "a.py", "a=2\n", "Main");
+        let base_commit = native.find_commit(base).unwrap();
+        let main_commit = native.find_commit(main).unwrap();
+        let tree = main_commit.tree().unwrap();
+        let signature = git2::Signature::now("Ada", "ada@example.test").unwrap();
+        let side = native
+            .commit(None, &signature, &signature, "Side", &tree, &[&base_commit])
+            .unwrap();
+        let side_commit = native.find_commit(side).unwrap();
+        let merge = native
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Merge",
+                &tree,
+                &[&main_commit, &side_commit],
+            )
+            .unwrap();
+        let repo = GitRepo::discover(dir.path()).unwrap();
+        let plan = repo.log_rebase_plan(&base.to_string()).unwrap();
+        assert!(plan.preserve_merges);
+        assert_eq!(plan.entries.len(), 4);
+        assert_eq!(plan.entries.last().unwrap().id, merge.to_string());
     }
 }
