@@ -41,6 +41,7 @@ const BOTTOM: &[(BottomTool, Action)] = &[
     (BottomTool::Packages, Action::TogglePythonPackages),
     (BottomTool::Services, Action::ToggleServicesView),
     (BottomTool::Git, Action::ToggleGitView),
+    (BottomTool::Branches, Action::ToggleBranchesView),
     (BottomTool::Find, Action::ToggleFindView),
     (BottomTool::Problems, Action::ToggleProblemsView),
     (BottomTool::Todo, Action::ToggleTodoView),

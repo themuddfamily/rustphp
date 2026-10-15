@@ -16,6 +16,7 @@ use crate::theme::UiTheme;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitOp {
     Fetch,
+    BranchNetwork { root: PathBuf, label: String, args: Vec<String> },
     /// Pull / Update Project: the working tree changes.
     Pull,
     Push {
@@ -28,6 +29,7 @@ impl GitOp {
     pub fn title(&self) -> String {
         match self {
             GitOp::Fetch => "Fetching".into(),
+            GitOp::BranchNetwork { label, .. } => label.clone(),
             GitOp::Pull => "Updating project".into(),
             GitOp::Push { request, .. } => format!("Pushing to {}", request.target_label()),
         }

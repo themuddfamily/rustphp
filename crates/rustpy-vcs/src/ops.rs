@@ -324,7 +324,7 @@ impl GitRepo {
 
     // ---- diffs -------------------------------------------------------------
 
-    fn file_diffs(&self, diff: &git2::Diff<'_>) -> Vec<FileDiff> {
+    pub(crate) fn file_diffs(&self, diff: &git2::Diff<'_>) -> Vec<FileDiff> {
         let mut out = Vec::new();
         for (i, d) in diff.deltas().enumerate() {
             let new_path = d.new_file().path().map(Path::to_path_buf);

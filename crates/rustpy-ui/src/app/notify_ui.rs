@@ -309,6 +309,7 @@ impl IdeApp {
                 Some(l) => self.goto_file_line(&path, l),
                 None => self.open_file(&path),
             },
+            NotificationEvent::Action(NotificationAction::RestoreBranch { root, name, oid }) => self.handle_branch_workspace_event(crate::git_panel::branch_workspace::Event { root, command: crate::git_panel::branch_workspace::Command::Local(rustpy_vcs::branches::LocalAction::Restore { branch: name, oid }) }),
             NotificationEvent::Action(NotificationAction::RunAction(a)) => {
                 self.handle_action(a, ctx)
             }

@@ -134,6 +134,7 @@ const BOTTOM_TOOLS: &[BottomTool] = &[
     BottomTool::Todo,
     BottomTool::PythonConsole,
     BottomTool::Git,
+    BottomTool::Branches,
     BottomTool::Find,
     BottomTool::Notifications,
     BottomTool::Documentation,
@@ -714,6 +715,7 @@ impl IdeApp {
         if self.profiler_panel.is_running() {
             out.push("Profiler run".into());
         }
+        if !self.git_panel.branch_workspace.pending.is_empty(){out.push("Branch workspace operation".into());}
         if self.concurrency_panel.is_running() { out.push("Concurrency capture".into()); }
         if self.py_console.is_running() {
             out.push("Python Console".into());
@@ -931,6 +933,7 @@ impl IdeApp {
         }
         self.concurrency_panel.stop();
         self.stop_retained_measurements();
+        self.git_panel.branch_workspace.cancel_jobs();
         if self.py_console.is_running() {
             self.py_console.stop();
         }

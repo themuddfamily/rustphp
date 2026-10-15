@@ -18,6 +18,7 @@ impl IdeApp {
             self.set_status("Not a Git repository");
             return;
         };
+        let root = if let GitOp::BranchNetwork { root, .. } = &op { root.clone() } else { root };
         if let Some(running) = rustpy_vcs::running_operation(&root) {
             self.set_status(format!(
                 "{running} is running: wait for it to finish before starting another Git operation"
@@ -25,6 +26,7 @@ impl IdeApp {
             return;
         }
         let mut args: Vec<String> = match &op {
+            GitOp::BranchNetwork { args, .. } => args.clone(),
             GitOp::Fetch => vec![
                 "fetch".into(),
                 "--all".into(),
@@ -189,6 +191,7 @@ impl IdeApp {
                 format!("Project updated: {last}")
             }
             GitOp::Pull => failure("Update"),
+            GitOp::BranchNetwork { label, .. } => if done.success { format!("{label}: done") } else { failure(label) },
             GitOp::Push { request, commits } => {
                 rustpy_vcs::push_result_message(request, done.success, &done.output, *commits)
             }

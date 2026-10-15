@@ -400,6 +400,7 @@ impl IdeApp {
         self.cancel_startup_terminal();
         self.cancel_project_tasks();
         self.cancel_interpreter_management();
+        self.git_panel.branch_workspace.cancel_jobs();
         if let Some(setup) = &mut self.pending_venv {
             setup.stop_quit_process();
         }
@@ -416,11 +417,13 @@ impl IdeApp {
         // Cancel must not revive a Shift tap from before the consent prompt.
         self.search_everywhere_gesture.reset();
         if self.coordinated_quit_committed {
+            self.poll_branch_workspace_jobs(ctx);
             self.poll_svg_previews(ctx);
             self.poll_directory_comparison(ctx);
             self.poll_native_skeletons(ctx);
             self.poll_run_workflows(ctx);
             if self.shell_defer_committed_close
+                || !self.git_panel.branch_workspace.pending.is_empty()
                 || self.svg_jobs.is_active()
                 || (self.directory_comparisons_pending() || self.native_skeletons_pending() || self.run_workflows_pending())
             {
@@ -519,6 +522,7 @@ impl IdeApp {
             .map(|session| format!("Run '{}'", session.name))
             .collect();
         if let Some(job)=self.git_panel.log_job_label(){labels.push(format!("Git Log: {job}"));}
+        if !self.git_panel.branch_workspace.pending.is_empty(){labels.push("Branch workspace operation".into());}
         if self.svg_jobs.is_active() {
             labels.push("SVG preview".into());
         }
@@ -607,7 +611,7 @@ impl IdeApp {
                     (
                         self.directory_comparison_stamps(),
                         self.native_skeleton_stamps(),
-                        (self.interpreter_management_stamps(), self.run_workflow_stamps(),self.git_panel.log_lifecycle_stamp())
+                        (self.interpreter_management_stamps(), self.run_workflow_stamps(),self.git_panel.log_lifecycle_stamp(),self.git_panel.branch_workspace.job_stamp())
                     )
                 ),
                 self.tabs

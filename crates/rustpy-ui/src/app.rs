@@ -178,6 +178,7 @@ mod project_setup;
 mod project_structure;
 mod testing_ui;
 mod concurrency_ui;
+mod branch_workspace;
 mod project_view_features;
 mod push_dialog;
 #[cfg(test)]
@@ -493,6 +494,7 @@ enum BottomTool {
     Coverage,
     Profiler,
     Concurrency,
+    Branches,
     HttpClient,
     Database,
     Diagram,
@@ -529,6 +531,7 @@ impl BottomTool {
             BottomTool::Coverage => "Coverage",
             BottomTool::Profiler => "Profiler",
             BottomTool::Concurrency => "Concurrency Diagram",
+            BottomTool::Branches => "Branches",
             BottomTool::HttpClient => "HTTP Client",
             BottomTool::Database => "Database",
             BottomTool::Diagram => "Diagram",
@@ -6390,7 +6393,9 @@ impl IdeApp {
             EditRunConfigurations => self.dialog = Dialog::RunConfigurations,
             ChooseRunConfiguration => self.open_run_chooser(false),
             ChooseDebugConfiguration => self.open_run_chooser(true),
-            ToggleGitView | VcsPopup => self.toggle_bottom(BottomTool::Git),
+            ToggleBranchesView => self.toggle_bottom(BottomTool::Branches),
+            VcsPopup => self.dialog=Dialog::Branches,
+            ToggleGitView => self.toggle_bottom(BottomTool::Git),
             // Alt+0 shows or hides the Commit view (layout.rs); Ctrl+K always shows it.
             ToggleCommitView => {
                 self.save_for_vcs();
@@ -7315,6 +7320,9 @@ impl IdeApp {
                     .strong(),
                 );
             }
+            if let Some(branch)=self.project.as_ref().and_then(|project|project.git_branch.clone()) {
+                if ui.button(format!("{branch} ▾")).on_hover_text("Git Branches").clicked(){self.dialog=Dialog::Branches;}
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let running = self.run_panel.has_running()
                     || self.debug.as_ref().is_some_and(|d| d.is_active())
@@ -7447,7 +7455,8 @@ impl IdeApp {
                     }
                 }
                 if let Some(branch) = self.project.as_ref().filter(|_| self.settings.vcs.preferences.show_status_branch).and_then(|p| p.git_branch.clone()) {
-                    let resp = ui.add(egui::Label::new(egui::RichText::new(format!("Git: {branch}")).color(theme.text)).sense(Sense::click())).on_hover_text("Git branch — click for branch operations (Alt+`)");
+                    let counts=self.project.as_ref().and_then(|project|project.git.as_ref()).and_then(GitRepo::ahead_behind).map(|(outgoing,incoming)|format!(" ↓{incoming} ↑{outgoing}")).unwrap_or_default();
+                    let resp = ui.add(egui::Label::new(egui::RichText::new(format!("Git: {branch}{counts}")).color(theme.text)).sense(Sense::click())).on_hover_text(format!("Git branch — click for branch operations (Alt+`)\n{counts} incoming/outgoing relative to upstream (last fetched state)"));
                     if resp.clicked() {
                         self.dialog = Dialog::Branches;
                     }
@@ -8706,8 +8715,10 @@ impl IdeApp {
                 if self.settings.run_console!=self.run_panel.settings {self.settings.run_console=self.run_panel.settings.clone();let _=self.settings.save();}
                 for event in events {self.handle_run_panel_event(event);}
             }
+            BottomTool::Branches => self.branch_workspace_docked_ui(ui,&theme),
             BottomTool::Git => {
                 self.vcs_roots_ui(ui);
+                self.prepare_branch_workspace();
                 let now = ui.input(|i| i.time);
                 let root = self
                     .project
@@ -8725,9 +8736,11 @@ impl IdeApp {
                     let git = self.project.as_ref().and_then(|p| p.git.as_ref());
                     self.git_panel.ui(ui, &theme, git, &root, now)
                 };
+                self.prepare_branch_workspace();
                 let mut refresh = false;
                 for ev in events {
                     match ev {
+                        GitEvent::BranchWorkspace(event) => self.handle_branch_workspace_event(event),
                         GitEvent::OpenFile(p) => self.open_file(&p),
                         GitEvent::CommitWorkspace(event) => self.commit_workspace_event(event),
                         GitEvent::ShowCommit(id) => {
@@ -11192,6 +11205,7 @@ impl eframe::App for IdeApp {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        self.poll_branch_workspace_jobs(&ctx);
         self.poll_git_jobs(&ctx);
         self.sync_inspection_highlighting();
         // Startup tasks wait for interpreter discovery, so they run with the project's Python.
@@ -11896,6 +11910,7 @@ impl eframe::App for IdeApp {
             }
             self.bottom = match tool.as_str() {
                 "git" => Some(BottomTool::Git),
+                "branches" => Some(BottomTool::Branches),
                 "run" => Some(BottomTool::Run),
                 "terminal" => Some(BottomTool::Terminal),
                 "problems" => Some(BottomTool::Problems),

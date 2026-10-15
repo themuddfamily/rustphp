@@ -3,6 +3,7 @@
 
 mod log_workspace;
 
+pub mod branch_workspace;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -146,12 +147,14 @@ fn snapshot_working_tree_in(
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum GitTab {
     LocalChanges,
+    Branches,
     Log,
     /// Git commands the IDE ran and their output.
     Console,
 }
 
 pub enum GitEvent {
+    BranchWorkspace(branch_workspace::Event),
     OpenFile(PathBuf),
     CommitWorkspace(commit_workspace::Event),
     /// Open the conflict resolver for a path.
@@ -201,6 +204,7 @@ struct PendingTag {
 pub struct GitPanel {
     pub log_workspace: log_workspace::Workspace,
     pub commit_workspace: commit_workspace::Workspace,
+    pub branch_workspace: branch_workspace::Workspace,
     accessibility_owner: bool,
     /// Grammar hints under the commit message (Settings › Inspections › Grammar).
     pub check_grammar: bool,
@@ -298,6 +302,7 @@ impl Default for GitPanel {
             focus_message: false,
             new_branch_name: String::new(),
             branch_popup: false,
+            branch_workspace: branch_workspace::Workspace::default(),
             check_grammar: true,
             grammar_policy: Ok(Default::default()),
             jobs: Vec::new(),
@@ -625,6 +630,7 @@ impl GitPanel {
     /// Supplied by the App before painting, independently of popup focus.
     pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
         self.accessibility_owner = available;
+        self.branch_workspace.menu_available = available;
     }
 
     pub fn ui(
@@ -679,6 +685,7 @@ impl GitPanel {
             {
                 self.tab = GitTab::LocalChanges;
             }
+            if ui.selectable_label(self.tab == GitTab::Branches, "Branches").clicked() { self.tab = GitTab::Branches; }
             if ui
                 .selectable_label(self.tab == GitTab::Log, "Log")
                 .clicked()
@@ -739,6 +746,7 @@ impl GitPanel {
                 }
             }
             GitTab::Log => self.log_workspace_ui(ui, theme, repo, &mut events),
+            GitTab::Branches => events.extend(self.branch_workspace.ui(ui, theme, repo, now).into_iter().map(GitEvent::BranchWorkspace)),
             GitTab::Console => self.git_jobs.console_ui(ui, theme),
         }
         self.confirm_window(ui.ctx(), theme, repo, now, &mut events);
@@ -1413,6 +1421,7 @@ impl GitPanel {
         repo: &GitRepo,
         events: &mut Vec<GitEvent>,
     ) {
+        self.branch_comparison_ui(ui, events, repo.root());
         let root = repo.root().to_path_buf();
         ui.horizontal(|ui| {
             if let Some(f) = self.log_filter.clone() {

@@ -27,6 +27,7 @@ pub mod scopes;
 pub mod sphinx;
 pub mod testing;
 pub mod concurrency;
+pub mod branches;
 pub mod style_inspections;
 pub mod tab_policy;
 pub mod tasks;
@@ -819,6 +820,7 @@ impl Default for TerminalSettings {
 #[serde(default)]
 pub struct VcsSettings {
     pub preferences: VcsPreferences,
+    pub branches: branches::BranchPreferences,
     /// Path to the git executable; empty = `git` on PATH.
     pub git_executable: String,
     pub confirm_before_push: bool,
@@ -834,6 +836,7 @@ impl Default for VcsSettings {
     fn default() -> Self {
         Self {
             preferences: VcsPreferences::default(),
+            branches: branches::BranchPreferences::default(),
             git_executable: String::new(),
             confirm_before_push: false,
             update_method: "merge".into(),

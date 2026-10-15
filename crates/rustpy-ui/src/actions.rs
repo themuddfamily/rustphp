@@ -376,6 +376,7 @@ actions! {
     ToggleDatabaseView => ("ActivateDatabaseToolWindow", "Database", []),
     RunHttpRequest => ("HttpClient.RunRequest", "Run HTTP Request at Caret", ["Ctrl+Alt+R"]),
     ToggleServicesView => ("ActivateServicesToolWindow", "Services", ["Alt+Num8"]),
+    ToggleBranchesView => ("ActivateBranchesToolWindow", "Branches", []),
     ToggleGitView => ("ActivateVersionControlToolWindow", "Git", ["Alt+Num9"]),
     ToggleTerminal => ("ActivateTerminalToolWindow", "Terminal", ["Alt+F12"]),
     TogglePythonConsole => ("ActivatePythonConsoleToolWindow", "Python Console", []),

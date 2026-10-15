@@ -49,6 +49,7 @@ impl NotificationKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum NotificationAction {
     RetrySetupWorkspace,
+    RestoreBranch { root: PathBuf, name: String, oid: String },
     /// Open a file (at a 0-based line).
     OpenFile(PathBuf, Option<usize>),
     RunAction(Action),

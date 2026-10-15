@@ -19,6 +19,7 @@ impl IdeApp {
             tab.and_then(|tab| tab.state.path.as_deref()),
             file.as_deref(),
         );
+        let title = match self.project.as_ref().and_then(|project|project.git_branch.as_deref()) { Some(branch) => format!("{title} [{branch}]"), None => title };
         if self.window_title != title {
             self.window_title = title.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));

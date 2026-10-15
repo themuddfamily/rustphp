@@ -26,29 +26,15 @@ pub(super) struct UpdateDialog {
 }
 
 /// What the Branches popup asked for in a frame.
-enum BranchOp {
-    Create(String),
+pub(super) enum BranchOp {
     Checkout(String),
     CheckoutRemote(String),
     SmartCheckout(String),
-    NewBranchFrom {
-        start: String,
-        name: String,
-        checkout: bool,
-    },
-    Merge(String),
     Rebase(String),
     Pull {
         remote_ref: String,
         method: UpdateMethod,
     },
-    Compare(String),
-    Delete(String),
-    Rename {
-        old: String,
-        new: String,
-    },
-    DeleteTag(String),
 }
 
 /// Status line for an update, pull or rebase.
@@ -170,8 +156,8 @@ fn in_commit(panel: &crate::git_panel::GitPanel, paths: &[PathBuf]) -> Vec<PathB
 }
 
 /// Status line for a checkout refused because of local files. Smart Checkout is
-/// offered (`blocked`) for local changes to tracked files; untracked files the
-/// branch would overwrite are named instead, as they are never stashed.
+/// offered for tracked changes. Untracked blockers are named too; the branch
+/// workspace can shelve them losslessly or offer an explicit force checkout.
 fn refused_checkout(
     git: &GitRepo,
     name: &str,
@@ -179,7 +165,10 @@ fn refused_checkout(
     changes_message: String,
 ) -> String {
     match git.checkout_blockers(name) {
-        Ok(b) if !b.untracked.is_empty() => b.untracked_message(git.root(), name),
+        Ok(b) if !b.untracked.is_empty() => {
+            *blocked = Some(name.into());
+            b.untracked_message(git.root(), name)
+        }
         _ => {
             *blocked = Some(name.to_string());
             changes_message
@@ -193,38 +182,17 @@ fn short_error(e: &anyhow::Error) -> String {
 }
 
 impl BranchOp {
-    /// The Local History label of the snapshot taken before an operation that
-    /// rewrites files in the working tree (pulls snapshot on their worker).
     fn history_label(&self) -> Option<&'static str> {
         match self {
-            BranchOp::Checkout(_)
-            | BranchOp::CheckoutRemote(_)
-            | BranchOp::SmartCheckout(_)
-            | BranchOp::NewBranchFrom { checkout: true, .. } => Some("Before checkout"),
-            BranchOp::Merge(_) => Some("Before merge"),
-            BranchOp::Rebase(_) => Some("Before rebase"),
-            _ => None,
+            Self::Checkout(_) | Self::CheckoutRemote(_) | Self::SmartCheckout(_) => {
+                Some("Before checkout")
+            }
+            Self::Rebase(_) => Some("Before rebase"),
+            Self::Pull { .. } => None, // Pull snapshots on its reserved worker.
         }
     }
-
-    /// Whether the operation rewrites files in the working tree, so the editors
-    /// must be saved first: a checkout must see unsaved edits (Smart Checkout
-    /// keeps them) and must not leave buffers of the previous branch behind.
     fn changes_files(&self) -> bool {
-        match self {
-            BranchOp::Checkout(_)
-            | BranchOp::CheckoutRemote(_)
-            | BranchOp::SmartCheckout(_)
-            | BranchOp::Merge(_)
-            | BranchOp::Rebase(_)
-            | BranchOp::Pull { .. } => true,
-            BranchOp::NewBranchFrom { checkout, .. } => *checkout,
-            BranchOp::Create(_)
-            | BranchOp::Compare(_)
-            | BranchOp::Delete(_)
-            | BranchOp::Rename { .. }
-            | BranchOp::DeleteTag(_) => false,
-        }
+        true
     }
 }
 
@@ -683,194 +651,14 @@ impl IdeApp {
         }
     }
 
-    /// The Git Branches popup.
+    /// The popup and the docked Branches tab share the same tree and commands.
     pub(super) fn branches_dialog(&mut self, ctx: &egui::Context) {
-        let menu_available = self.component_menu_owner_available(true);
-        if !menu_available {
-            return;
-        }
-        let mut open = true;
-        let theme = self.theme.clone();
-        let mut op: Option<BranchOp> = None;
-        let mut cancel_prompt = false;
-        egui::Window::new("Git Branches").collapsible(false).resizable(true).default_width(380.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-            let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else {
-                ui.label("Not a Git repository");
-                return;
-            };
-            let gp = &mut self.git_panel;
-            ui.horizontal(|ui| {
-                // The name field has the keyboard (like the popup's field in PyCharm) and Enter in it creates the branch.
-                let field = ui.add(egui::TextEdit::singleline(&mut gp.new_branch_name).hint_text("New branch name").desired_width(220.0));
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if !enter && gp.branch_from.is_none() && ui.memory(|m| m.focused().is_none()) {
-                    field.request_focus();
-                }
-                let named = !gp.new_branch_name.trim().is_empty();
-                if ui.add_enabled(named, egui::Button::new("Create & Checkout")).clicked() || (enter && named) {
-                    op = Some(BranchOp::Create(gp.new_branch_name.trim().to_string()));
-                }
-            });
-            if let Some(target) = gp.blocked_checkout.clone() {
-                egui::Frame::new().fill(theme.hover_bg).inner_margin(egui::Margin::same(6)).corner_radius(3).show(ui, |ui| {
-                    ui.label(egui::RichText::new(format!("Your local changes would be overwritten by checking out '{target}'.")).color(theme.warning));
-                    ui.horizontal(|ui| {
-                        if ui.button("Smart Checkout").on_hover_text("Stash the changes, check out, and re-apply them").clicked() {
-                            op = Some(BranchOp::SmartCheckout(target.clone()));
-                        }
-                        if ui.button("Don't Checkout").clicked() {
-                            cancel_prompt = true;
-                        }
-                    });
-                });
-            }
-            if let Some((start, name, checkout)) = gp.branch_from.as_mut() {
-                egui::Frame::new().fill(theme.hover_bg).inner_margin(egui::Margin::same(6)).corner_radius(3).show(ui, |ui| {
-                    ui.label(egui::RichText::new(format!("New branch from '{start}'")).strong());
-                    ui.horizontal(|ui| {
-                        let resp = ui.add(egui::TextEdit::singleline(name).hint_text("Branch name").desired_width(200.0));
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
-                            op = Some(BranchOp::NewBranchFrom { start: start.clone(), name: name.trim().to_string(), checkout: *checkout });
-                        }
-                        ui.checkbox(checkout, "Checkout");
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Create")).clicked() {
-                            op = Some(BranchOp::NewBranchFrom { start: start.clone(), name: name.trim().to_string(), checkout: *checkout });
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel_prompt = true;
-                        }
-                    });
-                });
-            }
-            ui.separator();
-            let branches = git.branches();
-            let (local, remote): (Vec<_>, Vec<_>) = branches.into_iter().partition(|b| !b.is_remote);
-            egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
-                ui.label(egui::RichText::new("Local Branches").strong().color(theme.text_dim));
-                for b in &local {
-                    // "•" as in other current-item lists ("●" is missing from the UI font).
-                    let text = if b.is_current { format!("• {}", b.name) } else { format!("   {}", b.name) };
-                    let resp = ui.push_id(("local-git-branch", git.root(), &b.name), |ui| ui
-                        .horizontal(|ui| {
-                            let r = ui.selectable_label(b.is_current, egui::RichText::new(text).color(theme.text));
-                            if let Some(up) = &b.upstream {
-                                ui.label(egui::RichText::new(format!("tracks {up}")).color(theme.text_dim).small());
-                            }
-                            r
-                        })
-                        .inner).inner;
-                    if resp.clicked() && !b.is_current {
-                        op = Some(BranchOp::Checkout(b.name.clone()));
-                    }
-                    let authority = egui::Id::new((git.root(), "local", &b.name, b.is_current, &b.upstream));
-                    crate::a11y::bound_keyboard_context_menu(&resp, menu_available, authority).show(|ui| {
-                        if !b.is_current && ui.button("Checkout").clicked() {
-                            op = Some(BranchOp::Checkout(b.name.clone()));
-                            ui.close();
-                        }
-                        if ui.button(format!("New Branch from '{}'…", b.name)).clicked() {
-                            gp.branch_from = Some((b.name.clone(), String::new(), true));
-                            ui.close();
-                        }
-                        if !b.is_current {
-                            if ui.button(format!("Merge '{}' into current", b.name)).clicked() {
-                                op = Some(BranchOp::Merge(b.name.clone()));
-                                ui.close();
-                            }
-                            if ui.button(format!("Rebase current onto '{}'", b.name)).clicked() {
-                                op = Some(BranchOp::Rebase(b.name.clone()));
-                                ui.close();
-                            }
-                            if ui.button("Compare with current").clicked() {
-                                op = Some(BranchOp::Compare(b.name.clone()));
-                                ui.close();
-                            }
-                            if ui.button("Delete").clicked() {
-                                op = Some(BranchOp::Delete(b.name.clone()));
-                                ui.close();
-                            }
-                        }
-                        if ui.button("Rename to the name typed above").clicked() {
-                            op = Some(BranchOp::Rename { old: b.name.clone(), new: gp.new_branch_name.trim().to_string() });
-                            ui.close();
-                        }
-                    });
-                }
-                let tags = git.tags().unwrap_or_default();
-                if !tags.is_empty() {
-                    ui.label(egui::RichText::new("Tags").strong().color(theme.text_dim));
-                    for (name, target) in &tags {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!("   {name}")).color(theme.text));
-                            ui.label(egui::RichText::new(target).color(theme.text_dim).small());
-                            if ui.small_button("×").on_hover_text("Delete tag").clicked() {
-                                op = Some(BranchOp::DeleteTag(name.clone()));
-                            }
-                        });
-                    }
-                }
-                if !remote.is_empty() {
-                    ui.label(egui::RichText::new("Remote Branches").strong().color(theme.text_dim));
-                    for b in &remote {
-                        let resp = ui.push_id(("remote-git-branch", git.root(), &b.name), |ui| ui.selectable_label(false, egui::RichText::new(format!("   {}", b.name)).color(theme.text_dim))).inner.on_hover_text("Click to check out as a local branch tracking it");
-                        if resp.clicked() {
-                            op = Some(BranchOp::CheckoutRemote(b.name.clone()));
-                        }
-                        let authority = egui::Id::new((git.root(), "remote", &b.name, &b.upstream));
-                        crate::a11y::bound_keyboard_context_menu(&resp, menu_available, authority).show(|ui| {
-                            if ui.button("Checkout").clicked() {
-                                op = Some(BranchOp::CheckoutRemote(b.name.clone()));
-                                ui.close();
-                            }
-                            if ui.button(format!("New Branch from '{}'…", b.name)).clicked() {
-                                let short = git.split_remote_ref(&b.name).map(|(_, s)| s).unwrap_or_default();
-                                gp.branch_from = Some((b.name.clone(), short, true));
-                                ui.close();
-                            }
-                            if ui.button("Compare with current").clicked() {
-                                op = Some(BranchOp::Compare(b.name.clone()));
-                                ui.close();
-                            }
-                            if ui.button(format!("Rebase current onto '{}'", b.name)).clicked() {
-                                op = Some(BranchOp::Rebase(b.name.clone()));
-                                ui.close();
-                            }
-                            if ui.button("Pull into current using merge").clicked() {
-                                op = Some(BranchOp::Pull { remote_ref: b.name.clone(), method: UpdateMethod::Merge });
-                                ui.close();
-                            }
-                            if ui.button("Pull into current using rebase").clicked() {
-                                op = Some(BranchOp::Pull { remote_ref: b.name.clone(), method: UpdateMethod::Rebase });
-                                ui.close();
-                            }
-                        });
-                    }
-                }
-            });
-        });
-        if cancel_prompt {
-            self.git_panel.blocked_checkout = None;
-            self.git_panel.branch_from = None;
-        }
-        let keep_open = match op {
-            Some(op) => self.run_branch_op(op),
-            None => true,
-        };
-        if let Some(d) = self.pending_dialog.take() {
-            self.dialog = d;
-        } else if open && keep_open {
-            self.dialog = Dialog::Branches;
-        } else {
-            self.git_panel.blocked_checkout = None;
-            self.git_panel.branch_from = None;
-        }
+        self.branch_workspace_dialog(ctx);
     }
 
     /// Runs a Branches popup operation; returns whether the popup stays open
     /// (a prompt is waiting or the input needs fixing).
-    fn run_branch_op(&mut self, op: BranchOp) -> bool {
+    pub(super) fn run_branch_op(&mut self, op: BranchOp) -> bool {
         if self.settings.vcs.preferences.synchronize_branches {
             if let BranchOp::Checkout(name) = &op {
                 let roots = self
@@ -954,33 +742,10 @@ impl IdeApp {
             crate::git_panel::snapshot_working_tree(git, &hist_root, label, false);
         }
         let autostash = self.settings.vcs.update_autostash;
-        let mut files_changed = true;
         let mut keep_open = false;
         let mut show_conflicts = false;
         let mut blocked: Option<String> = None;
         let msg = match op {
-            BranchOp::Create(name) => {
-                files_changed = false;
-                match git.create_branch(&name, true) {
-                    Ok(()) => {
-                        self.git_panel.new_branch_name.clear();
-                        format!("Switched to new branch '{name}'")
-                    }
-                    Err(e) if GitRepo::is_checkout_conflict(&e) => {
-                        self.git_panel.new_branch_name.clear();
-                        refused_checkout(
-                            git,
-                            &name,
-                            &mut blocked,
-                            format!("Created branch '{name}'; local changes block checking it out"),
-                        )
-                    }
-                    Err(e) => {
-                        keep_open = true;
-                        e.to_string()
-                    }
-                }
-            }
             BranchOp::Checkout(name) => match git.checkout_branch(&name) {
                 Ok(()) => format!("Checked out '{name}'"),
                 Err(e) if GitRepo::is_checkout_conflict(&e) => refused_checkout(
@@ -1014,45 +779,6 @@ impl IdeApp {
                     Err(e) => format!("Smart Checkout failed: {e:#}"),
                 }
             }
-            BranchOp::NewBranchFrom {
-                start,
-                name,
-                checkout,
-            } => match git.create_branch_from(&name, &start, checkout) {
-                Ok(()) => {
-                    self.git_panel.branch_from = None;
-                    files_changed = checkout;
-                    if checkout {
-                        format!("Switched to new branch '{name}' (from '{start}')")
-                    } else {
-                        format!("Created branch '{name}' from '{start}'")
-                    }
-                }
-                Err(e) if GitRepo::is_checkout_conflict(&e) => {
-                    self.git_panel.branch_from = None;
-                    refused_checkout(
-                        git,
-                        &name,
-                        &mut blocked,
-                        format!("Created branch '{name}'; local changes block checking it out"),
-                    )
-                }
-                Err(e) => {
-                    keep_open = true;
-                    files_changed = false;
-                    e.to_string()
-                }
-            },
-            BranchOp::Merge(name) => match git.merge_branch(&name) {
-                Ok(o) if o.up_to_date => "Already up to date".into(),
-                Ok(o) if !o.conflicts.is_empty() => {
-                    show_conflicts = true;
-                    format!("Merge has {} conflict(s): resolve them in the Git tool window, then Continue", o.conflicts.len())
-                }
-                Ok(o) if o.fast_forward => format!("Fast-forwarded to '{name}'"),
-                Ok(_) => format!("Merged '{name}'"),
-                Err(e) => e.to_string(),
-            },
             BranchOp::Rebase(name) => match git.rebase_onto(&name, autostash) {
                 Ok(out) => {
                     show_conflicts = !out.conflicts.is_empty();
@@ -1061,45 +787,6 @@ impl IdeApp {
                 Err(e) => format!("Rebase onto '{name}' failed: {}", short_error(&e)),
             },
             BranchOp::Pull { .. } => unreachable!("pulls run on a reserved worker"),
-            BranchOp::Compare(name) => {
-                let diffs = git.compare_with_branch(&name).unwrap_or_default();
-                self.pending_dialog = Some(Dialog::CompareBranch {
-                    branch: name,
-                    diffs,
-                    selected: 0,
-                });
-                return false;
-            }
-            BranchOp::Delete(name) => {
-                files_changed = false;
-                match git.delete_branch(&name, false) {
-                    Ok(()) => format!("Deleted branch '{name}'"),
-                    Err(e) => e.to_string(),
-                }
-            }
-            BranchOp::Rename { old, new } => {
-                files_changed = false;
-                if new.is_empty() {
-                    keep_open = true;
-                    "Type the new name in the field above first".to_string()
-                } else {
-                    match git.rename_branch(&old, &new) {
-                        Ok(()) => {
-                            self.git_panel.new_branch_name.clear();
-                            format!("Renamed '{old}' to '{new}'")
-                        }
-                        Err(e) => e.to_string(),
-                    }
-                }
-            }
-            BranchOp::DeleteTag(name) => {
-                files_changed = false;
-                keep_open = true;
-                match git.delete_tag(&name) {
-                    Ok(()) => format!("Deleted tag {name}"),
-                    Err(e) => e.to_string(),
-                }
-            }
         };
         if let Some(b) = blocked {
             self.git_panel.blocked_checkout = Some(b);
@@ -1110,9 +797,7 @@ impl IdeApp {
             p.git_refreshed = -100.0;
         }
         self.git_panel.last_refresh = -100.0;
-        if files_changed {
-            self.reload_changed_files();
-        }
+        self.reload_changed_files();
         if show_conflicts {
             self.bottom = Some(BottomTool::Git);
             self.git_panel.tab = crate::git_panel::GitTab::LocalChanges;
@@ -1163,75 +848,39 @@ mod tests {
     }
 
     #[test]
-    fn branch_ops_that_rewrite_files_save_the_editors_first() {
-        for op in [
-            BranchOp::Checkout("x".into()),
-            BranchOp::CheckoutRemote("origin/x".into()),
-            BranchOp::SmartCheckout("x".into()),
-            BranchOp::Merge("x".into()),
-            BranchOp::Rebase("x".into()),
-        ] {
-            assert!(op.changes_files());
-        }
-        assert!(BranchOp::NewBranchFrom {
-            start: "origin/x".into(),
-            name: "x".into(),
-            checkout: true
-        }
-        .changes_files());
-        assert!(!BranchOp::NewBranchFrom {
-            start: "origin/x".into(),
-            name: "x".into(),
-            checkout: false
-        }
-        .changes_files());
-        assert!(
-            !BranchOp::Create("x".into()).changes_files(),
-            "a new branch at HEAD leaves the files alone"
-        );
-        assert!(!BranchOp::Delete("x".into()).changes_files());
-    }
-
-    #[test]
-    fn branch_ops_that_rewrite_files_snapshot_them_first() {
+    fn retained_checkout_routes_save_and_snapshot_before_rewriting() {
         for (op, label) in [
-            (BranchOp::Checkout("x".into()), "Before checkout"),
+            (BranchOp::Checkout("topic".into()), "Before checkout"),
             (
-                BranchOp::CheckoutRemote("origin/x".into()),
+                BranchOp::CheckoutRemote("origin/topic".into()),
                 "Before checkout",
             ),
-            (BranchOp::SmartCheckout("x".into()), "Before checkout"),
-            (BranchOp::Merge("x".into()), "Before merge"),
-            (BranchOp::Rebase("x".into()), "Before rebase"),
+            (BranchOp::SmartCheckout("topic".into()), "Before checkout"),
+            (BranchOp::Rebase("topic".into()), "Before rebase"),
         ] {
+            assert!(op.changes_files());
             assert_eq!(op.history_label(), Some(label));
         }
-        assert_eq!(
-            BranchOp::NewBranchFrom {
-                start: "origin/x".into(),
-                name: "x".into(),
-                checkout: true
-            }
-            .history_label(),
-            Some("Before checkout")
-        );
-        assert_eq!(
-            BranchOp::NewBranchFrom {
-                start: "origin/x".into(),
-                name: "x".into(),
-                checkout: false
-            }
-            .history_label(),
-            None
-        );
-        for op in [
-            BranchOp::Create("x".into()),
-            BranchOp::Delete("x".into()),
-            BranchOp::DeleteTag("v1".into()),
-            BranchOp::Compare("x".into()),
-        ] {
-            assert_eq!(op.history_label(), None);
+        use rustpy_vcs::branches::LocalAction;
+        assert!(LocalAction::Create {
+            name: "topic".into(),
+            start: "HEAD".into(),
+            checkout: true,
+            overwrite: false
         }
+        .changes_files());
+        assert!(!LocalAction::Create {
+            name: "topic".into(),
+            start: "HEAD".into(),
+            checkout: false,
+            overwrite: false
+        }
+        .changes_files());
+        assert!(!LocalAction::Delete {
+            branch: "topic".into(),
+            force: false
+        }
+        .changes_files());
     }
 
     #[test]
