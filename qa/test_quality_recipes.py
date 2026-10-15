@@ -97,7 +97,11 @@ class QualityAdmissionContracts(unittest.TestCase):
         for key in ('CARGO_BUILD_JOBS','RAYON_NUM_THREADS','RUST_TEST_THREADS'):
             self.assertEqual(after[key],'2')
         self.assertEqual(before['RAYON_NUM_THREADS'],'64')
-        self.assertIn('--disable-fetch',recipe.STAGES['deny'])
+        deny = recipe.STAGES['deny']
+        self.assertEqual(deny[:2], ['cargo', 'deny'])
+        self.assertIn('--frozen', deny)
+        self.assertLess(deny.index('--frozen'), deny.index('check'))
+        self.assertEqual(deny[deny.index('--config') + 1], 'qa/deny.toml')
 
 if __name__ == '__main__':
     unittest.main()
