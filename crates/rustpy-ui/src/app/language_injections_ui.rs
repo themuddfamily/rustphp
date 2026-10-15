@@ -279,6 +279,7 @@ impl IdeApp {
         let mut keep = None;
         let mut chosen = None;
         let mut apply = None;
+        let mut preview_fragment = false;
         let mut cancelled = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         match current {
             InjectionUi::Closed => return,
@@ -351,11 +352,27 @@ impl IdeApp {
                         if ui.add_enabled(!editor.doc.is_read_only(), egui::Button::new("Apply")).clicked() {
                             apply = Some(editor.doc.text());
                         }
+                        if ui.button("Preview refactoring").clicked() {preview_fragment=true;}
                         if ui.button("Cancel").clicked() {
                             cancelled = true;
                         }
                     });
                 });
+                if preview_fragment {
+                    fragment.text = editor.doc.text();
+                    match fragment.refactoring_edit(&self.tabs[i].state) {
+                        Ok(Some(edit)) => self.preview_single_refactoring(Refactoring {
+                            title: "Refactor injected fragment".into(),
+                            edits: vec![edit],
+                            rename_ranges: Vec::new(),
+                            name: String::new(),
+                        }),
+                        Ok(None) => self.set_status("Injected fragment unchanged"),
+                        Err(error) => self.set_status(error),
+                    }
+                    self.injection_ui = InjectionUi::Closed;
+                    return;
+                }
                 if let Some(text) = apply {
                     if !self.refresh_file_permissions(i) {
                         self.injection_ui = InjectionUi::Fragment {

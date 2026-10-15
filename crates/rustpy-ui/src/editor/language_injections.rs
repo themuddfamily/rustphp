@@ -439,6 +439,20 @@ impl Fragment {
     }
     /// Apply one host edit. Stale identity/version and read-only refusal never modify source.
     pub fn apply(&self, state: &mut EditorState) -> Result<bool, String> {
+        let Some(edit) = self.refactoring_edit(state)? else {
+            return Ok(false);
+        };
+        let changed = state.apply_text_edits(vec![edit], "Edit injected fragment");
+        if changed {
+            state.doc.mark_refactoring();
+        }
+        Ok(changed)
+    }
+    /// Prepare an encoded host edit without modifying either document.
+    pub fn refactoring_edit(
+        &self,
+        state: &EditorState,
+    ) -> Result<Option<(TextRange, String)>, String> {
         if state.doc.identity() != self.document
             || state.doc.version() != self.version
             || state.path != self.path
@@ -459,13 +473,10 @@ impl Fragment {
             return Err("Injected fragment changed; reopen it".into());
         }
         if Fragment::open(state, self.injection.clone())?.text == self.text {
-            return Ok(false);
+            return Ok(None);
         }
         let encoded = encode(&self.original, &self.text)?;
-        Ok(state.apply_text_edits(
-            vec![(self.injection.literal, encoded)],
-            "Edit injected fragment",
-        ))
+        Ok(Some((self.injection.literal, encoded)))
     }
     pub fn reference(&self) -> Result<std::path::PathBuf, String> {
         if self.injection.language != Language::FileReference

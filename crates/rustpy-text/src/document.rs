@@ -465,6 +465,16 @@ impl Document {
     pub fn mark_refactoring(&mut self) {
         self.write().mark_refactoring()
     }
+    /// An explicit workspace operation can change paths/bytes without editing
+    /// this open buffer. Its history boundary routes Undo to the shared owner.
+    pub fn record_refactoring_boundary(
+        &mut self,
+        selections: &[Selection],
+        label: &str,
+    ) -> Result<(), HistoryError> {
+        self.write().record_refactoring_boundary(selections, label)
+    }
+
     pub fn redo_label(&self) -> Option<String> {
         self.read().redo_label().map(str::to_owned)
     }
@@ -1278,6 +1288,37 @@ impl DocumentData {
     pub fn mark_refactoring(&mut self) {
         self.undo.mark_refactoring()
     }
+    pub fn record_refactoring_boundary(
+        &mut self,
+        selections: &[Selection],
+        label: &str,
+    ) -> Result<(), HistoryError> {
+        if self.read_only {
+            return Err(HistoryError::ReadOnly);
+        }
+        if self.undo.depth() != 0 {
+            return Err(HistoryError::TransactionActive);
+        }
+        self.undo.break_merge();
+        self.undo.push(
+            Step {
+                edits: Vec::new(),
+                inverse: Vec::new(),
+                encoding: None,
+                format: None,
+            },
+            selections.to_vec(),
+            selections.to_vec(),
+            false,
+            false,
+            Some(label.into()),
+            self.content_id,
+            self.content_id,
+        );
+        self.undo.mark_refactoring();
+        Ok(())
+    }
+
     pub fn redo_label(&self) -> Option<&str> {
         self.undo.redo_label()
     }
