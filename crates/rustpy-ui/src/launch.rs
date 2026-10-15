@@ -247,7 +247,7 @@ impl IdeShell {
         ui.ctx()
             .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         ui.vertical_centered(|ui| {
-            ui.spinner();
+            crate::a11y::spinner(ui);
             if self.quit.active() {
                 ui.label("Preparing to quit all RustPy windows…");
                 if let Some(progress) = self.quit.progress() {

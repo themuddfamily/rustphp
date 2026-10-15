@@ -926,7 +926,7 @@ fn marketplace_tab(
     });
     if st.catalog_job.is_some() {
         ui.horizontal(|ui| {
-            ui.spinner();
+            crate::a11y::spinner(ui);
             ui.label("Loading the catalog…");
         });
         return;
@@ -1075,7 +1075,7 @@ fn marketplace_tab(
                     requests.push(Request::Install(Box::new((*e).clone())));
                 }
                 if let Some(job) = &st.install_job {
-                    ui.spinner();
+                    crate::a11y::spinner(ui);
                     ui.label(format!("Installing {}…", job.label));
                 }
             });
