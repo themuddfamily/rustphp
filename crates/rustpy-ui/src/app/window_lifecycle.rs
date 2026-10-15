@@ -1067,6 +1067,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn committed_close_waits_for_live_and_dropped_terminal_reader_retirement() {
+        if isolated_terminal_retirement_fixture(
+            "committed_close_waits_for_live_and_dropped_terminal_reader_retirement",
+        ) {
+            return;
+        }
         let (root, mut app) = fixture();
         app.terminal_panel
             .open_command(
@@ -1301,12 +1306,13 @@ mod tests {
         app.commit_coordinated_quit("sealed", &guard, |_, _| panic!("duplicate verification"))
             .unwrap();
     }
-    // Terminal retirement is process-global. Another concurrently executing
-    // fixture can intentionally retain a PTY reader, correctly requiring process
-    // consent before this app's document prompts. Keep these document-only
-    // contracts in an exact-selector child instead of consenting to foreign work.
-    fn isolated_document_quit_fixture(name: &str) -> bool {
-        const MARKER: &str = "RUSTPY_DOCUMENT_QUIT_FIXTURE";
+    // The PTY EOF-barrier fixture deliberately publishes process-global terminal
+    // retirement. Isolate that publisher so unrelated document/notebook Quit
+    // contracts cannot inherit its pending process-consent prompt. The child
+    // still exercises the original real PTY, reader drain and retirement checks.
+    #[cfg(unix)]
+    fn isolated_terminal_retirement_fixture(name: &str) -> bool {
+        const MARKER: &str = "RUSTPY_TERMINAL_RETIREMENT_FIXTURE";
         let selector = format!("app::window_lifecycle::tests::{name}");
         if std::env::var(MARKER).as_deref() == Ok(selector.as_str()) {
             assert!(rustpy_terminal::poll_retiring_terminals().is_empty());
@@ -1327,7 +1333,7 @@ mod tests {
             if std::time::Instant::now() >= deadline {
                 child.kill().unwrap();
                 let _ = child.wait();
-                panic!("isolated document Quit fixture timed out: {selector}");
+                panic!("isolated terminal retirement fixture timed out: {selector}");
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -1343,11 +1349,6 @@ mod tests {
 
     #[test]
     fn discard_then_cancel_retains_both_dirty_documents_and_lease() {
-        if isolated_document_quit_fixture(
-            "discard_then_cancel_retains_both_dirty_documents_and_lease",
-        ) {
-            return;
-        }
         let (_dir, mut app) = fixture();
         let before = app.coordinated_quit_stamp();
         assert!(matches!(
@@ -1408,9 +1409,6 @@ mod tests {
     }
     #[test]
     fn failed_save_retains_document_disk_and_abortability() {
-        if isolated_document_quit_fixture("failed_save_retains_document_disk_and_abortability") {
-            return;
-        }
         let (dir, mut app) = fixture();
         app.tabs[0]
             .state
