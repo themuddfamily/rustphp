@@ -22,6 +22,11 @@ enum Line {
 
 pub struct PythonConsole {
     session: Option<ConsoleSession>,
+    successful_code: VecDeque<String>,
+    pending_source: HashMap<u64, String>,
+    semantic_key: Option<(String, u64, usize)>,
+    semantic_diagnostics: Vec<rustpy_core::Diagnostic>,
+    pub plots_requested: bool,
     preferences: rustpy_settings::python_console::PythonConsoleSettings,
     pub settings_requested: bool,
     pub print_requested: Option<String>,
@@ -75,6 +80,11 @@ impl Default for PythonConsole {
         Self {
             session: None,
             preferences: Default::default(),
+            successful_code: VecDeque::new(),
+            pending_source: HashMap::new(),
+            semantic_key: None,
+            semantic_diagnostics: Vec::new(),
+            plots_requested: false,
             settings_requested: false,
             print_requested: None,
             navigate_request: None,
@@ -229,6 +239,9 @@ impl PythonConsole {
             self.preferences.startup_script.clone()
         };
         self.lines.clear();
+        self.successful_code.clear();
+        self.pending_source.clear();
+        self.semantic_key = None;
         self.plots.clear();
         self.plot_textures.clear();
         self.vars.clear();
@@ -288,7 +301,9 @@ impl PythonConsole {
         };
         self.lines.push(Line::Input(code.trim_end().to_string()));
         self.history.push(code);
-        self.pending_exec = Some(s.exec_fragment(code));
+        let id = s.exec_fragment(code);
+        self.pending_source.insert(id, code.to_string());
+        self.pending_exec = Some(id);
         true
     }
 
@@ -331,6 +346,7 @@ impl PythonConsole {
             code.clone()
         };
         let id = s.exec(&full);
+        self.pending_source.insert(id, full.clone());
         self.pending_exec = Some(id);
         self.typed.push_back((id, full.clone()));
         self.buffer = full;
@@ -373,7 +389,10 @@ impl PythonConsole {
                 }
                 ConsoleEvent::Plot {
                     mime, data_base64, ..
-                } => self.plots.push((mime, data_base64)),
+                } => {
+                    self.plots.push((mime, data_base64));
+                    self.plots_requested = true;
+                }
                 ConsoleEvent::Page {
                     name, items, error, ..
                 } => {
@@ -405,6 +424,17 @@ impl PythonConsole {
                     error,
                     more,
                 } => {
+                    if let Some(source) = self.pending_source.remove(&id) {
+                        if !more && error.is_none() {
+                            self.successful_code.push_back(source);
+                            while self.successful_code.iter().map(String::len).sum::<usize>()
+                                > 32_768
+                            {
+                                self.successful_code.pop_front();
+                            }
+                            self.semantic_key = None;
+                        }
+                    }
                     // Code from the editor and internal requests (tables) leave
                     // the input typed at the prompt alone.
                     if let Some(pos) = self.typed.iter().position(|(t, _)| *t == id) {
@@ -443,6 +473,7 @@ impl PythonConsole {
                     self.variables_epoch = crate::app::window_lifecycle::next_process_owner();
                     self.tree_focus = None;
                     self.vars = items;
+                    self.semantic_key = None;
                 }
                 ConsoleEvent::Children { name, items, .. } => {
                     self.children.insert(name, items);
@@ -484,6 +515,7 @@ impl PythonConsole {
     /// No answers will come (new or dead process).
     fn forget_requests(&mut self) {
         self.pending_exec = None;
+        self.pending_source.clear();
         self.typed.clear();
     }
 
@@ -509,6 +541,133 @@ impl PythonConsole {
             self.input.push_str(&c.name);
         }
         self.completion_visible = false;
+    }
+
+    pub fn plots_ui(&mut self, ui: &mut egui::Ui) {
+        if self.plots.is_empty() {
+            ui.label("No plots captured in this console");
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("scientific_plots")
+                .show(ui, |ui| {
+                    for (index, (mime, data)) in self.plots.iter().enumerate() {
+                        if self.plot_textures.len() <= index {
+                            let texture = base64::engine::general_purpose::STANDARD
+                                .decode(data)
+                                .ok()
+                                .and_then(|bytes| image::load_from_memory(&bytes).ok())
+                                .map(|image| {
+                                    let rgba = image.to_rgba8();
+                                    ui.ctx().load_texture(
+                                        format!("console_plot_{index}"),
+                                        egui::ColorImage::from_rgba_unmultiplied(
+                                            [rgba.width() as usize, rgba.height() as usize],
+                                            rgba.as_raw(),
+                                        ),
+                                        Default::default(),
+                                    )
+                                });
+                            self.plot_textures.push(texture);
+                        }
+                        if let Some(texture) = &self.plot_textures[index] {
+                            ui.add(egui::Image::new(texture).max_width(ui.available_width()));
+                        } else {
+                            ui.label(format!(
+                                "Plot {} ({mime}, {} encoded bytes)",
+                                index + 1,
+                                data.len()
+                            ));
+                        }
+                        if ui
+                            .button(format!("Copy plot {} data URL", index + 1))
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(format!("data:{mime};base64,{data}"));
+                        }
+                    }
+                });
+        }
+    }
+
+    /// Isolated bounded overlay: runtime-only globals remain Any, then successful
+    /// statements refine names before the current input is inspected.
+    pub fn update_semantic_inspections(
+        &mut self,
+        project: &rustpy_semantic::Analysis,
+        root: &Path,
+        open_files: &[(PathBuf, String)],
+    ) {
+        let path = root.join("__rustpy_console_inspection__.py");
+        let revision = project.revision_excluding(&path);
+        let key = (self.input.clone(), revision, self.vars.len());
+        if self.semantic_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.semantic_key = Some(key);
+        self.semantic_diagnostics.clear();
+        if self.input.trim().is_empty() || self.input.len() > 16_384 {
+            return;
+        }
+        let resolver = &project.resolver;
+        let overlay = rustpy_semantic::Analysis::new(
+            rustpy_semantic::module::ModuleResolver::new(
+                resolver.roots.clone(),
+                resolver.search_paths.clone(),
+                resolver.python_version,
+            )
+            .with_stub_roots(resolver.stub_roots.clone())
+            .with_platform(&resolver.platform)
+            .with_excluded(resolver.excluded_paths().iter().cloned()),
+        );
+        overlay.set_cache_limits(rustpy_semantic::db::CacheLimits {
+            max_files: 64,
+            max_bytes: 2_097_152,
+        });
+        let mut budget = 524_288usize;
+        for (path, text) in open_files.iter().take(16) {
+            if text.len() <= budget {
+                overlay.set_file_text(path, text);
+                budget -= text.len();
+            }
+        }
+        let mut prefix = String::from("from typing import Any as __rustpy_Any\n");
+        for variable in self.vars.iter().take(1000) {
+            if rustpy_semantic::module::is_identifier(&variable.name) {
+                prefix.push_str(&format!("{}: __rustpy_Any = None\n", variable.name));
+            }
+        }
+        for statement in &self.successful_code {
+            prefix.push_str(statement);
+            prefix.push('\n');
+        }
+        let offset = prefix.len();
+        prefix.push_str(&self.input);
+        let id = overlay.set_file_text(&path, &prefix);
+        let Some(file) = overlay.file(id) else { return };
+        let options = rustpy_analysis::inspections::InspectionOptions {
+            unused_imports: false,
+            unused_variables: false,
+            pep8: false,
+            ..Default::default()
+        };
+        self.semantic_diagnostics =
+            rustpy_analysis::inspections::inspect(&overlay, &file, &options)
+                .into_iter()
+                .map(|problem| problem.diagnostic)
+                .filter_map(|mut diagnostic| {
+                    let start = usize::from(diagnostic.range.start());
+                    let end = usize::from(diagnostic.range.end());
+                    if start < offset {
+                        return None;
+                    }
+                    diagnostic.range = rustpy_core::TextRange::new(
+                        rustpy_core::TextSize::new((start - offset) as u32),
+                        rustpy_core::TextSize::new((end - offset) as u32),
+                    );
+                    Some(diagnostic)
+                })
+                .take(64)
+                .collect();
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mono: egui::FontId) {
@@ -650,44 +809,8 @@ impl PythonConsole {
                 self.edit_variable = Some((name, value));
             }
         }
-        if !self.plots.is_empty() {
-            egui::CollapsingHeader::new("Plots / SciView").show(ui, |ui| {
-                for (index, (mime, data)) in self.plots.iter().enumerate() {
-                    if self.plot_textures.len() <= index {
-                        let texture = base64::engine::general_purpose::STANDARD
-                            .decode(data)
-                            .ok()
-                            .and_then(|bytes| image::load_from_memory(&bytes).ok())
-                            .map(|image| {
-                                let rgba = image.to_rgba8();
-                                ui.ctx().load_texture(
-                                    format!("console_plot_{index}"),
-                                    egui::ColorImage::from_rgba_unmultiplied(
-                                        [rgba.width() as usize, rgba.height() as usize],
-                                        rgba.as_raw(),
-                                    ),
-                                    Default::default(),
-                                )
-                            });
-                        self.plot_textures.push(texture);
-                    }
-                    if let Some(texture) = &self.plot_textures[index] {
-                        ui.add(egui::Image::new(texture).max_width(ui.available_width()));
-                    } else {
-                        ui.label(format!(
-                            "Plot {} ({mime}, {} encoded bytes)",
-                            index + 1,
-                            data.len()
-                        ));
-                    }
-                    if ui
-                        .button(format!("Copy plot {} data URL", index + 1))
-                        .clicked()
-                    {
-                        ui.ctx().copy_text(format!("data:{mime};base64,{data}"));
-                    }
-                }
-            });
+        if !self.plots.is_empty() && ui.button("Open Plots / SciView").clicked() {
+            self.plots_requested = true;
         }
         if self.show_variables {
             egui::Panel::right("console_vars")
@@ -777,15 +900,12 @@ impl PythonConsole {
                     }
                 }
             });
-        if !self.input.trim().is_empty() {
-            let parsed = rustpy_syntax::parse(&self.input);
-            if let Some(diagnostic) = parsed.errors().first() {
-                ui.label(
-                    egui::RichText::new(format!("Inspection: {}", diagnostic.message))
-                        .small()
-                        .color(theme.warning),
-                );
-            }
+        for diagnostic in self.semantic_diagnostics.iter().take(4) {
+            ui.label(
+                egui::RichText::new(format!("{}: {}", diagnostic.code, diagnostic.message))
+                    .small()
+                    .color(theme.warning),
+            );
         }
         // While the completion list shows, it takes the keys that move in it,
         // accept and close it before the prompt sees them.
@@ -1793,5 +1913,57 @@ mod console_preferences_tests {
         );
         assert_eq!(output.text, "before error after");
         assert_eq!(output.sections[1].format.color, Color32::LIGHT_RED);
+    }
+}
+
+#[cfg(test)]
+mod scientific_console_tests {
+    use super::*;
+    #[test]
+    fn semantic_overlay_resolves_previous_definitions_but_reports_current_unknown_names() {
+        let root = Path::new("/rustpy-console-overlay-fixture");
+        let analysis = rustpy_semantic::Analysis::for_project(root);
+        let mut console = PythonConsole::default();
+        console
+            .successful_code
+            .push_back("def prior(value: int) -> int:\n    return value\n".into());
+        console.vars.push(VarInfo {
+            name: "dynamic_global".into(),
+            expr: "dynamic_global".into(),
+            type_name: "opaque".into(),
+            value: "<opaque>".into(),
+            is_callable: false,
+            is_module: false,
+            has_children: true,
+        });
+        console.input = "prior(1)\ndynamic_global.unknown_attribute\nmissing_console_name".into();
+        console.update_semantic_inspections(&analysis, root, &[]);
+        assert!(console
+            .semantic_diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("missing_console_name")));
+        assert!(!console
+            .semantic_diagnostics
+            .iter()
+            .any(
+                |diagnostic| diagnostic.message.contains("Unresolved reference 'prior'")
+                    || diagnostic.message.contains("unknown_attribute")
+            ));
+        assert!(console
+            .semantic_diagnostics
+            .iter()
+            .all(|diagnostic| usize::from(diagnostic.range.end()) <= console.input.len()));
+        assert!(analysis
+            .cached_file_for_path(&root.join("__rustpy_console_inspection__.py"))
+            .is_none());
+    }
+    #[test]
+    fn oversized_console_input_is_not_analyzed() {
+        let root = Path::new("/rustpy-console-overlay-fixture");
+        let analysis = rustpy_semantic::Analysis::for_project(root);
+        let mut console = PythonConsole::default();
+        console.input = "x".repeat(16_385);
+        console.update_semantic_inspections(&analysis, root, &[]);
+        assert!(console.semantic_diagnostics.is_empty());
     }
 }

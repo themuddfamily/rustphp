@@ -33,6 +33,27 @@ impl ConsoleWorkspace {
         self.next += 1;
         self.active = self.tabs.len() - 1;
     }
+    pub fn take_plot_request(&mut self) -> bool {
+        let mut requested = false;
+        for (_, console) in &mut self.tabs {
+            requested |= std::mem::take(&mut console.plots_requested);
+        }
+        requested
+    }
+    pub fn scientific_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Plots / SciView");
+        ui.horizontal(|ui| {
+            for (index, (name, _)) in self.tabs.iter().enumerate() {
+                if ui.selectable_label(index == self.active, name).clicked() {
+                    self.active = index;
+                }
+            }
+        });
+        let active = self.active;
+        ui.push_id(("console_sciview", active), |ui| {
+            self.tabs[active].1.plots_ui(ui)
+        });
+    }
     pub fn names(&self) -> Vec<String> {
         self.tabs.iter().map(|(name, _)| name.clone()).collect()
     }
@@ -85,6 +106,16 @@ impl ConsoleWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn plot_notification_from_inactive_console_routes_once_without_losing_selection() {
+        let mut workspace = ConsoleWorkspace::default();
+        workspace.plots_requested = true;
+        workspace.add("Second");
+        assert_eq!(workspace.active(), 1);
+        assert!(workspace.take_plot_request());
+        assert!(!workspace.take_plot_request());
+        assert_eq!(workspace.active(), 1);
+    }
     #[test]
     fn independent_prompt_selection_close_and_quit_inventory_preserve_other_consoles() {
         let mut workspace = ConsoleWorkspace::default();
