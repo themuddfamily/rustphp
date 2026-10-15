@@ -62,6 +62,20 @@ fuzz manifest equivalent too. fmt/Clippy for QA crates are separate from workspa
 checks. The license policy allows listed permissive licenses and MPL-2.0; it is a
 technical check configuration, not legal advice or proof that every asset is covered.
 
+The excluded vendored GUI crates also require separate tests. Their lockfiles
+were seeded from the workspace lock and resolved centrally (eframe: 428 packages;
+egui_glow: 301). Optional upstream features and vendor-only development dependencies
+add versions absent from the workspace build. These locks do not prove execution.
+Run the following serially under the same resource limits and shared target:
+
+```sh
+cargo test --offline --locked --manifest-path vendor/eframe/Cargo.toml --no-default-features --features default_fonts,glow,wayland,x11,persistence,accesskit --lib --config 'patch.crates-io.egui_glow.path="/root/rustpy/vendor/egui_glow"' -- --test-threads=2
+cargo test --offline --locked --manifest-path vendor/egui_glow/Cargo.toml --no-default-features --features wayland,x11 --lib -- --test-threads=2
+```
+
+The local egui_glow patch is required: standalone vendor commands do not inherit
+the parent workspace's patch table. Adjust its absolute path for another checkout.
+
 For valid corpora, set `RUSTPY_VALID_CORPUS_DIRS` using the platform PATH separator,
 including vendored `crates/rustpy-semantic/typeshed/stdlib` and explicitly selected
 valid package/test roots, then run `python3 scripts/quality.py corpus --execute`.
