@@ -2,6 +2,7 @@
 use super::*;
 use rustpy_text::DocumentId;
 use std::collections::{HashMap, HashSet};
+mod import_dialog;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Group {
@@ -27,6 +28,7 @@ enum Action {
     EditProfile(String),
     RunInspection(String),
     DisableIntention(String),
+    Import(rustpy_analysis::intentions::import_actions::ImportRequest),
 }
 #[derive(Clone)]
 struct Owner {
@@ -42,13 +44,14 @@ pub(super) struct IntentionMenu {
     groups: Vec<Group>,
     actions: HashMap<usize, Action>,
     run: Option<(Owner, String)>,
+    import: Option<import_dialog::ImportDialog>,
 }
 impl IntentionMenu {
     pub fn group(&self, index: usize) -> Option<Group> {
         self.groups.get(index).copied()
     }
     pub fn dialog_active(&self) -> bool {
-        self.run.is_some()
+        self.run.is_some() || self.import.is_some()
     }
 }
 impl IdeApp {
@@ -116,6 +119,41 @@ impl IdeApp {
                 (fix, group, None)
             })
             .collect();
+        if let Some((db, file)) = self.analysis_file(i) {
+            for (title, request) in
+                rustpy_analysis::intentions::import_actions::requests(&db, &file, caret)
+            {
+                if !self.settings.disabled_intentions.contains(&title) {
+                    rows.push((
+                        QuickFix {
+                            title,
+                            edits: Vec::new(),
+                        },
+                        Group::Intentions,
+                        Some(Action::Import(request)),
+                    ));
+                }
+            }
+        }
+        for title in quick_titles {
+            if let Some(distribution) = inspections::install_package_target(title) {
+                let title = format!("Install package '{distribution}' (interpreter/version…)");
+                if !rows.iter().any(|(fix, _, _)| fix.title == title) {
+                    rows.push((
+                        QuickFix {
+                            title,
+                            edits: Vec::new(),
+                        },
+                        Group::QuickFixes,
+                        Some(Action::Import(
+                            rustpy_analysis::intentions::import_actions::ImportRequest::Install {
+                                distribution: distribution.into(),
+                            },
+                        )),
+                    ));
+                }
+            }
+        }
         let intentions: Vec<String> = rows
             .iter()
             .filter(|(_, group, _)| *group == Group::Intentions)
@@ -187,6 +225,7 @@ impl IdeApp {
             return true;
         }
         match action {
+            Action::Import(request) => self.begin_import_request(request),
             Action::DisableInspection(code) => {
                 if !self
                     .settings
@@ -245,6 +284,7 @@ impl IdeApp {
         }
     }
     pub(super) fn intention_run_dialog(&mut self, ctx: &egui::Context) {
+        self.import_request_dialog(ctx);
         let Some((owner, code)) = self.intention_menu.run.take() else {
             return;
         };
