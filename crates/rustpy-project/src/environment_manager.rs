@@ -336,6 +336,11 @@ impl Task {
                         worker_token.check().map_err(|e| e.to_string())?;
                         let mut cmd = Command::new(&step.program);
                         cmd.args(&step.args)
+                            // A parent terminal's active environment must not
+                            // redirect Poetry/Pipenv/PDM into the IDE's own SDK.
+                            .env_remove("VIRTUAL_ENV")
+                            .env_remove("CONDA_PREFIX")
+                            .env_remove("CONDA_DEFAULT_ENV")
                             .envs(step.env.iter().cloned())
                             .current_dir(&request.root);
                         let (stdout, _) = crate::native_skeleton::supervised_tool(
