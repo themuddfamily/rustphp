@@ -386,8 +386,8 @@ impl StyleResolver {
             }
         }
         let policy_settings = match &self.style_file {
-            Some(StyleFile::Settings(settings)) => settings.as_ref(),
-            _ => &effective,
+            Some(StyleFile::Settings(settings)) => settings.as_ref().clone(),
+            _ => effective.clone(),
         };
         let root =
             project_root_of(file).unwrap_or_else(|| file.parent().unwrap_or(file).to_path_buf());
