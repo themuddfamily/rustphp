@@ -206,6 +206,7 @@ mod search_navigation;
 mod service_profile_accessibility_tests;
 mod session_ui;
 mod settings_ui;
+mod services_workspace;
 mod code_style_ui;
 mod python_style_ui;
 mod shell_lifecycle;
@@ -9062,137 +9063,7 @@ impl IdeApp {
                     }
                 }
             }
-            BottomTool::Services => {
-                let configs: Vec<RunConfig> = self
-                    .project
-                    .as_ref()
-                    .map(|p| p.run_configs.configs.clone())
-                    .unwrap_or_default();
-                let selected = self
-                    .project
-                    .as_ref()
-                    .and_then(|p| p.run_configs.selected.clone());
-                let processes: Vec<ProcessRow> = self
-                    .run_panel
-                    .sessions
-                    .iter()
-                    .map(|s| ProcessRow {
-                        id: s.id,
-                        name: s.name.clone(),
-                        status: s.status.clone(),
-                        elapsed: s.elapsed(),
-                    })
-                    .collect();
-                let debug_state = self.debug.as_ref().filter(|d| d.is_active()).map(|d| {
-                    if d.is_stopped() {
-                        "suspended".to_string()
-                    } else {
-                        "running".to_string()
-                    }
-                });
-                let tests_running = self.test_panel.is_running();
-                let tests_summary = if self.test_panel.has_run() && !tests_running {
-                    Some("finished".to_string())
-                } else {
-                    None
-                };
-                let terminals = self.terminal_panel.tab_count();
-                let input = ServicesInput {
-                    configs: &configs,
-                    selected: selected.as_deref(),
-                    processes,
-                    debug_state,
-                    tests_running,
-                    tests_summary,
-                    terminals,
-                };
-                self.services_panel.docker.program = self.settings.docker_path.clone();
-                let events = self.services_panel.ui(ui, &theme, input);
-                for ev in events {
-                    match ev {
-                        ServicesEvent::Docker(args) => {
-                            let program = if self.settings.docker_path.is_empty() {
-                                "docker".to_string()
-                            } else {
-                                self.settings.docker_path.clone()
-                            };
-                            let label = args.join(" ");
-                            let (tx, rx) = std::sync::mpsc::channel();
-                            std::thread::spawn(move || {
-                                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                                let msg = match rustpy_docker::run(
-                                    &program,
-                                    &refs,
-                                    std::time::Duration::from_secs(120),
-                                ) {
-                                    Ok(_) => format!("docker {label}: done"),
-                                    Err(e) => format!("docker {label} failed: {e}"),
-                                };
-                                let _ = tx.send(msg);
-                            });
-                            self.background_status.push(rx);
-                            self.set_status("Running docker command…");
-                        }
-                        ServicesEvent::DockerTerminal(title, args) => {
-                            let program = if self.settings.docker_path.is_empty() {
-                                "docker".to_string()
-                            } else {
-                                self.settings.docker_path.clone()
-                            };
-                            let cwd = self
-                                .project
-                                .as_ref()
-                                .map(|p| p.root.clone())
-                                .unwrap_or_default();
-                            if let Err(e) =
-                                self.terminal_panel
-                                    .open_command(&title, &program, &args, &cwd, &[])
-                            {
-                                self.set_status(format!("Cannot start docker: {e}"));
-                            } else {
-                                self.bottom = Some(BottomTool::Terminal);
-                            }
-                            self.services_panel.docker.force_refresh = true;
-                        }
-                        ServicesEvent::Run(cfg) => self.run_config(cfg),
-                        ServicesEvent::Debug(cfg) => self.debug_config(cfg),
-                        ServicesEvent::Edit(cfg) => {
-                            if let Some(p) = &mut self.project {
-                                p.run_configs.selected = Some(cfg.name.clone());
-                            }
-                            self.dialog = Dialog::RunConfigurations;
-                        }
-                        ServicesEvent::Delete(name) => {
-                            if let Some(p) = &mut self.project {
-                                p.run_configs.configs.retain(|c| c.name != name);
-                                if p.run_configs.selected.as_deref() == Some(name.as_str()) {
-                                    p.run_configs.selected = None;
-                                }
-                                let _ = p.run_configs.save(&p.root);
-                            }
-                        }
-                        ServicesEvent::StopSession(id) => {
-                            if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id)
-                            {
-                                s.stop();
-                            }
-                        }
-                        ServicesEvent::ShowSession(id) => {
-                            self.run_panel.active = Some(id);
-                            self.bottom = Some(BottomTool::Run);
-                        }
-                        ServicesEvent::StopDebug => {
-                            if let Some(d) = &mut self.debug {
-                                d.stop();
-                            }
-                        }
-                        ServicesEvent::ShowDebug => self.bottom = Some(BottomTool::Debug),
-                        ServicesEvent::StopTests => self.test_panel.stop(),
-                        ServicesEvent::ShowTests => self.bottom = Some(BottomTool::Tests),
-                        ServicesEvent::ShowTerminal => self.bottom = Some(BottomTool::Terminal),
-                    }
-                }
-            }
+            BottomTool::Services => self.services_workspace_ui(ui, &theme),
             BottomTool::Hierarchy => {
                 let events = self.hierarchy_panel.ui(ui, &theme);
                 for ev in events {

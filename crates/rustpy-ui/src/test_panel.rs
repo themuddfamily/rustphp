@@ -104,6 +104,9 @@ fn without_selection_filters(args: &[String], framework: Framework) -> Vec<Strin
 }
 
 impl TestPanel {
+    pub(crate) fn service_id(&self) -> Option<u64> {
+        (self.process_epoch != 0).then_some(self.process_epoch)
+    }
     pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
         self.accessibility_blocked = !available;
     }

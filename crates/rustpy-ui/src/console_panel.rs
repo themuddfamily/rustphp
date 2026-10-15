@@ -127,6 +127,9 @@ impl Default for PythonConsole {
 }
 
 impl PythonConsole {
+    pub(crate) fn service_id(&self) -> Option<u64> {
+        (self.process_epoch != 0).then_some(self.process_epoch)
+    }
     pub fn configure(
         &mut self,
         preferences: &rustpy_settings::python_console::PythonConsoleSettings,

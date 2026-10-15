@@ -10,6 +10,12 @@ use rustpy_run::SessionStatus;
 use crate::theme::UiTheme;
 
 pub enum ServicesEvent {
+    Select(ServiceId),
+    Add(AddService),
+    RerunSession(u64),
+    StopService(ServiceId),
+    RestartService(ServiceId),
+    ShowService(ServiceId),
     Run(RunConfig),
     Debug(RunConfig),
     Edit(RunConfig),
@@ -32,16 +38,50 @@ pub struct ProcessRow {
     pub name: String,
     pub status: SessionStatus,
     pub elapsed: Duration,
+    pub group: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ServiceId {
+    Configuration(String),
+    Process(u64),
+    Debug(u64),
+    Tests(u64),
+    Database(String),
+    Notebook(u64),
+    Console(u64),
+    Terminal(u64),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddService {
+    Configuration,
+    Database,
+    Jupyter,
+    Django,
+    PythonConsole,
+    Docker,
+}
+#[derive(Clone, Debug)]
+pub struct ResourceRow {
+    pub id: ServiceId,
+    pub name: String,
+    pub group: String,
+    pub status: String,
+    pub running: bool,
+    pub restartable: bool,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Grouping {
+    #[default]
+    Type,
+    Status,
+    Flat,
 }
 
 pub struct ServicesInput<'a> {
     pub configs: &'a [RunConfig],
-    pub selected: Option<&'a str>,
     pub processes: Vec<ProcessRow>,
-    pub debug_state: Option<String>,
-    pub tests_running: bool,
-    pub tests_summary: Option<String>,
-    pub terminals: usize,
+    pub resources: Vec<ResourceRow>,
 }
 
 #[derive(Default)]
@@ -50,6 +90,11 @@ pub struct ServicesPanel {
     menu_owner: Option<(egui::Id, bool, String)>,
     pub selected_config: Option<String>,
     pub docker: DockerState,
+    pub selected: Option<ServiceId>,
+    grouping: Grouping,
+    filter: String,
+    show_finished: bool,
+    pub debug_input: String,
 }
 
 /// Docker node of the Services tool window (refreshed in the background).
@@ -90,17 +135,6 @@ impl DockerState {
             self.last_refresh = now;
         }
         ctx.request_repaint_after(Duration::from_secs(10));
-    }
-}
-
-fn kind_group(kind: &RunConfigKind) -> &'static str {
-    match kind {
-        RunConfigKind::Python { .. } => "Python",
-        RunConfigKind::PythonModule { .. } => "Python",
-        RunConfigKind::Pytest { .. } => "Python tests",
-        RunConfigKind::Unittest { .. } => "Python tests",
-        RunConfigKind::ShellScript { .. } => "Shell Script",
-        RunConfigKind::Program { .. } => "External Tools",
     }
 }
 
@@ -402,232 +436,295 @@ impl ServicesPanel {
         input: ServicesInput<'_>,
     ) -> Vec<ServicesEvent> {
         let mut events = Vec::new();
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("+ Add service", |ui| {
+                for (label, service) in [
+                    ("Run configuration…", AddService::Configuration),
+                    ("Database…", AddService::Database),
+                    ("Jupyter server…", AddService::Jupyter),
+                    ("Django server…", AddService::Django),
+                    ("Python console", AddService::PythonConsole),
+                    ("Docker connection", AddService::Docker),
+                ] {
+                    if ui.button(label).clicked() {
+                        events.push(ServicesEvent::Add(service));
+                        ui.close();
+                    }
+                }
+            });
+            egui::ComboBox::from_id_salt("service_grouping")
+                .selected_text(match self.grouping {
+                    Grouping::Type => "Group by type",
+                    Grouping::Status => "Group by status",
+                    Grouping::Flat => "Flat list",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.grouping, Grouping::Type, "Group by type");
+                    ui.selectable_value(&mut self.grouping, Grouping::Status, "Group by status");
+                    ui.selectable_value(&mut self.grouping, Grouping::Flat, "Flat list");
+                });
+            ui.checkbox(&mut self.show_finished, "Show finished");
+        });
+        ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter services…"));
         egui::ScrollArea::vertical()
             .id_salt("services_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // Run configurations by type.
-                let mut groups: Vec<(&'static str, Vec<&RunConfig>)> = Vec::new();
-                for c in input.configs {
-                    let g = kind_group(&c.kind);
-                    match groups.iter_mut().find(|(n, _)| *n == g) {
-                        Some((_, v)) => v.push(c),
-                        None => groups.push((g, vec![c])),
-                    }
+                let filter = self.filter.to_lowercase();
+                let mut groups = std::collections::BTreeMap::<String, Vec<&RunConfig>>::new();
+                for config in input.configs.iter().filter(|config| {
+                    filter.is_empty() || config.name.to_lowercase().contains(&filter)
+                }) {
+                    let group = if self.grouping == Grouping::Flat {
+                        "Run configurations".into()
+                    } else {
+                        configuration_group(config)
+                    };
+                    groups.entry(group).or_default().push(config);
                 }
-                ui.label(egui::RichText::new("Run Configurations").strong());
-                if groups.is_empty() {
-                    ui.label(
-                        egui::RichText::new(
-                            "   No run configurations yet. Run a file (Shift+F10) to create one.",
-                        )
-                        .color(theme.text_dim),
-                    );
-                }
-                for (name, cfgs) in groups {
-                    ui.label(egui::RichText::new(format!("   {name}")).color(theme.text_dim));
-                    for c in cfgs {
-                        let selected = self.selected_config.as_deref() == Some(c.name.as_str())
-                            || input.selected == Some(c.name.as_str());
-                        let (rect, resp) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 22.0),
-                            Sense::click(),
-                        );
-                        if selected {
-                            ui.painter()
-                                .rect_filled(rect, 2.0, theme.selection_inactive_bg);
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
-                        }
-                        ui.painter().text(
-                            egui::Pos2::new(rect.left() + 28.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            &c.name,
-                            egui::FontId::proportional(13.0),
-                            theme.text,
-                        );
-                        ui.painter().text(
-                            egui::Pos2::new(
-                                rect.left() + 28.0 + c.name.len() as f32 * 7.5 + 12.0,
-                                rect.center().y,
-                            ),
-                            egui::Align2::LEFT_CENTER,
-                            c.kind_label(),
-                            egui::FontId::proportional(11.0),
-                            theme.text_dim,
-                        );
-                        let mut x = rect.right() - 8.0;
-                        for (label, tip) in [
-                            ("×", "Delete"),
-                            ("✎", "Edit…"),
-                            ("🐞", "Debug"),
-                            ("▶", "Run"),
-                        ] {
-                            let w = 26.0;
-                            let r = egui::Rect::from_min_size(
-                                egui::Pos2::new(x - w, rect.top() + 2.0),
-                                Vec2::new(w, 18.0),
-                            );
-                            x -= w + 2.0;
-                            let label_text = if label == "✎" { "…" } else { label };
-                            let color = match label {
-                                "▶" => theme.success,
-                                "🐞" => theme.accent,
-                                "×" => theme.error,
-                                _ => theme.text,
-                            };
-                            if ui
-                                .put(
-                                    r,
-                                    egui::Button::new(
-                                        egui::RichText::new(label_text).color(color).small(),
-                                    ),
-                                )
-                                .on_hover_text(tip)
-                                .clicked()
-                            {
-                                events.push(match label {
-                                    "▶" => ServicesEvent::Run(c.clone()),
-                                    "🐞" => ServicesEvent::Debug(c.clone()),
-                                    "×" => ServicesEvent::Delete(c.name.clone()),
-                                    _ => ServicesEvent::Edit(c.clone()),
+                for (group, configs) in groups {
+                    egui::CollapsingHeader::new(format!("{group} ({})", configs.len()))
+                        .id_salt(("service_configs", &group))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for config in configs {
+                                ui.push_id((&group, &config.name), |ui| {
+                                    ui.horizontal(|ui| {
+                                        let id = ServiceId::Configuration(config.name.clone());
+                                        let response = ui.selectable_label(
+                                            self.selected.as_ref() == Some(&id),
+                                            &config.name,
+                                        );
+                                        if response.clicked() {
+                                            self.selected = Some(id.clone());
+                                            self.selected_config = Some(config.name.clone());
+                                            events.push(ServicesEvent::Select(id));
+                                        }
+                                        if response.double_clicked() {
+                                            events.push(ServicesEvent::Run(config.clone()));
+                                        }
+                                        response.context_menu(|ui| {
+                                            for (label, action) in [
+                                                ("Run", 0),
+                                                ("Debug", 1),
+                                                ("Edit…", 2),
+                                                ("Remove configuration", 3),
+                                            ] {
+                                                if ui.button(label).clicked() {
+                                                    events.push(match action {
+                                                        0 => ServicesEvent::Run(config.clone()),
+                                                        1 => ServicesEvent::Debug(config.clone()),
+                                                        2 => ServicesEvent::Edit(config.clone()),
+                                                        _ => ServicesEvent::Delete(
+                                                            config.name.clone(),
+                                                        ),
+                                                    });
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                        if ui.small_button("▶").on_hover_text("Run").clicked() {
+                                            events.push(ServicesEvent::Run(config.clone()));
+                                        }
+                                        if ui.small_button("Edit").clicked() {
+                                            events.push(ServicesEvent::Edit(config.clone()));
+                                        }
+                                    });
                                 });
                             }
-                        }
-                        if resp.clicked() {
-                            self.selected_config = Some(c.name.clone());
-                        }
-                        if resp.double_clicked() {
-                            events.push(ServicesEvent::Run(c.clone()));
-                        }
+                        });
+                }
+                let mut resources = input.resources;
+                for process in input.processes {
+                    let running = matches!(process.status, SessionStatus::Running);
+                    if !running && !self.show_finished {
+                        continue;
                     }
-                }
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("Processes").strong());
-                if input.processes.is_empty() {
-                    ui.label(egui::RichText::new("   No processes").color(theme.text_dim));
-                }
-                for p in &input.processes {
-                    ui.horizontal(|ui| {
-                        ui.add_space(16.0);
-                        let (status, color) = match &p.status {
-                            SessionStatus::Running => ("running".to_string(), theme.success),
-                            SessionStatus::Exited(0) => ("finished".to_string(), theme.text_dim),
-                            SessionStatus::Exited(c) => (format!("exit code {c}"), theme.error),
-                            SessionStatus::Killed => ("stopped".to_string(), theme.text_dim),
-                            SessionStatus::Failed(e) => (format!("failed: {e}"), theme.error),
-                        };
-                        ui.painter().circle_filled(
-                            ui.cursor().left_top() + Vec2::new(4.0, 10.0),
-                            4.0,
-                            color,
-                        );
-                        ui.add_space(12.0);
-                        if ui
-                            .add(
-                                egui::Label::new(egui::RichText::new(&p.name).color(theme.text))
-                                    .sense(Sense::click()),
-                            )
-                            .clicked()
-                        {
-                            events.push(ServicesEvent::ShowSession(p.id));
-                        }
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{status} · {:.1}s",
-                                p.elapsed.as_secs_f32()
-                            ))
-                            .color(theme.text_dim)
-                            .small(),
-                        );
-                        if matches!(p.status, SessionStatus::Running)
-                            && ui.small_button("Stop").clicked()
-                        {
-                            events.push(ServicesEvent::StopSession(p.id));
-                        }
+                    let status = match process.status {
+                        SessionStatus::Running => "running".into(),
+                        SessionStatus::Exited(code) => format!("exited ({code})"),
+                        SessionStatus::Killed => "stopped".into(),
+                        SessionStatus::Failed(error) => format!("failed: {error}"),
+                    };
+                    resources.push(ResourceRow {
+                        id: ServiceId::Process(process.id),
+                        name: process.name,
+                        group: process.group,
+                        status: format!("{status} · {:.1}s", process.elapsed.as_secs_f32()),
+                        running,
+                        restartable: true,
                     });
                 }
-                if let Some(d) = &input.debug_state {
-                    ui.horizontal(|ui| {
-                        ui.add_space(16.0);
-                        ui.painter().circle_filled(
-                            ui.cursor().left_top() + Vec2::new(4.0, 10.0),
-                            4.0,
-                            theme.accent,
-                        );
-                        ui.add_space(12.0);
-                        if ui
-                            .add(
-                                egui::Label::new(egui::RichText::new("Debugger").color(theme.text))
-                                    .sense(Sense::click()),
-                            )
-                            .clicked()
-                        {
-                            events.push(ServicesEvent::ShowDebug);
-                        }
-                        ui.label(egui::RichText::new(d).color(theme.text_dim).small());
-                        if ui.small_button("Stop").clicked() {
-                            events.push(ServicesEvent::StopDebug);
-                        }
-                    });
-                }
-                if input.tests_running || input.tests_summary.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(16.0);
-                        ui.painter().circle_filled(
-                            ui.cursor().left_top() + Vec2::new(4.0, 10.0),
-                            4.0,
-                            if input.tests_running {
-                                theme.warning
+                let mut grouped = std::collections::BTreeMap::<String, Vec<ResourceRow>>::new();
+                for resource in resources.into_iter().filter(|resource| {
+                    filter.is_empty()
+                        || resource.name.to_lowercase().contains(&filter)
+                        || resource.group.to_lowercase().contains(&filter)
+                }) {
+                    let group = match self.grouping {
+                        Grouping::Type => resource.group.clone(),
+                        Grouping::Status => {
+                            if resource.running {
+                                "Running".into()
                             } else {
-                                theme.text_dim
-                            },
-                        );
-                        ui.add_space(12.0);
-                        if ui
-                            .add(
-                                egui::Label::new(egui::RichText::new("Test run").color(theme.text))
-                                    .sense(Sense::click()),
-                            )
-                            .clicked()
-                        {
-                            events.push(ServicesEvent::ShowTests);
+                                "Configured / stopped".into()
+                            }
                         }
-                        ui.label(
-                            egui::RichText::new(
-                                input
-                                    .tests_summary
-                                    .clone()
-                                    .unwrap_or_else(|| "running…".into()),
-                            )
-                            .color(theme.text_dim)
-                            .small(),
-                        );
-                        if input.tests_running && ui.small_button("Stop").clicked() {
-                            events.push(ServicesEvent::StopTests);
-                        }
-                    });
+                        Grouping::Flat => "Services".into(),
+                    };
+                    grouped.entry(group).or_default().push(resource);
                 }
-                ui.add_space(8.0);
+                for (group, resources) in grouped {
+                    egui::CollapsingHeader::new(format!("{group} ({})", resources.len()))
+                        .id_salt(("service_resources", &group))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for resource in resources {
+                                ui.push_id(&resource.id, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let response = ui.selectable_label(
+                                            self.selected.as_ref() == Some(&resource.id),
+                                            egui::RichText::new(&resource.name).color(
+                                                if resource.running {
+                                                    theme.success
+                                                } else {
+                                                    theme.text
+                                                },
+                                            ),
+                                        );
+                                        if response.clicked() {
+                                            self.selected = Some(resource.id.clone());
+                                            events.push(ServicesEvent::Select(resource.id.clone()));
+                                        }
+                                        if response.double_clicked() {
+                                            events.push(ServicesEvent::ShowService(
+                                                resource.id.clone(),
+                                            ));
+                                        }
+                                        ui.label(
+                                            egui::RichText::new(&resource.status)
+                                                .small()
+                                                .color(theme.text_dim),
+                                        );
+                                        if ui
+                                            .small_button("Console")
+                                            .on_hover_text("Attach this service's existing console")
+                                            .clicked()
+                                        {
+                                            self.selected = Some(resource.id.clone());
+                                            events.push(ServicesEvent::Select(resource.id.clone()));
+                                        }
+                                        if resource.restartable
+                                            && ui
+                                                .small_button("↻")
+                                                .on_hover_text("Rerun / reconnect")
+                                                .clicked()
+                                        {
+                                            events.push(ServicesEvent::RestartService(
+                                                resource.id.clone(),
+                                            ));
+                                        }
+                                        if resource.running
+                                            && ui
+                                                .small_button("■")
+                                                .on_hover_text("Stop / disconnect")
+                                                .clicked()
+                                        {
+                                            events.push(ServicesEvent::StopService(
+                                                resource.id.clone(),
+                                            ));
+                                        }
+                                        if ui
+                                            .small_button("Show")
+                                            .on_hover_text("Show in Run or its owning tool window")
+                                            .clicked()
+                                        {
+                                            events.push(ServicesEvent::ShowService(
+                                                resource.id.clone(),
+                                            ));
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                }
                 self.docker_ui(ui, theme, &mut events);
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("Terminals").strong());
-                ui.horizontal(|ui| {
-                    ui.add_space(16.0);
-                    if ui
-                        .add(
-                            egui::Label::new(
-                                egui::RichText::new(format!("{} terminal tab(s)", input.terminals))
-                                    .color(theme.text),
-                            )
-                            .sense(Sense::click()),
-                        )
-                        .clicked()
-                    {
-                        events.push(ServicesEvent::ShowTerminal);
-                    }
-                });
             });
         events
+    }
+}
+
+/// Services classify launch semantics rather than configuration display names.
+pub fn configuration_group(config: &RunConfig) -> String {
+    match &config.kind {
+        RunConfigKind::PythonModule { module }
+            if module == "jupyter" || module.starts_with("jupyter.") =>
+        {
+            "Jupyter servers".into()
+        }
+        RunConfigKind::PythonModule { module }
+            if module == "django" || module.starts_with("django.") =>
+        {
+            "Django servers".into()
+        }
+        RunConfigKind::Python { script }
+            if script.file_name().is_some_and(|name| name == "manage.py")
+                && config
+                    .parameters
+                    .split_whitespace()
+                    .any(|arg| arg == "runserver") =>
+        {
+            "Django servers".into()
+        }
+        RunConfigKind::Program { program, .. }
+            if program.file_stem().is_some_and(|name| name == "docker") =>
+        {
+            "Docker".into()
+        }
+        _ => config.kind_label().into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn service_names_never_determine_process_identity_or_owner_kind() {
+        let ids = std::collections::HashSet::from([
+            ServiceId::Process(17),
+            ServiceId::Debug(17),
+            ServiceId::Tests(17),
+            ServiceId::Notebook(17),
+            ServiceId::Console(17),
+            ServiceId::Terminal(17),
+            ServiceId::Configuration("17".into()),
+            ServiceId::Database("17".into()),
+        ]);
+        assert_eq!(ids.len(), 8);
+        assert_ne!(ServiceId::Process(17), ServiceId::Process(18));
+    }
+    #[test]
+    fn servers_are_grouped_by_actual_launch_semantics() {
+        let mut config = RunConfig {
+            name: "not a server name".into(),
+            kind: RunConfigKind::Python {
+                script: "manage.py".into(),
+            },
+            parameters: "runserver 127.0.0.1:8001".into(),
+            ..Default::default()
+        };
+        assert_eq!(configuration_group(&config), "Django servers");
+        config.parameters = "migrate".into();
+        assert_ne!(configuration_group(&config), "Django servers");
+        config.name = "Django server".into();
+        config.kind = RunConfigKind::PythonModule {
+            module: "jupyter".into(),
+        };
+        assert_eq!(configuration_group(&config), "Jupyter servers");
+        config.kind = RunConfigKind::Program {
+            program: "/usr/bin/docker".into(),
+            args: vec!["logs".into(), "container-id".into()],
+        };
+        assert_eq!(configuration_group(&config), "Docker");
     }
 }
