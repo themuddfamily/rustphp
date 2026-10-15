@@ -146,6 +146,9 @@ impl IdeApp {
             };
         }
         if self.coordinated_quit.as_ref().is_some_and(|quit| quit.transaction == transaction) {
+            if self.dialog_workspace_pending().is_some() {
+                return QuitProgress::PendingPersistence {message:"Finishing the cancelled settings or maintenance operation…".into()};
+            }
             if self.settings_sync_busy() {
                 return QuitProgress::PendingPersistence {message:"Finishing the cancelled settings operation…".into()};
             }
@@ -365,7 +368,7 @@ impl IdeApp {
         }
         // The coordinator must privately prove no durable publication before Abort.
         self.coordinated_quit = None;
-        self.cancel_pending_update_restart();
+        self.cancel_pending_update_restart(); self.cancel_dialog_restart();
         self.restore_directory_comparison();
         QuitProgress::Aborted
     }
@@ -421,6 +424,7 @@ impl IdeApp {
         self.validate_coordinated_quit(transaction, guard)?;
         if self.network_security_pending() { return Err("Password-store operations must finish before Quit commits".into()); }
         if self.settings_sync_busy() { return Err("Settings synchronization must finish before Quit commits".into()); }
+        if self.dialog_workspace_pending().is_some() { return Err("Settings and maintenance operations must finish before Quit commits".into()); }
         verify_checkpoint(transaction, guard)?;
         self.validate_coordinated_quit(transaction, guard)?;
         self.coordinated_quit_committed = true;
@@ -452,6 +456,9 @@ impl IdeApp {
         Ok(())
     }
     pub fn coordinated_quit_guard_ui(&mut self, ctx: &egui::Context) {
+        self.cancel_dialog_workspace_job();
+        self.poll_dialog_workspace_retirement(ctx);
+        let native_ui_pending = self.retire_native_ui(ctx);
         let plugins_pending = self.retire_plugin_runtime(ctx);
         // Ordinary shortcut dispatch is bypassed while this modal owns input.
         // Cancel must not revive a Shift tap from before the consent prompt.
@@ -490,6 +497,8 @@ impl IdeApp {
                 || diagnostic_export_pending
                 || self.web_languages.is_running()
                 || plugins_pending
+                || native_ui_pending
+                || self.dialog_workspace_pending().is_some()
                 || !self.remote_development_pending().is_empty()
                 || self.collaboration_running()
                 || !self.ai_worker_ids().is_empty()
@@ -512,7 +521,7 @@ impl IdeApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(25));
             } else {
                 crate::netsec::shutdown_prompts();
-                self.finish_update_restart();
+                self.finish_requested_restart();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             return;
@@ -709,6 +718,7 @@ impl IdeApp {
         labels.extend(self.settings_sync_pending().into_iter().map(|(_,name,_)|name));
         labels.extend(self.remote_development_pending().into_iter().map(|(_,name,_)|name));
         labels.extend(self.plugin_jobs().into_iter().map(|(_,name)|name));
+        labels.extend(self.window_operation_jobs().into_iter().map(|(_,name)|name));
         if self.diagram_panel.capture_owner().is_some() { labels.push("Diagram model capture".into()); }
         if let Some((_, title)) = self.ide_capture_owner() { labels.push(title); }
         if self.diagnostic_export.stamp().is_some() { labels.push("Collecting diagnostic data (must finish before exit)".into()); }
@@ -773,7 +783,7 @@ impl IdeApp {
                             ),
                             (
                                 self.git_panel.branch_workspace.job_stamp(),
-                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner(),self.settings_sync_pending(),(self.web_languages.stamps(),self.collaboration_stamp(),self.ai_worker_ids(),self.remote_development_pending(),self.plugin_jobs())))
+                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner(),self.settings_sync_pending(),(self.web_languages.stamps(),self.collaboration_stamp(),self.ai_worker_ids(),self.remote_development_pending(),self.plugin_jobs(),self.window_operation_jobs(),self.dialog_restart_stamp())))
                             )
                         )
                     )

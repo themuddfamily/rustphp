@@ -718,7 +718,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Updates => super::updates_ui::page_modified(old, new),
         SettingsPage::DiagnosticTools => old.diagnostics.profiler_program != new.diagnostics.profiler_program || old.diagnostics.debugger_program != new.diagnostics.debugger_program || old.diagnostics.profile_seconds != new.diagnostics.profile_seconds,
         SettingsPage::DataSharing => old.diagnostics.collect_usage_statistics != new.diagnostics.collect_usage_statistics,
-        SettingsPage::WindowChrome => old.chrome != new.chrome,
+        SettingsPage::WindowChrome => old.chrome != new.chrome || old.native_ui != new.native_ui || old.appearance.show_navigation_bar != new.appearance.show_navigation_bar || old.appearance.show_memory_indicator != new.appearance.show_memory_indicator,
         SettingsPage::Notifications => old.notifications != new.notifications,
         SettingsPage::StartupTasks
         | SettingsPage::LiveTemplates

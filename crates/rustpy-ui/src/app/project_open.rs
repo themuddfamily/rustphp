@@ -96,6 +96,7 @@ impl IdeApp {
             self.deploy.cancel_all();
             self.db_panel.stop_all_database();
             self.stop_web_languages();
+            self.cancel_native_ui();
             self.cancel_plugin_runtime();
             self.cancel_remote_development_project();
             self.stop_collaboration();

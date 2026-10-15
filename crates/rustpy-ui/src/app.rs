@@ -78,6 +78,7 @@ mod diagnostics;
 mod diagnostics_workspace;
 mod chrome_ui;
 mod status_chrome;
+mod window_operations;
 mod directory_comparison_ui;
 pub(crate) mod directory_diff;
 mod document_markers;
@@ -11164,6 +11165,10 @@ impl eframe::App for IdeApp {
         self.updates_tick(&ctx);
         self.settings_sync_tick(&ctx, true);
         if !self.exit_requested {
+            self.native_ui_tick(&ctx);
+            self.native_ui_windows(&ctx);
+        }
+        if !self.exit_requested {
             self.plugin_runtime_tick(&ctx);
             self.plugin_runtime_windows(&ctx);
         }
@@ -11442,7 +11447,7 @@ impl eframe::App for IdeApp {
         self.layout_frame_end(&ctx);
         self.help_workspace_tick(&ctx);
         self.remote_development_tick(&ctx);
-        self.dialog_workspace_tick(&ctx);
+        if !self.exit_requested { self.dialog_workspace_tick(&ctx); }
         self.diagnostics_workspace_ui(&ctx);
         self.frame_count += 1;
         if self.run_on_start && self.frame_count == 3 {
@@ -11679,6 +11684,9 @@ impl eframe::App for IdeApp {
             }
         }
         if self.exit_requested {
+            self.cancel_window_operations();
+            self.poll_dialog_workspace_retirement(&ctx);
+            let native_ui_pending = self.retire_native_ui(&ctx);
             self.stop_all_settings_sync();
             self.poll_settings_sync_retirement(&ctx);
             let vault_retirement = self.network_security_retire(&ctx).and_then(|pending| {
@@ -11693,7 +11701,7 @@ impl eframe::App for IdeApp {
                 Ok(false) => {},
                 Err(error) => {
                     self.exit_requested = false;
-                    self.cancel_pending_update_restart();
+                    self.cancel_pending_update_restart(); self.cancel_dialog_restart();
                     self.set_status(format!("Quit cancelled: password storage failed: {error}"));
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     return;
@@ -11733,6 +11741,8 @@ impl eframe::App for IdeApp {
                 || diagnostic_export_pending
                 || self.web_languages.is_running()
                 || plugins_pending
+                || native_ui_pending
+                || self.dialog_workspace_pending().is_some()
                 || !self.remote_development_pending().is_empty()
                 || self.collaboration_running()
                 || !self.ai_worker_ids().is_empty()
@@ -11753,7 +11763,7 @@ impl eframe::App for IdeApp {
             self.save_workspace();
             let _ = self.settings_to_persist().save();
             crate::netsec::shutdown_prompts();
-            self.finish_update_restart();
+            self.finish_requested_restart();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.web_preview_frame(_frame,ui.ctx());

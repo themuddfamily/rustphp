@@ -359,5 +359,7 @@ impl IdeApp {
             settings.toolbar = rustpy_settings::chrome::Settings::default().toolbar;
         }
         ui.label("Toolbar actions use the current keymap and ordinary project-trust checks. Configure shortcuts in Keymap.");
+        ui.separator();
+        self.native_ui_settings(ui);
     }
 }

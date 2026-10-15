@@ -190,7 +190,7 @@ impl IdeApp {
         self.dialog_workspace
             .job
             .as_ref()
-            .map(|job| (job.id(), format!("{}:{:?}", job.title(), job.progress())))
+            .map(|job| (job.id(), job.title().to_string()))
     }
     pub(super) fn cancel_dialog_workspace_job(&self) {
         if let Some(job) = &self.dialog_workspace.job {

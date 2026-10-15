@@ -57,6 +57,7 @@ pub enum ServiceId {
     AiWorkers(Vec<u64>),
     RemoteDevelopment(u64, String),
     PluginJob(u64),
+    WindowOperation(u64),
     Notebook(u64),
     Console(u64),
     Terminal(u64),

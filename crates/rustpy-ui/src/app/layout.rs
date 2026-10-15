@@ -934,7 +934,7 @@ impl IdeApp {
                 }
             }
             CloseAnswer::Cancel => {
-                if then_exit { self.cancel_pending_update_restart(); }
+                if then_exit { self.cancel_pending_update_restart(); self.cancel_dialog_restart(); }
             }
         }
     }
@@ -942,7 +942,7 @@ impl IdeApp {
     /// Answers the exit question (`exit`: Exit / Terminate and Exit, else Cancel).
     fn answer_exit_prompt(&mut self, prompt: ExitPrompt, exit: bool) {
         if !exit {
-            self.cancel_pending_update_restart();
+            self.cancel_pending_update_restart(); self.cancel_dialog_restart();
             self.focus_editor = true;
             return;
         }
@@ -995,6 +995,7 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        self.cancel_window_operations();
         self.cancel_plugin_runtime();
         self.stop_all_remote_development();
         self.stop_ai_workers();
