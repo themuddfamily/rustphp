@@ -36,20 +36,23 @@ Current roadmap counts: **149 complete,140 partial,2 not started**. The overall2
 
 The user's latest instruction is **JUST GET FEATURES DONE FOR NOW**. Finish and integrate feature source first; defer test suites, GUI/performance checks and completion verification until the final stage. Use a minimal compile only when required to unblock integration. Do not start additional review cycles. Root AGENTS.md records this policy, superseding the earlier per-item verification schedule.
 
-The current `roadmap/type-completion-highlighting` source has already passed the relevant eight-crate run: **3,217 tests,0 failures,8 ignored across246 targets**, `row163/semantic-type-completion-highlight-items-verification-v3`. Final strict workspace/all-target Clippy passed in `semantic-type-completion-highlight-items-strict-v8-capped`: two CPU cores,2 Cargo jobs,2 Rayon workers,2 test threads,niceness10. Independent source reviews and formatting passed. Seven whole items are now marked complete: Type221, Python/bundled highlighting230/231, TextMate232, Color scheme234, Basic237 and Completion UI240. Counts: **156 complete,133 partial,2 not started**. Performance227 remains partial; never claim the terminated million-line test passed. Commit and publish this already-verified checkpoint, then integrate subsequent source branches without running new suites.
+The current `roadmap/type-completion-highlighting` source has already passed the relevant eight-crate run: **3,217 tests,0 failures,8 ignored across246 targets**, `row163/semantic-type-completion-highlight-items-verification-v3`. Final strict workspace/all-target Clippy passed in `semantic-type-completion-highlight-items-strict-v8-capped`: two CPU cores,2 Cargo jobs,2 Rayon workers,2 test threads,niceness10. Independent source reviews and formatting passed. Seven whole items are now marked complete: Type221, Python/bundled highlighting230/231, TextMate232, Color scheme234, Basic237 and Completion UI240. Counts: **156 complete,133 partial,2 not started**. Performance227 remains partial; never claim the terminated million-line test passed. Published Main790f78d13734130e614d8a7c20a77aee9189a8ea is verified against the remote; workflow379928567 remains disabled_manually. Root now works on integration/roadmap-feature-buildout, where subsequent source branches are merged without new suites. This integration branch is not yet verified or pushed.
 
 ## Feature branches and workers
 
-All source worktrees are nested under `/tmp/rustpy-tab-policy-source-preparation-20261013/worktrees/`; no build/cache copies. Ready for serial source integration, with final verification deferred:
-- Inspection infrastructure245: `roadmap/inspection-infrastructure`, HEAD424cf9bb (base implementationaf0fbdfb plus supplemental suppression/effective highlighting/apply-all corrections).
-- Import intentions255: `roadmap/import-intentions`, HEAD85b787f2, with alias capture/rebinding, shared-line, global/nonlocal, export, namespace and symlink fixes.
-- String intentions256: `roadmap/string-intentions`, HEADcec2c5d1, new provider and11 fixture functions.
-- Declaration263: `roadmap/declaration-navigation`, HEADcbeafcd2, including validated relative/keyword import string navigation.
-- Implementation/Super/Type264: `roadmap/implementation-navigation`, HEADcec64efa, descendant of263; physical declaration and method-kind corrections included.
-- Structural search272: `roadmap/structural-search`, HEADba614abd. Retain `InspectionOptions.structural_rules`, library fingerprint and project-run registration when merging245.
-- External formatters296: `roadmap/external-formatters`, HEAD8abbc647, five tools/settings/menus/cancellable publication/Ruff diagnostics/save integration.
+All source worktrees are nested under `/tmp/rustpy-tab-policy-source-preparation-20261013/worktrees/`; no build/cache copies. The following eight feature implementations have been merged one at a time into `integration/roadmap-feature-buildout`, with final verification deferred:
+- Inspection infrastructure245: HEAD424cf9bb (af0fbdfb plus supplemental suppression, effective highlighting, explicit-run Apply-all fixes).
+- Syntax/compatibility246: HEADa3c20843, modern feature versions, legacy APIs and compiler context; fourteen grouped fixture functions.
+- Import intentions255: HEAD85b787f2, alias capture/rebinding, shared-line, globals, exports, namespace and symlink controls.
+- String intentions256: HEADcec2c5d1, decoder-backed conversions and eleven fixture functions.
+- Declaration263: HEADcbeafcd2, including validated relative/keyword import string targets.
+- Implementation/Super/Type264: HEADcec64efa, including exact declaration identity and method-kind controls.
+- Structural search272: HEADba614abd, saved templates, filters, matching/replacement/inspection routes.
+- External formatters296: HEAD8abbc647, five tool adapters, settings/actions, cancellable publication/Ruff diagnostics/save integration.
 
-Maintain five useful source-only workers plus Root, using GPT-6.1-sol only. Current jobs: Boundaries syntax/compatibility246; Indexes control-flow intentions257; Nav Search Everywhere265; Native Structure268; Restore Find Usages270. Root owns integration, roadmap/HANDOFF, conflicts and pushes. Agents commit explicit owned paths and never edit Root. Twelve linked source worktrees exist inside the same temporary root. Keep only the single shared Cargo target and serial, resource-capped verification when the final stage arrives.
+Root resolved all merge conflicts, preserving both providers, inspection policy plus structural library fingerprint, batch/apply-all structural inputs, per-file highlighting level and external diagnostic state. Root is finishing registry/suppression integration for the new compiler-context codes and updating implementation-merged roadmap notes. No test suites, Cargo checks, GUI or performance workloads have run for these eight integrations. They remain partial until final verification; Source changes and fixtures are committed locally, not claimed runtime accepted.
+
+Maintain five useful source-only workers plus Root, GPT-6.1-sol only. Current jobs: Boundaries references/names247; Indexes control-flow intentions257; Nav Search Everywhere265; Native Structure268; Restore Find Usages270. Twelve initial linked source worktrees plus references-names exist inside the same temporary root. Root owns integration, roadmap/HANDOFF, conflicts and pushes. Agents commit explicit owned paths and never edit Root. Only the shared Cargo target may be used for future resource-capped final verification.
 
 ## Temporary directories and disk use
 

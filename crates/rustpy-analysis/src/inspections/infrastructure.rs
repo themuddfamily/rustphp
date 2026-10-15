@@ -18,6 +18,24 @@ pub struct Inspection {
 }
 pub static REGISTRY: &[Inspection] = &[
     Inspection {
+        id: "PyRelativeImport",
+        name: "Relative import outside its package",
+        group: "Python",
+        default_severity: Severity::Error,
+        description_html: "<p>Reports relative imports in non-package modules or imports that ascend beyond the enclosing package.</p>",
+        cleanup: false,
+        options: &[],
+    },
+    Inspection {
+        id: "PyClassCell",
+        name: "Unavailable implicit class context",
+        group: "Python",
+        default_severity: Severity::Warning,
+        description_html: "<p>Reports references to an unavailable __class__ cell and zero-argument super() calls without a class method receiver.</p>",
+        cleanup: false,
+        options: &[],
+    },
+    Inspection {
         id: "StructuralSearchInspection",
         name: "Structural search inspection",
         group: "Structural search",
@@ -756,7 +774,7 @@ impl Policy {
             if level == HighlightingLevel::None {
                 return false;
             }
-            if code == "syntax" {
+            if matches!(code, "syntax" | "PySyntaxError") {
                 return true;
             }
             if level == HighlightingLevel::Syntax {

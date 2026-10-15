@@ -610,7 +610,9 @@ impl IdeApp {
             if selected.is_some() {
                 inputs.inspections = InspectionOptions {
                     max_line_length: inputs.inspections.max_line_length,
+                    structural_rules: inputs.inspections.structural_rules.clone(),
                     python_version: inputs.inspections.python_version,
+                    project_symbols: inputs.inspections.project_symbols.clone(),
                     missing_docstrings: true,
                     ..Default::default()
                 };
@@ -728,18 +730,14 @@ mod tests {
         let result =
             analysis_jobs::analyze_file(&db, &file, &after, &rustpy_core::CancellationToken::new())
                 .unwrap();
-        assert!(
-            !result
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == "PyUnusedImports")
-        );
-        assert!(
-            result
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == "PyUnresolvedReferences")
-        );
+        assert!(!result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "PyUnusedImports"));
+        assert!(result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "PyUnresolvedReferences"));
         app.settings
             .inspections
             .profiles
@@ -821,21 +819,19 @@ mod tests {
         assert!(app.bg.problems.job.is_none(), "batch did not finish");
         assert_eq!(app.bg.problems.summary.unwrap().0, 2);
         assert_eq!(app.bg.problems.results.len(), 2);
-        assert!(
-            app.bg
-                .problems
-                .results
-                .iter()
-                .any(|(file, _)| file == &path)
-        );
-        assert!(
-            app.bg
-                .problems
-                .results
-                .iter()
-                .flat_map(|(_, results)| results)
-                .all(|(_, _, diagnostic)| diagnostic.code == "PyUnusedImports")
-        );
+        assert!(app
+            .bg
+            .problems
+            .results
+            .iter()
+            .any(|(file, _)| file == &path));
+        assert!(app
+            .bg
+            .problems
+            .results
+            .iter()
+            .flat_map(|(_, results)| results)
+            .all(|(_, _, diagnostic)| diagnostic.code == "PyUnusedImports"));
         assert!(
             app.bg
                 .problems
@@ -848,14 +844,15 @@ mod tests {
         let findings = app.inspection_findings();
         assert_eq!(findings.len(), 2);
         app.apply_inspection_result_fixes();
-        assert!(
-            app.tabs
-                .iter()
-                .filter(|tab| tab.state.path.as_ref().is_some_and(|file| file
-                    .extension()
-                    .is_some_and(|extension| extension == "py")))
-                .all(|tab| !tab.state.doc.text().contains("import "))
-        );
+        assert!(app
+            .tabs
+            .iter()
+            .filter(|tab| tab
+                .state
+                .path
+                .as_ref()
+                .is_some_and(|file| file.extension().is_some_and(|extension| extension == "py")))
+            .all(|tab| !tab.state.doc.text().contains("import ")));
         assert!(std::fs::read_to_string(path).unwrap().contains("import os"));
     }
 }

@@ -105,7 +105,7 @@ impl Suppressions {
 
     /// Whether a comment silences `d`.
     pub fn is_suppressed(&self, d: &Diagnostic) -> bool {
-        if d.code == "syntax" {
+        if matches!(d.code.as_str(), "syntax" | "PySyntaxError") {
             return false;
         }
         let ids = inspection_ids(d);
@@ -383,7 +383,7 @@ fn suppression_id(d: &Diagnostic) -> &str {
 /// fixes for a problem. Titles start with "Suppress " (see
 /// [`QuickFix::is_suppression`]).
 pub fn fixes(file: &FileInfo, d: &Diagnostic) -> Vec<QuickFix> {
-    if d.code == "syntax" || file.is_stub {
+    if matches!(d.code.as_str(), "syntax" | "PySyntaxError") || file.is_stub {
         return Vec::new();
     }
     let text: &str = &file.text;

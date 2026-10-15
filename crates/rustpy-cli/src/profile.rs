@@ -87,7 +87,7 @@ pub fn group_of(id: &str) -> Group {
         "PyUnusedLocal" => Group::UnusedVariables,
         "PyPep8Naming" => Group::Naming,
         "PyMissingOrEmptyDocstring" => Group::MissingDocstrings,
-        "PyCompatibility" => Group::Compatibility,
+        "PyCompatibility" | "PyRelativeImport" | "PyClassCell" => Group::Compatibility,
         "Grammar" => Group::Grammar,
         "SpellCheckingInspection" => Group::Spelling,
         "PyArgumentList"
