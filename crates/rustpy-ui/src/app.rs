@@ -198,6 +198,7 @@ mod service_profile_accessibility_tests;
 mod session_ui;
 mod settings_ui;
 mod code_style_ui;
+mod python_style_ui;
 mod shell_lifecycle;
 mod signature_ui;
 #[cfg(test)]

@@ -15,6 +15,7 @@ pub mod navigation_history;
 pub mod navigation_search;
 pub mod network;
 pub mod persist;
+pub mod python_style;
 pub mod save_synchronization;
 pub mod scopes;
 pub mod style_inspections;
@@ -541,6 +542,7 @@ pub struct CodeStyleSettings {
     /// Per-tool stdin runner configuration; empty executable uses the project Python -m.
     pub external_formatters: Vec<ExternalFormatterSettings>,
     pub use_black_default: bool,
+    pub python: python_style::PythonStyle,
     pub languages: std::collections::BTreeMap<String, code_style_schemes::LanguageStyle>,
     /// all | changed | vcs (HEAD-relative current document ranges).
     pub reformat_scope: String,
@@ -570,6 +572,7 @@ impl Default for CodeStyleSettings {
                 .map(ExternalFormatterSettings::for_tool)
                 .collect(),
             use_black_default: false,
+            python: Default::default(),
             languages: Default::default(),
             reformat_scope: "all".into(),
             formatter_markers: false,
@@ -2350,7 +2353,8 @@ mod smart_paste_settings_tests {
             insert_type_placeholders_in_docstring_stub: false,
             ..Default::default()
         };
-        let decoded: EditorSettings = serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        let decoded: EditorSettings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert!(decoded.insert_rtype_in_docstring_stub);
         assert!(!decoded.insert_type_placeholders_in_docstring_stub);
     }

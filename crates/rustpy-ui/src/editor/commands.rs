@@ -113,7 +113,10 @@ impl EditorState {
             if c == ':' && opts.auto_indent && self.dedent_clause_on_colon(opts) {
                 return true;
             }
-            if c == '(' && opts.insert_self && self.insert_self_parameter() {
+            if c == '('
+                && opts.insert_self
+                && self.insert_self_parameter(opts.paste_format_options.python.self_type_hints)
+            {
                 return true;
             }
             if (c == '"' || c == '\'')
@@ -1013,14 +1016,18 @@ impl EditorState {
                 let next = self.doc.line_text(l);
                 if python {
                     let next_indent = indent_width(&next, opts.tab_size);
-                    if let Some((result, point)) = super::join_lines::python(&joined, &next, previous_indent, next_indent) {
+                    if let Some((result, point)) =
+                        super::join_lines::python(&joined, &next, previous_indent, next_indent)
+                    {
                         first_join.get_or_insert(point);
                         joined = result;
                     } else {
                         joined.push('\n');
                         joined.push_str(&next);
                     }
-                    if !next.trim().is_empty() { previous_indent = next_indent; }
+                    if !next.trim().is_empty() {
+                        previous_indent = next_indent;
+                    }
                     continue;
                 }
                 let cur = joined.trim_end().to_string();
@@ -1042,7 +1049,9 @@ impl EditorState {
                 first_join.get_or_insert(cur.len());
                 joined = format!("{cur}{sep}{next_trimmed}");
             }
-            if first_join.is_none() { continue; }
+            if first_join.is_none() {
+                continue;
+            }
             let range = TextRange::new(
                 self.doc.line_range(a).start(),
                 self.doc.line_range(end_line).end(),
@@ -1071,6 +1080,10 @@ impl EditorState {
     /// Ctrl+/: toggle line comments on selected lines (block-comment pairs
     /// around each line in languages without line comments, e.g. HTML).
     pub fn toggle_line_comment(&mut self) {
+        self.toggle_line_comment_with_style(false, true);
+    }
+
+    pub fn toggle_line_comment_with_style(&mut self, first_column: bool, space: bool) {
         let Some(prefix) = self.language.line_comment() else {
             if let Some((open, close)) = self.language.block_comment() {
                 self.toggle_lines_block_wrapped(open, close);
@@ -1098,7 +1111,11 @@ impl EditorState {
                 let text = self.doc.line_text(l);
                 let ws = leading_whitespace(&text).len();
                 let after = &text[ws + prefix.len()..];
-                let extra = if after.starts_with(' ') { 1 } else { 0 };
+                let extra = if after.starts_with(' ') && (space || !first_column) {
+                    1
+                } else {
+                    0
+                };
                 let start = self.doc.line_range(l).start() + ts(ws);
                 edits.push(Edit::delete(TextRange::new(
                     start,
@@ -1106,15 +1123,19 @@ impl EditorState {
                 )));
             }
         } else {
-            let min_indent = targets
-                .iter()
-                .map(|&l| leading_whitespace(&self.doc.line_text(l)).len())
-                .min()
-                .unwrap_or(0);
+            let min_indent = if first_column {
+                0
+            } else {
+                targets
+                    .iter()
+                    .map(|&l| leading_whitespace(&self.doc.line_text(l)).len())
+                    .min()
+                    .unwrap_or(0)
+            };
             for &l in &targets {
                 edits.push(Edit::insert(
                     self.doc.line_range(l).start() + ts(min_indent),
-                    format!("{prefix} "),
+                    format!("{prefix}{}", if space { " " } else { "" }),
                 ));
             }
         }

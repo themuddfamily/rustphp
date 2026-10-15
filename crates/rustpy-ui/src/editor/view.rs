@@ -2666,7 +2666,10 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         MoveStatementDown => state.move_statement(true),
         MoveElementLeft => state.move_element(false),
         MoveElementRight => state.move_element(true),
-        CommentLine => state.toggle_line_comment(),
+        CommentLine => state.toggle_line_comment_with_style(
+            opts.paste_format_options.python.first_column_comments,
+            opts.paste_format_options.python.space_after_comment,
+        ),
         CommentBlock => state.toggle_block_comment(),
         SortLines => state.sort_lines(),
         ReverseLines => state.reverse_lines(),
