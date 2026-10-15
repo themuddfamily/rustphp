@@ -52,7 +52,7 @@ impl DbPanel {
                 let ds = DataSource {
                     name: source.name.clone(),
                     kind: rustpy_db::DataSourceKind::External {
-                        configuration: source.clone(),
+                        configuration: Box::new(source.clone()),
                     },
                 };
                 (

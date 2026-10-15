@@ -197,7 +197,7 @@ impl DatabaseWorkspace {
                             ui.label(error.to_string());
                             if d==Dialect::Sqlite{if let Some(old)=existing{
                                 match rustpy_db::schema::sqlite_rebuild_preview(&old,&design){
-                                    Ok(mut sql)=>{ui.label("Atomic rebuild retains existing data, indexes and triggers, removes dropped columns and validates foreign keys. Submit separately in auto-commit mode.");ui.add(egui::TextEdit::multiline(&mut sql).code_editor().desired_rows(5));if ui.button("Queue reviewed SQLite rebuild").clicked(){self.queue(Change::SqliteRebuild{old,design:design.clone()});}},
+                                    Ok(mut sql)=>{ui.label("Atomic rebuild retains existing data, indexes and triggers, removes dropped columns and validates foreign keys. Submit separately in auto-commit mode.");ui.add(egui::TextEdit::multiline(&mut sql).code_editor().desired_rows(5));if ui.button("Queue reviewed SQLite rebuild").clicked(){self.queue(Change::SqliteRebuild{old,design:Box::new(design.clone())});}},
                                     Err(error)=>{ui.label(error.to_string());}
                                 }
                             }}

@@ -415,7 +415,7 @@ mod tests {
     fn untrusted_and_malformed_candidates_never_reach_transport() {
         let calls = std::cell::Cell::new(0);
         let candidate = candidate(RemoteKind::Ssh);
-        let results = discover_configured(&[candidate.clone()], false, |_| {
+        let results = discover_configured(std::slice::from_ref(&candidate), false, |_| {
             calls.set(calls.get() + 1);
             Err("should not execute".into())
         });

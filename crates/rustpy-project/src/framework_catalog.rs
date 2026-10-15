@@ -366,34 +366,6 @@ pub fn cached(root: &Path, interpreter: &Path, revision: u64) -> Catalog {
         .map(|(_, (_, catalog))| catalog.clone())
         .unwrap_or_default()
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn untrusted_or_cancelled_catalogue_never_starts_selected_interpreter() {
-        let token = CancellationToken::new();
-        let catalog = capture(
-            Path::new("/not-a-project"),
-            Path::new("/not-an-interpreter"),
-            0,
-            Path::new("/not-a-project/test.py"),
-            false,
-            &token,
-        );
-        assert!(!catalog.django_complete && !catalog.fixtures_complete);
-        token.cancel();
-        let catalog = capture(
-            Path::new("/not-a-project"),
-            Path::new("/not-an-interpreter"),
-            0,
-            Path::new("/not-a-project/test.py"),
-            true,
-            &token,
-        );
-        assert!(!catalog.django_complete && !catalog.fixtures_complete);
-    }
-}
-
 const PACKAGES: &str = r#"
 import sys,json,itertools,platform,os
 version=platform.python_version()
@@ -508,3 +480,31 @@ try:
 except Exception:pass
 print('RUSTPY_WEB:'+json.dumps(issues))
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn untrusted_or_cancelled_catalogue_never_starts_selected_interpreter() {
+        let token = CancellationToken::new();
+        let catalog = capture(
+            Path::new("/not-a-project"),
+            Path::new("/not-an-interpreter"),
+            0,
+            Path::new("/not-a-project/test.py"),
+            false,
+            &token,
+        );
+        assert!(!catalog.django_complete && !catalog.fixtures_complete);
+        token.cancel();
+        let catalog = capture(
+            Path::new("/not-a-project"),
+            Path::new("/not-an-interpreter"),
+            0,
+            Path::new("/not-a-project/test.py"),
+            true,
+            &token,
+        );
+        assert!(!catalog.django_complete && !catalog.fixtures_complete);
+    }
+}

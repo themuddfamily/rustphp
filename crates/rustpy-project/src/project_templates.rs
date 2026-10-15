@@ -838,8 +838,10 @@ mod tests {
     }
     #[test]
     fn engines_and_async_options_change_actual_application_source() {
-        let mut options = TemplateOptions::default();
-        options.flask_templates_dir = "web/jinja".into();
+        let mut options = TemplateOptions {
+            flask_templates_dir: "web/jinja".into(),
+            ..Default::default()
+        };
         let flask = plan(ProjectKind::Flask, &options).unwrap();
         assert!(contents(&flask, "app.py").contains("template_folder=\"web/jinja\""));
         assert!(contents(&flask, "web/jinja/index.html").contains("{{ message }}"));
