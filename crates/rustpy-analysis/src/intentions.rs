@@ -33,6 +33,7 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> String {
     rustpy_semantic::edit_helpers::apply_edits(text, edits)
 }
 
+pub mod control_flow_actions;
 pub mod import_actions;
 pub mod string_actions;
 
@@ -69,6 +70,7 @@ pub fn intentions_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> V
     let mut out: Vec<_> = ALL.iter().filter_map(|f| f(file, offset)).collect();
     out.extend(import_actions::at(db, file, offset));
     out.extend(string_actions::at(db, file, offset));
+    out.extend(control_flow_actions::at(db, file, offset));
     out
 }
 
