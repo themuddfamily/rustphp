@@ -201,8 +201,7 @@ impl IdeApp {
                         replace_duplicates: state.duplicates,
                     },
                     &target,
-                    &root,
-                    &files,
+                    rustpy_refactor::ProjectEditContext { root: &root, files: &files },
                 )?;
                 if preview {
                     self.preview_file_ops(operations, "Extract function to module");
@@ -293,8 +292,7 @@ impl IdeApp {
                     state.name.trim(),
                     &members,
                     target.as_deref(),
-                    &root,
-                    &files,
+                    rustpy_refactor::ProjectEditContext { root: &root, files: &files },
                 )?;
                 if preview {
                     self.preview_file_ops(operations, "Extract superclass");
