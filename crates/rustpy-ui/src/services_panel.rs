@@ -49,6 +49,7 @@ pub enum ServiceId {
     Debug(u64),
     Tests(u64),
     Database(String),
+    DatabaseSession(u64),
     Notebook(u64),
     Console(u64),
     Terminal(u64),

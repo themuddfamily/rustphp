@@ -124,3 +124,16 @@ impl IdeApp {
         true
     }
 }
+
+impl IdeApp {
+    pub(super) fn database_process_labels(&self) -> Vec<String> {
+        let mut labels: Vec<_> = self.db_panel.database_owners().into_iter()
+            .map(|(_, name, _, stopping)| format!("Database {name}{}", if stopping { " (stopping)" } else { "" })).collect();
+        let changes = self.db_panel.database_pending_changes();
+        if changes > 0 { labels.push(format!("Database: {changes} pending change batches will be discarded")); }
+        labels
+    }
+    pub(super) fn database_process_stamp(&self) -> (Vec<u64>, usize) {
+        (self.db_panel.database_owners().into_iter().map(|owner|owner.0).collect(), self.db_panel.database_pending_changes())
+    }
+}

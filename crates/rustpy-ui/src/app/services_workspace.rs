@@ -17,6 +17,10 @@ impl IdeApp {
     }
     fn service_resources(&mut self) -> Vec<ResourceRow> {
         let mut resources = Vec::new();
+        self.db_panel.set_database_execution_allowed(!self.safe_mode);
+        for (id,name,busy,stopping) in self.db_panel.database_owners() {
+            resources.push(ResourceRow {id:ServiceId::DatabaseSession(id),name,group:"Database sessions".into(),status:if stopping {"stopping"} else if busy {"running"} else {"connected"}.into(),running:true,restartable:false});
+        }
         if let Some(project) = &self.project {
             self.db_panel.load(&project.root);
         }
@@ -373,6 +377,7 @@ impl IdeApp {
                 }
             }
             ServiceId::Database(id) => self.db_panel.disconnect_service(&id),
+            ServiceId::DatabaseSession(id) => self.db_panel.stop_database(id),
             ServiceId::Notebook(id) => {
                 if let Some(notebook) = self
                     .tabs
@@ -421,7 +426,9 @@ impl IdeApp {
                         self.test_panel.service_id().map(ServiceId::Tests);
                 }
             }
+            ServiceId::DatabaseSession(_) => self.set_status("Open a new database console to reconnect a stopped session"),
             ServiceId::Database(id) => {
+                self.db_panel.set_database_execution_allowed(!self.safe_mode);
                 self.db_panel.disconnect_service(&id);
                 if let Err(error) = self.db_panel.connect_service(&id) {
                     self.set_status(error);
@@ -495,6 +502,9 @@ impl IdeApp {
                 if self.test_panel.service_id() == Some(id) {
                     self.bottom = Some(BottomTool::Tests);
                 }
+            }
+            ServiceId::DatabaseSession(id) => {
+                if self.db_panel.select_database_owner(id) { self.bottom = Some(BottomTool::Database); }
             }
             ServiceId::Database(id) => {
                 if self.db_panel.select_service(&id) {
@@ -601,6 +611,14 @@ impl IdeApp {
                 if let Some(active) = self.run_panel.active {
                     self.services_panel.selected = Some(ServiceId::Process(active));
                 }
+            }
+            ServiceId::DatabaseSession(id) => {
+                if let Some((_, name, busy, stopping)) = self.db_panel.database_owners().into_iter().find(|owner|owner.0==id) {
+                    ui.heading(name);
+                    ui.label(if stopping {"Waiting for the driver to finish stopping"} else if busy {"Executing database operation"} else {"Connected database session"});
+                    if ui.button("Open Database Console").clicked() && self.db_panel.select_database_owner(id) { self.bottom=Some(BottomTool::Database); }
+                    if ui.add_enabled(!stopping,egui::Button::new("Stop")).clicked() { self.db_panel.stop_database(id); }
+                } else { ui.label("This database session has closed."); }
             }
             ServiceId::Database(id) => {
                 if !self.db_panel.select_service(&id) {

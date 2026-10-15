@@ -448,6 +448,7 @@ impl IdeApp {
         if self.coordinated_quit_committed {
             self.poll_branch_workspace_jobs(ctx);
             self.poll_data_files(ctx);
+            self.db_panel.poll_database();
             self.poll_update_retirement(ctx);
             self.deploy.poll_retirement(ctx);
             self.poll_github(ctx);
@@ -461,6 +462,7 @@ impl IdeApp {
                 || self.deploy.is_busy()
                 || notebooks_pending
                 || self.data_files.busy()
+                || self.db_panel.database_has_owners()
                 || self.github.busy()
                 || !self.git_panel.branch_workspace.pending.is_empty()
                 || self.svg_jobs.is_active()
@@ -662,6 +664,7 @@ impl IdeApp {
             labels.push("Package operation".into());
         }
         labels.extend(self.notebook_process_labels());
+        labels.extend(self.database_process_labels());
         if self.network_security_pending() { labels.push("Password-store operations (must finish before exit)".into()); }
         labels
     }
@@ -723,7 +726,7 @@ impl IdeApp {
                             ),
                             (
                                 self.git_panel.branch_workspace.job_stamp(),
-                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending())
+                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),self.database_process_stamp())
                             )
                         )
                     )

@@ -1136,6 +1136,7 @@ impl IdeApp {
             }
         }
         items.extend(self.py_console.configuration_stop_items());
+        items.extend(self.db_panel.database_owners().into_iter().map(|(id,name,_,_)|StopItem::Database(id,name)));
         items.extend(self.before_launch_stop_items());
         items.extend(self.measured_stop_items());
         if let Some((id, label, _)) = self.update_transfer_state() {
@@ -1170,6 +1171,7 @@ impl IdeApp {
     fn stop_items(&mut self, items: Vec<StopItem>) {
         for item in items {
             match item {
+                StopItem::Database(id, _) => self.db_panel.stop_database(id),
                 StopItem::Update(id, _) => { self.cancel_update_transfer(id); }
                 StopItem::Deployment(id, _, stamp) => {
                     self.stop_deployment(id, &stamp);

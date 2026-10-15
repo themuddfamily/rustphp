@@ -420,6 +420,12 @@ impl DbPanel {
             )
             .collect()
     }
+    pub(crate) fn select_database_owner(&mut self, id:u64)->bool {
+        let Some(console)=self.workspace.owners.iter().find(|console|console.owner.id==id) else { return false; };
+        self.workspace.active=Some(id);
+        self.workspace.selected=Some(console.owner.source.id);
+        true
+    }
     pub(crate) fn stop_database(&mut self, id: u64) {
         if let Some(c) = self
             .workspace

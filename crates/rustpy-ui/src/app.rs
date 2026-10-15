@@ -1362,6 +1362,7 @@ impl IdeApp {
         let preferred = ws.interpreter.clone();
         let rx = rustpy_project::interpreter::discovery_receiver(Some(root.clone()), trusted, preferred);
         let git = GitRepo::discover(&root);
+        self.db_panel.database_project_changed(&root);
         self.project = Some(Project {
             root: root.clone(),
             tree: ProjectTree::new(root.clone()),
@@ -11120,6 +11121,9 @@ impl eframe::App for IdeApp {
         self.poll_interpreters();
         self.poll_background(&ctx);
         self.poll_data_files(&ctx);
+        self.db_panel.set_database_execution_allowed(!self.safe_mode);
+        self.db_panel.poll_database();
+        if self.db_panel.database_has_owners() { ctx.request_repaint_after(std::time::Duration::from_millis(50)); }
         self.poll_diagnostic_export();
         self.poll_debug_sessions(&ctx);
         self.poll_debug(&ctx);
@@ -12061,6 +12065,8 @@ impl eframe::App for IdeApp {
             self.deploy.cancel_all();
             self.deploy.poll_retirement(&ctx);
             self.data_files.cancel();
+            self.db_panel.stop_all_database();
+            self.db_panel.poll_database();
             let notebooks_pending = self.poll_notebook_retirement(&ctx);
             self.cancel_web_preview_project();
             self.stop_svg_previews();
@@ -12075,6 +12081,7 @@ impl eframe::App for IdeApp {
                 || self.update_transfer_state().is_some()
                 || self.deploy.is_busy()
                 || self.data_files.busy()
+                || self.db_panel.database_has_owners()
                 || notebooks_pending
                 || self.web_preview_pending()
                 || (self.directory_comparisons_pending() || self.native_skeletons_pending() || self.run_workflows_pending())
