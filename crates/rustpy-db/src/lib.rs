@@ -14,7 +14,7 @@ pub mod workspace;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, anyhow, bail};
+use anyhow::{anyhow, bail, Context as _};
 use rusqlite::types::ValueRef;
 use serde::{Deserialize, Serialize};
 
@@ -678,10 +678,9 @@ mod tests {
         .unwrap();
         let r = c.query("SELECT name FROM users WHERE id = 2", 1).unwrap();
         assert_eq!(r.rows[0][0], Value::Text("robert".into()));
-        assert!(
-            c.update_cell("users", "id", &Value::Int(99), "name", &Value::Null)
-                .is_err()
-        );
+        assert!(c
+            .update_cell("users", "id", &Value::Int(99), "name", &Value::Null)
+            .is_err());
         c.insert_row(
             "users",
             &[

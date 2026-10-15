@@ -101,9 +101,9 @@ mod sha256;
 mod version;
 
 pub use bundle::{pack_bundle, BUNDLE_EXTENSION, BUNDLE_FORMAT};
-pub use catalog::{download_and_install_with, download_with,
-    download, download_and_install, shipped_bundle, Catalog, CatalogEntry, PluginUpdate,
-    HTTP_TIMEOUT,
+pub use catalog::{
+    download, download_and_install, download_and_install_with, download_with, shipped_bundle,
+    Catalog, CatalogEntry, PluginUpdate, HTTP_TIMEOUT,
 };
 pub use contrib::{
     runtime_styles, validate_plugin_dir, ColorSchemeContribution, Contributions,

@@ -1,12 +1,12 @@
 //! Retained, bounded session owner: one connection and transaction per console.
-use crate::{QueryResult, Value, workspace::*};
-use anyhow::{Context, Result, bail};
+use crate::{workspace::*, QueryResult, Value};
+use anyhow::{bail, Context, Result};
 use odbc_api::{Cursor, ResultSetMetadata};
 use std::{
     sync::{
-        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
+        Arc,
     },
     thread::JoinHandle,
     time::Instant,
@@ -1225,10 +1225,8 @@ mod workspace_session_tests {
         assert!(
             matches!(backend.handle(Request::Catalog,&source,&mut settings,&AtomicBool::new(false)).unwrap(),Reply::Catalog(objects)if objects.len()==1)
         );
-        assert!(
-            backend
-                .query("SELECT 1", 10, 1, &AtomicBool::new(false))
-                .is_err()
-        );
+        assert!(backend
+            .query("SELECT 1", 10, 1, &AtomicBool::new(false))
+            .is_err());
     }
 }

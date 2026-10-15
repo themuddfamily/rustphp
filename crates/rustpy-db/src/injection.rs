@@ -1,6 +1,6 @@
 //! SQL scopes, static connection imports and source-safe user parameters.
 use crate::workspace::*;
-use anyhow::{Result, bail};
+use anyhow::{bail, Result};
 use std::collections::BTreeMap;
 /// Substitute user parameters only outside quoted strings, identifiers and comments.
 /// Values are explicit SQL literals, never identifiers or statement fragments.

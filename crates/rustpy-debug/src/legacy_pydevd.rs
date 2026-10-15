@@ -675,4 +675,3 @@ mod tests {
         assert!(xml("<!DOCTYPE a [<!ENTITY v 'expanded'>]><xml>&v;</xml>").is_err());
     }
 }
-

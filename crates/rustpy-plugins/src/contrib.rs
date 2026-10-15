@@ -1441,4 +1441,3 @@ mod tests {
         assert_eq!(plugin_program(&on_path), None);
     }
 }
-

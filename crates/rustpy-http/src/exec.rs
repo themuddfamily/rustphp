@@ -78,7 +78,14 @@ pub fn execute(req: &HttpRequest, base_dir: &Path, timeout: Duration) -> HttpRes
     options.timeout = timeout;
     crate::runtime::execute(req.clone(), options, &crate::runtime::Control::default()).response
 }
-type CachedAgent = (PathBuf, rustpy_net::NetConfig, u64, u64, String, ureq::Agent);
+type CachedAgent = (
+    PathBuf,
+    rustpy_net::NetConfig,
+    u64,
+    u64,
+    String,
+    ureq::Agent,
+);
 static AGENTS: std::sync::Mutex<Vec<CachedAgent>> = std::sync::Mutex::new(Vec::new());
 fn agent(req: &HttpRequest, options: &crate::runtime::Options, url: &str) -> ureq::Agent {
     let timeout = req

@@ -116,9 +116,7 @@ fn inventory(
                                 }
                             }
                             if k.name_text() == "autouse" {
-                                autouse = k
-                                    .value()
-                                    .is_some_and(|e| e.syntax().text() == "True");
+                                autouse = k.value().is_some_and(|e| e.syntax().text() == "True");
                             }
                         }
                     }

@@ -257,11 +257,9 @@ mod tests {
     use super::*;
     #[test]
     fn non_image_paths_are_rejected_before_opening() {
-        assert!(
-            decode("never-open-user-data.csv", &|| false)
-                .unwrap_err()
-                .contains("Choose a local")
-        );
+        assert!(decode("never-open-user-data.csv", &|| false)
+            .unwrap_err()
+            .contains("Choose a local"));
     }
     #[test]
     fn cancellation_retains_the_worker_until_its_actual_result() {

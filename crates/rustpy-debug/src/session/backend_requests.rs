@@ -299,4 +299,3 @@ mod tests {
         assert_eq!(decode_python_string("unquoted"), "unquoted");
     }
 }
-

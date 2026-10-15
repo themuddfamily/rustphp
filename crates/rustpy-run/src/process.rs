@@ -7,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{unbounded, Receiver, Sender};
 use once_cell::sync::Lazy;
 use regex::Regex;
 
@@ -716,28 +716,23 @@ impl RunSession {
                 session.capture_cancel.clone(),
                 session.readers.clone(),
             );
-            std::thread::spawn(move || {
-                loop {
-                    let result = worker
-                        .lock()
-                        .map_err(|_| "Owned PTY child lock was poisoned".to_string())
-                        .and_then(|mut child| {
-                            tree.poll_pty(child.as_mut()).map_err(|e| e.to_string())
-                        });
-                    match result {
-                        Ok(Some(status)) => {
-                            let _ =
-                                status_tx.send(SessionStatus::Exited(status.exit_code() as i32));
-                            break;
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            let _ = status_tx.send(SessionStatus::Failed(error));
-                            break;
-                        }
+            std::thread::spawn(move || loop {
+                let result = worker
+                    .lock()
+                    .map_err(|_| "Owned PTY child lock was poisoned".to_string())
+                    .and_then(|mut child| tree.poll_pty(child.as_mut()).map_err(|e| e.to_string()));
+                match result {
+                    Ok(Some(status)) => {
+                        let _ = status_tx.send(SessionStatus::Exited(status.exit_code() as i32));
+                        break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    Ok(None) => {}
+                    Err(error) => {
+                        let _ = status_tx.send(SessionStatus::Failed(error));
+                        break;
+                    }
                 }
+                std::thread::sleep(std::time::Duration::from_millis(30));
             });
             Ok(PtySession {
                 child,
@@ -1148,11 +1143,10 @@ mod tests {
         assert_eq!(s.status, SessionStatus::Exited(3));
         let text = s.text();
         assert!(text.contains("hello\n"), "{text}");
-        assert!(
-            s.output
-                .iter()
-                .any(|c| c.kind == OutputKind::Stderr && c.text.contains("err"))
-        );
+        assert!(s
+            .output
+            .iter()
+            .any(|c| c.kind == OutputKind::Stderr && c.text.contains("err")));
         assert!(text.contains("exit code 3"));
     }
 
@@ -1247,10 +1241,9 @@ mod tests {
         // A missing file is reported before launching; if it disappears in
         // between, the process reads an empty input instead of waiting forever.
         cfg.redirect_input = Some(PathBuf::from("missing.txt"));
-        assert!(
-            cfg.input_problem(dir.path())
-                .is_some_and(|p| p.contains("missing.txt"))
-        );
+        assert!(cfg
+            .input_problem(dir.path())
+            .is_some_and(|p| p.contains("missing.txt")));
         let mut s = RunSession::spawn(4, &cfg, None, dir.path());
         wait_for_exit(&mut s);
         assert_eq!(s.status, SessionStatus::Exited(0), "{}", s.text());
@@ -1609,12 +1602,10 @@ mod tests {
         }
         assert_eq!(session.status, SessionStatus::Exited(0));
         assert_not_live(child);
-        assert!(
-            session
-                .console
-                .text()
-                .contains("Process finished with exit code 0")
-        );
+        assert!(session
+            .console
+            .text()
+            .contains("Process finished with exit code 0"));
     }
     #[cfg(unix)]
     #[test]

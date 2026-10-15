@@ -213,7 +213,10 @@ impl IdeApp {
                 state.offset,
                 state.name.trim(),
                 &target,
-                rustpy_refactor::ProjectEditContext { root: &root, files: &paths },
+                rustpy_refactor::ProjectEditContext {
+                    root: &root,
+                    files: &paths,
+                },
                 &options,
             ),
             MoveKind::MakeStatic => {
@@ -233,7 +236,10 @@ impl IdeApp {
                     state.offset,
                     &destination,
                     class.syntax().text_range().start(),
-                    rustpy_refactor::ProjectEditContext { root: &root, files: &paths },
+                    rustpy_refactor::ProjectEditContext {
+                        root: &root,
+                        files: &paths,
+                    },
                     state.move_usages,
                 )
             }

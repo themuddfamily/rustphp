@@ -1,6 +1,6 @@
 //! Project-owned database workspace. Credentials are deliberately absent from persisted sources.
-use crate::{QueryResult, Value, quote_ident};
-use anyhow::{Result, bail};
+use crate::{quote_ident, QueryResult, Value};
+use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,

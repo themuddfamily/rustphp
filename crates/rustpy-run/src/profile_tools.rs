@@ -1,5 +1,5 @@
 //! Portable pstat operations, comparisons and bounded aggregate call layouts.
-use crate::profile::{FunctionStats, ProfileReport, RUNNER_SOURCE, load_json_lines};
+use crate::profile::{load_json_lines, FunctionStats, ProfileReport, RUNNER_SOURCE};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 fn helper(root: &Path) -> anyhow::Result<PathBuf> {

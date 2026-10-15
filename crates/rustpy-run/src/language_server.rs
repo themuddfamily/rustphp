@@ -1,15 +1,15 @@
 //! Outbound stdio LSP transport with bounded frames/queues and owned process tree.
 //! Starting it is an explicit trusted-project admission made by the IDE.
 use crate::process_tree::ProcessTree;
-use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
-use serde_json::{Value, json};
+use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
+use serde_json::{json, Value};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, Stdio},
     sync::{
-        Arc,
         atomic::{AtomicBool, Ordering},
+        Arc,
     },
     thread,
     time::Duration,
