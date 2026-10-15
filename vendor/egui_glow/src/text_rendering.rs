@@ -244,7 +244,7 @@ mod tests {
     }
     fn text_fixture(ctx: &Context, source: &str) -> Shape {
         let mut shape = Shape::Noop;
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        let output = ctx.run_ui(Default::default(), |ui| {
             let ctx = ui.ctx();
             let galley = ctx.fonts_mut(|fonts| {
                 fonts.layout_no_wrap(
@@ -259,6 +259,8 @@ mod tests {
                 egui::Color32::WHITE,
             ));
         });
+        // This CPU-only fixture retains the galley, not a GPU atlas upload.
+        output.drop_without_applying_deltas();
         shape
     }
     #[test]
@@ -359,7 +361,7 @@ mod tests {
     #[test]
     fn editor_mode_does_not_reclassify_an_overlapping_popup() {
         let ctx = Context::default();
-        let output = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             let ctx = ui.ctx();
             begin_frame(ctx, 0, 1);
             let painter = ctx.layer_painter(egui::LayerId::background());
@@ -379,6 +381,9 @@ mod tests {
             painter.galley(egui::pos2(10.0, 10.0), galley, egui::Color32::WHITE);
         });
         let shapes = prepare_shapes(&ctx, output.shapes, true);
+        // Shapes now own the CPU data under test. No renderer consumes the
+        // atlas updates; clear them before assertions can unwind.
+        output.textures_delta.clear();
         let text: Vec<_> = shapes
             .iter()
             .filter_map(|shape| {
