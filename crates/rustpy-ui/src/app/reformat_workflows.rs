@@ -1182,6 +1182,16 @@ pub(super) fn format_fragment_editor(editor: &mut EditorState) -> Result<usize, 
     }
     let text = editor.doc.text();
     let output = match editor.language {
+        Language::Sql | Language::Html | Language::Yaml => {
+            use rustpy_format::fragments::{self, Language as FragmentLanguage};
+            let language = match editor.language {
+                Language::Sql => FragmentLanguage::Sql,
+                Language::Html => FragmentLanguage::Html,
+                _ => FragmentLanguage::Yaml,
+            };
+            fragments::format(language, &text, fragments::Options::default())
+                .map_err(|error| error.to_string())?
+        }
         Language::Json => json_layout(&text)?,
         Language::Markdown => apply(&text, &markdown_edits(&text, &FormatOptions::pep8(), None)?)?,
         Language::Python => rustpy_format::format_source(&text, &FormatOptions::pep8())
@@ -1208,6 +1218,20 @@ pub(super) fn format_fragment_editor(editor: &mut EditorState) -> Result<usize, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn embedded_sql_html_yaml_format_and_undo_without_touching_host() {
+        for (language, source) in [
+            (Language::Sql, "select a,b from table_name where a=1"),
+            (Language::Html, "<div  title = 'hello'> text </div>"),
+            (Language::Yaml, "key: [ 1 , 2 ]\n"),
+        ] {
+            let mut editor = EditorState::from_text(source, language);
+            assert!(format_fragment_editor(&mut editor).unwrap() > 0);
+            assert_ne!(editor.doc.text(), source);
+            assert!(editor.doc.undo().is_some());
+            assert_eq!(editor.doc.text(), source);
+        }
+    }
     fn choices() -> Choices {
         Choices {
             scope: Scope::File,
