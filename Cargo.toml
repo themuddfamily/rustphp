@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
-exclude = ["vendor/eframe"]
+exclude = ["vendor/eframe", "vendor/egui_glow"]
 
 [workspace.package]
 version = "0.1.0"
@@ -120,3 +120,4 @@ debug = 1
 # Native child webviews need the actual egui viewport window, including Float/Window tools.
 [patch.crates-io]
 eframe = { path = "vendor/eframe" }
+egui_glow = { path = "vendor/egui_glow" }

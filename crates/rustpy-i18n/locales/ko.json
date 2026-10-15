@@ -843,5 +843,13 @@
   "Fit": "맞춤",
   "Fill": "채우기",
   "Stretch": "늘이기",
-  "Tile": "바둑판식"
+  "Tile": "바둑판식",
+  "IDE text anti-aliasing": "IDE 텍스트 앤티앨리어싱",
+  "Editor text anti-aliasing": "편집기 텍스트 앤티앨리어싱",
+  "Grayscale": "회색조",
+  "None": "없음",
+  "Subpixel": "서브픽셀",
+  "BGR horizontal subpixel order": "BGR 가로 서브픽셀 순서",
+  "Subpixel uses filtered RGB/BGR coverage from the font atlas. Use only with a matching horizontal-stripe display. Rotated, translucent text and transparent windows use grayscale; color emoji keep their colors.": "서브픽셀은 글꼴 아틀라스에서 필터링한 RGB/BGR 커버리지를 사용합니다. 일치하는 가로 줄무늬 디스플레이에서만 사용하세요. 회전·반투명 텍스트와 투명 창은 회색조를 사용하며 컬러 이모지는 색상을 유지합니다.",
+  "Text coverage modes require the native Glow renderer. Other renderers retain grayscale.": "텍스트 커버리지 모드는 기본 Glow 렌더러가 필요합니다. 다른 렌더러는 회색조를 유지합니다."
 }

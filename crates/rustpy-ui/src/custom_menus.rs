@@ -178,6 +178,12 @@ impl egui::plugin::Plugin for AppearancePlugin {
     }
     fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
         let settings = &self.settings;
+        let aa = &settings.appearance;
+        eframe::text_rendering::begin_frame(
+            ui.ctx(),
+            aa.ide_text_antialiasing.coverage(aa.subpixel_bgr),
+            aa.editor_text_antialiasing.coverage(aa.subpixel_bgr),
+        );
         ui.ctx().style_mut(|style| {
             style.scroll_animation = if settings.appearance.animate_scrolling(crate::a11y::reduced_motion()) {
                 egui::style::ScrollAnimation::default()

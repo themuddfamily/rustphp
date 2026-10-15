@@ -843,5 +843,13 @@
   "Fit": "全体を表示",
   "Fill": "領域を埋める",
   "Stretch": "引き伸ばす",
-  "Tile": "並べる"
+  "Tile": "並べる",
+  "IDE text anti-aliasing": "IDE文字のアンチエイリアス",
+  "Editor text anti-aliasing": "エディター文字のアンチエイリアス",
+  "Grayscale": "グレースケール",
+  "None": "なし",
+  "Subpixel": "サブピクセル",
+  "BGR horizontal subpixel order": "水平サブピクセルのBGR配列",
+  "Subpixel uses filtered RGB/BGR coverage from the font atlas. Use only with a matching horizontal-stripe display. Rotated, translucent text and transparent windows use grayscale; color emoji keep their colors.": "サブピクセルはフォントアトラスをフィルタ処理したRGB/BGRカバレッジを使用します。対応する水平ストライプ型ディスプレイでのみ使用してください。回転・半透明の文字と透明ウィンドウはグレースケールを使用し、カラー絵文字は色を保持します。",
+  "Text coverage modes require the native Glow renderer. Other renderers retain grayscale.": "文字カバレッジモードにはネイティブGlowレンダラーが必要です。他のレンダラーはグレースケールを維持します。"
 }

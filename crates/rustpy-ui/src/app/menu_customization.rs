@@ -134,6 +134,12 @@ impl IdeApp {
         self.menu_customization.background.retire(ctx)
     }
     pub(super) fn menus_frame(&mut self, ctx: &egui::Context) {
+        let aa = &self.settings.menus.appearance;
+        eframe::text_rendering::begin_frame(
+            ctx,
+            aa.ide_text_antialiasing.coverage(aa.subpixel_bgr),
+            aa.editor_text_antialiasing.coverage(aa.subpixel_bgr),
+        );
         if self.settings.menus.appearance.sync_with_os {
             if let Some(theme) = ctx.system_theme() {
                 let name = if theme == egui::Theme::Dark {
@@ -415,7 +421,44 @@ impl IdeApp {
             &mut p.pixel_aligned_text,
             tr("Align text to physical pixels"),
         );
-        ui.small(tr("Text uses grayscale anti-aliasing. Subpixel text and native window transparency are not supported by this renderer."));
+        use rustpy_settings::menus::TextAntialiasing;
+        for (id, label, value) in [
+            (
+                "ide-text-aa",
+                "IDE text anti-aliasing",
+                &mut p.ide_text_antialiasing,
+            ),
+            (
+                "editor-text-aa",
+                "Editor text anti-aliasing",
+                &mut p.editor_text_antialiasing,
+            ),
+        ] {
+            egui::ComboBox::from_id_salt(id)
+                .selected_text(tr(match value {
+                    TextAntialiasing::Grayscale => "Grayscale",
+                    TextAntialiasing::None => "None",
+                    TextAntialiasing::Subpixel => "Subpixel",
+                }))
+                .show_ui(ui, |ui| {
+                    ui.label(tr(label));
+                    for (mode, label) in [
+                        (TextAntialiasing::Grayscale, "Grayscale"),
+                        (TextAntialiasing::None, "None"),
+                        (TextAntialiasing::Subpixel, "Subpixel"),
+                    ] {
+                        ui.selectable_value(value, mode, tr(label));
+                    }
+                });
+        }
+        ui.checkbox(&mut p.subpixel_bgr, tr("BGR horizontal subpixel order"));
+        ui.small(tr("Subpixel uses filtered RGB/BGR coverage from the font atlas. Use only with a matching horizontal-stripe display. Rotated, translucent text and transparent windows use grayscale; color emoji keep their colors."));
+        if !ui.ctx().data(|data| {
+            data.get_temp::<bool>(egui::Id::new("rustpy-glow-text-coverage"))
+                .unwrap_or(false)
+        }) {
+            ui.small(tr("Text coverage modes require the native Glow renderer. Other renderers retain grayscale."));
+        }
         ui.checkbox(
             &mut p.tree_indent_guides,
             tr("Show project-tree indent guides"),

@@ -35,10 +35,36 @@ impl Default for Background {
         }
     }
 }
+/// Text coverage mode; source/layout metrics are independent of this choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextAntialiasing {
+    #[default]
+    Grayscale,
+    None,
+    Subpixel,
+}
+impl TextAntialiasing {
+    pub fn coverage(self, bgr: bool) -> u8 {
+        match self {
+            Self::Grayscale => 0,
+            Self::None => 1,
+            Self::Subpixel => {
+                if bgr {
+                    3
+                } else {
+                    2
+                }
+            }
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
     pub background: Background,
+    pub ide_text_antialiasing: TextAntialiasing,
+    pub editor_text_antialiasing: TextAntialiasing,
+    pub subpixel_bgr: bool,
     pub tree_indent_guides: bool,
     pub compact_tree_indents: bool,
     pub presentation_font_size: f32,
@@ -62,6 +88,9 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             background: Background::default(),
+            ide_text_antialiasing: TextAntialiasing::Grayscale,
+            editor_text_antialiasing: TextAntialiasing::Grayscale,
+            subpixel_bgr: false,
             tree_indent_guides: false,
             compact_tree_indents: false,
             presentation_font_size: 24.0,
@@ -184,5 +213,22 @@ mod tests {
             }];
         }
         assert!(validate(&entries).is_err());
+    }
+    #[test]
+    fn text_modes_are_independent_and_legacy_preferences_keep_grayscale() {
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            legacy.appearance.ide_text_antialiasing,
+            TextAntialiasing::Grayscale
+        );
+        let mut prefs = legacy;
+        prefs.appearance.ide_text_antialiasing = TextAntialiasing::None;
+        prefs.appearance.editor_text_antialiasing = TextAntialiasing::Subpixel;
+        prefs.appearance.subpixel_bgr = true;
+        let loaded: Settings =
+            serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(loaded, prefs);
+        assert_eq!(loaded.appearance.ide_text_antialiasing.coverage(true), 1);
+        assert_eq!(loaded.appearance.editor_text_antialiasing.coverage(true), 3);
     }
 }

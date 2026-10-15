@@ -857,5 +857,13 @@
   "Fit": "Fit",
   "Fill": "Fill",
   "Stretch": "Stretch",
-  "Tile": "Tile"
+  "Tile": "Tile",
+  "IDE text anti-aliasing": "IDE text anti-aliasing",
+  "Editor text anti-aliasing": "Editor text anti-aliasing",
+  "Grayscale": "Grayscale",
+  "None": "None",
+  "Subpixel": "Subpixel",
+  "BGR horizontal subpixel order": "BGR horizontal subpixel order",
+  "Subpixel uses filtered RGB/BGR coverage from the font atlas. Use only with a matching horizontal-stripe display. Rotated, translucent text and transparent windows use grayscale; color emoji keep their colors.": "Subpixel uses filtered RGB/BGR coverage from the font atlas. Use only with a matching horizontal-stripe display. Rotated, translucent text and transparent windows use grayscale; color emoji keep their colors.",
+  "Text coverage modes require the native Glow renderer. Other renderers retain grayscale.": "Text coverage modes require the native Glow renderer. Other renderers retain grayscale."
 }

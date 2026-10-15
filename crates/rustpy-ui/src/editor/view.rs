@@ -1396,7 +1396,7 @@ pub fn show(
                 painter.rect_filled(r, 3.0, if cfg.theme.dark { Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x14) } else { Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x12) });
             }
             if cfg.settings.preferences.css_color_background {for color in colors_per_line.get(&ll.line).into_iter().flatten(){let range=state.doc.line_range(ll.line);let text=state.doc.line_text(ll.line);let start=usize::from(color.range.start()).saturating_sub(usize::from(range.start())).min(text.len());let end=usize::from(color.range.end().min(range.end())-range.start()).min(text.len());if text.is_char_boundary(start)&&text.is_char_boundary(end){let column=text[..start].chars().count();let count=text[start..end].chars().count();let first=source_glyph_index(ll,&text,column,tab_size);for rect in glyph_span_rects(ll,first,count){painter.rect_filled(rect.translate(ll.origin.to_vec2()),1.0,Color32::from_rgba_unmultiplied(color.rgba[0],color.rgba[1],color.rgba[2],70));}}}}
-            painter.galley(ll.origin, ll.galley.clone(), default_color);
+            eframe::text_rendering::editor_galley(&painter, ll.origin, ll.galley.clone(), default_color);
             // Use source-to-glyph mapping, so tabs/inlays and wrapping retain
             // the same coordinates as selections and the caret.
             let source_text=state.doc.line_text(ll.line);
@@ -1612,7 +1612,7 @@ pub fn show(
             }
             if focused {
                 let mut ime_rect=rect;
-                if !view.ime.preedit.is_empty(){let preedit_job=super::unicode_view::shape(LayoutJob::simple(view.ime.preedit.clone(),font_id.clone(),default_color,f32::INFINITY));let count=preedit_job.text.chars().count();let(preedit_job,_)=super::unicode_view::reorder(preedit_job,&[(0,count)],None);let galley=ui.fonts_mut(|fonts|fonts.layout_job(preedit_job));let origin=Pos2::new(rect.min.x,rect.min.y);painter.rect_filled(Rect::from_min_size(origin,galley.size()),0.0,rgb(cfg.scheme.editor.background));painter.galley(origin,galley.clone(),default_color);ime_rect=Rect::from_min_size(origin+Vec2::new(galley.size().x,0.0),Vec2::new(1.0,line_h));painter.line_segment([origin+Vec2::new(0.0,line_h-1.0),origin+Vec2::new(galley.size().x,line_h-1.0)],Stroke::new(1.5,default_color));}
+                if !view.ime.preedit.is_empty(){let preedit_job=super::unicode_view::shape(LayoutJob::simple(view.ime.preedit.clone(),font_id.clone(),default_color,f32::INFINITY));let count=preedit_job.text.chars().count();let(preedit_job,_)=super::unicode_view::reorder(preedit_job,&[(0,count)],None);let galley=ui.fonts_mut(|fonts|fonts.layout_job(preedit_job));let origin=Pos2::new(rect.min.x,rect.min.y);painter.rect_filled(Rect::from_min_size(origin,galley.size()),0.0,rgb(cfg.scheme.editor.background));eframe::text_rendering::editor_galley(&painter,origin,galley.clone(),default_color);ime_rect=Rect::from_min_size(origin+Vec2::new(galley.size().x,0.0),Vec2::new(1.0,line_h));painter.line_segment([origin+Vec2::new(0.0,line_h-1.0),origin+Vec2::new(galley.size().x,line_h-1.0)],Stroke::new(1.5,default_color));}
                 let interrupt=std::mem::take(&mut view.ime.interrupt);
                 ui.ctx().output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose: egui::IMEPurpose::Normal, rect: content_rect, cursor_rect: ime_rect, should_interrupt_composition: interrupt }));
             }
@@ -2073,7 +2073,7 @@ pub fn show(
                     }
                     let text_x = clip.left() + gutter_w + (text_origin.x - content_rect.left() - gutter_w);
                     let clip_painter = painter.with_clip_rect(Rect::from_min_max(Pos2::new(clip.left() + gutter_w - 6.0, y), Pos2::new(clip.right(), y + line_h)));
-                    clip_painter.galley(Pos2::new(text_x, y), galley, default_color);
+                    eframe::text_rendering::editor_galley(&clip_painter, Pos2::new(text_x, y), galley, default_color);
                     // Click on a sticky line jumps to it.
                     let row_rect = Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.right(), y + line_h));
                     if ui.input(|i| i.pointer.primary_clicked()) && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| row_rect.contains(p))) {
@@ -2105,7 +2105,7 @@ pub fn show(
             painter.line_segment([Pos2::new(c.x + 5.0, c.y - 5.0), Pos2::new(c.x + 5.0, c.y + 3.0)], book);
             painter.line_segment([Pos2::new(c.x - 5.0, c.y + 3.0), Pos2::new(c.x, c.y + 4.0)], book);
             painter.line_segment([Pos2::new(c.x + 5.0, c.y + 3.0), Pos2::new(c.x, c.y + 4.0)], book);
-            painter.galley(Pos2::new(rect.left() + 20.0, rect.top() + 3.0), galley, text_color);
+            eframe::text_rendering::editor_galley(&painter, Pos2::new(rect.left() + 20.0, rect.top() + 3.0), galley, text_color);
             if r.hovered() {
                 ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
             }

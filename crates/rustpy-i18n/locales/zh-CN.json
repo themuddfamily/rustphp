@@ -843,5 +843,13 @@
   "Fit": "适应",
   "Fill": "填充",
   "Stretch": "拉伸",
-  "Tile": "平铺"
+  "Tile": "平铺",
+  "IDE text anti-aliasing": "IDE 文本抗锯齿",
+  "Editor text anti-aliasing": "编辑器文本抗锯齿",
+  "Grayscale": "灰度",
+  "None": "无",
+  "Subpixel": "子像素",
+  "BGR horizontal subpixel order": "BGR 水平子像素顺序",
+  "Subpixel uses filtered RGB/BGR coverage from the font atlas. Use only with a matching horizontal-stripe display. Rotated, translucent text and transparent windows use grayscale; color emoji keep their colors.": "子像素模式使用字形图集的滤波 RGB/BGR 覆盖率。仅适用于匹配的水平条纹显示屏。旋转、半透明文本和透明窗口使用灰度；彩色表情保留颜色。",
+  "Text coverage modes require the native Glow renderer. Other renderers retain grayscale.": "文本覆盖率模式需要原生 Glow 渲染器。其他渲染器保留灰度模式。"
 }

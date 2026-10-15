@@ -618,3 +618,7 @@ impl core::fmt::Display for Error {
 
 /// Short for `Result<T, eframe::Error>`.
 pub type Result<T = (), E = Error> = core::result::Result<T, E>;
+
+/// Native Glow text coverage controls; other renderers retain grayscale.
+#[cfg(feature = "glow")]
+pub use egui_glow::text_rendering;
