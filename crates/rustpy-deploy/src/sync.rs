@@ -507,6 +507,27 @@ pub fn upload_paths(
     files: &[PathBuf],
     mut on_progress: impl FnMut(usize, usize, &str),
 ) -> Vec<(PathBuf, anyhow::Result<()>)> {
+    upload_paths_while(
+        transport,
+        server,
+        project_root,
+        files,
+        |index, total, path| {
+            on_progress(index, total, path);
+            true
+        },
+    )
+}
+
+/// Stops before the next transfer when the progress callback returns false.
+/// An in-flight transport operation retains its own network timeout.
+pub fn upload_paths_while(
+    transport: &dyn Transport,
+    server: &Server,
+    project_root: &Path,
+    files: &[PathBuf],
+    mut on_progress: impl FnMut(usize, usize, &str) -> bool,
+) -> Vec<(PathBuf, anyhow::Result<()>)> {
     let project = normalize_local(project_root);
     let files = collect(
         &project,
@@ -518,7 +539,9 @@ pub fn upload_paths(
     let mut made = HashSet::new();
     let mut results = Vec::with_capacity(total);
     for (i, file) in files.into_iter().enumerate() {
-        on_progress(i, total, &display_rel(&project, &file));
+        if !on_progress(i, total, &display_rel(&project, &file)) {
+            break;
+        }
         let result = match remote_path(server, &project, &file) {
             Some(remote) => ensure_remote_parent(transport, &remote, &mut made)
                 .and_then(|()| transport.upload(&file, &remote)),

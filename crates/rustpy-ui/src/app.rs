@@ -142,6 +142,7 @@ mod markdown_preview_connected_tests;
 mod menu_tests;
 mod native_skeleton_ui;
 mod interpreter_management;
+mod run_configuration_workflows;
 mod navigation;
 mod navigation_bar;
 mod navigation_history;
@@ -826,6 +827,7 @@ pub struct IdeApp {
     directory_comparison: Option<Box<directory_diff::DirectoryDiff>>,
     native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi,
     interpreter_management: interpreter_management::State,
+    run_workflows: run_configuration_workflows::State,
     directory_diff_domain: rustpy_core::CancellationToken,
     directory_diff_draining: Vec<directory_diff::DirectoryJob>,
     directory_comparison_suspended: bool,
@@ -1074,6 +1076,7 @@ impl IdeApp {
             directory_comparison: None,
             native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi::default(),
             interpreter_management: interpreter_management::State::default(),
+            run_workflows: run_configuration_workflows::State::default(),
             directory_diff_domain: rustpy_core::CancellationToken::new(),
             directory_diff_draining: Vec::new(),
             directory_comparison_suspended: false,
@@ -1810,7 +1813,7 @@ impl IdeApp {
     /// the configuration asks for them).
     fn pythonpath_for(&self, cfg: &RunConfig) -> Option<String> {
         let p = self.project.as_ref()?;
-        let inherited = std::env::var("PYTHONPATH").ok();
+        let inherited = cfg.workflow.inherit_environment.then(|| std::env::var("PYTHONPATH").ok()).flatten();
         rustpy_project::env::pythonpath_for(
             &p.root,
             &p.tree.model(),
@@ -7299,21 +7302,14 @@ impl IdeApp {
                 {
                     self.run_action(false);
                 }
+                if ui.button("◕").on_hover_text("Run with Coverage").clicked(){self.launch_selected_or_context(false,crate::run_context::RunMode::Coverage);}
+                if ui.button("◴").on_hover_text("Profile selected configuration").clicked(){self.launch_selected_or_context(false,crate::run_context::RunMode::Profile);}
                 let selected = self
                     .project
                     .as_ref()
                     .and_then(|p| p.run_configs.selected_config().map(|c| c.name.clone()));
-                let names: Vec<String> = self
-                    .project
-                    .as_ref()
-                    .map(|p| {
-                        p.run_configs
-                            .configs
-                            .iter()
-                            .map(|c| c.name.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let mut choices = self.project.as_ref().map(|p|p.run_configs.configs.iter().map(|cfg|(cfg.name.clone(), cfg.kind_label(), cfg.workflow.folder.clone(), cfg.workflow.pinned, cfg.workflow.last_used)).collect::<Vec<_>>()).unwrap_or_default();
+                choices.sort_by_key(|(_,_,_,pinned,used)|(!*pinned,std::cmp::Reverse(*used)));
                 let label = selected
                     .clone()
                     .unwrap_or_else(|| "Current File".to_string());
@@ -7334,15 +7330,12 @@ impl IdeApp {
                             }
                         }
                         ui.separator();
-                        for n in &names {
-                            if ui
-                                .selectable_label(selected.as_deref() == Some(n), n)
-                                .clicked()
-                            {
-                                if let Some(p) = &mut self.project {
-                                    p.run_configs.selected = Some(n.clone());
-                                }
-                            }
+                        for (name,kind,folder,pinned,_) in &choices {
+                            ui.horizontal(|ui|{
+                                let label=format!("{}{}{} ({kind})",if *pinned{"◆ "}else{""},if folder.is_empty(){String::new()}else{format!("{folder}/")},name);
+                                if ui.selectable_label(selected.as_deref()==Some(name.as_str()),label).clicked(){if let Some(project)=&mut self.project{project.run_configs.selected=Some(name.clone());let _=project.run_configs.save(&project.root);}}
+                                if ui.small_button(if *pinned{"Unpin"}else{"Pin"}).clicked(){if let Some(project)=&mut self.project{if let Some(cfg)=project.run_configs.configs.iter_mut().find(|cfg|cfg.name==*name){cfg.workflow.pinned=!*pinned;}let _=project.run_configs.save(&project.root);}}
+                            });
                         }
                         ui.separator();
                         if ui.button("Edit Configurations…").clicked() {
@@ -10947,7 +10940,7 @@ impl eframe::App for IdeApp {
             self.restore_settings_snapshot(&ctx);
         }
         if ctx.input(|i| i.viewport().close_requested())
-            && (self.directory_comparisons_pending() || self.native_skeletons_pending())
+            && (self.directory_comparisons_pending() || self.native_skeletons_pending() || self.run_workflows_pending())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
@@ -11621,6 +11614,7 @@ impl eframe::App for IdeApp {
         self.poll_native_skeletons(&ctx);
         self.dialogs(&ctx);
         self.interpreter_management_frame(&ctx);
+        self.poll_run_workflows(&ctx);
         self.poll_directory_comparison(&ctx);
         self.draw_exit_prompt(&ctx);
         self.background_ui(&ctx);
@@ -11943,10 +11937,12 @@ impl eframe::App for IdeApp {
             self.cancel_directory_comparisons();
             self.cancel_native_skeletons();
             self.cancel_interpreter_management();
+            self.cancel_run_workflows();
+            self.poll_run_workflows(&ctx);
             self.poll_directory_comparison(&ctx);
             self.poll_native_skeletons(&ctx);
             if self.svg_jobs.is_active()
-                || (self.directory_comparisons_pending() || self.native_skeletons_pending())
+                || (self.directory_comparisons_pending() || self.native_skeletons_pending() || self.run_workflows_pending())
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));

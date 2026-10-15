@@ -16,6 +16,7 @@ pub struct Workflow {
     pub focus_window: bool,
     pub inherit_environment: bool,
     pub pinned: bool,
+    pub last_used: u64,
     pub before_launch: Vec<BeforeLaunch>,
 }
 impl Default for Workflow {
@@ -28,6 +29,7 @@ impl Default for Workflow {
             focus_window: false,
             inherit_environment: true,
             pinned: false,
+            last_used: 0,
             before_launch: Vec::new(),
         }
     }
@@ -94,6 +96,7 @@ pub fn before_plan(
         stack: &mut HashSet<String>,
         output: &mut Vec<Planned>,
         depth: usize,
+        include_target: bool,
     ) -> Result<(), String> {
         if depth > 16 || output.len() > 128 {
             return Err("Before-launch plan exceeds 16 nested configurations or 128 tasks".into());
@@ -121,13 +124,29 @@ pub fn before_plan(
                         .ok_or_else(|| {
                             format!("Before-launch configuration '{name}' does not exist")
                         })?;
-                    visit(next, all, stack, output, depth + 1)?;
-                    if output.len() >= 128 {
-                        return Err("Before-launch plan exceeds 128 tasks".into());
-                    }
-                    output.push(Planned::Configuration(next.clone()));
+                    visit(next, all, stack, output, depth + 1, true)?;
                 }
                 task => output.push(Planned::Task(task.clone())),
+            }
+        }
+        if include_target {
+            if let Some(spec) = configuration
+                .type_options
+                .as_ref()
+                .filter(|spec| spec.kind == crate::configuration_types::ConfigurationType::Compound)
+            {
+                for name in &spec.configurations {
+                    let member = all
+                        .iter()
+                        .find(|cfg| &cfg.name == name)
+                        .ok_or_else(|| format!("Compound member '{name}' does not exist"))?;
+                    visit(member, all, stack, output, depth + 1, true)?;
+                }
+            } else {
+                if output.len() >= 128 {
+                    return Err("Before-launch plan exceeds 128 tasks".into());
+                }
+                output.push(Planned::Configuration(configuration.clone()));
             }
         }
         stack.remove(&configuration.name);
@@ -140,6 +159,7 @@ pub fn before_plan(
         &mut HashSet::new(),
         &mut output,
         0,
+        false,
     )?;
     Ok(output)
 }
@@ -192,6 +212,12 @@ impl Templates {
         let mut result = default.clone();
         result.name = configuration.name.clone();
         result.kind = configuration.kind.clone();
+        result.type_options = match (&default.type_options, &configuration.type_options) {
+            (Some(template), Some(context)) if template.kind == context.kind => {
+                Some(template.clone())
+            }
+            _ => configuration.type_options.clone(),
+        };
         result.temporary = configuration.temporary;
         result.shared = configuration.shared;
         result
@@ -223,6 +249,46 @@ impl Templates {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compound_prerequisites_cannot_hide_cycles_or_exceed_task_bound() {
+        use crate::configuration_types::{ConfigurationSpec, ConfigurationType};
+        let mut parent = RunConfig {
+            name: "main".into(),
+            ..Default::default()
+        };
+        let mut compound = RunConfig {
+            name: "all".into(),
+            type_options: Some(ConfigurationSpec::new(ConfigurationType::Compound)),
+            ..Default::default()
+        };
+        parent.workflow.before_launch.push(BeforeLaunch {
+            enabled: true,
+            task: Task::Configuration {
+                name: compound.name.clone(),
+            },
+        });
+        compound
+            .type_options
+            .as_mut()
+            .unwrap()
+            .configurations
+            .push(parent.name.clone());
+        assert!(before_plan(&parent, &[parent.clone(), compound])
+            .unwrap_err()
+            .contains("cycle"));
+        parent.workflow.before_launch = vec![
+            BeforeLaunch {
+                enabled: true,
+                task: Task::Command {
+                    program: "echo".into(),
+                    arguments: String::new(),
+                    directory: PathBuf::new()
+                }
+            };
+            129
+        ];
+        assert!(before_plan(&parent, &[]).unwrap_err().contains("128"));
+    }
     #[test]
     fn before_graph_preserves_order_repeats_disabled_entries_and_rejects_cycles() {
         let child = RunConfig {

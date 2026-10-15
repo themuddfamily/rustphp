@@ -26,31 +26,56 @@ fn is_test_kind(cfg: &RunConfig) -> bool {
 
 /// Run overrides win; otherwise the target file's module supplies its SDK
 /// and default working directory. Resolve targets before changing that directory.
-fn materialize_project_run_config(cfg: &RunConfig, root: &Path, model: &rustpy_project::ProjectModel) -> RunConfig {
+fn materialize_project_run_config(
+    cfg: &RunConfig,
+    root: &Path,
+    model: &rustpy_project::ProjectModel,
+) -> RunConfig {
     let mut launch = cfg.clone();
     let script = cfg.script_path(root);
     let target = match &cfg.kind {
-        RunConfigKind::Pytest { target, .. } | RunConfigKind::Unittest { target } => Some(target.split("::").next().unwrap_or(target)),
+        RunConfigKind::Pytest { target, .. } | RunConfigKind::Unittest { target } => {
+            Some(target.split("::").next().unwrap_or(target))
+        }
         _ => None,
     };
-    let anchor = script.clone().or_else(|| target.filter(|target| !target.is_empty()).map(|target| {
-        let path = PathBuf::from(target);
-        if path.is_absolute() { path } else { cfg.working_dir_in(root).join(path) }
-    })).unwrap_or_else(|| cfg.working_dir_in(root));
+    let anchor = script
+        .clone()
+        .or_else(|| {
+            target.filter(|target| !target.is_empty()).map(|target| {
+                let path = PathBuf::from(target);
+                if path.is_absolute() {
+                    path
+                } else {
+                    cfg.working_dir_in(root).join(path)
+                }
+            })
+        })
+        .unwrap_or_else(|| cfg.working_dir_in(root));
     let anchor = rustpy_core::vfs::normalize_path(&anchor);
-    if launch.interpreter.is_none() { launch.interpreter = model.sdk_for(&anchor).map(Path::to_path_buf); }
+    if launch.interpreter.is_none() {
+        launch.interpreter = model.sdk_for(&anchor).map(Path::to_path_buf);
+    }
     if let Some(module) = model.module_for(&anchor) {
         if cfg.working_dir.is_none() || (cfg.temporary && cfg.working_dir_in(root) == root) {
             launch.working_dir = Some(module.content_root.clone());
             match &mut launch.kind {
-                RunConfigKind::Python { script: path } | RunConfigKind::ShellScript { script: path } => {
-                    if let Some(script) = script { *path = script; }
+                RunConfigKind::Python { script: path }
+                | RunConfigKind::ShellScript { script: path } => {
+                    if let Some(script) = script {
+                        *path = script;
+                    }
                 }
-                RunConfigKind::Pytest { target, .. } | RunConfigKind::Unittest { target } if !target.is_empty() => {
-                    let suffix = target.find("::").map(|index| target[index..].to_owned()).unwrap_or_default();
+                RunConfigKind::Pytest { target, .. } | RunConfigKind::Unittest { target }
+                    if !target.is_empty() =>
+                {
+                    let suffix = target
+                        .find("::")
+                        .map(|index| target[index..].to_owned())
+                        .unwrap_or_default();
                     *target = format!("{}{suffix}", anchor.display());
                 }
-                _ => {},
+                _ => {}
             }
         }
     }
@@ -71,24 +96,63 @@ impl IdeApp {
     /// its `.env` files sets it. The result is never persisted.
     pub(super) fn launch_cfg(&self, cfg: &RunConfig) -> RunConfig {
         let mut launch = cfg.clone();
+        let root = self.project_root();
+        if let Some(project) = &self.project {
+            launch = materialize_project_run_config(&launch, &root, &project.tree.model());
+        }
         let file = self
             .active
             .and_then(|i| self.tabs.get(i))
             .and_then(|t| t.state.path.clone())
             .filter(|p| !p.starts_with("<typeshed>"));
-        if launch.parameters.contains('$') {
-            launch.parameters = self.expand_macros(&launch.parameters, file.as_deref());
+        let mut values = self.macro_values(file.as_deref());
+        values.push((
+            "ModuleSdkPath",
+            launch
+                .interpreter
+                .as_ref()
+                .or_else(|| {
+                    self.project
+                        .as_ref()
+                        .and_then(|p| p.interpreter.as_ref().map(|i| &i.path))
+                })
+                .map(|path| path.display().to_string())
+                .unwrap_or_default(),
+        ));
+        let expand = |text: &str| crate::plugin_host::expand_macros_verbatim(text, &values);
+        launch.parameters = expand(&launch.parameters);
+        launch.interpreter_options = expand(&launch.interpreter_options);
+        for value in launch.env.values_mut() {
+            *value = expand(value);
         }
         if let Some(wd) = launch.working_dir.clone() {
             let text = wd.to_string_lossy();
             if text.contains('$') {
-                launch.working_dir =
-                    Some(PathBuf::from(self.expand_macros(&text, file.as_deref())));
+                launch.working_dir = Some(PathBuf::from(expand(&text)));
             }
         }
-        let root = self.project_root();
-        if let Some(project) = &self.project {
-            launch = materialize_project_run_config(&launch, &root, &project.tree.model());
+        match &mut launch.kind {
+            RunConfigKind::Python { script } | RunConfigKind::ShellScript { script } => {
+                *script = PathBuf::from(expand(&script.to_string_lossy()))
+            }
+            RunConfigKind::PythonModule { module } => *module = expand(module),
+            RunConfigKind::Pytest { target, keywords } => {
+                *target = expand(target);
+                *keywords = expand(keywords);
+            }
+            RunConfigKind::Unittest { target } => *target = expand(target),
+            RunConfigKind::Program { program, args } => {
+                *program = PathBuf::from(expand(&program.to_string_lossy()));
+                for arg in args {
+                    *arg = expand(arg);
+                }
+            }
+        }
+        for file in &mut launch.env_files {
+            *file = PathBuf::from(expand(&file.to_string_lossy()));
+        }
+        if let Some(input) = &mut launch.redirect_input {
+            *input = PathBuf::from(expand(&input.to_string_lossy()));
         }
         if !launch.env.contains_key("PYTHONPATH")
             && !launch.load_env(&root).0.contains_key("PYTHONPATH")
@@ -146,6 +210,7 @@ impl IdeApp {
             self.set_status(SAFE_MODE);
             return;
         }
+        let mut persist_error = None;
         let cfg = match &mut self.project {
             Some(p) => {
                 let mut cfg = p.run_configs.resolve_temporary(cfg, reuse, &p.root);
@@ -157,11 +222,22 @@ impl IdeApp {
                     cfg.working_dir = Some(p.root.clone());
                 }
                 p.run_configs.upsert(cfg.clone());
-                let _ = p.run_configs.save(&p.root);
+                let templates = rustpy_project::run_workflow::Templates::load(&p.root);
+                templates.trim_temporary(
+                    &mut p.run_configs.configs,
+                    p.run_configs.selected.as_deref(),
+                );
+                if let Err(error) = p.run_configs.save(&p.root) {
+                    persist_error = Some(error.to_string());
+                }
                 cfg
             }
             None => cfg,
         };
+        if let Some(error) = persist_error {
+            self.set_status(format!("Cannot save run configurations: {error}"));
+            return;
+        }
         let prompt = cfg.parameters.contains("$Prompt$")
             || cfg
                 .working_dir
@@ -191,10 +267,39 @@ impl IdeApp {
             self.set_status(problem);
             return;
         }
-        if self.launch_configuration_type(&cfg,mode) { return; }
-        let cfg = if let Some(spec)=&cfg.type_options {
-            match spec.materialize(&cfg) { Ok(config)=>config,Err(error)=>{self.set_status(error);return;} }
-        } else {cfg};
+        if self.prepare_run_workflow(&cfg, mode, replaces) {
+            return;
+        }
+        self.launch_after_workflow(cfg, mode, replaces);
+    }
+
+    pub(super) fn launch_after_workflow(
+        &mut self,
+        cfg: RunConfig,
+        mode: RunMode,
+        replaces: Option<u64>,
+    ) {
+        if let Some(problem) = self.launch_problem(&cfg, mode) {
+            self.set_status(problem);
+            return;
+        }
+        let previous_bottom = self.bottom;
+        let original = cfg.clone();
+        if self.launch_configuration_type(&cfg, mode) {
+            self.finish_run_workflow(&original, mode, previous_bottom);
+            return;
+        }
+        let cfg = if let Some(spec) = &cfg.type_options {
+            match spec.materialize(&cfg) {
+                Ok(config) => config,
+                Err(error) => {
+                    self.set_status(error);
+                    return;
+                }
+            }
+        } else {
+            cfg
+        };
         if let Some(id) = replaces {
             if let Some(old) = self
                 .run_panel
@@ -205,11 +310,31 @@ impl IdeApp {
                 old.stop();
             }
         }
+        let new_session = self.next_session_id;
         match mode {
             RunMode::Run => self.start_run(cfg, replaces),
             RunMode::Debug => self.start_debug(cfg),
             RunMode::Coverage | RunMode::Profile => self.start_measured(cfg, mode),
         }
+        // Retain the editable source config for restart/rerun. Lowering adds
+        // type arguments, so persisting that result would append them twice.
+        if let Some(session) = self
+            .run_panel
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == new_session && session.name == original.name)
+        {
+            session.config = Some(original.clone());
+            self.run_panel.record_launch(new_session, original.clone());
+        }
+        if let Some(session) = self
+            .debug
+            .as_mut()
+            .filter(|session| session.id == new_session && session.config.name == original.name)
+        {
+            session.config = original.clone();
+        }
+        self.finish_run_workflow(&original, mode, previous_bottom);
     }
 
     fn report_env_errors(&mut self, launch: &RunConfig) {
@@ -585,7 +710,10 @@ impl IdeApp {
     pub(super) fn context_cfg(&self, caret: bool) -> Option<RunConfig> {
         let tab = self.active.and_then(|i| self.tabs.get(i))?;
         let path = tab.state.path.clone().filter(|p| {
-            !p.starts_with("<typeshed>") && p.extension().and_then(|e| e.to_str()).is_some_and(|extension| matches!(extension, "py" | "pyw"))
+            !p.starts_with("<typeshed>")
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|extension| matches!(extension, "py" | "pyw"))
         })?;
         let (root, text) = (self.project_root(), tab.state.doc.text());
         Some(if caret {
@@ -1167,6 +1295,7 @@ impl IdeApp {
             }
         }
         if let Some((cfg, mode)) = launch {
+            self.approve_run_configuration(&cfg, mode);
             self.launch_config(cfg, mode);
         }
         open
@@ -1183,12 +1312,19 @@ mod tests {
         let module = PathBuf::from("/work/service");
         let model = rustpy_project::ProjectModel {
             sdk: Some(PathBuf::from("/python/project")),
-            modules: vec![rustpy_project::project::ProjectModule { content_root: module.clone(), sdk: Some(PathBuf::from("/python/service")), ..Default::default() }],
+            modules: vec![rustpy_project::project::ProjectModule {
+                content_root: module.clone(),
+                sdk: Some(PathBuf::from("/python/service")),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let config = RunConfig::for_script(&module.join("main.py"));
         let launch = materialize_project_run_config(&config, root, &model);
-        assert_eq!(launch.interpreter.as_deref(), Some(Path::new("/python/service")));
+        assert_eq!(
+            launch.interpreter.as_deref(),
+            Some(Path::new("/python/service"))
+        );
         assert_eq!(launch.working_dir, Some(module.clone()));
         let mut explicit = config;
         explicit.interpreter = Some(PathBuf::from("/python/override"));
@@ -1198,7 +1334,10 @@ mod tests {
         assert_eq!(launch.working_dir, explicit.working_dir);
         let test = RunConfig::for_pytest("../service/tests/test_api.py::test_get", root);
         let launch = materialize_project_run_config(&test, root, &model);
-        assert_eq!(launch.interpreter.as_deref(), Some(Path::new("/python/service")));
+        assert_eq!(
+            launch.interpreter.as_deref(),
+            Some(Path::new("/python/service"))
+        );
     }
 
     #[test]

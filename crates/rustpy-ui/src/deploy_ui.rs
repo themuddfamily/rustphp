@@ -175,7 +175,7 @@ impl rustpy_deploy::Transport for WithoutSavedPassword {
 }
 
 /// The transport for `server`, with its password from the password safe.
-fn transport(server: &Server) -> anyhow::Result<Box<dyn rustpy_deploy::Transport>> {
+pub(crate) fn transport(server: &Server) -> anyhow::Result<Box<dyn rustpy_deploy::Transport>> {
     let (server, locked) = with_stored_password(server.clone());
     let transport = rustpy_deploy::transport_for(&server)?;
     Ok(if locked {

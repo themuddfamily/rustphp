@@ -113,12 +113,12 @@ pub(super) fn templates_window(
     let mut changed = false;
     egui::Window::new("Run Configuration Templates").id(id).open(&mut open).default_width(740.0).show(ctx,|ui|{
         ui.horizontal(|ui|{ui.label("Temporary configurations limit");changed|=ui.add(egui::DragValue::new(&mut templates.temporary_limit).range(1..=100)).changed();});
-        let mut key=ctx.data_mut(|data|data.get_temp::<String>(id.with("kind"))).unwrap_or_else(||"Python".into());
-        let mut labels=NewKind::ALL.iter().map(|kind|kind.label().to_string()).collect::<Vec<_>>();
+        let mut key=ctx.data_mut(|data|data.get_temp::<String>(id.with("kind"))).unwrap_or_else(||ConfigurationType::Python.label().into());
+        let mut labels=ConfigurationType::ALL.iter().map(|kind|kind.label().to_string()).collect::<Vec<_>>();
         labels.extend(templates.defaults.keys().cloned());labels.sort();labels.dedup();
         egui::ComboBox::from_id_salt("template-kind").selected_text(&key).show_ui(ui,|ui|{for label in labels{ui.selectable_value(&mut key,label.clone(),label);}});
         ctx.data_mut(|data|data.insert_temp(id.with("kind"),key.clone()));
-        let cfg=templates.defaults.entry(key.clone()).or_insert_with(||RunConfig{name:key.clone(),..Default::default()});
+        let cfg=templates.defaults.entry(key.clone()).or_insert_with(||RunConfig{name:key.clone(),..rustpy_project::configuration_types::new_config(ConfigurationType::ALL.iter().copied().find(|kind|kind.label()==key).unwrap_or(ConfigurationType::Python),input.root,&[])});
         let mut st=EditState {config:cfg.name.clone(),name:cfg.name.clone(),env_rows:env_rows(cfg)};
         egui::ScrollArea::vertical().id_salt("template-fields").max_height(460.0).show(ui,|ui|{changed|=form(ui,theme,cfg,&mut st,&[],input);});
         if let Some(error)=ctx.data_mut(|data|data.get_temp::<String>(id.with("error"))){ui.colored_label(theme.warning,error);}

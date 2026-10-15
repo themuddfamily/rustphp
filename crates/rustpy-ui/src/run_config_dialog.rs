@@ -69,7 +69,8 @@ fn names(store: &RunConfigStore) -> Vec<&str> {
 /// A new permanent configuration of `kind` with a unique name.
 pub fn new_config(kind: NewKind, store: &RunConfigStore, root: &Path) -> RunConfig {
     if let NewKind::Typed(kind) = kind {
-        return rustpy_project::configuration_types::new_config(kind, root, &names(store));
+        let cfg = rustpy_project::configuration_types::new_config(kind, root, &names(store));
+        return rustpy_project::run_workflow::Templates::load(root).apply(&cfg);
     }
     let (base, kind_value, parameters) = match kind {
         NewKind::Python => (

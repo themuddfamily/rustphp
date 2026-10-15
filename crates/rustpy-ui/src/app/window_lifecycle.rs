@@ -419,9 +419,10 @@ impl IdeApp {
             self.poll_svg_previews(ctx);
             self.poll_directory_comparison(ctx);
             self.poll_native_skeletons(ctx);
+            self.poll_run_workflows(ctx);
             if self.shell_defer_committed_close
                 || self.svg_jobs.is_active()
-                || (self.directory_comparisons_pending() || self.native_skeletons_pending())
+                || (self.directory_comparisons_pending() || self.native_skeletons_pending() || self.run_workflows_pending())
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint();
@@ -526,6 +527,7 @@ impl IdeApp {
         if self.native_skeletons_pending() {
             labels.push("Native stub generation".into());
         }
+        if !self.run_workflow_stamps().is_empty() { labels.push("Before-launch tasks".into()); }
         if self
             .debug
             .as_ref()
@@ -606,7 +608,7 @@ impl IdeApp {
                     (
                         self.directory_comparison_stamps(),
                         self.native_skeleton_stamps(),
-                        self.interpreter_management_stamps()
+                        (self.interpreter_management_stamps(), self.run_workflow_stamps())
                     )
                 ),
                 self.tabs
