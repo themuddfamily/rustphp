@@ -105,7 +105,7 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 # --- 1. release binary -------------------------------------------------------
 if (-not $NoBuild) {
-    $CargoArgs = @("build", "--locked", "--release", "-p", "rustpy")
+    $CargoArgs = @("build", "--locked", "--release", "-p", "rustpy", "--features", "native-web-preview")
     if ($Target) { $CargoArgs += @("--target", $Target) }
     Invoke-Tool "cargo" $CargoArgs
 }

@@ -8,6 +8,7 @@ description = "RustPy IDE: update checks against GitHub Releases (versions, rele
 
 [dependencies]
 log.workspace = true
+sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rustpy-net.workspace = true

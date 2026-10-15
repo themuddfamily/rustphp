@@ -20,7 +20,7 @@ set -euo pipefail
 
 usage() { sed -n '2,/^set -euo pipefail$/{/^set /d;s/^# \{0,1\}//;p;}' "$0"; }
 
-ARGS=(-p rustpy)
+ARGS=(-p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}")
 add_locked=1
 add_strip=1
 for arg in "$@"; do

@@ -226,6 +226,7 @@ pub enum InstallKind {
     Snap,
     /// Windows installer (Inno Setup).
     Installer,
+    Msi,
     /// Windows portable zip.
     Portable,
     /// macOS app bundle (from the `.dmg`).
@@ -278,6 +279,7 @@ impl Platform {
                 }
             }
             Os::Windows => match exe.as_ref().and_then(|e| e.parent()) {
+                Some(dir) if dir.join("rustpy-install.kind").exists() => InstallKind::Msi,
                 Some(dir) if dir.join("unins000.exe").exists() => InstallKind::Installer,
                 _ => InstallKind::Portable,
             },
@@ -325,7 +327,9 @@ pub fn asset_for<'a>(release: &'a Release, platform: &Platform) -> Option<&'a As
         Os::Windows => {
             let setup = |n: &str| n.ends_with("-setup.exe") && for_arch(n);
             let portable = |n: &str| n.contains("windows") && n.ends_with(".zip") && for_arch(n);
-            if platform.install == InstallKind::Portable {
+            if platform.install == InstallKind::Msi {
+                find(&|n| n.ends_with(".msi") && for_arch(n))
+            } else if platform.install == InstallKind::Portable {
                 find(&portable).or_else(|| find(&setup))
             } else {
                 find(&setup).or_else(|| find(&portable))

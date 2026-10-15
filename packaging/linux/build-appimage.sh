@@ -3,7 +3,7 @@
 #
 # Usage: packaging/linux/build-appimage.sh [--no-build] [--no-strip] [--target TRIPLE] [--out DIR]
 #   --no-build        package the existing release binary instead of running
-#                     `cargo build --locked --release -p rustpy` first
+#                     `cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}"` first
 #   --no-strip        keep the debug info (the release profile has debug = 1)
 #   --target TRIPLE   package target/TRIPLE/release/rustpy (e.g. aarch64-unknown-linux-gnu)
 #                     for that architecture; appimagetool still runs on the host
@@ -22,6 +22,8 @@
 #
 # No libraries are bundled: the AppImage needs a glibc at least as new as the build
 # machine's and the host's X11/Wayland, xkbcommon and EGL/GL libraries (loaded at run time).
+# The default native-web-preview feature additionally requires GTK3 and
+# WebKitGTK 4.1 on the host; set RUSTPY_RELEASE_FEATURES='' for a build without it.
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo pipefail$/{/^set /d;s/^# \{0,1\}//;p;}' "$0"; }
@@ -72,7 +74,7 @@ if [[ -n $TARGET ]]; then
 fi
 
 if ((BUILD)); then
-  cargo build --locked --release -p rustpy ${TARGET:+--target "$TARGET"}
+  cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}" ${TARGET:+--target "$TARGET"}
 fi
 BIN="$TARGET_DIR/${TARGET:+$TARGET/}release/rustpy"
 [[ -x $BIN ]] || die "release binary not found: $BIN (run without --no-build)"

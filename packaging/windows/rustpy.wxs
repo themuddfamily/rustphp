@@ -1,0 +1,27 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="RustPy" Manufacturer="RustPy" Version="$(var.Version)" UpgradeCode="418E653B-A5FC-4AA9-82F3-25A3AADF7EA4" Scope="perUser">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer RustPy is installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs"><Directory Id="INSTALLFOLDER" Name="RustPy">
+        <Component Id="Executable" Guid="*">
+          <File Id="RustPyExe" Source="$(var.BinDir)\rustpy.exe" KeyPath="yes" />
+          <File Id="InstallKind" Source="$(var.Marker)" Name="rustpy-install.kind" />
+          <RegistryValue Root="HKCU" Key="Software\RustPy" Name="InstallKind" Value="msi" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\Applications\rustpy.exe\shell\open\command" Value="&quot;[#RustPyExe]&quot; &quot;%1&quot;" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\RustPy" Value="Open with RustPy" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\RustPy\command" Value="&quot;[#RustPyExe]&quot; &quot;%1&quot;" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\RustPy" Value="Open Folder with RustPy" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\RustPy\command" Value="&quot;[#RustPyExe]&quot; &quot;%1&quot;" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\Directory\Background\shell\RustPy\command" Value="&quot;[#RustPyExe]&quot; &quot;%V&quot;" Type="string" />
+          <ProgId Id="RustPy.Python" Description="Python source"><Extension Id="py" ContentType="text/x-python"><Verb Id="open" Command="Open with RustPy" TargetFile="RustPyExe" Argument="&quot;%1&quot;" /></Extension></ProgId>
+          <ProgId Id="RustPy.PythonStub" Description="Python type stub"><Extension Id="pyi"><Verb Id="open" Command="Open with RustPy" TargetFile="RustPyExe" Argument="&quot;%1&quot;" /></Extension></ProgId>
+          <ProgId Id="RustPy.Notebook" Description="Jupyter notebook"><Extension Id="ipynb"><Verb Id="open" Command="Open with RustPy" TargetFile="RustPyExe" Argument="&quot;%1&quot;" /></Extension></ProgId>
+          <Environment Id="RustPyPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="no" />
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="RustPy" Advertise="no" Target="[#RustPyExe]" WorkingDirectory="INSTALLFOLDER" />
+        </Component>
+      </Directory></Directory>
+    </StandardDirectory>
+    <Feature Id="Complete" Title="RustPy" Level="1"><ComponentRef Id="Executable" /></Feature>
+  </Package>
+</Wix>

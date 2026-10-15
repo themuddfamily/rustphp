@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Archive layout is the updater contract: rustpy is a top-level regular executable.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$root"
+target="${1:-$(rustc -vV | sed -n 's/^host: //p')}"
+case "$target" in x86_64-unknown-linux-gnu) arch=x86_64;; aarch64-unknown-linux-gnu) arch=aarch64;; *) echo 'unsupported Linux target' >&2; exit 2;; esac
+version="$(awk -F'"' '/^\[/ {s=$0} s=="[workspace.package]" && /^version/ {print $2;exit}' Cargo.toml)"
+base="${CARGO_TARGET_DIR:-$root/target}"
+out="${RUSTPY_DIST_DIR:-$base/dist}"
+mkdir -p "$out"
+if [[ ${RUSTPY_NO_BUILD:-0} != 1 ]]; then
+  cargo build --locked --release -p rustpy --target "$target" --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}"
+fi
+stage="$(mktemp -d "$out/archive.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+install -m755 "$base/$target/release/rustpy" "$stage/rustpy"
+install -m644 packaging/linux/rustpy.desktop packaging/linux/rustpy.svg packaging/linux/rustpy-mime.xml "$stage/"
+printf '%s\n' '#!/bin/sh' 'exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/rustpy" "$@"' > "$stage/charm"
+chmod 755 "$stage/charm"
+tar -C "$stage" -czf "$out/rustpy-$version-linux-$arch.tar.gz" rustpy charm rustpy.desktop rustpy.svg rustpy-mime.xml

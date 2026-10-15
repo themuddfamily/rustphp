@@ -12,7 +12,7 @@
 #
 # Usage: packaging/linux/build-rpm.sh [--no-build] [--no-strip] [--target TRIPLE] [--out DIR]
 #   --no-build        package the existing release binary instead of running
-#                     `cargo build --locked --release -p rustpy` first
+#                     `cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}"` first
 #   --no-strip        keep the debug info (the release profile has debug = 1)
 #   --target TRIPLE   package target/TRIPLE/release/rustpy, e.g. aarch64-unknown-linux-gnu
 #   --out DIR         output directory (default: <target dir>/generate-rpm)
@@ -70,9 +70,9 @@ fi
 
 if ((BUILD)); then
   if [[ -n $TARGET ]]; then
-    cargo build --locked --release -p rustpy --target "$TARGET"
+    cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}" --target "$TARGET"
   else
-    cargo build --locked --release -p rustpy
+    cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}"
   fi
 fi
 if [[ -n $TARGET ]]; then

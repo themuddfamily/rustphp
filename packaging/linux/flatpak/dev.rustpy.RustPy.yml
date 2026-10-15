@@ -21,9 +21,9 @@
 # wrapper that calls `flatpak-spawn --host` (allowed by --talk-name=org.freedesktop.Flatpak).
 # For a Flathub submission, replace the `dir` source with a `git` source (url + tag + commit).
 id: dev.rustpy.RustPy
-runtime: org.freedesktop.Platform
-runtime-version: '25.08'
-sdk: org.freedesktop.Sdk
+runtime: org.gnome.Platform
+runtime-version: '49'
+sdk: org.gnome.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
 command: rustpy
@@ -46,7 +46,7 @@ modules:
     buildsystem: simple
     build-commands:
       - cargo --offline fetch --manifest-path Cargo.toml --locked
-      - cargo --offline build --release --locked -p rustpy
+      - cargo --offline build --release --locked -p rustpy --features native-web-preview
       # flatpak-builder strips the binary and moves its debug info to the .Debug extension.
       - install -Dm755 target/release/rustpy /app/bin/rustpy
       # Exported files must carry the application id in their names.

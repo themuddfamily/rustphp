@@ -86,8 +86,8 @@ trap 'rm -rf -- "$WORK"' EXIT
 # --- 1. binary --------------------------------------------------------------
 if ((UNIVERSAL)); then
   if ((BUILD)); then
-    cargo build --locked --release -p rustpy --target aarch64-apple-darwin
-    cargo build --locked --release -p rustpy --target x86_64-apple-darwin
+    cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}" --target aarch64-apple-darwin
+    cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}" --target x86_64-apple-darwin
   fi
   command -v lipo >/dev/null 2>&1 || die "lipo not found (Xcode command line tools)"
   BIN="$WORK/rustpy"
@@ -99,7 +99,7 @@ if ((UNIVERSAL)); then
   ARCH=universal
 else
   if ((BUILD)); then
-    cargo build --locked --release -p rustpy
+    cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}"
   fi
   BIN="$TARGET_DIR/release/rustpy"
   ARCH="$(uname -m)"
@@ -133,6 +133,7 @@ contents="$(cd "$(dirname "$self")/.." && pwd -P)"
 exec "$contents/MacOS/rustpy" "$@"
 LAUNCHER
 chmod 755 "$APP/Contents/bin/rustpy"
+cp "$APP/Contents/bin/rustpy" "$APP/Contents/bin/charm"
 
 # --- 3. icon ----------------------------------------------------------------
 make_icns() { # $1: output .icns

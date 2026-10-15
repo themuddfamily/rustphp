@@ -10,6 +10,7 @@
 
 pub mod changelog;
 pub mod fetch;
+pub mod install;
 pub mod release;
 pub mod schedule;
 pub mod version;

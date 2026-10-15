@@ -922,6 +922,8 @@ impl Default for VcsPreferences {
 pub struct UpdateSettings {
     /// "Check IDE updates for": look for a new release on startup, at most once a day.
     pub check_automatically: bool,
+    /// Stage verified updates in the background; installation still needs Restart.
+    pub download_automatically: bool,
     /// Release channel: "release" (Stable Releases) or "eap" (Early Access Program).
     pub channel: String,
     /// Where releases come from: a GitHub `owner/name`, a repository URL or a Releases API
@@ -942,6 +944,7 @@ impl Default for UpdateSettings {
     fn default() -> Self {
         Self {
             check_automatically: true,
+            download_automatically: false,
             channel: "release".into(),
             repository: String::new(),
             last_check: 0,

@@ -1,55 +1,80 @@
 name: Release builds
-
+# Source recipe only. Jobs remain unconditionally disabled; enabling publishing or
+# this workflow requires an explicit operator decision outside this feature work.
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
-
+permissions:
+  contents: read
 jobs:
-  build:
-    name: ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
+  linux:
+    if: ${{ false }}
     strategy:
-      fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            artifact: rustpy-linux-x86_64.tar.gz
-          - os: ubuntu-latest
-            target: x86_64-pc-windows-gnu
-            artifact: rustpy-windows-x86_64.zip
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            artifact: rustpy-macos-aarch64.tar.gz
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-      - name: Linux dependencies
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev
-      - name: Windows cross compiler
-        if: matrix.target == 'x86_64-pc-windows-gnu'
-        run: sudo apt-get update && sudo apt-get install -y mingw-w64 zip
-      - name: Build
-        if: matrix.target != 'x86_64-pc-windows-gnu'
-        run: cargo build --release --target ${{ matrix.target }}
-      - name: Build and package Windows on Linux
-        if: matrix.target == 'x86_64-pc-windows-gnu'
+      - name: Native graphics and embedded WebKitGTK dependencies
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm dpkg-dev
+      - run: cargo build --locked --release -p rustpy --target ${{ matrix.target }} --features native-web-preview
+      - name: Linux archive and native packages
+        env:
+          RUSTPY_NO_BUILD: '1'
         run: |
-          scripts/build-windows.sh
-          cp target/${{ matrix.artifact }} ${{ matrix.artifact }}
-      - name: Package (Unix)
-        if: matrix.target != 'x86_64-pc-windows-gnu'
-        run: tar -C target/${{ matrix.target }}/release -czf ${{ matrix.artifact }} rustpy
-      - uses: actions/upload-artifact@v4
+          packaging/linux/build-tar.sh '${{ matrix.target }}'
+          packaging/linux/build-appimage.sh --no-build --target '${{ matrix.target }}'
+          packaging/linux/build-deb.sh --no-build --target '${{ matrix.target }}'
+          packaging/linux/build-rpm.sh --no-build --target '${{ matrix.target }}'
+      - name: Checksums
+        run: python3 scripts/release-checksums.py target/dist target/appimage target/debian target/generate-rpm --output target/SHA256SUMS
+  windows:
+    if: ${{ false }}
+    strategy:
+      matrix:
+        include:
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
+          targets: ${{ matrix.target }}
+      # Inno Setup 6 and WiX must be provisioned on the runner explicitly.
+      - shell: pwsh
+        run: |
+          packaging/windows/build.ps1 -Target '${{ matrix.target }}'
+          packaging/windows/build-msi.ps1 -Target '${{ matrix.target }}' -NoBuild
+          Get-ChildItem target/windows -File | Where-Object Extension -in '.exe','.msi','.zip' | ForEach-Object { $h=(Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(); "$h  $($_.Name)" } | Set-Content target/windows/SHA256SUMS
+  macos:
+    if: ${{ false }}
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          files: ${{ matrix.artifact }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Universal bundle and DMG
+        run: packaging/macos/build-app.sh --universal
+      # Signing/notary credentials are injected only by an authorized release operator.
+      - run: cd target/macos && shasum -a 256 *.dmg > SHA256SUMS
+  sandbox-packages:
+    if: ${{ false }}
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      # flatpak-builder, snapcraft and the pinned SDK/runtime must be preprovisioned.
+      - run: packaging/linux/flatpak/build-flatpak.sh --no-install --bundle
+      - run: packaging/linux/build-snap.sh

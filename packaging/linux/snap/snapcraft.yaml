@@ -18,7 +18,7 @@ description: |
   test tool windows, Git integration, a terminal, a Python Console and Jupyter notebooks.
   It uses the Python interpreters and tools installed on your computer.
 adopt-info: rustpy
-base: core22
+base: core24
 confinement: classic
 license: Apache-2.0
 icon: packaging/linux/rustpy.svg
@@ -40,6 +40,10 @@ parts:
     build-packages:
       - pkg-config
       - zlib1g-dev
+      - libgtk-3-dev
+      - libwebkit2gtk-4.1-dev
+      - libxkbcommon-dev
+      - libwayland-dev
     override-pull: |
       craftctl default
       version="$(awk -F'"' '/^\[/ { s = $0 } s == "[workspace.package]" && $1 ~ /^version *= *$/ { print $2; exit }' Cargo.toml)"
@@ -49,7 +53,8 @@ parts:
         *) craftctl set grade=stable ;;
       esac
     override-build: |
-      craftctl default
+      cargo build --locked --release -p rustpy --features native-web-preview
+      install -Dm755 target/release/rustpy "$CRAFT_PART_INSTALL/bin/rustpy"
       strip --strip-debug "$CRAFT_PART_INSTALL/bin/rustpy"
       install -Dm644 packaging/linux/rustpy.desktop "$CRAFT_PART_INSTALL/usr/share/applications/rustpy.desktop"
       install -Dm644 packaging/linux/rustpy.svg "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/scalable/apps/rustpy.svg"

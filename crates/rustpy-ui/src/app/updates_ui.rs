@@ -30,6 +30,12 @@ pub(super) struct UpdatesUi {
     whats_new: Option<WhatsNew>,
     /// What the last check of this session found (shown on the Settings page).
     last_outcome: Option<String>,
+    install: Option<(
+        rustpy_updates::install::UpdateOwner,
+        crossbeam_channel::Receiver<Result<rustpy_updates::install::PreparedUpdate, String>>,
+    )>,
+    prepared: Option<rustpy_updates::install::PreparedUpdate>,
+    restart_requested: bool,
 }
 
 struct RunningCheck {
@@ -38,6 +44,13 @@ struct RunningCheck {
     repository: Result<String, FetchError>,
     /// Help › Check for Updates or the Settings button: the result is shown in a window.
     manual: bool,
+}
+impl Drop for UpdatesUi {
+    fn drop(&mut self) {
+        if let Some((owner, _)) = &self.install {
+            owner.cancel();
+        }
+    }
 }
 
 enum UpdateWindow {
@@ -65,6 +78,7 @@ struct WhatsNew {
 }
 
 enum UpdateAction {
+    Prepare(Box<Release>),
     Close,
     Download(String),
     Open(String),
@@ -132,12 +146,14 @@ pub(super) fn page_modified(old: &Settings, new: &Settings) -> bool {
     let (a, b) = (&old.updates, &new.updates);
     (
         a.check_automatically,
+        a.download_automatically,
         &a.channel,
         a.repository.trim(),
         a.show_whats_new,
         &a.ignored_versions,
     ) != (
         b.check_automatically,
+        b.download_automatically,
         &b.channel,
         b.repository.trim(),
         b.show_whats_new,
@@ -172,6 +188,83 @@ fn open_in_browser(browser: &str, url: &str) -> std::io::Result<()> {
 }
 
 impl IdeApp {
+    pub(crate) fn cancel_pending_update_restart(&mut self) {
+        self.updates.restart_requested = false;
+    }
+    pub(crate) fn pending_update_restart(&self) -> bool {
+        self.updates.restart_requested && self.updates.prepared.is_some()
+    }
+    pub(crate) fn take_pending_update_restart(
+        &mut self,
+    ) -> Option<rustpy_updates::install::PreparedUpdate> {
+        if !self.updates.restart_requested {
+            return None;
+        }
+        self.updates.restart_requested = false;
+        self.updates.prepared.take()
+    }
+    pub(crate) fn update_transfer_state(&self) -> Option<(u64, String, String)> {
+        self.updates
+            .install
+            .as_ref()
+            .map(|(owner, _)| (owner.id, "Downloading IDE update".into(), owner.stamp()))
+    }
+    pub(crate) fn cancel_update_transfer(&mut self, id: u64) -> bool {
+        if let Some((owner, _)) = &self.updates.install {
+            if owner.id == id {
+                owner.cancel();
+                return true;
+            }
+        }
+        false
+    }
+    fn update_install_window(&mut self, ctx: &egui::Context) {
+        if let Some((_, receiver)) = &self.updates.install {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    self.updates.install = None;
+                    match result {
+                        Ok(prepared) => self.updates.prepared = Some(prepared),
+                        Err(error) => self.set_status(error),
+                    }
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    self.updates.install = None;
+                    self.set_status("The update download worker stopped");
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(150));
+                }
+            }
+        }
+        if let Some((owner, _)) = &self.updates.install {
+            egui::Window::new("Downloading IDE update")
+                .collapsible(false)
+                .show(ctx, |ui| {
+                    ui.spinner();
+                    ui.label(format!(
+                        "{} MiB downloaded",
+                        owner.downloaded() / 1024 / 1024
+                    ));
+                    if ui.button("Cancel download").clicked() {
+                        owner.cancel();
+                    }
+                });
+        }
+        let mut restart = false;
+        if let Some(prepared) = &self.updates.prepared {
+            egui::Window::new("Update ready").collapsible(false).show(ctx, |ui| { ui.label(format!("RustPy {} has been verified and is ready to install.", prepared.version)); ui.label("Your usual save and running-process prompts appear before restarting. Installation errors are recorded beside the staged update."); if ui.button("Restart to update").clicked() { restart = true; } });
+        }
+        if restart {
+            self.updates.restart_requested = true;
+            if self.shell_managed_window {
+                self.shell_global_quit_requested = true;
+            } else {
+                self.request_exit();
+            }
+        }
+    }
+
     /// Smoke tests and other scripted runs: no automatic check, no browser.
     fn updates_headless(&self) -> bool {
         self.screenshot_path.is_some() || self.input_player.is_some()
@@ -180,6 +273,7 @@ impl IdeApp {
     /// Called every frame: What's New after an update (first frame), the daily automatic
     /// check, results of running checks, and the update windows.
     pub(super) fn updates_tick(&mut self, ctx: &egui::Context) {
+        self.update_install_window(ctx);
         if !self.updates.started {
             self.updates.started = true;
             self.whats_new_after_update();
@@ -361,6 +455,15 @@ impl IdeApp {
                 );
                 self.updates.last_outcome =
                     Some(format!("RustPy {} is available.", release.version));
+                if !manual
+                    && self.settings.updates.download_automatically
+                    && self.updates.prepared.is_none()
+                    && release.assets.iter().any(|a| a.name == "SHA256SUMS")
+                    && rustpy_updates::asset_for(&release, &rustpy_updates::Platform::current())
+                        .is_some()
+                {
+                    self.run_update_action(UpdateAction::Prepare(Box::new(release.clone())));
+                }
                 if show {
                     self.show_update(Box::new(release));
                 } else if !manual && self.updates.window.is_none() {
@@ -417,6 +520,24 @@ impl IdeApp {
 
     fn run_update_action(&mut self, action: UpdateAction) {
         match action {
+            UpdateAction::Prepare(release) => {
+                if self.updates_headless() || self.updates.install.is_some() {
+                    return;
+                }
+                let owner = rustpy_updates::install::UpdateOwner::default();
+                let worker = owner.clone();
+                let directory = Settings::system_dir().join("updates");
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                std::thread::spawn(move || {
+                    let _ = tx.send(rustpy_updates::install::prepare(
+                        &release,
+                        &rustpy_updates::Platform::current(),
+                        &directory,
+                        &worker,
+                    ));
+                });
+                self.updates.install = Some((owner, rx));
+            }
             UpdateAction::Close => {}
             UpdateAction::Download(url) | UpdateAction::Open(url) => self.open_update_link(&url),
             UpdateAction::Ignore(version) => {
@@ -536,6 +657,9 @@ impl IdeApp {
                             };
                             if ui.add(egui::Button::new(egui::RichText::new("Download").strong())).on_hover_text(hint).clicked() {
                                 action = Some(UpdateAction::Download(download.url.clone()));
+                            }
+                            if download.file.is_some() && release.assets.iter().any(|a| a.name == "SHA256SUMS") && ui.button("Download and install…").clicked() {
+                                action = Some(UpdateAction::Prepare(release.clone()));
                             }
                             if ui.button("Remind Me Later").clicked() {
                                 action = Some(UpdateAction::Close);
@@ -691,6 +815,10 @@ impl IdeApp {
             });
         });
         ui.label(egui::RichText::new("RustPy looks for a newer release on startup and then once a day. Early Access Program builds are previews of the next release.").color(theme.text_dim).small());
+        ui.checkbox(
+            &mut self.settings.updates.download_automatically,
+            "Download verified updates automatically (ask before restarting)",
+        );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui
