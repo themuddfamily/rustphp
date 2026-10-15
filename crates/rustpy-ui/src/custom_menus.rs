@@ -324,6 +324,7 @@ pub fn defaults(location: &str) -> Vec<Entry> {
             Action::TogglePresentationMode,
             Action::ToggleZenMode,
             Action::ExitZenMode,
+            Action::ToggleTreeDetails,
             Action::ToggleReaderMode,
             Action::ScrollToCenter,
             Action::QuickSwitchScheme,
