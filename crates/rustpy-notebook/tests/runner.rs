@@ -71,12 +71,41 @@ fn error_of(output: &Output) -> (&str, &str, &[String]) {
 }
 
 #[test]
+fn cells_queued_during_startup_wait_for_the_ready_event() {
+    let Some(py) = python() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let mut runner = start(&py, &dir);
+    let mut nb = notebook(&["21", "2 * 21"]);
+    // Ready is admitted by poll(), even if the child has already emitted it.
+    assert_eq!(runner.state(), KernelState::Starting);
+    assert_eq!(runner.run_all(&mut nb), [0, 1]);
+    assert_eq!(runner.state(), KernelState::Starting);
+    assert!(runner.is_busy());
+    assert_eq!(runner.running_cell(&nb), None);
+    assert_eq!(runner.execution_count(), 0);
+    for cell in &nb.cells {
+        assert_eq!(runner.cell_status(cell), CellStatus::Queued);
+        assert!(cell.outputs.is_empty());
+    }
+    wait(&mut runner, &mut nb);
+    assert_eq!(runner.state(), KernelState::Idle);
+    assert_eq!(nb.cells[0].execution_count, Some(1));
+    assert_eq!(nb.cells[1].execution_count, Some(2));
+    assert_eq!(nb.cells[0].outputs, [Output::execute_result(Some(1), plain("21"))]);
+    assert_eq!(nb.cells[1].outputs, [Output::execute_result(Some(2), plain("42"))]);
+}
+
+#[test]
 fn runs_two_code_cells_in_order() {
     let Some(py) = python() else { return };
     let dir = tempfile::tempdir().unwrap();
     let mut runner = start(&py, &dir);
     let mut nb = notebook(&["x = 21\nprint('hello', x)", "x * 2"]);
 
+    poll_until(&mut runner, &mut nb, |runner, _| {
+        matches!(runner.state(), KernelState::Idle | KernelState::Dead)
+    });
+    assert_eq!(runner.state(), KernelState::Idle, "kernel readiness failed");
     assert_eq!(runner.run_all(&mut nb), [0, 1]);
     assert!(runner.is_busy());
     assert_eq!(runner.cell_status(&nb.cells[0]), CellStatus::Running);
@@ -397,6 +426,10 @@ fn cells_are_tracked_by_id_while_the_notebook_changes() {
         "'second'",
         "'third'",
     ]);
+    poll_until(&mut runner, &mut nb, |runner, _| {
+        matches!(runner.state(), KernelState::Idle | KernelState::Dead)
+    });
+    assert_eq!(runner.state(), KernelState::Idle, "kernel readiness failed");
     runner.run_all(&mut nb);
     // Edit the notebook while the first cell runs.
     nb.delete_cell(1);
