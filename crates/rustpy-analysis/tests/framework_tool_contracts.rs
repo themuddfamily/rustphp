@@ -486,3 +486,47 @@ fn pydantic_configuration_uses_canonical_heads_and_preserves_unknown_values() {
     );
     assert_eq!(count(&problems, "PyPydantic"), 0, "{problems:?}");
 }
+
+#[test]
+fn captured_registered_web_diagnostics_are_file_and_kind_scoped() {
+    let p = inspect(
+        "def endpoint():\n    return {'name': 42}\n",
+        Inputs {
+            web_issues: vec![
+                (
+                    "/framework-inspections/test_m.py".into(),
+                    2,
+                    "PyRoute".into(),
+                    "Registered response model rejects the literal return".into(),
+                ),
+                (
+                    "/framework-inspections/test_m.py".into(),
+                    1,
+                    "PySqlAlchemyModel".into(),
+                    "Column default does not match declared SQL type".into(),
+                ),
+                (
+                    "/another/file.py".into(),
+                    1,
+                    "PyRoute".into(),
+                    "Other module".into(),
+                ),
+                (
+                    "/framework-inspections/test_m.py".into(),
+                    1,
+                    "syntax".into(),
+                    "Unadmitted tool code".into(),
+                ),
+            ],
+            ..Default::default()
+        },
+    );
+    assert_eq!(count(&p, "PyRoute"), 1, "{p:?}");
+    assert_eq!(count(&p, "PySqlAlchemyModel"), 1, "{p:?}");
+    let route = p.iter().find(|p| p.diagnostic.code == "PyRoute").unwrap();
+    assert_eq!(usize::from(route.diagnostic.range.start()), 16);
+    assert!(
+        p.iter()
+            .all(|p| p.diagnostic.message != "Unadmitted tool code")
+    );
+}

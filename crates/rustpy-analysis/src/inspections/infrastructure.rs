@@ -96,7 +96,7 @@ pub static REGISTRY: &[Inspection] = &[
         default_severity: Severity::Warning,
         description_html: "<p>Checks actual source or explicitly selected project language/tool metadata. Dynamic and unavailable authorities are not guessed.</p>",
         cleanup: false,
-        options: &[],
+        options: &["dialect"],
     },
     Inspection {
         id: "PyDjangoMigration",

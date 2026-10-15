@@ -641,11 +641,31 @@ impl IdeApp {
                 values: schema_values,
             },
             document_tools_generation: rustpy_project::document_tools::generation(),
-            sql_dialect: self
-                .db_panel
-                .selected_source
+            project_revision: self
+                .project
                 .as_ref()
-                .map(|_| "sqlite".into()),
+                .map(|project| {
+                    project
+                        .analysis
+                        .revision_excluding(std::path::Path::new("<framework>"))
+                })
+                .unwrap_or_default(),
+            sql_dialect: policy
+                .as_ref()
+                .and_then(|policy| {
+                    policy
+                        .rule("SqlDialect")
+                        .and_then(|rule| rule.options.get("dialect"))
+                        .map(String::as_str)
+                })
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    self.db_panel
+                        .selected_source
+                        .as_ref()
+                        .map(|_| "sqlite".into())
+                }),
             copyright_template: (s.copyright.enabled && s.copyright_profiles.is_unconfigured())
                 .then(|| s.copyright.text.clone()),
             copyright_profiles: (!s.copyright_profiles.is_unconfigured())
@@ -1560,6 +1580,7 @@ fn apply_framework_catalog(
     inputs.settings_keys = catalog.settings;
     inputs.pending_migrations = catalog.migrations;
     inputs.model_issues = catalog.model_issues;
+    inputs.web_issues = catalog.web_issues;
     inputs.plugin_fixtures.extend(catalog.fixtures);
     inputs.fixtures_complete |= catalog.fixtures_complete;
 }

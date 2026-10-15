@@ -38,6 +38,7 @@ pub struct Inputs {
     pub check_unused_ignore_patterns: bool,
     pub schemas: SchemaSnapshot,
     pub document_tools_generation: u64,
+    pub project_revision: u64,
     pub sql_dialect: Option<String>,
     pub django_complete: bool,
     pub django_template_engine: bool,
@@ -48,6 +49,7 @@ pub struct Inputs {
     pub settings_keys: Vec<String>,
     pub pending_migrations: Vec<String>,
     pub model_issues: Vec<(String, String, String)>,
+    pub web_issues: Vec<(String, usize, String, String)>,
     pub document_policy: Option<super::infrastructure::Policy>,
     pub disabled: Vec<String>,
     /// False for library/CLI callers which did not capture interpreter selection.
