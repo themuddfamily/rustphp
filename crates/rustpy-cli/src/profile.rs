@@ -95,6 +95,11 @@ pub fn group_of(id: &str) -> Group {
         | "PyParameterList"
         | "PyCallingNonCallable"
         | "PyTypeHints" => Group::TypeChecker,
+        _ if rustpy_analysis::inspections::infrastructure::inspection(id)
+            .is_some_and(|inspection| inspection.group == "Type checking") =>
+        {
+            Group::TypeChecker
+        }
         _ if id.starts_with("PySecurity") => Group::Security,
         "PyUnresolvedReferences"
         | "PySyntaxError"
@@ -406,12 +411,46 @@ pub fn resolve(spec: &str, project: &Path, ide: &Settings) -> Result<Profile, St
     if idea.is_file() {
         return load_profile_file(&idea);
     }
-    Err(format!("inspection profile '{spec}' not found: use 'Project Default', 'Default', a profile file, or a name from {}", project.join(".idea").join("inspectionProfiles").display()))
+    Err(format!(
+        "inspection profile '{spec}' not found: use 'Project Default', 'Default', a profile file, or a name from {}",
+        project.join(".idea").join("inspectionProfiles").display()
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_type_contracts_follow_the_type_checker_profile_group() {
+        let mut groups = InspectionSettings {
+            type_checker: true,
+            code_smells: false,
+            ..Default::default()
+        };
+        let profile = Profile::from_groups("Types", "fixture", groups.clone());
+        let ids = [
+            "PyTypedDict",
+            "PyProperty",
+            "PyIncompatibleOverride",
+            "PyStringFormat",
+        ];
+        for id in ids {
+            assert!(
+                profile.is_enabled(id),
+                "{id} follows type checking even when smells are off"
+            );
+        }
+        groups.type_checker = false;
+        groups.code_smells = true;
+        let profile = Profile::from_groups("Smells", "fixture", groups);
+        for id in ids {
+            assert!(
+                !profile.is_enabled(id),
+                "{id} follows the disabled type-checker group"
+            );
+        }
+    }
 
     const PYCHARM: &str = r#"<component name="InspectionProjectProfileManager">
   <profile version="1.0">
@@ -535,9 +574,11 @@ mod tests {
                 .groups
                 .security
         );
-        assert!(resolve("Nope", project, &ide)
-            .unwrap_err()
-            .contains("not found"));
+        assert!(
+            resolve("Nope", project, &ide)
+                .unwrap_err()
+                .contains("not found")
+        );
         std::fs::write(&json, "[1, 2]").unwrap();
         assert!(resolve(json.to_str().unwrap(), project, &ide).is_err());
     }
