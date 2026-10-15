@@ -1646,16 +1646,32 @@ mod tests {
         let context = egui::Context::default();
         crate::theme::install_fonts(&context);
         let mut state = Some(state);
-        let output = context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 900.0),
-                )),
-                ..Default::default()
-            },
-            |ui| app.draw_reformat_dialog(ui.ctx(), state.take().unwrap()),
-        );
+        let mut shapes = Vec::new();
+        // Preserve the production state through the invisible Area sizing pass.
+        for pass in 0..2 {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.draw_reformat_dialog(ui.ctx(), state.take().unwrap()),
+            );
+            shapes = std::mem::take(&mut output.shapes);
+            // No renderer consumes this fixture's atlas updates.
+            output.drop_without_applying_deltas();
+            if pass == 0 {
+                let Dialog::Reformat(retained) = std::mem::replace(&mut app.dialog, Dialog::None)
+                else {
+                    panic!("reformat dialog disappeared during its sizing frame")
+                };
+                assert_eq!(retained.choices.scope, Scope::Selection);
+                assert_eq!(retained.document.text(), source);
+                state = Some(retained);
+            }
+        }
         for label in [
             "Whole file",
             "Selection",
@@ -1666,9 +1682,8 @@ mod tests {
             "Only VCS changed text",
             "Do not keep line breaks",
         ] {
-            assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text)if text.galley.text().contains(label))),"{label}");
+            assert!(shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text)if text.galley.text().contains(label))),"{label}");
         }
-        output.drop_without_applying_deltas();
         assert_eq!(app.tabs[0].state.doc.text(), source);
     }
     #[test]

@@ -799,30 +799,49 @@ mod tests {
         let mut state = Some(state);
         let context = egui::Context::default();
         crate::theme::install_fonts(&context);
-        let output = context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1400.0, 1200.0),
-                )),
-                ..Default::default()
-            },
-            |context| {
-                let context = context.ctx();
-                if let Some(state) = state.take() {
-                    app.rename_dialog(context, state);
-                }
-            },
-        );
+        let mut shapes = Vec::new();
+        // The Area sizing pass retains state but does not paint visible labels.
+        for pass in 0..2 {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 1200.0),
+                    )),
+                    ..Default::default()
+                },
+                |context| {
+                    let context = context.ctx();
+                    if let Some(state) = state.take() {
+                        app.rename_dialog(context, state);
+                    }
+                },
+            );
+            shapes = std::mem::take(&mut output.shapes);
+            output.drop_without_applying_deltas();
+            if pass == 0 {
+                let Dialog::Rename(retained) = std::mem::replace(&mut app.dialog, Dialog::None)
+                else {
+                    panic!("rename dialog disappeared during its sizing frame")
+                };
+                assert!(retained.hierarchy_count > 0);
+                assert!(retained.family.search_references);
+                assert!(!retained.family.text_files);
+                assert_eq!(
+                    retained.scope,
+                    ScopeSelection::Predefined(PredefinedScope::AllPlaces)
+                );
+                state = Some(retained);
+            }
+        }
         for label in [
             "Search for references",
             "Base and overriding declarations",
             "Rename related test names and test files",
             "Rename similarly named variables of this class",
         ] {
-            assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains(label))),"{label}");
+            assert!(shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains(label))),"{label}");
         }
-        output.drop_without_applying_deltas();
         assert_eq!(app.tabs[index].state.doc.text(), source);
     }
 

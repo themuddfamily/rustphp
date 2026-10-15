@@ -150,23 +150,38 @@ mod tests {
         let mut state = Some(state);
         let context = egui::Context::default();
         crate::theme::install_fonts(&context);
-        let output = context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1100.0, 800.0),
-                )),
-                ..Default::default()
-            },
-            |context| {
-                let context = context.ctx();
-                if let Some(state) = state.take() {
-                    app.framework_rename_dialog(context, state);
-                }
-            },
-        );
-        assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains("Preview rename"))));
-        output.drop_without_applying_deltas();
+        let mut shapes = Vec::new();
+        // The Area sizing pass retains state but does not paint visible labels.
+        for pass in 0..2 {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |context| {
+                    let context = context.ctx();
+                    if let Some(state) = state.take() {
+                        app.framework_rename_dialog(context, state);
+                    }
+                },
+            );
+            shapes = std::mem::take(&mut output.shapes);
+            output.drop_without_applying_deltas();
+            if pass == 0 {
+                let Dialog::FrameworkRename(retained) = std::mem::replace(&mut app.dialog, Dialog::None)
+                else {
+                    panic!("rename dialog disappeared during its sizing frame")
+                };
+                assert_eq!(retained.name, "content");
+                assert_eq!(retained.original, source);
+                assert_eq!(retained.path, path);
+                state = Some(retained);
+            }
+        }
+        assert!(shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains("Preview rename"))));
         assert_eq!(app.tabs[index].state.doc.text(), source);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
     }
