@@ -167,6 +167,7 @@ impl FileInfo {
         let parse = rustpy_syntax::parse(&text);
         let scopes = scope::build_with(&parse, self.static_env.as_ref());
         Self {
+            module_origin: self.module_origin.clone(),
             id: self.id,
             path: self.path.clone(),
             module_name: self.module_name.clone(),

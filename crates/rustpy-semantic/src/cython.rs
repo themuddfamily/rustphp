@@ -115,7 +115,7 @@ fn imports(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Arc<FileInfo>> {
             .chain(db.resolver.search_paths.iter())
         {
             let path = root
-                .join(module.trim_start_matches('.').replace('.', '/'))
+                .join(module.trim_start_matches('.').replace('.', "/"))
                 .with_extension("pxd");
             if db.resolver.is_excluded(&path) {
                 continue;
