@@ -196,10 +196,7 @@ impl IdeApp {
                     .as_ref()
                     .is_some_and(|launched| launched.name == cfg.name)
         });
-        let debug = self
-            .debug
-            .as_ref()
-            .is_some_and(|session| session.is_active() && session.config.name == cfg.name);
+        let debug = self.has_running_debug_configuration(&cfg.name);
         let measured = self.measured_configuration_running(&cfg.name);
         let concurrency = self.concurrency_panel.is_running()
             && self

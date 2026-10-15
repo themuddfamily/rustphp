@@ -204,9 +204,16 @@ impl IdeApp {
     }
     pub(super) fn poll_retained_measurements(&mut self, ctx: &egui::Context) {
         let mut repaint = false;
+        let mut endpoints = Vec::new();
         for retained in &mut self.measured_sessions.retained {
             repaint |= retained.panel.poll(!self.safe_mode);
             repaint |= retained.panel.running();
+            if let Panel::Tests(panel) = &mut retained.panel {
+                endpoints.extend(std::mem::take(&mut panel.debugger_endpoints));
+            }
+        }
+        for (host, port) in endpoints {
+            self.attach_failed_test_debugger(host, port);
         }
         if repaint {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));

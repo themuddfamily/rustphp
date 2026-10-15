@@ -751,29 +751,6 @@ impl IdeApp {
         }
     }
 
-    /// "Emulate terminal in output console": the process runs in a terminal tab.
-    fn run_in_terminal(&mut self, launch: &RunConfig) {
-        let Some(p) = &self.project else { return };
-        let (program, args, cwd, env) =
-            RunSession::command_for(launch, p.interpreter.as_ref(), &p.root);
-        let env: Vec<(String, String)> = env.into_iter().collect();
-        match self.terminal_panel.open_command(
-            &launch.name,
-            &program.to_string_lossy(),
-            &args,
-            &cwd,
-            &env,
-        ) {
-            Ok(()) => {
-                if launch.redirect_input.is_some() {
-                    self.set_status("Input redirection is not used when the terminal is emulated");
-                }
-                self.bottom = Some(BottomTool::Terminal);
-            }
-            Err(e) => self.set_status(format!("Cannot start '{}' in a terminal: {e}", launch.name)),
-        }
-    }
-
     /// ▶ lines of a Python editor (tests, main guard, doctests, `#%%` cells),
     /// cached per tab and document version.
     pub(super) fn python_run_lines(&mut self, i: usize) -> Vec<usize> {
