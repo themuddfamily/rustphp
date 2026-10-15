@@ -550,7 +550,8 @@ impl Workspace {
         ui.push_id((&self.root,&branch.name),|ui|{
  ui.horizontal(|ui|{let favorite=self.preferences.favorite(key,&branch.name);if ui.small_button(if favorite{"★"}else{"☆"}).on_hover_text("Toggle favorite").clicked(){self.preferences.toggle_favorite(key,&branch.name);}
  if branch.is_current{ui.label("●");}let response=ui.selectable_label(self.selected.as_deref()==Some(&branch.name),&branch.name);ui.label(format!("↓{} ↑{}",record.incoming,record.outgoing));
- if response.clicked(){self.selected=Some(branch.name.clone());}if response.double_clicked()&&!branch.is_current{if self.preferences.ask_checkout_rebase{self.form=Some(Form::new(FormKind::CheckoutChoice,branch.name.clone()));}else{commands.push(if branch.is_remote{Command::CheckoutRemote(branch.name.clone())}else{Command::Checkout(branch.name.clone())});}}
+ if response.clicked(){self.selected=Some(branch.name.clone());}
+if response.double_clicked()&&!branch.is_current{if self.preferences.ask_checkout_rebase{self.form=Some(Form::new(FormKind::CheckoutChoice,branch.name.clone()));}else{commands.push(if branch.is_remote{Command::CheckoutRemote(branch.name.clone())}else{Command::Checkout(branch.name.clone())});}}
  crate::a11y::bound_keyboard_context_menu(&response,self.menu_available,egui::Id::new((key,&branch.name,branch.is_current,&branch.upstream))).show(|ui|{
  if !branch.is_current {if ui.button("Checkout").clicked(){if self.preferences.ask_checkout_rebase{self.form=Some(Form::new(FormKind::CheckoutChoice,branch.name.clone()));}else{commands.push(if branch.is_remote{Command::CheckoutRemote(branch.name.clone())}else{Command::Checkout(branch.name.clone())});}ui.close();}
  if ui.button("Checkout and Rebase onto current").clicked(){commands.push(Command::Local(LocalAction::CheckoutRebase(branch.name.clone())));ui.close();}
@@ -578,7 +579,8 @@ impl Workspace {
         ui.group(|ui|{
  ui.strong(format!("{:?}: {}",form.kind,form.target));
  match form.kind{
- FormKind::New=>{ui.horizontal(|ui|{ui.label("Name");ui.text_edit_singleline(&mut form.name);});egui::ComboBox::from_label("Complete name / prefix").selected_text("Choose…").show_ui(ui,|ui|{for record in &self.records{if ui.selectable_label(false,&record.branch.name).clicked(){form.name=record.branch.name.clone();}if let Some((prefix,_))=record.branch.name.rsplit_once('/'){if ui.selectable_label(false,format!("{prefix}/…")).clicked(){form.name=format!("{prefix}/");}}}});ui.checkbox(&mut form.checkout,"Checkout after creation");ui.checkbox(&mut form.overwrite,"Overwrite existing branch (replace its tip)");},
+ FormKind::New=>{ui.horizontal(|ui|{ui.label("Name");ui.text_edit_singleline(&mut form.name);});egui::ComboBox::from_label("Complete name / prefix").selected_text("Choose…").show_ui(ui,|ui|{for record in &self.records{if ui.selectable_label(false,&record.branch.name).clicked(){form.name=record.branch.name.clone();}
+if let Some((prefix,_))=record.branch.name.rsplit_once('/'){if ui.selectable_label(false,format!("{prefix}/…")).clicked(){form.name=format!("{prefix}/");}}}});ui.checkbox(&mut form.checkout,"Checkout after creation");ui.checkbox(&mut form.overwrite,"Overwrite existing branch (replace its tip)");},
  FormKind::Rename=>{ui.text_edit_singleline(&mut form.name);},
  FormKind::Merge=>{for (mode,label) in [(MergeMode::FastForward,"Fast-forward when possible"),(MergeMode::NoFastForward,"No fast-forward (--no-ff)"),(MergeMode::FastForwardOnly,"Fast-forward only"),(MergeMode::Squash,"Squash (leave staged)")]{ui.radio_value(&mut form.mode,mode,label);}ui.label("Commit message");ui.text_edit_multiline(&mut form.message);},
  FormKind::Track=>{egui::ComboBox::from_label("Tracked branch").selected_text(&form.upstream).show_ui(ui,|ui|{for record in &self.records{if record.branch.is_remote{ui.selectable_value(&mut form.upstream,record.branch.name.clone(),&record.branch.name);}}});},

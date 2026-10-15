@@ -36,7 +36,7 @@ pub enum DeployEvent {
     OpenFile(PathBuf),
     Compare(PathBuf, PathBuf),
     Terminal(String, String, Vec<String>, PathBuf),
-    Interpreter(Server, PathBuf),
+    Interpreter(Box<Server>, PathBuf),
     InterpreterReady(rustpy_project::Interpreter, PathBuf),
     Status(String),
     /// Local files changed (downloads): reload open editors.
@@ -1079,7 +1079,8 @@ impl DeployUi {
             for e in &st.errors {
                 ui.colored_label(theme.error, e);
             }
-            ui.label("Project excluded paths / names (one glob per line)");let mut excluded=st.config.excluded.join("\n");if ui.text_edit_multiline(&mut excluded).changed(){st.config.excluded=excluded.lines().map(str::trim).filter(|line|!line.is_empty()).map(str::to_string).collect();}if ui.button("File Transfer console").clicked(){self.console_open=true;}
+            ui.label("Project excluded paths / names (one glob per line)");let mut excluded=st.config.excluded.join("\n");if ui.text_edit_multiline(&mut excluded).changed(){st.config.excluded=excluded.lines().map(str::trim).filter(|line|!line.is_empty()).map(str::to_string).collect();}
+if ui.button("File Transfer console").clicked(){self.console_open=true;}
             ui.horizontal(|ui| {
                 if ui.button("Save").clicked() {
                     save = true;
@@ -1549,6 +1550,12 @@ impl DeployUi {
     }
 }
 
+impl Drop for DeployUi {
+    fn drop(&mut self) {
+        self.cancel_all();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1839,10 +1846,5 @@ mod tests {
         fn describe(&self) -> String {
             "ftp://bob@ftp.example.com:21".into()
         }
-    }
-}
-impl Drop for DeployUi {
-    fn drop(&mut self) {
-        self.cancel_all();
     }
 }

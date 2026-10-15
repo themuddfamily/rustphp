@@ -17,7 +17,7 @@ pub struct Request {
     pub credentials: Credentials,
 }
 pub enum Event {
-    Run(Request),
+    Run(Box<Request>),
     Open(PathBuf, Option<usize>),
     Mappings,
     SaveSettings(RootSettings),
@@ -312,7 +312,7 @@ impl OtherVcsPanel {
                 if op.destructive() || (op == Operation::Update && request.args.force) {
                     self.pending = Some(request);
                 } else {
-                    events.push(Event::Run(request));
+                    events.push(Event::Run(Box::new(request)));
                 }
             }
         }
@@ -329,7 +329,7 @@ impl OtherVcsPanel {
                     ui.label(format!("{} selected path(s)", request.args.paths.len()));
                     ui.horizontal(|ui| {
                         if ui.button("Continue").clicked() {
-                            events.push(Event::Run(request.clone()));
+                            events.push(Event::Run(Box::new(request.clone())));
                             self.pending = None;
                         }
                         if ui.button("Cancel").clicked() {

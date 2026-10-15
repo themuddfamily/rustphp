@@ -1,6 +1,8 @@
 //! System dialog commands, invoked only by a retained background task.
 use rustpy_core::CancellationToken;
-use rustpy_settings::native_ui::{LinuxProvider, Settings};
+use rustpy_settings::native_ui::Settings;
+#[cfg(any(target_os = "linux", test))]
+use rustpy_settings::native_ui::LinuxProvider;
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -12,6 +14,7 @@ pub(super) enum Kind {
     Directory,
     Save,
 }
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 impl Kind {
     fn mode(self) -> &'static str {
         match self {
@@ -28,6 +31,7 @@ struct Plan {
     request: Option<String>,
     json: bool,
 }
+#[cfg(any(target_os = "linux", test))]
 fn linux_plan(provider: LinuxProvider, kind: Kind, directory: &Path, name: &str) -> Plan {
     let mut args = vec![
         "-c".into(),
@@ -74,6 +78,7 @@ fn linux_plan(provider: LinuxProvider, kind: Kind, directory: &Path, name: &str)
         json: false,
     }
 }
+#[cfg(any(target_os = "macos", test))]
 fn macos_plan(kind: Kind, directory: &Path, name: &str) -> Plan {
     Plan {
         program: "/usr/bin/osascript".into(),
@@ -89,6 +94,7 @@ fn macos_plan(kind: Kind, directory: &Path, name: &str) -> Plan {
         json: false,
     }
 }
+#[cfg(any(target_os = "windows", test))]
 fn windows_plan(kind: Kind, directory: &Path, name: &str) -> Plan {
     let system = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -157,11 +163,15 @@ fn execute(plan: Plan, cancel: &CancellationToken) -> Result<Option<PathBuf>, St
     decode(&stdout, plan.json)
 }
 pub(super) fn choose(
-    settings: &Settings,
-    kind: Kind,
+    #[cfg(target_os = "linux")] settings: &Settings,
+    #[cfg(not(target_os = "linux"))] _settings: &Settings,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))] kind: Kind,
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))] _kind: Kind,
     directory: &Path,
-    name: &str,
-    cancel: &CancellationToken,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))] name: &str,
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))] _name: &str,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))] cancel: &CancellationToken,
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))] _cancel: &CancellationToken,
 ) -> Result<Option<PathBuf>, String> {
     if directory.to_str().is_none() {
         return Err(
@@ -174,11 +184,11 @@ pub(super) fn choose(
     }
     #[cfg(target_os = "windows")]
     {
-        return execute(windows_plan(kind, directory, name), cancel);
+        execute(windows_plan(kind, directory, name), cancel)
     }
     #[cfg(target_os = "macos")]
     {
-        return execute(macos_plan(kind, directory, name), cancel);
+        execute(macos_plan(kind, directory, name), cancel)
     }
     #[cfg(target_os = "linux")]
     {
@@ -204,11 +214,10 @@ pub(super) fn choose(
             }
             cancel.check().map_err(|e| e.to_string())?;
         }
-        return Err(format!("Native chooser unavailable: {}", errors.join("; ")));
+        Err(format!("Native chooser unavailable: {}", errors.join("; ")))
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
-        let _ = (settings, kind, directory, name, cancel);
         Err("Native file panels are unavailable on this platform".into())
     }
 }

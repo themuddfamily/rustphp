@@ -461,7 +461,7 @@ impl GitPanel {
         ui.menu_button("Move to changelist", |ui| {
             for (index, list) in self.commit_workspace.lists.clone().iter().enumerate() {
                 if ui.button(&list.name).clicked() {
-                    self.commit_workspace.assign(&[entry.path.clone()], index);
+                    self.commit_workspace.assign(std::slice::from_ref(&entry.path), index);
                     ui.close();
                 }
             }
@@ -630,7 +630,7 @@ impl GitPanel {
                     history_store::snapshot_paths(
                         &history_store::base_dir(),
                         Some(repo.root()),
-                        &[resolution.path.clone()],
+                        std::slice::from_ref(&resolution.path),
                         "Before patch resolution",
                         resolution.delete,
                     );
@@ -1201,7 +1201,9 @@ impl GitPanel {
             .selected_shelf
             .filter(|index| *index < self.commit_workspace.shelves.len())
         {
-            ui.horizontal(|ui|{ui.text_edit_singleline(&mut self.commit_workspace.name);if ui.button("Rename shelf").clicked()&&!self.commit_workspace.name.trim().is_empty(){self.commit_workspace.shelves[index].name=self.commit_workspace.name.clone();self.commit_workspace.save();}if ui.button("Remove shelf").clicked(){self.commit_workspace.shelves.remove(index);self.commit_workspace.selected_shelf=None;self.commit_workspace.save();}if ui.add_enabled(self.commit_workspace.unsaved.is_empty(),egui::Button::new("Unshelve silently")).clicked(){let patch=self.commit_workspace.patch.clone();match repo.workspace_apply_patch(&patch,false,true).and_then(|_|repo.workspace_apply_patch(&patch,false,false)){Ok(())=>{self.commit_workspace.notice="Shelf applied; retained for later use".into();events.push(GitEvent::FilesChanged);self.refresh(repo,now);},Err(error)=>self.commit_workspace.notice=format!("Shelf conflict: {error}. Working files unchanged; resolve using patch preview.")}}});
+            ui.horizontal(|ui|{ui.text_edit_singleline(&mut self.commit_workspace.name);if ui.button("Rename shelf").clicked()&&!self.commit_workspace.name.trim().is_empty(){self.commit_workspace.shelves[index].name=self.commit_workspace.name.clone();self.commit_workspace.save();}
+if ui.button("Remove shelf").clicked(){self.commit_workspace.shelves.remove(index);self.commit_workspace.selected_shelf=None;self.commit_workspace.save();}
+if ui.add_enabled(self.commit_workspace.unsaved.is_empty(),egui::Button::new("Unshelve silently")).clicked(){let patch=self.commit_workspace.patch.clone();match repo.workspace_apply_patch(&patch,false,true).and_then(|_|repo.workspace_apply_patch(&patch,false,false)){Ok(())=>{self.commit_workspace.notice="Shelf applied; retained for later use".into();events.push(GitEvent::FilesChanged);self.refresh(repo,now);},Err(error)=>self.commit_workspace.notice=format!("Shelf conflict: {error}. Working files unchanged; resolve using patch preview.")}}});
         }
         self.workspace_patch_ui(ui, repo, now, events);
     }
@@ -1217,13 +1219,19 @@ impl GitPanel {
             return;
         }
         egui::CollapsingHeader::new("Patch / hunk staging / import & export").show(ui,|ui|{
-            ui.horizontal(|ui|{ui.label("Patch file:");ui.text_edit_singleline(&mut self.commit_workspace.patch_file);if ui.button("Read").clicked(){match std::fs::read_to_string(&self.commit_workspace.patch_file){Ok(text)if text.len()<=8*1024*1024=>{self.commit_workspace.patch=text;self.commit_workspace.preview_valid=None;},Ok(_)=>self.commit_workspace.notice="Patch exceeds 8 MiB".into(),Err(error)=>self.commit_workspace.notice=error.to_string()}}if ui.button("Write").clicked(){self.commit_workspace.notice=std::fs::write(&self.commit_workspace.patch_file,&self.commit_workspace.patch).map(|_|"Patch exported".into()).unwrap_or_else(|e|e.to_string());}});
-            ui.horizontal_wrapped(|ui|{if ui.button("Copy patch").clicked(){ui.ctx().copy_text(self.commit_workspace.patch.clone());}if ui.button("Apply patch from clipboard").clicked(){if let Ok(mut clipboard)=arboard::Clipboard::new(){if let Ok(text)=clipboard.get_text(){if text.len()<=8*1024*1024&&text.contains("@@ "){self.commit_workspace.patch=text;self.commit_workspace.preview_valid=None;}}}}if ui.button("Import into shelf").clicked()&&!self.commit_workspace.patch.is_empty(){self.commit_workspace.shelves.push(Shelf{name:self.commit_workspace.name.clone(),base:self.commit_workspace.patch_base.clone(),patch:self.commit_workspace.patch.clone()});self.commit_workspace.save();}});
-            ui.horizontal(|ui|{ui.label("Base revision:");ui.text_edit_singleline(&mut self.commit_workspace.patch_base);ui.label("Strip leading dirs:");if ui.add(egui::DragValue::new(&mut self.commit_workspace.strip).range(0..=12)).changed(){self.commit_workspace.preview_valid=None;}if ui.checkbox(&mut self.commit_workspace.reverse,"Reverse").changed(){self.commit_workspace.preview_valid=None;}});
+            ui.horizontal(|ui|{ui.label("Patch file:");ui.text_edit_singleline(&mut self.commit_workspace.patch_file);if ui.button("Read").clicked(){match std::fs::read_to_string(&self.commit_workspace.patch_file){Ok(text)if text.len()<=8*1024*1024=>{self.commit_workspace.patch=text;self.commit_workspace.preview_valid=None;},Ok(_)=>self.commit_workspace.notice="Patch exceeds 8 MiB".into(),Err(error)=>self.commit_workspace.notice=error.to_string()}}
+if ui.button("Write").clicked(){self.commit_workspace.notice=std::fs::write(&self.commit_workspace.patch_file,&self.commit_workspace.patch).map(|_|"Patch exported".into()).unwrap_or_else(|e|e.to_string());}});
+            ui.horizontal_wrapped(|ui|{if ui.button("Copy patch").clicked(){ui.ctx().copy_text(self.commit_workspace.patch.clone());}
+if ui.button("Apply patch from clipboard").clicked(){if let Ok(mut clipboard)=arboard::Clipboard::new(){if let Ok(text)=clipboard.get_text(){if text.len()<=8*1024*1024&&text.contains("@@ "){self.commit_workspace.patch=text;self.commit_workspace.preview_valid=None;}}}}
+if ui.button("Import into shelf").clicked()&&!self.commit_workspace.patch.is_empty(){self.commit_workspace.shelves.push(Shelf{name:self.commit_workspace.name.clone(),base:self.commit_workspace.patch_base.clone(),patch:self.commit_workspace.patch.clone()});self.commit_workspace.save();}});
+            ui.horizontal(|ui|{ui.label("Base revision:");ui.text_edit_singleline(&mut self.commit_workspace.patch_base);ui.label("Strip leading dirs:");if ui.add(egui::DragValue::new(&mut self.commit_workspace.strip).range(0..=12)).changed(){self.commit_workspace.preview_valid=None;}
+if ui.checkbox(&mut self.commit_workspace.reverse,"Reverse").changed(){self.commit_workspace.preview_valid=None;}});
             if ui.add(egui::TextEdit::multiline(&mut self.commit_workspace.patch).code_editor().desired_rows(6).desired_width(f32::INFINITY)).changed(){self.commit_workspace.preview_valid=None;}
             let prepared=prepare_patch(&self.commit_workspace.patch,self.commit_workspace.strip,self.commit_workspace.reverse);
-            ui.horizontal(|ui|{if ui.button("Preview / check conflicts").clicked(){match prepared.as_ref().map_err(Clone::clone).and_then(|patch|repo.workspace_apply_patch(patch,false,true).map_err(|e|e.to_string())){Ok(())=>{self.commit_workspace.preview_valid=prepared.clone().ok();self.commit_workspace.notice=if self.commit_workspace.patch_base!=repo.workspace_revision(){"Patch context applies; base differs from HEAD. Review preview before applying.".into()}else{"Patch applies cleanly".into()};},Err(error)=>{self.commit_workspace.preview_valid=None;self.commit_workspace.notice=format!("Patch conflicts: {error}. Edit the patch or resolve source context, then check again.");}}}if ui.add_enabled(prepared.as_ref().ok()==self.commit_workspace.preview_valid.as_ref()&&self.commit_workspace.preview_valid.is_some(),egui::Button::new("Apply checked patch")).clicked(){if let Ok(patch)=&prepared{match repo.workspace_apply_patch(patch,false,false){Ok(())=>{events.push(GitEvent::FilesChanged);self.commit_workspace.preview_valid=None;self.refresh(repo,now);},Err(error)=>self.commit_workspace.notice=error.to_string()}}}});
-            let patches=hunks(&self.commit_workspace.patch);for(index,patch)in patches.iter().enumerate(){ui.horizontal(|ui|{ui.label(format!("Hunk {}",index+1));if ui.button("Include / stage hunk").clicked(){match repo.workspace_apply_patch(patch,true,true).and_then(|_|repo.workspace_apply_patch(patch,true,false)){Ok(())=>{self.commit_workspace.index_commit=true;self.commit_workspace.notice="Hunk staged; commit uses the index".into();self.refresh(repo,now);},Err(error)=>self.commit_workspace.notice=error.to_string()}}if ui.button("Exclude / unstage hunk").clicked(){match prepare_patch(patch,0,true).map_err(anyhow::Error::msg).and_then(|reverse|repo.workspace_apply_patch(&reverse,true,true).and_then(|_|repo.workspace_apply_patch(&reverse,true,false))){Ok(())=>self.refresh(repo,now),Err(error)=>self.commit_workspace.notice=error.to_string()}}});}
+            ui.horizontal(|ui|{if ui.button("Preview / check conflicts").clicked(){match prepared.as_ref().map_err(Clone::clone).and_then(|patch|repo.workspace_apply_patch(patch,false,true).map_err(|e|e.to_string())){Ok(())=>{self.commit_workspace.preview_valid=prepared.clone().ok();self.commit_workspace.notice=if self.commit_workspace.patch_base!=repo.workspace_revision(){"Patch context applies; base differs from HEAD. Review preview before applying.".into()}else{"Patch applies cleanly".into()};},Err(error)=>{self.commit_workspace.preview_valid=None;self.commit_workspace.notice=format!("Patch conflicts: {error}. Edit the patch or resolve source context, then check again.");}}}
+if ui.add_enabled(prepared.as_ref().ok()==self.commit_workspace.preview_valid.as_ref()&&self.commit_workspace.preview_valid.is_some(),egui::Button::new("Apply checked patch")).clicked(){if let Ok(patch)=&prepared{match repo.workspace_apply_patch(patch,false,false){Ok(())=>{events.push(GitEvent::FilesChanged);self.commit_workspace.preview_valid=None;self.refresh(repo,now);},Err(error)=>self.commit_workspace.notice=error.to_string()}}}});
+            let patches=hunks(&self.commit_workspace.patch);for(index,patch)in patches.iter().enumerate(){ui.horizontal(|ui|{ui.label(format!("Hunk {}",index+1));if ui.button("Include / stage hunk").clicked(){match repo.workspace_apply_patch(patch,true,true).and_then(|_|repo.workspace_apply_patch(patch,true,false)){Ok(())=>{self.commit_workspace.index_commit=true;self.commit_workspace.notice="Hunk staged; commit uses the index".into();self.refresh(repo,now);},Err(error)=>self.commit_workspace.notice=error.to_string()}}
+if ui.button("Exclude / unstage hunk").clicked(){match prepare_patch(patch,0,true).map_err(anyhow::Error::msg).and_then(|reverse|repo.workspace_apply_patch(&reverse,true,true).and_then(|_|repo.workspace_apply_patch(&reverse,true,false))){Ok(())=>self.refresh(repo,now),Err(error)=>self.commit_workspace.notice=error.to_string()}}});}
         });
     }
     pub(crate) fn workspace_message_tools(
@@ -1452,8 +1460,7 @@ mod tests {
     }
     #[test]
     fn single_owner() {
-        let mut workspace = Workspace::default();
-        workspace.lists = vec![
+        let mut workspace = Workspace { lists: vec![
             ChangeList {
                 name: "a".into(),
                 task: String::new(),
@@ -1464,7 +1471,7 @@ mod tests {
                 task: String::new(),
                 paths: HashSet::new(),
             },
-        ];
+        ], ..Default::default() };
         workspace.assign(&[PathBuf::from("a.py")], 1);
         assert!(workspace.lists[0].paths.is_empty());
         assert!(workspace.lists[1].paths.contains(Path::new("a.py")));

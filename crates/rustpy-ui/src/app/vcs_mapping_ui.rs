@@ -14,11 +14,13 @@ pub(super) struct PendingCommit {
     pub task_close: Option<(PathBuf, String, bool)>,
 }
 
+type IntegrationResult = Result<(PathBuf, Provider, String), String>;
+
 #[derive(Default)]
 pub(super) struct VcsWorkspace {
     integration: Integration,
     integration_project: PathBuf,
-    integration_job: Option<std::sync::mpsc::Receiver<Result<(PathBuf, Provider, String), String>>>,
+    integration_job: Option<std::sync::mpsc::Receiver<IntegrationResult>>,
     pub fetch_queue: std::collections::VecDeque<PathBuf>,
     pub commit: Option<PendingCommit>,
     pub retry_push: Option<(rustpy_vcs::PushRequest, Option<usize>, PathBuf)>,

@@ -105,7 +105,8 @@ impl IdeApp {
         let mut remove = None;
         for (index, profile) in p.profiles.iter_mut().enumerate() {
             ui.push_id(index,|ui|{ui.collapsing(profile.name.clone(),|ui|{
-            ui.horizontal(|ui|{ui.label("Name");ui.text_edit_singleline(&mut profile.name);if ui.button("Use for new tabs").clicked(){p.selected_profile=profile.name.clone();}if ui.button("Remove").clicked(){remove=Some(index);}});
+            ui.horizontal(|ui|{ui.label("Name");ui.text_edit_singleline(&mut profile.name);if ui.button("Use for new tabs").clicked(){p.selected_profile=profile.name.clone();}
+if ui.button("Remove").clicked(){remove=Some(index);}});
             egui::ComboBox::from_label("Target").selected_text(&profile.target_kind).show_ui(ui,|ui|{for kind in ["local","ssh","wsl","docker","compose","vagrant"]{ui.selectable_value(&mut profile.target_kind,kind.into(),kind);}});
             for (label,value) in [("Host / distribution / container / service",&mut profile.target),("Shell executable",&mut profile.shell),("Target working directory",&mut profile.directory)]{ui.horizontal(|ui|{ui.label(label);ui.text_edit_singleline(value);});}
             ui.horizontal(|ui|{ui.label("Arguments");let mut args=crate::run_anything::quote_args(&profile.arguments);if ui.text_edit_singleline(&mut args).changed(){profile.arguments=RunConfig::split_args(&args);}});

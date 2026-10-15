@@ -912,7 +912,7 @@ impl Workspace {
                     }
                 }
                 if ui.button("git mergetool…").clicked() {
-                    self.request(Request::paths(repo, "mergetool", &[path.clone()]));
+                    self.request(Request::paths(repo, "mergetool", std::slice::from_ref(&path)));
                 }
             });
         }
@@ -972,7 +972,7 @@ impl Workspace {
             ("Discard local changes…", "restore"),
         ] {
             if ui.button(label).clicked() {
-                self.request(Request::paths(repo, command, &[path.clone()]));
+                self.request(Request::paths(repo, command, std::slice::from_ref(&path)));
             }
         }
         if ui.button("Edit .gitignore").clicked() {

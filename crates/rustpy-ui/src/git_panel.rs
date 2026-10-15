@@ -996,10 +996,9 @@ impl GitPanel {
                 }
                 self.last_refresh = -100.0;
             }
-            if !repo.root().join(".gitignore").is_file() || !std::fs::read_to_string(repo.root().join(".gitignore")).unwrap_or_default().contains(".rustpy/workspace.json") {
-                if ui.button("Ignore private .rustpy/workspace.json").clicked() {
-                    if let Err(e)=repo.add_to_gitignore("/.rustpy/workspace.json") { events.push(GitEvent::Status(e.to_string())); }
-                }
+            if (!repo.root().join(".gitignore").is_file() || !std::fs::read_to_string(repo.root().join(".gitignore")).unwrap_or_default().contains(".rustpy/workspace.json"))
+                && ui.button("Ignore private .rustpy/workspace.json").clicked() {
+                if let Err(e)=repo.add_to_gitignore("/.rustpy/workspace.json") { events.push(GitEvent::Status(e.to_string())); }
             }
         });
         if rustpy_vcs::policy::current().staging_area {
@@ -2272,6 +2271,44 @@ pub fn unified_diff(old: &str, new: &str, name: &str) -> String {
 /// Map used by the project tree for file colors.
 pub type StatusMap = HashMap<PathBuf, FileStatus>;
 
+impl GitPanel {
+    fn github_issue_links(&self, ui: &mut egui::Ui, text: &str, repo: &GitRepo) {
+        let settings = rustpy_settings::Settings::load();
+        let mut servers: Vec<_> = settings
+            .github
+            .accounts
+            .iter()
+            .filter_map(|account| {
+                rustpy_vcs::github::Server::new(&account.server, account.provider).ok()
+            })
+            .collect();
+        for (origin, provider) in [
+            (
+                "https://github.com",
+                rustpy_settings::github::Provider::GitHub,
+            ),
+            (
+                "https://gitlab.com",
+                rustpy_settings::github::Provider::GitLab,
+            ),
+        ] {
+            if let Ok(server) = rustpy_vcs::github::Server::new(origin, provider) {
+                servers.push(server);
+            }
+        }
+        for (_, remote) in repo.remotes_with_urls().unwrap_or_default() {
+            for server in &servers {
+                if let Some(repository) = server.remote_repository(&remote) {
+                    for url in crate::github_panel::issue_urls(server, &repository, text) {
+                        ui.hyperlink_to("Open issue", url);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2974,43 +3011,5 @@ mod tests {
         panel.message = "local only, reworded".into();
         assert!(!panel.commit_checked(&repo, 5.0).unwrap().rewrote_pushed);
         std::fs::remove_dir_all(&bare).ok();
-    }
-}
-
-impl GitPanel {
-    fn github_issue_links(&self, ui: &mut egui::Ui, text: &str, repo: &GitRepo) {
-        let settings = rustpy_settings::Settings::load();
-        let mut servers: Vec<_> = settings
-            .github
-            .accounts
-            .iter()
-            .filter_map(|account| {
-                rustpy_vcs::github::Server::new(&account.server, account.provider).ok()
-            })
-            .collect();
-        for (origin, provider) in [
-            (
-                "https://github.com",
-                rustpy_settings::github::Provider::GitHub,
-            ),
-            (
-                "https://gitlab.com",
-                rustpy_settings::github::Provider::GitLab,
-            ),
-        ] {
-            if let Ok(server) = rustpy_vcs::github::Server::new(origin, provider) {
-                servers.push(server);
-            }
-        }
-        for (_, remote) in repo.remotes_with_urls().unwrap_or_default() {
-            for server in &servers {
-                if let Some(repository) = server.remote_repository(&remote) {
-                    for url in crate::github_panel::issue_urls(server, &repository, text) {
-                        ui.hyperlink_to("Open issue", url);
-                    }
-                    return;
-                }
-            }
-        }
     }
 }
