@@ -85,6 +85,11 @@ pub(super) fn run(
             (&parsed.returns, function.return_annotation())
         {
             let declared_type = inf.annotation_type(file, &annotation);
+            let declared_type = if docstrings::type_information::result_is_yield(&value) {
+                inf.documentation_yield_type(&declared_type, function.is_async())
+            } else {
+                declared_type
+            };
             let declared = declared_type.to_string();
             if types_differ(inf, file, &annotation, documented, &declared_type) {
                 sink.push(
@@ -111,7 +116,7 @@ fn types_differ(
     if matches!(declared, Type::Any | Type::Unknown) {
         return false;
     }
-    inf.annotation_text_in_scope(
+    inf.documentation_type_in_scope(
         file,
         file.scopes
             .references

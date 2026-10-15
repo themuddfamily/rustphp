@@ -259,6 +259,21 @@ fn nominal_docstring_types_keep_alias_identity_and_report_real_disagreement() {
     assert_eq!(mismatches.len(), 1);
     assert!(mismatches[0].diagnostic.message.contains("Second"));
 }
+
+#[test]
+fn documentation_type_markup_keeps_semantic_aliases_and_real_disagreements() {
+    let source = "class Value:\n    pass\nAlias = Value\ndef good(value: Value) -> str:\n    \"\"\"Good.\n\n    :type value: :py:class:`Alias`\n    :rtype: ``str``\n    \"\"\"\n    return str(value)\ndef bad(value: Value) -> str:\n    \"\"\"Bad.\n\n    :type value: :class:`str`\n    :rtype: :class:`bytes`\n    \"\"\"\n    return str(value)\n";
+    let problems = inspect(source, |_| {});
+    let types: Vec<_> = problems
+        .iter()
+        .filter(|problem| problem.diagnostic.code == "PyDocstringType")
+        .collect();
+    assert_eq!(types.len(), 2);
+    let bad_start = source.find("def bad").unwrap();
+    assert!(types
+        .iter()
+        .all(|problem| usize::from(problem.diagnostic.range.start()) > bad_start));
+}
 #[test]
 fn comprehension_and_aggregate_checks_reuse_existing_guarded_transformations() {
     let source="def f(items):\n    output = []\n    for value in items:\n        output.append(value + 1)\n    return output\n";

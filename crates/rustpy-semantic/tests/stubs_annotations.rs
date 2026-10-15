@@ -87,6 +87,80 @@ fn rest_google_and_numpy_docstrings_supply_parameter_and_return_types() {
         assert_eq!(signature.ret.to_string(), "str", "{source}");
     }
 }
+
+#[test]
+fn epytext_and_role_marked_types_feed_real_signatures_and_calls() {
+    let source = "class Value:\n    pass\nAlias = Value\ndef convert(value):\n    \"\"\"Convert.\n\n    @type value: :py:class:`Input <~Alias>` or None\n    @rtype: :class:`str`\n    \"\"\"\n    return str(value)\nconvert(None)\n";
+    let Type::Function(signature) = inferred(source, "convert") else {
+        panic!("function");
+    };
+    assert!(matches!(signature.params[0].ty, Type::Union(_)));
+    assert!(signature.params[0].ty.to_string().contains("Value"));
+    assert!(signature.params[0].ty.to_string().contains("None"));
+    assert_eq!(inferred(source, "convert(None)").to_string(), "str");
+    let source = "def convert(value: bytes) -> int:\n    \"\"\"Convert.\n\n    @type value: :class:`str`\n    @rtype: :class:`bytes`\n    \"\"\"\n    return 1\nconvert\n";
+    let Type::Function(signature) = inferred(source, "convert") else {
+        panic!("function");
+    };
+    assert_eq!(signature.params[0].ty.to_string(), "bytes");
+    assert_eq!(signature.ret.to_string(), "int");
+}
+
+#[test]
+fn numpy_multiple_returns_and_yield_docs_preserve_container_identity() {
+    let source = "def pair():\n    \"\"\"Pair.\n\n    Returns\n    -------\n    count : int\n        Count.\n    label : str\n        Label.\n    \"\"\"\n    return 1, 'x'\npair()\n";
+    assert_eq!(inferred(source, "pair()").to_string(), "tuple[int, str]");
+    for doc in [
+        "Yields:\n        :class:`str`: Item.",
+        ":ytype: :class:`str`",
+        "@ytype: str",
+        "Yields\n    ------\n    str\n        Item.",
+    ] {
+        let source = format!(
+            "def values():\n    \"\"\"Stream.\n\n    {doc}\n    \"\"\"\n    yield 'x'\nvalues()\n"
+        );
+        let ty = inferred(&source, "values()");
+        let Type::Instance(class, args) = ty else {
+            panic!("generator container: {source}");
+        };
+        assert_eq!(class.name.as_str(), "Generator");
+        assert_eq!(args[0].to_string(), "str");
+    }
+    let source = "async def values():\n    \"\"\"Stream.\n\n    :ytype: str\n    \"\"\"\n    yield 'x'\nvalues()\n";
+    let Type::Instance(class, args) = inferred(source, "values()") else {
+        panic!("async generator");
+    };
+    assert_eq!(class.name.as_str(), "AsyncGenerator");
+    assert_eq!(args[0].to_string(), "str");
+}
+
+#[test]
+fn result_mismatch_uses_own_body_and_documented_name_ranges_and_policy() {
+    let directory = tempdir::TempDir::new("rustpy-doc-result-contract").unwrap();
+    let path = directory.path().join("module.py");
+    let source = "def empty(actual):\n    \"\"\"Mention absent here as prose.\n\n    :param absent: input\n    :return: a value\n    :rtype: int\n    \"\"\"\n    def nested():\n        yield 1\n    pass\ndef none_result() -> None:\n    \"\"\"None.\n\n    :return: nothing\n    :rtype: None\n    \"\"\"\n    pass\n";
+    let db = Analysis::for_project(directory.path());
+    let id = db.set_file_text(&path, source);
+    let file = db.file(id).unwrap();
+    let problems = rustpy_semantic::docstrings::docstring_problems(&db, &file);
+    let (range, _) = problems
+        .iter()
+        .find(|(_, message)| message.contains("not declared"))
+        .unwrap();
+    assert_eq!(
+        usize::from(range.start()),
+        source.find(":param absent").unwrap() + 7
+    );
+    assert_eq!(
+        problems
+            .iter()
+            .filter(|(_, message)| message.contains("does not return"))
+            .count(),
+        1
+    );
+    db.set_analyze_doc_comments(false);
+    assert!(rustpy_semantic::docstrings::docstring_problems(&db, &file).is_empty());
+}
 #[test]
 fn doc_analysis_policy_is_frozen_and_leaves_annotations_type_comments_and_docs_available() {
     let directory = tempdir::TempDir::new("rustpy-doc-policy").unwrap();

@@ -3253,6 +3253,49 @@ impl<'a> Inferer<'a> {
         sig
     }
 
+    pub(crate) fn documented_generator_type(
+        &self,
+        function: &ast::FuncDef,
+        element: Type,
+    ) -> Option<Type> {
+        if !has_own_yield(function) {
+            return None;
+        }
+        if function.is_async() {
+            Some(Type::Instance(
+                self.typing_class("AsyncGenerator")?,
+                vec![element, Type::Unknown],
+            ))
+        } else {
+            Some(Type::Instance(
+                self.typing_class("Generator")?,
+                vec![element, Type::Unknown, Type::Unknown],
+            ))
+        }
+    }
+
+    /// Yield documentation describes the element, while an explicit return
+    /// annotation describes the generator/iterator object. Only actual typing
+    /// wrappers may expose a payload; similarly named user classes do not.
+    pub fn documentation_yield_type(&self, declared: &Type, is_async: bool) -> Type {
+        let Type::Instance(class, args) = declared else {
+            return Type::Unknown;
+        };
+        let names: &[&str] = if is_async {
+            &["AsyncGenerator", "AsyncIterator", "AsyncIterable"]
+        } else {
+            &["Generator", "Iterator", "Iterable"]
+        };
+        if names
+            .iter()
+            .any(|name| self.typing_class(name).as_ref() == Some(class))
+        {
+            args.first().cloned().unwrap_or(Type::Unknown)
+        } else {
+            Type::Unknown
+        }
+    }
+
     fn wrap_coroutine(&self, t: Type) -> Type {
         match self.typing_class("Coroutine") {
             Some(c) => Type::Instance(c, vec![Type::Any, Type::Any, t]),
@@ -4354,7 +4397,7 @@ fn parse_int(text: &str) -> Option<i64> {
 }
 
 /// Whether `f`'s own body (not nested functions, lambdas or classes) yields.
-fn has_own_yield(f: &ast::FuncDef) -> bool {
+pub(crate) fn has_own_yield(f: &ast::FuncDef) -> bool {
     let Some(body) = f.body() else { return false };
     let own = |n: &SyntaxNode| {
         !n.ancestors().take_while(|a| a != f.syntax()).any(|a| {

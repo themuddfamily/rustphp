@@ -14,6 +14,7 @@ use rustpy_syntax::{SyntaxKind, SyntaxNode};
 use crate::db::{Analysis, FileInfo};
 
 mod signature;
+pub mod type_information;
 pub(crate) use signature::parameter_name_ranges;
 pub use signature::synchronize_signature;
 
@@ -518,8 +519,11 @@ fn parse_google(lines: &[String], out: &mut ParsedDocstring) {
             }
             "Returns" | "Return" | "Yields" | "Yield" => {
                 let text = join_desc(&body);
-                let (ty, desc) = match text.split_once(':') {
-                    Some((t, d)) if looks_like_type(t) => {
+                let (ty, desc) = match type_information::typed_entry(&text) {
+                    Some((t, d))
+                        if type_information::normalize(t)
+                            .is_some_and(|ty| looks_like_type(&ty)) =>
+                    {
                         (Some(t.trim().to_string()), d.trim().to_string())
                     }
                     _ => (None, text),
@@ -661,9 +665,27 @@ fn parse_numpy(lines: &[String], out: &mut ParsedDocstring) {
             "Returns" | "Yields" => {
                 let entries = section_entries(&body);
                 if let Some((head, cont)) = entries.first() {
-                    let ty = match head.split_once(" : ") {
-                        Some((_, t)) => t.trim().to_string(),
-                        None => head.trim().to_string(),
+                    let entry_type = |head: &str| {
+                        head.split_once(':')
+                            .filter(|(name, _)| {
+                                !name.trim().is_empty()
+                                    && name.trim().chars().all(rustpy_core::is_ident_continue)
+                            })
+                            .map_or(head, |(_, ty)| ty)
+                            .trim()
+                            .to_string()
+                    };
+                    let ty = if entries.len() == 1 {
+                        entry_type(head)
+                    } else {
+                        format!(
+                            "tuple[{}]",
+                            entries
+                                .iter()
+                                .map(|(head, _)| entry_type(head))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
                     };
                     out.returns = Some((Some(ty).filter(|t| !t.is_empty()), join_desc(cont)));
                 }
@@ -1588,7 +1610,9 @@ fn update_parameters_with_options(
 /// do not exist, undocumented parameters (when the docstring documents at
 /// least one), and documented return values for functions returning nothing.
 pub fn docstring_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<(TextRange, String)> {
-    let _ = db;
+    if !db.analyze_doc_comments() {
+        return Vec::new();
+    }
     let root = file.parse.syntax_node();
     let text: &str = &file.text;
     let mut out = Vec::new();
@@ -1621,14 +1645,9 @@ pub fn docstring_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<(TextRange
         }
         for (name, _, _) in &parsed.params {
             if !actual.iter().any(|(n, _)| n == name) {
-                let range = raw
-                    .find(name.as_str())
-                    .map(|i| {
-                        TextRange::at(
-                            doc_range.start() + TextSize::new(i as u32),
-                            TextSize::new(name.len() as u32),
-                        )
-                    })
+                let range = parameter_name_ranges(raw, name)
+                    .first()
+                    .map(|range| *range + doc_range.start())
                     .unwrap_or(doc_range);
                 out.push((
                     range,
@@ -1643,22 +1662,18 @@ pub fn docstring_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<(TextRange
                 }
             }
         }
-        if let Some((_, _)) = &parsed.returns {
+        if let Some((documented, _)) = &parsed.returns {
             let ann = f.return_annotation().map(|a| a.syntax().text().to_string());
             let returns_nothing = match ann.as_deref() {
                 Some("None") => true,
                 Some(_) => false,
-                None => {
-                    !returns_value(&f)
-                        && !f.syntax().descendants().any(|n| {
-                            matches!(
-                                n.kind(),
-                                SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR
-                            )
-                        })
-                }
+                None => !returns_value(&f) && !crate::infer::has_own_yield(&f),
             };
-            if returns_nothing {
+            let documents_none = documented
+                .as_deref()
+                .and_then(type_information::normalize)
+                .is_some_and(|ty| ty == "None");
+            if returns_nothing && !documents_none {
                 let range = raw
                     .find(":return")
                     .or_else(|| raw.find("@return"))

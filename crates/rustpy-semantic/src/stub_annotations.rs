@@ -78,6 +78,16 @@ impl Inferer<'_> {
         self.stub_text_type(file, scope, text)
     }
 
+    pub fn documentation_type_in_scope(
+        &self,
+        file: &Arc<FileInfo>,
+        scope: ScopeId,
+        text: &str,
+    ) -> Option<Type> {
+        let text = crate::docstrings::type_information::normalize(text)?;
+        self.stub_text_type(file, scope, &text)
+    }
+
     fn stub_text_type(&self, file: &Arc<FileInfo>, scope: ScopeId, text: &str) -> Option<Type> {
         if text.len() > 16384 || text.is_empty() || text == "..." {
             return None;
@@ -193,7 +203,7 @@ impl Inferer<'_> {
             .params
             .iter()
             .find(|(n, _, _)| n.trim_start_matches('*') == name)?;
-        self.stub_text_type(file, scope, ty.as_deref()?)
+        self.documentation_type_in_scope(file, scope, ty.as_deref()?)
     }
     pub(crate) fn stub_return_type(
         &self,
@@ -210,8 +220,14 @@ impl Inferer<'_> {
         if !self.db.analyze_doc_comments() {
             return None;
         }
-        let doc = crate::docstrings::parse(&function.docstring()?.value());
-        self.stub_text_type(file, scope, doc.returns?.0.as_deref()?)
+        let value = function.docstring()?.value();
+        let doc = crate::docstrings::parse(&value);
+        let ty = self.documentation_type_in_scope(file, scope, doc.returns?.0.as_deref()?)?;
+        if crate::docstrings::type_information::result_is_yield(&value) {
+            self.documented_generator_type(function, ty)
+        } else {
+            Some(ty)
+        }
     }
     fn stub_target_type(
         &self,
