@@ -1993,6 +1993,9 @@ impl IdeApp {
         ui.checkbox(&mut e.highlight_current_line, "Highlight current line");
         ui.checkbox(&mut e.show_right_margin, "Show right margin");
         ui.checkbox(&mut e.show_breadcrumbs, "Show breadcrumbs");
+        ui.add_enabled_ui(e.show_breadcrumbs, |ui| {
+            ui.checkbox(&mut e.breadcrumbs_at_top, "Show breadcrumbs above the editor");
+        });
         ui.checkbox(
             &mut e.allow_caret_after_end_of_line,
             "Allow caret after end of line",

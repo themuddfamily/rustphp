@@ -39,6 +39,7 @@ mod basic_completion_ui;
 #[cfg(test)]
 mod binary_view_connected_tests;
 mod bookmark_lists_ui;
+mod breadcrumbs_ui;
 #[cfg(test)]
 mod bookmark_shortcuts_connected_tests;
 mod bottom_dock;
@@ -8185,51 +8186,7 @@ impl IdeApp {
             self.notebook_area(ui, i);
             return;
         }
-        if self.settings.editor.show_breadcrumbs {
-            let crumbs = if self.tabs[i].state.language == Language::Python {
-                self.tabs[i].state.breadcrumbs()
-            } else {
-                Vec::new()
-            };
-            let file = self.tabs[i].state.title();
-            let mut jump: Option<rustpy_core::TextRange> = None;
-            egui::Panel::bottom("breadcrumbs")
-                .show_separator_line(false)
-                .frame(
-                    egui::Frame::new()
-                        .fill(theme.panel_bg)
-                        .inner_margin(egui::Margin::symmetric(8, 2)),
-                )
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        self.editor_file_breadcrumb(ui, i, &file);
-                        for (name, range) in &crumbs {
-                            ui.label(egui::RichText::new("›").color(theme.text_dim).size(12.0));
-                            if ui
-                                .add(
-                                    egui::Label::new(
-                                        egui::RichText::new(name).color(theme.text).size(12.0),
-                                    )
-                                    .sense(Sense::click()),
-                                )
-                                .clicked()
-                            {
-                                jump = Some(*range);
-                            }
-                        }
-                    });
-                });
-            if let Some(r) = jump {
-                // A breadcrumb is a navigation: Back returns here however short the jump.
-                self.mark_nav_jump();
-                self.tabs[i].state.reveal_offset(r.start());
-                self.tabs[i]
-                    .state
-                    .set_carets(vec![crate::editor::Caret::at(r.start())]);
-                self.focus_editor = true;
-            }
-        }
+        self.editor_breadcrumbs(ui, i);
         // An in-place rename in another editor ends (its keys are handled in global_shortcuts).
         self.inplace_rename_check_editor(i);
         let opts = self.edit_options();

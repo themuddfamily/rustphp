@@ -209,6 +209,8 @@ pub struct EditorSettings {
     /// Add editable type placeholders to generated structured docstrings.
     pub insert_type_placeholders_in_docstring_stub: bool,
     pub show_breadcrumbs: bool,
+    /// Place editor breadcrumbs above the document instead of below it.
+    pub breadcrumbs_at_top: bool,
     /// Permit ordinary caret navigation and clicks beyond physical line ends.
     pub allow_caret_after_end_of_line: bool,
     /// Keep legacy rectangular selection beyond short rows unless disabled.
@@ -378,6 +380,7 @@ impl Default for EditorSettings {
             insert_docstring_stub: true,
             insert_type_placeholders_in_docstring_stub: false,
             show_breadcrumbs: true,
+            breadcrumbs_at_top: false,
             allow_caret_after_end_of_line: false,
             allow_caret_after_end_of_line_in_block_selection: true,
             show_sticky_lines: true,
