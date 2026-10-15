@@ -178,3 +178,18 @@ mod console_endpoint_tests {
         assert!(!is_leased(port));
     }
 }
+
+#[cfg(test)]
+mod shared_endpoint_tests {
+    use super::*;
+    #[test]
+    fn subprocess_lease_outlives_parent_without_allowing_unrelated_claim() {
+        let parent = DebugPortLease::acquire().unwrap();
+        let port = parent.port();
+        let child = parent.shared();
+        drop(parent);
+        assert!(DebugPortLease::claim(port).is_err());
+        drop(child);
+        assert!(DebugPortLease::claim(port).is_ok());
+    }
+}

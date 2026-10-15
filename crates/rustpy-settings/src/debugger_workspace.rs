@@ -84,3 +84,28 @@ pub struct AdvancedBreakpoint {
     pub line: usize,
     pub metadata: BreakpointMetadata,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_advanced_preferences_preserve_safe_defaults() {
+        let settings: DebuggerWorkspaceSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings, DebuggerWorkspaceSettings::default());
+        assert_eq!(settings.max_children, 100);
+        assert_eq!(settings.loading, LoadingPolicy::OnDemand);
+    }
+    #[test]
+    fn dependency_and_group_survive_workspace_roundtrip() {
+        let metadata = BreakpointMetadata {
+            group: "HTTP".into(),
+            description: "after authentication".into(),
+            suspend_policy: SuspendPolicy::Thread,
+            log_stack: true,
+            depends_on: Some(("server.py".into(), 17)),
+        };
+        let json = serde_json::to_string(&metadata).unwrap();
+        let restored: BreakpointMetadata = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, metadata);
+    }
+}
