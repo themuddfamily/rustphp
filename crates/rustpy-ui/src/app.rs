@@ -61,6 +61,8 @@ mod debug_tree_accessibility_tests;
 mod debugger_ui;
 #[cfg(test)]
 mod declaration_navigation_tests;
+#[cfg(test)]
+mod implementation_navigation_tests;
 mod diagnostics;
 mod directory_comparison_ui;
 mod directory_diff;
@@ -6677,6 +6679,7 @@ impl IdeApp {
             MethodHierarchy => self.show_hierarchy(HierarchyKind::Method),
             CallHierarchy => self.show_hierarchy(HierarchyKind::Callers),
             GotoImplementation => {
+                self.sync_analysis_now();
                 let Some(i) = self.active else { return };
                 let Some((analysis, file)) = self.analysis_file(i) else {
                     return;
@@ -6687,6 +6690,7 @@ impl IdeApp {
                 self.navigate_locations(locs, "No implementations found");
             }
             GotoSuperMethod => {
+                self.sync_analysis_now();
                 let Some(i) = self.active else { return };
                 let Some((analysis, file)) = self.analysis_file(i) else {
                     return;
