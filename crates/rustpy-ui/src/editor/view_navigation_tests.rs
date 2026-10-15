@@ -269,3 +269,50 @@ fn default_ctrl_m_dispatch_centers_without_changing_selection_or_history() {
     assert!(!state.doc.can_undo());
     assert_eq!(view.center_request.take_offset(0.0, 1.0, 1.0, 1.0), None);
 }
+
+#[test]
+fn actual_middle_click_and_ctrl_click_dispatch_same_source_without_editing() {
+    for (button, modifiers) in [
+        (egui::PointerButton::Middle, egui::Modifiers::NONE),
+        (egui::PointerButton::Primary, egui::Modifiers::CTRL),
+    ] {
+        let ctx = context();
+        let source = "target = 1\nprint(target)\n";
+        let mut state = EditorState::from_text(source, Language::Python);
+        let offset = TextSize::new((source.rfind("target").unwrap() + 2) as u32);
+        state.set_carets(vec![Caret::at(offset)]);
+        let mut view = EditorView::new(egui::Id::new("declaration-pointer"));
+        frame(&ctx, &mut state, &mut view, 0.0, 300.0, vec![]);
+        let point = view
+            .caret_screen_rect
+            .expect("actual measured caret")
+            .center()
+            + egui::vec2(0.5, 0.0);
+        let before = state.selections();
+        for (time, pressed) in [(0.1, true), (0.2, false)] {
+            frame(
+                &ctx,
+                &mut state,
+                &mut view,
+                time,
+                300.0,
+                vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button,
+                        pressed,
+                        modifiers,
+                    },
+                ],
+            );
+        }
+        let selected = view.ctrl_click.expect("actual pointer route");
+        let start = source.rfind("target").unwrap();
+        assert!((start..=start + 6).contains(&usize::from(selected)));
+        assert_eq!(state.selections(), before);
+        assert_eq!(state.doc.text(), source);
+        assert!(!state.doc.can_undo());
+    }
+}

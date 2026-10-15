@@ -1013,3 +1013,18 @@ mod switcher_connected_tests;
 #[cfg(test)]
 #[path = "recent_navigation_connected_tests.rs"]
 mod recent_navigation_connected_tests;
+
+impl IdeApp {
+    /// Explicit counterpart navigation never turns a declaration into Show Usages.
+    pub(super) fn go_to_source_or_stub(&mut self) {
+        let Some(index) = self.active else { return };
+        let offset = self.tabs[index].state.primary().head();
+        let Some((analysis, file)) = self.analysis_file(index) else {
+            return;
+        };
+        self.navigate_locations(
+            features::source_stub_counterpart_at(&analysis, &file, offset),
+            "No matching source or stub declaration",
+        );
+    }
+}

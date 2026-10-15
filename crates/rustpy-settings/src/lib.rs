@@ -159,6 +159,8 @@ pub struct EditorSettings {
     pub wrap_on_typing: bool,
     /// Navigate highlighted errors with F2 without including warnings.
     pub error_navigation_errors_only: bool,
+    /// Ctrl+B / pointer declaration navigation follows a matching .py when available.
+    pub prefer_source_navigation: bool,
     /// Show shared Quick Documentation after a continuous pointer hover.
     pub documentation_on_hover: bool,
     pub documentation_delay_ms: u64,
@@ -304,6 +306,7 @@ impl Default for EditorSettings {
             right_margin: 120,
             wrap_on_typing: false,
             error_navigation_errors_only: false,
+            prefer_source_navigation: true,
             documentation_on_hover: true,
             documentation_delay_ms: 600,
             show_right_margin: true,

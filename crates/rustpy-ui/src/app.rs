@@ -57,6 +57,8 @@ mod csv_table_ui;
 #[cfg(test)]
 mod debug_tree_accessibility_tests;
 mod debugger_ui;
+#[cfg(test)]
+mod declaration_navigation_tests;
 mod diagnostics;
 mod directory_comparison_ui;
 mod directory_diff;
@@ -2684,7 +2686,12 @@ impl IdeApp {
         let Some((analysis, file)) = self.analysis_file(i) else {
             return;
         };
-        let locs = features::definition_at(&analysis, &file, offset);
+        let locs = features::definition_at_with_options(
+            &analysis,
+            &file,
+            offset,
+            self.settings.editor.prefer_source_navigation,
+        );
         // Already on the declaration: "Go to Declaration or Usages" shows its usages.
         if locs
             .iter()
@@ -5823,6 +5830,7 @@ impl IdeApp {
                     self.go_to_declaration(off);
                 }
             }
+            GoToSourceOrStub => self.go_to_source_or_stub(),
             GoToTypeDeclaration => self.go_to_type_declaration(),
             GoToTest => self.go_to_test(),
             ShowUsages => self.show_usages_popup(),
@@ -7460,7 +7468,8 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Navigate", |ui| {
-                for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::ShowErrorDescription, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
+                ui.checkbox(&mut self.settings.editor.prefer_source_navigation,"Prefer source declarations over stubs");
+                for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToSourceOrStub, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::ShowErrorDescription, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
                     item(ui, &mut pending, a);
                 }
             });
