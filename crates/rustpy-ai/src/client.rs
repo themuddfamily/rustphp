@@ -79,6 +79,7 @@ impl Options {
 #[must_use = "dropping a StreamHandle cancels the request"]
 pub struct StreamHandle {
     pub(crate) rx: Receiver<AiEvent>,
+    pub(crate) worker_id: Option<u64>,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) finished: AtomicBool,
 }
@@ -90,6 +91,7 @@ impl StreamHandle {
         let _ = tx.send(AiEvent::Error(message.to_string()));
         StreamHandle {
             rx,
+            worker_id: None,
             cancel: Arc::new(AtomicBool::new(false)),
             finished: AtomicBool::new(false),
         }
@@ -134,6 +136,11 @@ impl StreamHandle {
     /// Stops the stream. Events not yet polled are discarded.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// Actual network worker, retained in the registry after delivery cancellation.
+    pub fn worker_id(&self) -> Option<u64> {
+        self.worker_id
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -183,15 +190,22 @@ fn start_stream_inner(
     let (tx, rx) = crossbeam_channel::unbounded();
     let cancel = Arc::new(AtomicBool::new(false));
     let thread_cancel = Arc::clone(&cancel);
+    let worker =
+        crate::workers::Guard::register(cfg.worker_owner, "Anthropic stream", cancel.clone());
+    let worker_id = Some(worker.id);
     let cfg = cfg.clone();
     let spawned = std::thread::Builder::new()
         .name("rustpy-ai-stream".into())
-        .spawn(move || run_stream(&cfg, &key, &req, opts, &thread_cancel, &tx));
+        .spawn(move || {
+            let _worker = worker;
+            run_stream(&cfg, &key, &req, opts, &thread_cancel, &tx);
+        });
     if let Err(err) = spawned {
         return StreamHandle::failed(&format!("Could not start the AI request: {err}"));
     }
     StreamHandle {
         rx,
+        worker_id,
         cancel,
         finished: AtomicBool::new(false),
     }
@@ -216,7 +230,12 @@ fn complete_inner(
 ) -> anyhow::Result<String> {
     let key = check_request(key, req).map_err(anyhow::Error::msg)?;
     let max_tokens = cfg.effective_max_tokens().min(COMPLETE_MAX_TOKENS);
-    let never_cancelled = AtomicBool::new(false);
+    let worker = crate::workers::Guard::register(
+        cfg.worker_owner,
+        "Anthropic complete",
+        Arc::new(AtomicBool::new(false)),
+    );
+    worker.check()?;
     let response = match send(
         cfg,
         &key,
@@ -224,14 +243,21 @@ fn complete_inner(
         false,
         max_tokens,
         opts.refusal_fallback,
-        &never_cancelled,
+        &worker.cancel,
     ) {
         Ok(response) => response,
         Err(Failure::Message(message)) => bail!(message),
         Err(Failure::Cancelled) => bail!("The request was cancelled."),
     };
-    let body = read_body(response.into_reader(), MAX_MESSAGE_BODY)
-        .map_err(|e| anyhow!("The connection was interrupted: {e}"))?;
+    let body = read_body(
+        crate::workers::Reader {
+            inner: response.into_reader(),
+            cancel: worker.cancel.clone(),
+        },
+        MAX_MESSAGE_BODY,
+    )
+    .map_err(|e| anyhow!("The connection was interrupted: {e}"))?;
+    worker.check()?;
     let reply = parse_reply(&body).map_err(anyhow::Error::msg)?;
     let no_text = reply.text.trim().is_empty();
     match reply.stop_reason.as_deref() {

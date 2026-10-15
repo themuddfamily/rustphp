@@ -85,14 +85,25 @@ fn reply(value: &Value) -> anyhow::Result<String> {
         .context("Compatible response has no message content")
 }
 pub(crate) fn complete(cfg: &AiConfig, req: &ChatRequest) -> anyhow::Result<String> {
+    let worker = crate::workers::Guard::register(
+        cfg.worker_owner,
+        "Compatible complete",
+        Arc::new(AtomicBool::new(false)),
+    );
+    worker.check()?;
     let mut data = String::new();
-    send(cfg, req, false)?
-        .into_reader()
-        .take(8 * 1024 * 1024 + 1)
-        .read_to_string(&mut data)?;
+    let response = send(cfg, req, false)?;
+    worker.check()?;
+    crate::workers::Reader {
+        inner: response.into_reader(),
+        cancel: worker.cancel.clone(),
+    }
+    .take(8 * 1024 * 1024 + 1)
+    .read_to_string(&mut data)?;
     if data.len() > 8 * 1024 * 1024 {
         bail!("Provider response exceeds 8 MiB");
     }
+    worker.check()?;
     reply(&serde_json::from_str::<Value>(&data)?)
 }
 pub(crate) fn start(cfg: &AiConfig, req: ChatRequest) -> StreamHandle {
@@ -102,10 +113,14 @@ pub(crate) fn start(cfg: &AiConfig, req: ChatRequest) -> StreamHandle {
     let (tx, rx) = crossbeam_channel::bounded(256);
     let cancel = Arc::new(AtomicBool::new(false));
     let stopped = cancel.clone();
+    let worker =
+        crate::workers::Guard::register(cfg.worker_owner, "Compatible stream", cancel.clone());
+    let worker_id = Some(worker.id);
     let cfg = cfg.clone();
     if let Err(err) = std::thread::Builder::new()
         .name("compatible-ai".into())
         .spawn(move || {
+            let _worker = worker;
             let emit = |event| {
                 let mut event = event;
                 loop {
@@ -120,13 +135,17 @@ pub(crate) fn start(cfg: &AiConfig, req: ChatRequest) -> StreamHandle {
                 }
             };
             let result = (|| -> anyhow::Result<()> {
+                _worker.check()?;
                 let response = send(&cfg, &req, true)?;
+                _worker.check()?;
                 if response.content_type().contains("json") {
                     let mut data = String::new();
-                    response
-                        .into_reader()
-                        .take(8 * 1024 * 1024 + 1)
-                        .read_to_string(&mut data)?;
+                    crate::workers::Reader {
+                        inner: response.into_reader(),
+                        cancel: stopped.clone(),
+                    }
+                    .take(8 * 1024 * 1024 + 1)
+                    .read_to_string(&mut data)?;
                     if data.len() > 8 * 1024 * 1024 {
                         bail!("Provider response exceeds limit");
                     }
@@ -135,7 +154,10 @@ pub(crate) fn start(cfg: &AiConfig, req: ChatRequest) -> StreamHandle {
                     )?)?));
                 } else {
                     let mut parser = crate::sse::SseParser::new();
-                    let mut reader = response.into_reader();
+                    let mut reader = crate::workers::Reader {
+                        inner: response.into_reader(),
+                        cancel: stopped.clone(),
+                    };
                     let mut chunk = [0; 8192];
                     let mut bytes = 0usize;
                     let mut done = false;
@@ -198,6 +220,7 @@ pub(crate) fn start(cfg: &AiConfig, req: ChatRequest) -> StreamHandle {
     }
     StreamHandle {
         rx,
+        worker_id,
         cancel,
         finished: AtomicBool::new(false),
     }

@@ -2361,6 +2361,7 @@ impl IdeApp {
     fn ai_config(&self) -> rustpy_ai::AiConfig {
         let s = &self.settings.ai;
         let mut c = rustpy_ai::AiConfig::default();
+        c.worker_owner = self.ai_panel.worker_owner();
         if !s.api_key.trim().is_empty() {
             c.api_key = Some(s.api_key.trim().to_string());
         }

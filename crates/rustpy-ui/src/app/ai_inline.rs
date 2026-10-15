@@ -13,6 +13,9 @@ pub(super) struct State {
     ready: bool,
 }
 impl IdeApp {
+    pub(super) fn ai_worker_ids(&self) -> Vec<u64> {
+        rustpy_ai::worker_ids_for_owner(self.ai_panel.worker_owner())
+    }
     pub(super) fn ai_inline_running(&self) -> bool {
         self.ai_inline
             .request

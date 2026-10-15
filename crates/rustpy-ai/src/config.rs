@@ -67,6 +67,9 @@ pub enum Provider {
 #[serde(default)]
 pub struct AiConfig {
     pub provider: Provider,
+    /// Runtime application/window owner; never persisted or sent to providers.
+    #[serde(skip)]
+    pub worker_owner: u64,
     /// API key; `None` (or blank) falls back to the `ANTHROPIC_API_KEY` environment variable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -85,6 +88,7 @@ impl Default for AiConfig {
     fn default() -> Self {
         AiConfig {
             provider: Provider::Anthropic,
+            worker_owner: 0,
             api_key: None,
             model: DEFAULT_MODEL.to_string(),
             max_tokens: DEFAULT_MAX_TOKENS,

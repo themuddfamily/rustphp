@@ -13,6 +13,7 @@ pub struct ChatTurn {
 }
 
 pub struct AiPanel {
+    worker_owner: u64,
     pub visible: bool,
     pub turns: Vec<ChatTurn>,
     input: String,
@@ -28,6 +29,7 @@ pub struct AiPanel {
 impl Default for AiPanel {
     fn default() -> Self {
         Self {
+            worker_owner: rustpy_ai::new_worker_owner(),
             visible: false,
             turns: Vec::new(),
             input: String::new(),
@@ -55,6 +57,9 @@ pub enum AiPanelEvent {
 }
 
 impl AiPanel {
+    pub fn worker_owner(&self) -> u64 {
+        self.worker_owner
+    }
     pub fn is_busy(&self) -> bool {
         self.stream.as_ref().is_some_and(|s| !s.is_finished())
     }

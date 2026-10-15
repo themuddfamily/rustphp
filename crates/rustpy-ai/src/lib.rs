@@ -69,6 +69,11 @@ mod mock_server;
 pub mod prompts;
 pub mod sse;
 mod types;
+mod workers;
+pub use workers::{
+    active_workers, cancel_workers, new_worker_owner, worker_ids_for_owner, workers_running,
+    WorkerInfo,
+};
 
 pub use client::{complete, start_stream, StreamHandle, ANTHROPIC_VERSION, COMPLETE_MAX_TOKENS};
 pub use config::{
