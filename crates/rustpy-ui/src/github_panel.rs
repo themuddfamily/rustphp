@@ -1161,10 +1161,11 @@ mod fixtures {
                 _ => None,
             })
         };
-        assert!(text_rect("Last created Gist").is_some());
-        let position = text_rect("Create Gist…")
-            .expect("actual toolbar button")
-            .center();
+        let last_created_gist = text_rect("Last created Gist").is_some();
+        let create_gist = text_rect("Create Gist…");
+        output.drop_without_applying_deltas();
+        assert!(last_created_gist);
+        let position = create_gist.expect("actual toolbar button").center();
         let input = egui::RawInput {
             events: vec![
                 egui::Event::PointerMoved(position),
@@ -1184,9 +1185,10 @@ mod fixtures {
             ..Default::default()
         };
         let mut events = Vec::new();
-        let _ = context.run_ui(input, |ui| {
+        let output = context.run_ui(input, |ui| {
             events.extend(workspace.ui(ui, &UiTheme::dark(), &settings, false));
         });
+        output.drop_without_applying_deltas();
         assert!(events.iter().any(|event| matches!(event, Event::NewGist)));
         assert!(
             workspace.composer.is_none(),

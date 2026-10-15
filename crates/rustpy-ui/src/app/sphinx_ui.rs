@@ -319,6 +319,7 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        output.drop_without_applying_deltas();
         assert!(labels.contains("Heading"), "{labels}");
         assert!(labels.contains("note"), "{labels}");
         assert!(!labels.contains("======="), "{labels}");

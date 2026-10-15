@@ -19,6 +19,14 @@ fn actions_in(src: &str, from: &str, until: &str) -> Vec<Action> {
         .unwrap_or_else(|| panic!("marker {until:?} not found"))];
     let mut out = Vec::new();
     for (i, _) in block.match_indices("Action::") {
+        // Match the Action type token, not the suffix of ContextAction.
+        if block[..i]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            continue;
+        }
         let name: String = block[i + "Action::".len()..]
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -34,6 +42,21 @@ fn actions_in(src: &str, from: &str, until: &str) -> Vec<Action> {
     }
     assert!(!out.is_empty(), "no actions between {from:?} and {until:?}");
     out
+}
+
+#[test]
+fn action_mentions_require_a_complete_type_token() {
+    let source = "start Action::Cut crate::actions::Action::Paste crate::run_context::ContextAction::Launch(mode) Action::Copy end";
+    assert_eq!(
+        actions_in(source, "start", "end"),
+        vec![Action::Cut, Action::Paste, Action::Copy]
+    );
+}
+
+#[test]
+#[should_panic(expected = "unknown action Launch")]
+fn unknown_action_type_variant_is_still_rejected() {
+    actions_in("start Action::Launch end", "start", "end");
 }
 
 /// Variant names matched by an arm of `IdeApp::handle_action`.
