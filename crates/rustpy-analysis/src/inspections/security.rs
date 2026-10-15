@@ -143,7 +143,7 @@ fn assignment(
         if let Some(object) = attribute.object() {
             let receiver = authority::receiver_module(inf, file, &object);
             if receiver.as_deref() == Some("ssl")
-                && ((name == "check_hostname" && value.syntax().text().to_string() == "False")
+                && ((name == "check_hostname" && value.syntax().text() == "False")
                     || (name == "verify_mode"
                         && authority::identity(inf, file, value).as_deref()
                             == Some("ssl.CERT_NONE")))
@@ -159,7 +159,7 @@ fn assignment(
         }
     }
     if django
-        && ((name == "DEBUG" && value.syntax().text().to_string() == "True")
+        && ((name == "DEBUG" && value.syntax().text() == "True")
             || (name == "ALLOWED_HOSTS"
                 && value
                     .syntax()

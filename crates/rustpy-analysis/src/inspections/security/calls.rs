@@ -29,7 +29,7 @@ pub(super) fn text(e: &ast::Expr) -> Option<String> {
     }
 }
 fn boolean(e: &ast::Expr, value: bool) -> bool {
-    e.syntax().text().to_string() == if value { "True" } else { "False" }
+    e.syntax().text() == if value { "True" } else { "False" }
 }
 fn argument(args: &[ast::AnyArg], index: usize, name: &str) -> Option<ast::Expr> {
     let positional = args
@@ -277,16 +277,15 @@ pub(super) fn check(
                 );
             }
         }
-        "jinja2.Environment" => {
-            if !kw(&args, "autoescape").is_some_and(|e| safe_autoescape(inf, file, &e)) {
-                report(
-                    callee.syntax(),
-                    "PySecurityAutoescape",
-                    "Enable Jinja2 autoescaping for untrusted HTML values",
-                    vec![],
-                    sink,
-                );
-            }
+        "jinja2.Environment"
+            if !kw(&args, "autoescape").is_some_and(|e| safe_autoescape(inf, file, &e)) => {
+            report(
+                callee.syntax(),
+                "PySecurityAutoescape",
+                "Enable Jinja2 autoescaping for untrusted HTML values",
+                vec![],
+                sink,
+            );
         }
         _ => {}
     }

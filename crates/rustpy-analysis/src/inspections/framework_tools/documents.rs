@@ -632,7 +632,7 @@ fn markdown(source: &str, path: &Path, out: &mut Vec<Problem>) {
 }
 fn github(source: &str, out: &mut Vec<Problem>) {
     use rustpy_syntax::yaml::{Document, Kind};
-    fn map<'a>(doc: &'a Document, id: usize) -> Option<HashMap<&'a str, usize>> {
+    fn map(doc: &Document, id: usize) -> Option<HashMap<&str, usize>> {
         let Kind::Mapping(entries) = &doc.nodes.get(id)?.kind else {
             return None;
         };

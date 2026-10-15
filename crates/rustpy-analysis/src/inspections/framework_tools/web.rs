@@ -227,7 +227,7 @@ pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink
                             .contains_range(function.syntax().text_range())
                 }) {
                     if keyword(&call, "check_fields")
-                        .is_none_or(|value| value.syntax().text().to_string() != "False")
+                        .is_none_or(|value| value.syntax().text() != "False")
                     {
                         for argument in positional(&call) {
                             if let Some(name) = literal(&argument) {

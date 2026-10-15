@@ -20,7 +20,7 @@ impl jsonschema::Retrieve for Captured {
             return Err(std::io::Error::other("schema reference budget exceeded").into());
         }
         self.values
-            .get(uri.to_string().split('#').next().unwrap_or(""))
+            .get(uri.as_ref().split('#').next().unwrap_or(""))
             .cloned()
             .ok_or_else(|| {
                 std::io::Error::other("schema reference is not in the captured catalogue").into()
