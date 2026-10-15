@@ -37,12 +37,7 @@ impl UpdateOwner {
         self.bytes.load(Ordering::Acquire)
     }
     pub fn stamp(&self) -> String {
-        format!(
-            "{}:{}:{}",
-            self.id,
-            self.downloaded(),
-            self.cancelled.load(Ordering::Acquire)
-        )
+        format!("{}:{}", self.id, self.cancelled.load(Ordering::Acquire))
     }
     fn check(&self) -> Result<(), String> {
         if self.cancelled.load(Ordering::Acquire) {
@@ -268,8 +263,11 @@ impl PreparedUpdate {
     /// Spawn a detached helper that waits for this process before replacing/installing.
     /// The caller must have already committed its coordinated quit transaction.
     pub fn launch_after_exit(&self) -> Result<(), String> {
-        if digest(&self.artifact)? != self.sha256 {
-            return Err("Staged update changed; download it again".into());
+        if self.sha256.len() != 64
+            || !self.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !self.artifact.is_file()
+        {
+            return Err("The staged update or its checksum is unavailable".into());
         }
         let script = self.artifact.parent().ok_or("Missing staging directory")?;
         #[cfg(windows)]
@@ -293,7 +291,7 @@ impl PreparedUpdate {
             } else {
                 format!("$result=Start-Process -FilePath {} -ArgumentList @('/SILENT','/CLOSEAPPLICATIONS','/NORESTART') -Wait -PassThru; if($result.ExitCode -ne 0){{throw 'Installer failed'}}; {restart}", q(&self.artifact))
             };
-            fs::write(&ps, format!("$ErrorActionPreference='Stop'\nStart-Transcript -Path (Join-Path $PSScriptRoot 'install.log')\nWait-Process -Id {} -ErrorAction SilentlyContinue\n{command}\nStop-Transcript\nRemove-Item -LiteralPath $PSScriptRoot -Recurse -Force\n", std::process::id())).map_err(|e| e.to_string())?;
+            fs::write(&ps, format!("$ErrorActionPreference='Stop'\nStart-Transcript -Path (Join-Path $PSScriptRoot 'install.log')\nWait-Process -Id {} -ErrorAction SilentlyContinue\nif ((Get-FileHash -LiteralPath {} -Algorithm SHA256).Hash.ToLower() -ne '{}') {{throw 'Staged update checksum changed'}}\n{command}\nStop-Transcript\nRemove-Item -LiteralPath $PSScriptRoot -Recurse -Force\n", std::process::id(),q(&self.artifact),self.sha256.to_ascii_lowercase())).map_err(|e| e.to_string())?;
             use std::os::windows::process::CommandExt;
             std::process::Command::new("powershell.exe")
                 .args([
@@ -332,7 +330,12 @@ impl PreparedUpdate {
             };
             let command = command.replace("\nexec ", "\nrm -rf \"$stage\"\nexec ");
             let path = script.join("install.sh");
-            fs::write(&path, format!("#!/bin/sh\nset -eu\nstage={}\nremaining=600\nwhile kill -0 {} 2>/dev/null; do remaining=$((remaining-1)); if [ \"$remaining\" -eq 0 ]; then echo 'Parent did not exit; update retained' >&2; exit 1; fi; sleep 1; done\n{command}\n", quote(&script.to_string_lossy()),std::process::id())).map_err(|e| e.to_string())?;
+            let checksum = if cfg!(target_os = "macos") {
+                "shasum -a 256"
+            } else {
+                "sha256sum"
+            };
+            fs::write(&path, format!("#!/bin/sh\nset -eu\nstage={}\nremaining=600\nwhile kill -0 {} 2>/dev/null; do remaining=$((remaining-1)); if [ \"$remaining\" -eq 0 ]; then echo 'Parent did not exit; update retained' >&2; exit 1; fi; sleep 1; done\nactual=$({checksum} {artifact}); actual=${{actual%% *}}\nif [ \"$actual\" != '{}' ]; then echo 'Staged update checksum changed' >&2; exit 1; fi\n{command}\n", quote(&script.to_string_lossy()),std::process::id(),self.sha256.to_ascii_lowercase())).map_err(|e| e.to_string())?;
             use std::os::unix::process::CommandExt;
             let mut helper = std::process::Command::new("sh");
             helper.process_group(0);
@@ -355,6 +358,15 @@ impl PreparedUpdate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transfer_progress_does_not_change_quit_consent_identity() {
+        let owner = UpdateOwner::default();
+        let stamp = owner.stamp();
+        owner.bytes.fetch_add(8192, Ordering::Release);
+        assert_eq!(owner.stamp(), stamp);
+        owner.cancel();
+        assert_ne!(owner.stamp(), stamp);
+    }
     #[test]
     fn checksums_require_exact_names_and_unique_valid_hashes() {
         let hash = "a".repeat(64);

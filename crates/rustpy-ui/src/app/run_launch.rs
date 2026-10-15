@@ -1136,6 +1136,9 @@ impl IdeApp {
         items.extend(self.py_console.configuration_stop_items());
         items.extend(self.before_launch_stop_items());
         items.extend(self.measured_stop_items());
+        if let Some((id, label, _)) = self.update_transfer_state() {
+            items.push(StopItem::Update(id, label));
+        }
         items.extend(self.deploy.pending_transfers().into_iter().map(|(id, label, stamp)| StopItem::Deployment(id, label, stamp)));
         if let Some((id, host)) = self.shared_index_download_owner() {
             items.push(StopItem::SharedIndex(id, host));
@@ -1165,6 +1168,7 @@ impl IdeApp {
     fn stop_items(&mut self, items: Vec<StopItem>) {
         for item in items {
             match item {
+                StopItem::Update(id, _) => { self.cancel_update_transfer(id); }
                 StopItem::Deployment(id, _, stamp) => {
                     self.stop_deployment(id, &stamp);
                 }

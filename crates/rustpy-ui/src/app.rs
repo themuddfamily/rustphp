@@ -12028,6 +12028,8 @@ impl eframe::App for IdeApp {
             }
         }
         if self.exit_requested {
+            self.stop_update_transfer();
+            self.poll_update_retirement(&ctx);
             self.deploy.cancel_all();
             self.deploy.poll_retirement(&ctx);
             self.data_files.cancel();
@@ -12042,6 +12044,7 @@ impl eframe::App for IdeApp {
             self.poll_directory_comparison(&ctx);
             self.poll_native_skeletons(&ctx);
             if self.svg_jobs.is_active()
+                || self.update_transfer_state().is_some()
                 || self.deploy.is_busy()
                 || self.data_files.busy()
                 || notebooks_pending
@@ -12054,6 +12057,7 @@ impl eframe::App for IdeApp {
             }
             self.save_workspace();
             let _ = self.settings_to_persist().save();
+            self.finish_update_restart();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.web_preview_frame(_frame,ui.ctx());

@@ -338,6 +338,7 @@ impl IdeApp {
         }
         // The coordinator must privately prove no durable publication before Abort.
         self.coordinated_quit = None;
+        self.cancel_pending_update_restart();
         self.restore_directory_comparison();
         QuitProgress::Aborted
     }
@@ -428,6 +429,7 @@ impl IdeApp {
         if self.coordinated_quit_committed {
             self.poll_branch_workspace_jobs(ctx);
             self.poll_data_files(ctx);
+            self.poll_update_retirement(ctx);
             self.deploy.poll_retirement(ctx);
             self.poll_github(ctx);
             self.poll_svg_previews(ctx);
@@ -436,6 +438,7 @@ impl IdeApp {
             self.poll_run_workflows(ctx);
             let notebooks_pending = self.poll_notebook_retirement(ctx);
             if self.shell_defer_committed_close
+                || self.update_transfer_state().is_some()
                 || self.deploy.is_busy()
                 || notebooks_pending
                 || self.data_files.busy()
@@ -450,6 +453,7 @@ impl IdeApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint();
             } else {
+                self.finish_update_restart();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             return;
@@ -577,6 +581,9 @@ impl IdeApp {
         labels.extend(self.file_watcher_pending_labels());
         labels.extend(self.other_vcs_process_labels());
         labels.extend(self.web_preview_labels());
+        if let Some((_, label, _)) = self.update_transfer_state() {
+            labels.push(label);
+        }
         labels.extend(self.deploy.pending_transfers().into_iter().map(|(_, label, _)| label));
         if let Some((_, host)) = self.shared_index_download_owner() {
             labels.push(format!("Shared index from {host}"));
@@ -686,7 +693,7 @@ impl IdeApp {
                                 self.file_watcher_lifecycle_stamp(),
                                 (
                                     self.other_vcs_lifecycle_stamp(),
-                                    (self.shared_index_download_stamp(), self.web_preview_stamps(), self.deploy.pending_transfers())
+                                    ((self.shared_index_download_stamp(),self.update_transfer_state(),self.update_restart_stamp()), self.web_preview_stamps(), self.deploy.pending_transfers())
                                 )
                             ),
                             (

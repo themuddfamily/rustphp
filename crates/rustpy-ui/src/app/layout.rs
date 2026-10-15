@@ -713,6 +713,9 @@ impl IdeApp {
         out.extend(self.file_watcher_pending_labels());
         out.extend(self.other_vcs_process_labels());
         out.extend(self.web_preview_labels());
+        if let Some((_, label, _)) = self.update_transfer_state() {
+            out.push(label);
+        }
         out.extend(self.deploy.pending_transfers().into_iter().map(|(_, label, _)| label));
         out.extend(self.notebook_process_labels());
         if self.data_files.busy() {
@@ -877,13 +880,16 @@ impl IdeApp {
                     self.continue_exit();
                 }
             }
-            CloseAnswer::Cancel => {}
+            CloseAnswer::Cancel => {
+                if then_exit { self.cancel_pending_update_restart(); }
+            }
         }
     }
 
     /// Answers the exit question (`exit`: Exit / Terminate and Exit, else Cancel).
     fn answer_exit_prompt(&mut self, prompt: ExitPrompt, exit: bool) {
         if !exit {
+            self.cancel_pending_update_restart();
             self.focus_editor = true;
             return;
         }
@@ -936,6 +942,7 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        self.stop_update_transfer();
         self.deploy.cancel_all();
         self.data_files.cancel();
         for notebook in self.tabs.iter_mut().filter_map(|tab| tab.notebook.as_mut()) {

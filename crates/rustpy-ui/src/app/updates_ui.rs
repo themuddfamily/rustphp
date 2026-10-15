@@ -188,6 +188,56 @@ fn open_in_browser(browser: &str, url: &str) -> std::io::Result<()> {
 }
 
 impl IdeApp {
+    pub(super) fn finish_update_restart(&mut self) {
+        if !(self.exit_requested || self.coordinated_quit_committed)
+            || !self.pending_update_restart()
+        {
+            return;
+        }
+        if let Some(prepared) = self.take_pending_update_restart() {
+            if let Err(error) = prepared.launch_after_exit() {
+                log::error!("Cannot start staged update: {error}");
+                if let Some(directory) = prepared.artifact.parent() {
+                    let _ = std::fs::write(directory.join("launch-error.txt"), &error);
+                }
+                self.updates.prepared = Some(prepared);
+            }
+        }
+    }
+    pub(super) fn update_restart_stamp(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.updates.restart_requested,
+                self.updates.prepared.as_ref().map(|prepared| (
+                    &prepared.version,
+                    &prepared.artifact,
+                    &prepared.executable,
+                    &prepared.arguments,
+                    &prepared.sha256,
+                    prepared.install,
+                    prepared.binary
+                ))
+            )
+        )
+    }
+    pub(super) fn stop_update_transfer(&mut self) {
+        if let Some((owner, _)) = &self.updates.install {
+            owner.cancel();
+        }
+    }
+    pub(super) fn poll_update_retirement(&mut self, ctx: &egui::Context) {
+        if let Some((_, receiver)) = &self.updates.install {
+            match receiver.try_recv() {
+                Ok(_) | Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    self.updates.install = None
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50))
+                }
+            }
+        }
+    }
     pub(crate) fn cancel_pending_update_restart(&mut self) {
         self.updates.restart_requested = false;
     }
@@ -887,6 +937,25 @@ impl IdeApp {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    #[test]
+    fn unaccepted_restart_is_not_launched_and_cancel_keeps_the_staged_package() {
+        let mut app = IdeApp::new_welcome(Settings::default());
+        app.updates.prepared = Some(rustpy_updates::install::PreparedUpdate {
+            version: "999.0.0".into(),
+            artifact: "<staged-artifact>".into(),
+            executable: "<running-executable>".into(),
+            install: rustpy_updates::InstallKind::Archive,
+            arguments: Vec::new(),
+            binary: false,
+            sha256: "a".repeat(64),
+        });
+        app.updates.restart_requested = true;
+        app.finish_update_restart();
+        assert!(app.pending_update_restart());
+        app.cancel_pending_update_restart();
+        assert!(!app.pending_update_restart());
+        assert!(app.updates.prepared.is_some());
+    }
 
     #[test]
     fn last_checked_reads_like_pycharm() {
