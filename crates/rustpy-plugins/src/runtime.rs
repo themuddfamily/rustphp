@@ -1,5 +1,10 @@
 //! Versioned JSON capability ABI in a fresh fuel-metered Wasm instance.
 //! No WASI, filesystem, clock, environment, network, subprocess or native imports.
+//! Guests export `memory`, `rustpy_alloc(i32)->i32`, and
+//! `rustpy_invoke(i32,i32)->i64`. The request is UTF-8 JSON at the allocated
+//! pointer/length. The result packs its pointer in the high 32 bits and length
+//! in the low 32 bits. Memory and pointers belong only to this fresh instance;
+//! the IDE validates the complete JSON result before applying capabilities.
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, io::Read, path::Path};
 use wasmi::{Config, Engine, Linker, Module, Store, StoreLimitsBuilder};
@@ -7,6 +12,123 @@ use wasmi::{Config, Engine, Linker, Module, Store, StoreLimitsBuilder};
 pub const MAX_MODULE: usize = 8 * 1024 * 1024;
 pub const MAX_MESSAGE: usize = 1024 * 1024;
 pub const FUEL: u64 = 2_000_000;
+
+fn leb(data: &[u8], offset: &mut usize) -> Result<usize, String> {
+    let mut value = 0u32;
+    for shift in (0..35).step_by(7) {
+        let byte = *data.get(*offset).ok_or("Truncated Wasm integer")?;
+        *offset += 1;
+        if shift == 28 && byte & 0xf0 != 0 {
+            return Err("Oversized Wasm integer".into());
+        }
+        value |= u32::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(value as usize);
+        }
+    }
+    Err("Oversized Wasm integer".into())
+}
+/// Bound compilation inputs as well as guest execution. In particular a tiny
+/// malformed module cannot request billions of locals before validation.
+fn preflight(bytes: &[u8]) -> Result<(), String> {
+    if !bytes.starts_with(b"\0asm\x01\0\0\0") {
+        return Err("Expected a Wasm v1 module".into());
+    }
+    let mut offset = 8;
+    let mut total_locals = 0usize;
+    while offset < bytes.len() {
+        let id = bytes[offset];
+        offset += 1;
+        let length = leb(bytes, &mut offset)?;
+        let end = offset
+            .checked_add(length)
+            .filter(|end| *end <= bytes.len())
+            .ok_or("Truncated Wasm section")?;
+        let data = &bytes[offset..end];
+        offset = end;
+        if id == 0 {
+            if length > 1024 * 1024 {
+                return Err("Wasm custom section exceeds 1 MiB".into());
+            }
+            continue;
+        }
+        if id > 12 {
+            return Err("Unsupported Wasm section".into());
+        }
+        if id == 8 {
+            continue;
+        }
+        let mut cursor = 0;
+        let count = leb(data, &mut cursor)?;
+        let maximum = match id {
+            1 | 3 | 10 => 4096,
+            2 => 0,
+            4 | 5 => 1,
+            6 => 1024,
+            7 => 256,
+            9 | 11 => 128,
+            12 => 128,
+            _ => 4096,
+        };
+        if count > maximum {
+            return Err("Wasm declaration count exceeds plugin compilation budget".into());
+        }
+        if id == 1 {
+            let mut signature_values = 0usize;
+            for _ in 0..count {
+                if data.get(cursor) != Some(&0x60) {
+                    return Err("Only Wasm function types are supported".into());
+                }
+                cursor += 1;
+                for _ in 0..2 {
+                    let values = leb(data, &mut cursor)?;
+                    signature_values = signature_values
+                        .checked_add(values)
+                        .ok_or("Too many Wasm signature values")?;
+                    if values > 128 || signature_values > 16384 {
+                        return Err("Wasm function signature budget exceeded".into());
+                    }
+                    cursor = cursor
+                        .checked_add(values)
+                        .filter(|end| *end <= data.len())
+                        .ok_or("Truncated Wasm signature")?;
+                }
+            }
+        }
+        if id == 10 {
+            for _ in 0..count {
+                let size = leb(data, &mut cursor)?;
+                if size > 512 * 1024 {
+                    return Err("Wasm function exceeds 512 KiB".into());
+                }
+                let end = cursor
+                    .checked_add(size)
+                    .filter(|end| *end <= data.len())
+                    .ok_or("Truncated Wasm function")?;
+                let body = &data[cursor..end];
+                cursor = end;
+                let mut local = 0;
+                let declarations = leb(body, &mut local)?;
+                if declarations > 128 {
+                    return Err("Too many Wasm local declarations".into());
+                }
+                let mut locals = 0usize;
+                for _ in 0..declarations {
+                    let added = leb(body, &mut local)?;
+                    locals = locals.checked_add(added).ok_or("Too many Wasm locals")?;
+                    total_locals = total_locals
+                        .checked_add(added)
+                        .ok_or("Too many Wasm locals")?;
+                    if locals > 4096 || total_locals > 65536 || local >= body.len() {
+                        return Err("Too many or invalid Wasm locals".into());
+                    }
+                    local += 1;
+                }
+            }
+        }
+    }
+    Ok(())
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
@@ -164,13 +286,22 @@ pub fn invoke(
     manifest: &RuntimeManifest,
     granted_digest: &str,
     mut request: Request,
+    policy: &rustpy_settings::plugins::Settings,
 ) -> Result<Response, String> {
     if digest(dir, manifest)? != granted_digest {
         return Err("Plugin changed; review its permissions and grant again".into());
     }
     let bytes = module_bytes(dir, manifest)?;
     // Bind the grant to the exact bytes being instantiated, including file-swap races.
-    let mut grant_input = manifest_bytes(dir, manifest)?;
+    let loaded_manifest = manifest_bytes(dir, manifest)?;
+    crate::signatures::verify_loaded_runtime(
+        dir,
+        &manifest.module,
+        &bytes,
+        &loaded_manifest,
+        policy,
+    )?;
+    let mut grant_input = loaded_manifest;
     grant_input.push(0);
     grant_input.extend_from_slice(&bytes);
     if crate::sha256_hex(&grant_input) != granted_digest {
@@ -189,6 +320,7 @@ pub fn invoke(
     let mut config = Config::default();
     config.consume_fuel(true);
     let engine = Engine::new(&config);
+    preflight(&bytes)?;
     let module = Module::new(&engine, &mut &bytes[..]).map_err(|e| e.to_string())?;
     if module.imports().next().is_some() {
         return Err("Plugin imports are forbidden; use the JSON capability API".into());
@@ -253,6 +385,9 @@ pub fn validate_response(
     if response.api_version != 1 {
         return Err("Unsupported plugin response version".into());
     }
+    if !response.edits.is_empty() && !matches!(request.event.as_str(), "action" | "script") {
+        return Err("Document edits require an explicit plugin action or script invocation".into());
+    }
     for (present, capability) in [
         (!response.actions.is_empty(), Capability::Actions),
         (!response.tool_windows.is_empty(), Capability::ToolWindows),
@@ -296,8 +431,11 @@ pub fn validate_response(
             return Err("Invalid or duplicate plugin action".into());
         }
     }
+    let mut window_ids = BTreeSet::new();
     for window in &response.tool_windows {
         if !valid_id(&window.id)
+            || !window_ids.insert(&window.id)
+            || window.actions.iter().any(|action| !valid_id(action))
             || window.title.len() > 256
             || window.text.len() > 65536
             || window.actions.len() > 128
@@ -344,6 +482,23 @@ pub fn validate_response(
         }
     }
     for kind in &response.file_types {
+        if ![
+            "python",
+            "json",
+            "yaml",
+            "toml",
+            "javascript",
+            "html",
+            "css",
+            "markdown",
+            "shell",
+            "sql",
+            "text",
+        ]
+        .contains(&kind.language.to_ascii_lowercase().as_str())
+        {
+            return Err("Unsupported plugin file-type language; contribute a TextMate grammar for a new lexer".into());
+        }
         if kind.extensions.is_empty()
             || kind.extensions.len() > 32
             || kind.language.len() > 64
@@ -361,6 +516,51 @@ pub fn validate_response(
 #[cfg(test)]
 mod fixtures {
     use super::*;
+    #[test]
+    fn admission_rejects_imports_and_oversized_local_counts_before_translation() {
+        let mut imports = b"\0asm\x01\0\0\0".to_vec();
+        imports.extend_from_slice(&[2, 1, 1]);
+        assert!(preflight(&imports).is_err());
+        let mut locals = b"\0asm\x01\0\0\0".to_vec();
+        // One body with a single declaration of 4097 i32 locals.
+        locals.extend_from_slice(&[10, 8, 1, 6, 1, 0x81, 0x20, 0x7f, 0x0b, 0x0b]);
+        assert!(preflight(&locals).is_err());
+    }
+    #[test]
+    fn background_document_events_cannot_write_even_with_write_permission() {
+        let manifest = RuntimeManifest {
+            api_version: 1,
+            module: "plugin.wasm".into(),
+            capabilities: [Capability::DocumentWrite].into_iter().collect(),
+        };
+        let request = Request {
+            api_version: 1,
+            event: "document".into(),
+            action: None,
+            document: Some(Document {
+                path: "x.py".into(),
+                source: "x".into(),
+                version: 1,
+                offset: 0,
+            }),
+        };
+        let response = Response {
+            api_version: 1,
+            edits: vec![Edit {
+                start: 0,
+                end: 1,
+                text: "y".into(),
+            }],
+            ..Default::default()
+        };
+        assert!(validate_response(&response, &manifest, &request).is_err());
+        let explicit = Request {
+            event: "action".into(),
+            action: Some("replace".into()),
+            ..request
+        };
+        assert!(validate_response(&response, &manifest, &explicit).is_ok());
+    }
     #[test]
     fn actual_guest_loop_is_stopped_by_fuel_before_invocation() {
         // (module (memory (export "memory") 1)
@@ -403,10 +603,18 @@ mod fixtures {
             action: None,
             document: None,
         };
-        assert!(invoke(directory.path(), &manifest, &grant, request)
+        assert!(
+            invoke(
+                directory.path(),
+                &manifest,
+                &grant,
+                request,
+                &Default::default()
+            )
             .unwrap_err()
             .to_lowercase()
-            .contains("fuel"));
+            .contains("fuel")
+        );
     }
     #[test]
     fn undeclared_capabilities_and_non_utf8_or_overlapping_ranges_are_rejected() {

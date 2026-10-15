@@ -143,6 +143,8 @@ impl IdeApp {
         path: &Path,
         event: crate::notebook_view::NotebookEvent,
     ) {
+        if !self.builtin_plugin_enabled("jupyter"){self.set_status("Jupyter bundled capability is disabled in Plugins");return;}
+
         let project_safe_mode = self.project_safe_mode();
         use crate::notebook_view::NotebookEvent;
         match event {

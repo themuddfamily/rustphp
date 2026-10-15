@@ -174,7 +174,7 @@ impl Contributions {
             .find(|g| g.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
     }
 
-    pub(crate) fn append(&mut self, other: &Contributions) {
+    pub fn append(&mut self, other: &Contributions) {
         self.table_editors
             .extend(other.table_editors.iter().cloned());
         self.live_templates
@@ -308,6 +308,11 @@ fn resolve(
     warnings: &mut Vec<String>,
 ) -> Contributions {
     let mut out = Contributions::default();
+    for screenshot in &manifest.screenshots {
+        if let Err(error)=existing_file_inside(dir,screenshot).and_then(|path|{
+            std::fs::metadata(path).map_err(|error|error.to_string()).and_then(|metadata|if metadata.len()>8*1024*1024{Err("Screenshot exceeds 8 MiB".into())}else{Ok(())})
+        }){errors.push(format!("screenshots: {error}"));}
+    }
     if let Some(runtime) = &manifest.runtime {
         if let Err(error) = crate::runtime::module_bytes(dir, runtime) { errors.push(format!("runtime.module: {error}")); }
     }

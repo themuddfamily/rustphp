@@ -832,6 +832,7 @@ impl IdeApp {
     /// lock files (`index.lock`, "cannot lock ref"), and a pull rewrites the
     /// working tree other operations read.
     pub(super) fn git_in_background(&mut self, op: GitOp) {
+        if !self.builtin_plugin_enabled("git"){self.set_status("Git bundled capability is disabled in Plugins");return;}
         if self.project_safe_mode() {
             self.notify_safe_mode("Version control commands and hooks");
             return;

@@ -211,6 +211,8 @@ impl IdeApp {
         run_hooks: bool,
         use_lease: bool,
     ) {
+        if !self.builtin_plugin_enabled("git"){self.set_status("Git bundled capability is disabled in Plugins");return;}
+
         if self.project_safe_mode() {
             self.notify_safe_mode("Pushing commits and running push hooks");
             return;

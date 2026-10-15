@@ -1,9 +1,10 @@
 //! RustPy IDE — declarative plugins (roadmap §5 "Plugins").
 //!
 //! A plugin is a directory with a [`plugin.json`](PluginManifest) manifest and
-//! data files. Plugins never run code inside the IDE: they *contribute*
-//! live templates, color schemes, keymaps, TextMate grammars, external tools
-//! (run only when the user invokes them) and file templates. Everything is
+//! data files. Declarative plugins contribute live templates, color schemes,
+//! keymaps, TextMate grammars, external tools and file templates. Optional WASM
+//! modules run only in a trusted project after explicit capability consent,
+//! through the import-free, fuel-metered [`runtime`] JSON ABI. Everything is
 //! validated — paths must stay inside the plugin directory, installed files
 //! get plain `0644`/`0755` permissions — so installing a plugin cannot write
 //! outside its directory or run anything. An external tool, once the user
@@ -124,3 +125,5 @@ pub const IDE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod runtime;
 pub mod signatures;
+
+pub mod requirements;

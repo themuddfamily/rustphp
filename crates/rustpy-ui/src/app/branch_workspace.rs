@@ -242,6 +242,7 @@ impl IdeApp {
         self.git_panel.branch_workspace.invalidate();
     }
     fn start_branch_local(&mut self, root: PathBuf, action: LocalAction) {
+        if !self.builtin_plugin_enabled("git"){self.set_status("Git bundled capability is disabled in Plugins");return;}
         if self.project_safe_mode() {
             self.notify_safe_mode("Version control commands and hooks");
             return;

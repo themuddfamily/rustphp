@@ -1,6 +1,6 @@
 //! Optional Ed25519 publisher authentication, independent of archive checksums.
 //! Authority is owned by IDE settings, never by plugin or project files.
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io::Read, path::Path};
@@ -127,6 +127,68 @@ pub fn verify_directory(
     Ok(Some(signature.publisher))
 }
 
+/// A runtime signature must cover the bytes actually instantiated, not merely
+/// a directory snapshot checked before a module or manifest file was replaced.
+pub fn verify_loaded_runtime(
+    root: &Path,
+    module: &str,
+    wasm: &[u8],
+    manifest: &[u8],
+    policy: &rustpy_settings::plugins::Settings,
+) -> Result<(), String> {
+    if !root.join(SIGNATURE_FILE).exists() {
+        if policy.require_signatures {
+            return Err("A trusted publisher signature is required".into());
+        }
+        return Ok(());
+    }
+    let signature: DetachedSignature = serde_json::from_slice(&bytes(
+        &crate::paths::existing_file_inside(root, SIGNATURE_FILE)?,
+        8192,
+    )?)
+    .map_err(|e| e.to_string())?;
+    let inventory = inventory(root)?;
+    verify(&inventory, &signature, &policy.publishers)?;
+    let module = module
+        .replace('\\', "/")
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/");
+    let wanted = [
+        (module.as_str(), crate::sha256_hex(wasm)),
+        (crate::MANIFEST_FILE, crate::sha256_hex(manifest)),
+    ];
+    let mut found = 0;
+    let mut data = &inventory[b"RustPy plugin publisher signature v1\0".len()..];
+    while !data.is_empty() {
+        let length = u32::from_be_bytes(
+            data.get(..4)
+                .ok_or("Invalid signed inventory")?
+                .try_into()
+                .map_err(|_| "Invalid inventory length")?,
+        ) as usize;
+        let path = std::str::from_utf8(data.get(4..4 + length).ok_or("Invalid signed path")?)
+            .map_err(|_| "Invalid signed path")?;
+        let digest = data
+            .get(4 + length..4 + length + 64)
+            .ok_or("Invalid signed digest")?;
+        for (wanted_path, wanted_digest) in &wanted {
+            if path == *wanted_path {
+                if digest != wanted_digest.as_bytes() {
+                    return Err("Signed plugin changed while loading".into());
+                }
+                found += 1;
+            }
+        }
+        data = &data[4 + length + 64..];
+    }
+    if found != 2 {
+        return Err("Publisher signature does not cover the loaded runtime".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn policy(config_dir: &Path) -> Result<rustpy_settings::plugins::Settings, String> {
     let path = config_dir.join("settings.json");
     if !path.exists() {
@@ -147,6 +209,55 @@ pub(crate) fn policy(config_dir: &Path) -> Result<rustpy_settings::plugins::Sett
 mod fixtures {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+    #[test]
+    fn loaded_runtime_must_match_the_signed_inventory_not_an_earlier_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let wasm = b"signed wasm";
+        let manifest = b"signed manifest";
+        std::fs::write(directory.path().join("module.wasm"), wasm).unwrap();
+        std::fs::write(directory.path().join(crate::MANIFEST_FILE), manifest).unwrap();
+        let key = SigningKey::from_bytes(&[9; 32]);
+        let signature = DetachedSignature {
+            publisher: "fixture".into(),
+            signature: STANDARD.encode(key.sign(&inventory(directory.path()).unwrap()).to_bytes()),
+        };
+        std::fs::write(
+            directory.path().join(SIGNATURE_FILE),
+            serde_json::to_vec(&signature).unwrap(),
+        )
+        .unwrap();
+        let mut policy = rustpy_settings::plugins::Settings {
+            require_signatures: true,
+            ..Default::default()
+        };
+        policy.publishers.insert(
+            "fixture".into(),
+            STANDARD.encode(key.verifying_key().to_bytes()),
+        );
+        assert!(
+            verify_loaded_runtime(directory.path(), "module.wasm", wasm, manifest, &policy).is_ok()
+        );
+        assert!(
+            verify_loaded_runtime(
+                directory.path(),
+                "module.wasm",
+                b"previous bytes",
+                manifest,
+                &policy
+            )
+            .is_err()
+        );
+        assert!(
+            verify_loaded_runtime(
+                directory.path(),
+                "module.wasm",
+                wasm,
+                b"previous manifest",
+                &policy
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn signatures_require_user_publisher_authority_and_cover_payload_changes() {
         let key = SigningKey::from_bytes(&[7; 32]);

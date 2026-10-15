@@ -2,7 +2,8 @@
 use super::*;
 impl IdeApp {
     pub(super) fn run_database_sql(&mut self) {
-        if self.safe_mode {
+        if !self.builtin_plugin_enabled("database") {self.set_status("The bundled Database plugin is disabled");return;}
+        if self.project_safe_mode() {
             self.notify_safe_mode("Database execution");
             return;
         }
@@ -47,6 +48,7 @@ impl IdeApp {
         }
     }
     pub(super) fn database_resolution_scope(&mut self) {
+        if !self.builtin_plugin_enabled("database") {return;}
         let Some(index) = self.active else {
             return;
         };
@@ -64,6 +66,7 @@ impl IdeApp {
 
 impl IdeApp {
     pub(super) fn open_database_completion(&mut self, explicit: bool) -> bool {
+        if !self.builtin_plugin_enabled("database") {return false;}
         let Some(index) = self.active else {
             return false;
         };

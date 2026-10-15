@@ -25,6 +25,7 @@
     },
     {
       "id": "com.example.pytest-kit",
+      "file_extensions": ["py"],
       "name": "Pytest Kit",
       "version": "2.1.0",
       "description": "File templates for pytest modules and conftest.py, fixture live templates, and a \"pytest current file\" external tool. Source: crates/rustpy-plugins/examples/pytest-kit.",
@@ -36,6 +37,7 @@
     },
     {
       "id": "org.rustpy.csv-table",
+      "file_extensions": ["csv", "tsv"],
       "name": "CSV Table",
       "version": "1.0.0",
       "description": "Read-only CSV table with source editing fallback. Source: crates/rustpy-plugins/examples/csv-table.",

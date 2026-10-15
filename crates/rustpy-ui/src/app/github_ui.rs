@@ -114,6 +114,7 @@ impl IdeApp {
         }
     }
     pub(super) fn github_panel_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme) {
+        if !self.builtin_plugin_enabled("github"){ui.label("The bundled GitHub / GitLab plugin is disabled");return;}
         self.infer_github_repository();
         let busy = self.github.busy();
         let events = self.github.panel.ui(ui, theme, &self.settings.github, busy);
@@ -196,6 +197,8 @@ impl IdeApp {
             + Send
             + 'static,
     ) {
+        if !self.builtin_plugin_enabled("github"){return;}
+
         let Some(account) = self.settings.github.active().cloned() else {
             self.github.panel.error =
                 Some("Add an account in Settings → Version Control → GitHub".into());
@@ -222,6 +225,7 @@ impl IdeApp {
         self.github.panel.error = None;
     }
     pub(super) fn handle_github_event(&mut self, event: Event) {
+        if !self.builtin_plugin_enabled("github"){self.set_status("GitHub / GitLab bundled capability is disabled in Plugins");return;}
         match event{
  Event::Accounts=>self.open_settings_page("github"),
  Event::SelectAccount(id)=>{if self.github.busy(){self.set_status("Wait for the current account request or cancel it before switching accounts");return;}self.change_setting_now(|settings|settings.github.active_account=Some(id.clone()));self.github.panel.repository.clear();self.github.panel.root=None;self.github.panel.details=None;self.github.panel.pulls.clear();self.infer_github_repository();self.github_task("Activating GitHub account",None,|account,_,_|{apply_git_account(&account)?;Ok(Data::Activated)});},
@@ -343,6 +347,7 @@ impl IdeApp {
         self.dialog = Dialog::GitHubModal;
     }
     fn github_write(&mut self, operation: Operation) {
+        if !self.builtin_plugin_enabled("github"){return;}
         if !self.github_composer_current() {
             self.github.panel.error =
                 Some("Account or repository changed; reopen the composer".into());
@@ -551,6 +556,7 @@ impl IdeApp {
         );
     }
     fn github_push_branch(&mut self) {
+        if !self.builtin_plugin_enabled("github"){return;}
         if self.safe_mode || !self.github_composer_current() || !self.save_all() {
             return;
         }
@@ -600,6 +606,7 @@ impl IdeApp {
         );
     }
     fn github_checkout_pull(&mut self, pull: github::PullRequest) {
+        if !self.builtin_plugin_enabled("github"){return;}
         if self.safe_mode || !self.save_all() {
             return;
         }
@@ -683,6 +690,7 @@ impl IdeApp {
         });
     }
     pub(super) fn poll_github(&mut self, ctx: &egui::Context) {
+        if !self.builtin_plugin_enabled("github"){self.github.cancel();self.github.open_urls.clear();self.github.panel.composer=None;self.github.device=None;}
         for url in std::mem::take(&mut self.github.open_urls) {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         }
@@ -701,7 +709,7 @@ impl IdeApp {
             let pending = self.github.pending.remove(index);
             let current_request = pending.label.is_empty()
                 || self.github.latest.get(&pending.label) == Some(&pending.task.id());
-            let same = current_request
+            let same = self.builtin_plugin_enabled("github") && current_request
                 && (pending.account.is_empty()
                     || self
                         .settings

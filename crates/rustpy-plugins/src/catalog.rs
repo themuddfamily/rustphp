@@ -68,6 +68,9 @@ pub struct CatalogEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub homepage: Option<String>,
     pub tags: Vec<String>,
+    pub screenshots: Vec<String>,
+    /// File types for advisory Marketplace suggestions; never auto-installs.
+    pub file_extensions: Vec<String>,
     /// Oldest IDE version this plugin version works with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_ide_version: Option<String>,
@@ -91,6 +94,11 @@ impl CatalogEntry {
         }
         if self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             out.push("sha256: must be 64 hexadecimal digits".into());
+        }
+        if self.file_extensions.len()>64 || self.file_extensions.iter().any(|extension|crate::manifest::normalize_extension(extension).is_err()){out.push("Invalid file type suggestion metadata".into());}
+        if self.screenshots.len()>8 {out.push("At most 8 screenshots are supported".into());}
+        for screenshot in &self.screenshots {
+            if !screenshot.starts_with("https://") || check_http_url(screenshot).is_err(){out.push("Screenshots must use HTTPS URLs".into());}
         }
         if let Some(url) = &self.homepage {
             if let Err(e) = check_http_url(url) {

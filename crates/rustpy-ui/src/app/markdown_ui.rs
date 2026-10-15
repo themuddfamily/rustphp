@@ -277,6 +277,7 @@ impl IdeApp {
         });
     }
     pub(super) fn markdown_editor_workspace(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
+        if !self.builtin_plugin_enabled("markdown"){return false;}
         let project_safe_mode = self.project_safe_mode();
         let markdown = self.tabs[i].state.language == Language::Markdown;
         let mut workspace = std::mem::take(&mut self.markdown_workspace);
@@ -912,6 +913,9 @@ impl IdeApp {
         }
     }
     pub(super) fn poll_markdown_jobs(&mut self) {
+        if !self.builtin_plugin_enabled("markdown") {
+            for artifact in &self.markdown_workspace.artifacts{self.run_panel.request_stop(artifact.id);}
+        }
         let artifacts = std::mem::take(&mut self.markdown_workspace.artifacts);
         for artifact in artifacts {
             if self
@@ -923,7 +927,7 @@ impl IdeApp {
                 self.markdown_workspace.artifacts.push(artifact);
                 continue;
             }
-            let current = self
+            let current = self.builtin_plugin_enabled("markdown") && self
                 .project
                 .as_ref()
                 .is_some_and(|p| p.root == artifact.root)

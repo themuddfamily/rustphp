@@ -44,6 +44,7 @@ pub(super) struct PluginsPage {
     selected: Option<String>,
     /// Selected Marketplace entry (id).
     selected_entry: Option<String>,
+    selected_version: String,
     show_disk: bool,
     disk_path: String,
     /// Result of the last operation: (text, is an error).
@@ -70,6 +71,7 @@ enum Request {
     InstallFromDisk(String),
     Install(Box<CatalogEntry>),
     LoadCatalog,
+    OpenScreenshot(PathBuf),
 }
 
 /// "1 color scheme, 3 live templates" — what a plugin adds.
@@ -335,6 +337,7 @@ impl IdeApp {
     }
 
     pub(super) fn page_plugins(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Executable host, bundled capabilities, publisher trust and IDE scripting…").clicked(){self.plugin_runtime.open=true;}
         let theme = self.theme.clone();
         let registry = plugin_host::registry();
         let mut requests: Vec<Request> = Vec::new();
@@ -465,6 +468,7 @@ impl IdeApp {
                 });
                 return;
             }
+            Request::OpenScreenshot(path)=>{self.open_file(&path);return;}
             Request::LoadCatalog => {
                 self.load_plugin_catalog();
                 return;
@@ -773,6 +777,13 @@ fn plugin_details(
             }
         }
     });
+    for (index,screenshot) in p.manifest.screenshots.iter().enumerate() {
+        if ui.button(format!("View screenshot {}",index+1)).clicked(){
+            if let Ok(path)=p.dir.join(screenshot).canonicalize(){
+                if p.dir.canonicalize().is_ok_and(|root|path.starts_with(root)){requests.push(Request::OpenScreenshot(path));}
+            }
+        }
+    }
     if !p.manifest.description.trim().is_empty() {
         ui.add_space(4.0);
         ui.label(&p.manifest.description);
@@ -1057,7 +1068,14 @@ fn marketplace_tab(
             else {
                 return;
             };
+            let versions=loaded.catalog.plugins.iter().filter(|entry|entry.id==e.id).collect::<Vec<_>>();
+            if !versions.iter().any(|entry|entry.version==st.selected_version){st.selected_version=e.version.clone();}
+            egui::ComboBox::from_id_salt("marketplace-plugin-version").selected_text(&st.selected_version).show_ui(ui,|ui|{
+                for version in &versions{ui.selectable_value(&mut st.selected_version,version.version.clone(),format!("{}{}",version.version,if version.is_compatible(){""}else{" (incompatible)"}));}
+            });
+            let e=versions.iter().find(|entry|entry.version==st.selected_version).copied().unwrap_or(e);
             ui.heading(&e.name);
+            for (index,screenshot) in e.screenshots.iter().enumerate(){ui.hyperlink_to(format!("View screenshot {}",index+1),screenshot);}
             let mut facts = vec![e.id.clone(), format!("version {}", e.version)];
             if !e.vendor.trim().is_empty() {
                 facts.push(e.vendor.clone());
@@ -1252,3 +1270,12 @@ impl super::IdeApp {
 }
 
 impl super::IdeApp {pub(super) fn data_find_plugin(&mut self,query:String){self.settings_ui.plugins.tab=PluginsTab::Marketplace;self.settings_ui.plugins.search=query;self.settings_ui.page=super::settings_ui::SettingsPage::Plugins;self.dialog=super::Dialog::Settings;}}
+
+impl super::IdeApp {
+    pub(super) fn suggested_plugins_for_extension(&self,extension:&str)->Vec<String> {
+        let fallback=rustpy_plugins::Catalog::bundled();
+        let catalog=self.settings_ui.plugins.catalog.as_ref().map(|loaded|&loaded.catalog).unwrap_or(&fallback);
+        let registry=plugin_host::registry();
+        catalog.listing().into_iter().filter(|entry|entry.is_compatible()&&entry.file_extensions.iter().any(|candidate|candidate.trim_start_matches('.').eq_ignore_ascii_case(extension))&&!registry.get(&entry.id).is_some_and(|plugin|plugin.is_active())).map(|entry|format!("{} ({})",entry.name,entry.id)).collect()
+    }
+}

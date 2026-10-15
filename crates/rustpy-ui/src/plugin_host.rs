@@ -45,6 +45,7 @@ struct Host {
     registry: Arc<PluginRegistry>,
     contributions: Arc<Contributions>,
     generation: u64,
+    runtime_styles: BTreeMap<String, Contributions>,
 }
 
 impl Host {
@@ -70,6 +71,7 @@ impl Host {
             registry: Arc::new(registry),
             contributions,
             generation,
+            runtime_styles: BTreeMap::new(),
         }
     }
 }
@@ -121,6 +123,7 @@ pub fn update<R>(f: impl FnOnce(&mut PluginRegistry) -> R) -> R {
     let host = guard.as_mut().expect("loaded by with_host");
     let registry = Arc::make_mut(&mut host.registry);
     let result = f(registry);
+    host.runtime_styles.clear();
     host.contributions = Arc::new(registry.contributions());
     host.generation += 1;
     result
@@ -130,6 +133,34 @@ pub fn update<R>(f: impl FnOnce(&mut PluginRegistry) -> R) -> R {
 /// whenever the settings are re-read; settings bundles leave plugins alone).
 pub fn reload() {
     update(PluginRegistry::reload);
+}
+
+/// Publish styles already validated by the capability host. No executable code
+/// runs under this global lock; disabling/updating plugins clears their styles.
+pub fn set_runtime_styles(id: &str, response: &rustpy_plugins::runtime::Response) -> Result<(), String> {
+    let contributions = rustpy_plugins::runtime_styles(id, response)?;
+    with_host(|_| ());
+    let mut guard = HOST.write().map_err(|_| "Plugin host is unavailable")?;
+    let host = guard.as_mut().ok_or("Plugin host is unavailable")?;
+    if !host.registry.plugins().iter().any(|plugin| plugin.id == id && plugin.is_active()) {
+        return Err("Plugin is disabled or no longer valid".into());
+    }
+    host.runtime_styles.insert(id.into(), contributions);
+    let mut merged = host.registry.contributions();
+    for contributions in host.runtime_styles.values() { merged.append(contributions); }
+    host.contributions = Arc::new(merged);
+    host.generation += 1;
+    Ok(())
+}
+pub fn clear_runtime_styles() {
+    with_host(|_| ());
+    if let Ok(mut guard) = HOST.write() {
+        if let Some(host) = guard.as_mut() {
+            host.runtime_styles.clear();
+            host.contributions = Arc::new(host.registry.contributions());
+            host.generation += 1;
+        }
+    }
 }
 
 // ----- live templates ----------------------------------------------------------

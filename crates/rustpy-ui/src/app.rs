@@ -188,6 +188,9 @@ mod param_info;
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod plugins_ui;
+mod plugin_runtime;
+mod plugin_scripting;
+mod plugin_vim;
 mod project_dialogs;
 mod project_index;
 mod project_line_separators;
@@ -816,6 +819,7 @@ pub struct IdeApp {
     other_vcs_workspace: other_vcs_ui::OtherVcsWorkspace,
     github:github_ui::State,
     py_console: crate::console_workspace::ConsoleWorkspace,
+    plugin_runtime: plugin_runtime::State,
     find_in_files: FindInFiles,
     everywhere: SearchEverywhere,
     search_everywhere_gesture: search_everywhere_gesture::SearchEverywhereGesture,
@@ -1118,6 +1122,7 @@ impl IdeApp {
             other_vcs_workspace: Default::default(),
             github:github_ui::State::default(),
             py_console: crate::console_workspace::ConsoleWorkspace::default(),
+            plugin_runtime: plugin_runtime::State::default(),
             find_in_files: FindInFiles::default(),
             everywhere: SearchEverywhere::default(),
             search_everywhere_gesture: Default::default(),
@@ -1735,6 +1740,11 @@ impl IdeApp {
 
     /// Periodically refreshes VCS status for the project tree and gutter.
     fn refresh_git(&mut self, now: f64) {
+        if !self.builtin_plugin_enabled("git") {
+            if let Some(project)=self.project.as_mut(){project.tree.vcs_status.clear();project.git_branch=None;}
+            self.line_changes=None;
+            return;
+        }
         let Some(p) = &mut self.project else { return };
         let Some(git) = &p.git else { return };
         if now - p.git_refreshed > 2.0 {
@@ -2871,6 +2881,7 @@ impl IdeApp {
     fn open_completion(&mut self, explicit: bool) {
         if self.open_remote_completion(explicit) { return; }
         if self.web_completion(explicit){return;}
+        if self.open_plugin_completion(explicit){return;}
         if self.open_deployment_completion(explicit){return;}
         if self.open_data_completion(explicit){return;}
         if self.framework_document_completion(explicit){return;}
@@ -2950,9 +2961,10 @@ impl IdeApp {
         } else {
             rustpy_semantic::completion2::filter_items(items, prefix, &cs)
         };
-        let items = self.order_completion_items(items, prefix);
+        let mut items = self.order_completion_items(items, prefix);
         // Second press of Ctrl+Space: add importable names from the project and the libraries.
-        let imports: Vec<Option<(String, String)>> = vec![None; items.len()];
+        let mut imports: Vec<Option<(String, String)>> = vec![None; items.len()];
+        self.append_plugin_completions(i, prefix, &mut items, &mut imports);
         // (Also when the first press found nothing and the lookup stayed closed.)
         let second_press = self.completion.explicit
             && (self.completion.visible
@@ -5086,6 +5098,7 @@ impl IdeApp {
     }
 
     fn notebook_area(&mut self, ui: &mut egui::Ui, i: usize) {
+        if !self.builtin_plugin_enabled("jupyter"){ui.label("Jupyter is disabled in Plugins. Use Source to edit this notebook as JSON.");return;}
         let theme = self.theme.clone();
         let scheme = self.scheme.clone();
         let mono = egui::FontId::new(
@@ -7339,6 +7352,7 @@ impl IdeApp {
                 item(ui, &mut pending, Action::CodeWithMe);
                 item(ui, &mut pending, Action::AiInlineCompletion);
                 item(ui, &mut pending, Action::RemoteDevelopment);
+                self.plugin_runtime_menu(ui);
                 item(ui,&mut pending,Action::DataFileTools);
                 item(ui, &mut pending, Action::Frameworks);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
@@ -8710,6 +8724,7 @@ impl IdeApp {
             BottomTool::Branches => self.branch_workspace_docked_ui(ui,&theme),
             BottomTool::OtherVcs => self.other_vcs_tool_window(ui),
             BottomTool::Git => {
+                if !self.builtin_plugin_enabled("git"){ui.label("This bundled capability is disabled in Plugins");return;}
                 self.vcs_roots_ui(ui);
                 self.prepare_branch_workspace();
                 self.task_commit_ui(ui);
@@ -9022,6 +9037,7 @@ impl IdeApp {
                 self.consume_diagram_request();
             }
             BottomTool::Database => {
+                if !self.builtin_plugin_enabled("database"){ui.label("This bundled capability is disabled in Plugins");return;}
                 if self.project_safe_mode() {
                     ui.label("Trust the project before connecting to databases or running queries.");
                     return;
