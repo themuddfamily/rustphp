@@ -188,11 +188,13 @@ impl Encoding {
             ([0xFE, 0xFF], Encoding::Utf16Be),
         ] {
             if let Some(rest) = bytes.strip_prefix(&bom) {
-                if rest.len() % 2 != 0 {
+                if !rest.len().is_multiple_of(2) {
                     return Err(EncodingError::OddUtf16Length);
                 }
                 let units: Vec<u16> = rest
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|c| {
                         if encoding == Encoding::Utf16Le {
                             u16::from_le_bytes([c[0], c[1]])
@@ -496,11 +498,13 @@ impl Encoding {
 }
 
 fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, EncodingError> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err(EncodingError::OddUtf16Length);
     }
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| {
             if little_endian {
                 u16::from_le_bytes([c[0], c[1]])

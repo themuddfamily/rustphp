@@ -89,13 +89,15 @@ pub fn parse(source: &str) -> Result<Vec<Document>, Diagnostic> {
                     .pop()
                     .ok_or_else(|| fail(line, column, "Unexpected YAML collection end"))?;
                 if frame.mapping {
-                    if frame.children.len() % 2 != 0 {
+                    if !frame.children.len().is_multiple_of(2) {
                         return Err(fail(line, column, "Unpaired YAML mapping key"));
                     }
                     nodes[frame.id].kind = Kind::Mapping(
                         frame
                             .children
-                            .chunks_exact(2)
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
                             .map(|pair| (pair[0], pair[1]))
                             .collect(),
                     );
