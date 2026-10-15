@@ -198,7 +198,10 @@ fn decode(path: &str, cancelled: &impl Fn() -> bool) -> Result<egui::ColorImage,
     ))
 }
 pub fn paint(ctx: &egui::Context, painter: &egui::Painter, rect: Rect, editor: bool) {
-    let key = key(ctx);
+    let Some(owner) = crate::custom_menus::appearance_owner(ctx) else {
+        return;
+    };
+    let key = egui::Id::new(("appearance-background-image", owner));
     let Some(image) = ctx.data(|data| data.get_temp::<Paint>(key)) else {
         return;
     };

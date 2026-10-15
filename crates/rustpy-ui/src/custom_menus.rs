@@ -10,8 +10,35 @@ struct Snapshot {
 fn key(ctx: &egui::Context) -> egui::Id {
     egui::Id::new(("custom-menu-settings", ctx.viewport_id()))
 }
+/// Resolve only the current viewport's actual ancestry. A snapshot marks an
+/// actual project owner; inherited preferences are never republished as owners.
+pub(crate) fn appearance_owner(ctx: &egui::Context) -> Option<egui::ViewportId> {
+    let current = ctx.viewport_id();
+    let parents = ctx.input(|input| {
+        input
+            .raw
+            .viewports
+            .iter()
+            .map(|(id, info)| (*id, info.parent))
+            .collect::<std::collections::HashMap<_, _>>()
+    });
+    let mut candidate = current;
+    let mut visited = std::collections::HashSet::new();
+    for _ in 0..64 {
+        if !visited.insert(candidate) {
+            return None;
+        }
+        let key = egui::Id::new(("custom-menu-settings", candidate));
+        if ctx.data(|data| data.get_temp::<Snapshot>(key).is_some()) {
+            return Some(candidate);
+        }
+        candidate = parents.get(&candidate).copied().flatten()?;
+    }
+    None
+}
 fn snapshot(ctx: &egui::Context) -> Option<Snapshot> {
-    let key = key(ctx);
+    let owner = appearance_owner(ctx)?;
+    let key = egui::Id::new(("custom-menu-settings", owner));
     ctx.data(|data| data.get_temp::<Snapshot>(key))
 }
 pub fn configure(ctx: &egui::Context, settings: &Settings, keymap: &Keymap, owner_available: bool) {
@@ -73,8 +100,10 @@ pub fn render(
                 }
                 Entry::Action { id, icon } => {
                     if let Some(value) = Keymap::action_by_id(id) {
-                        let merge_key =
-                            egui::Id::new(("native-project-window-merge", ui.ctx().viewport_id()));
+                        let merge_key = egui::Id::new((
+                            "native-project-window-merge",
+                            appearance_owner(ui.ctx()).unwrap_or_else(|| ui.ctx().viewport_id()),
+                        ));
                         if id == "MergeAllProjectWindows"
                             && (!cfg!(target_os = "macos")
                                 || !ui
@@ -184,6 +213,10 @@ impl egui::plugin::Plugin for AppearancePlugin {
         };
         let settings = &snapshot.settings;
         let aa = &settings.appearance;
+        ui.ctx().tessellation_options_mut(|options| {
+            options.feathering = aa.smooth_shapes;
+            options.round_text_to_pixels = aa.pixel_aligned_text;
+        });
         eframe::text_rendering::begin_frame(
             ui.ctx(),
             aa.ide_text_antialiasing.coverage(aa.subpixel_bgr),
@@ -744,6 +777,93 @@ pub fn tree_indent(ctx: &egui::Context) -> (f32, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn floating_children_inherit_nearest_project_without_sibling_leakage() {
+        let ctx = egui::Context::default();
+        let keymap = Keymap::default_keymap();
+        let first = egui::ViewportId::from_hash_of("owner-first");
+        let second = egui::ViewportId::from_hash_of("owner-second");
+        let floating = egui::ViewportId::from_hash_of("floating-first");
+        let nested = egui::ViewportId::from_hash_of("nested-first");
+        for (owner, enabled) in [(first, true), (second, false)] {
+            let mut input = egui::RawInput {
+                viewport_id: owner,
+                ..Default::default()
+            };
+            input.viewports.insert(
+                owner,
+                egui::ViewportInfo {
+                    parent: Some(egui::ViewportId::ROOT),
+                    ..Default::default()
+                },
+            );
+            let output = ctx.run(input, |ui| {
+                let mut settings = Settings::default();
+                settings.appearance.tooltip_shortcuts = enabled;
+                settings.appearance.pixel_aligned_text = enabled;
+                settings.appearance.ide_text_antialiasing = if enabled {
+                    rustpy_settings::menus::TextAntialiasing::None
+                } else {
+                    rustpy_settings::menus::TextAntialiasing::Grayscale
+                };
+                configure(ui.ctx(), &settings, &keymap, true);
+            });
+            output.drop_without_applying_deltas();
+        }
+        ctx.add_plugin(AppearancePlugin);
+        let mut input = egui::RawInput {
+            viewport_id: nested,
+            ..Default::default()
+        };
+        for (id, parent) in [
+            (first, egui::ViewportId::ROOT),
+            (second, egui::ViewportId::ROOT),
+            (floating, first),
+            (nested, floating),
+        ] {
+            input.viewports.insert(
+                id,
+                egui::ViewportInfo {
+                    parent: Some(parent),
+                    ..Default::default()
+                },
+            );
+        }
+        let output = ctx.run(input, |ui| {
+            assert_eq!(appearance_owner(ui.ctx()), Some(first));
+            assert!(tooltip_shortcuts(ui.ctx()));
+            assert!(
+                ui.ctx()
+                    .tessellation_options(|options| options.round_text_to_pixels)
+            );
+            ui.label("Floating e\u{301}日本語");
+        });
+        let shapes =
+            eframe::text_rendering::prepare_shapes_for_viewport(&ctx, nested, output.shapes, true);
+        assert!(shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
+            if text.galley.rows.iter().any(|row| row.visuals.mesh.vertices.iter().any(|v| v.uv.x < 0.0)))));
+        // The child did not become an owner by inheriting settings.
+        let nested_key = egui::Id::new(("custom-menu-settings", nested));
+        assert!(
+            ctx.data(|data| data.get_temp::<Snapshot>(nested_key))
+                .is_none()
+        );
+        let orphan = egui::ViewportId::from_hash_of("cyclic-orphan");
+        let mut input = egui::RawInput {
+            viewport_id: orphan,
+            ..Default::default()
+        };
+        input.viewports.insert(
+            orphan,
+            egui::ViewportInfo {
+                parent: Some(orphan),
+                ..Default::default()
+            },
+        );
+        input.viewports.insert(second, Default::default());
+        let output = ctx.run(input, |ui| assert_eq!(appearance_owner(ui.ctx()), None));
+        output.drop_without_applying_deltas();
+    }
     #[test]
     fn separate_project_viewports_retain_their_own_menu_snapshots() {
         let ctx = egui::Context::default();
