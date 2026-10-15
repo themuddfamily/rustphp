@@ -1246,13 +1246,21 @@ mod tests {
             .iter()
             .any(|label| label.contains("owned watcher")));
         assert_eq!(app.tabs.len(), 2);
-        assert_eq!(app.run_panel.sessions.len(), 1);
-        let first_owner = app.run_panel.sessions[0].id;
+        assert!(
+            app.run_panel.sessions.is_empty(),
+            "saved watchers wait for debounce"
+        );
+        assert!(!app.file_watcher_pending_labels().is_empty());
+        let ctx = egui::Context::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !started.exists() && std::time::Instant::now() < deadline {
+            app.file_watchers_tick(&ctx);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(started.exists(), "actual watcher never started");
+        assert_eq!(app.run_panel.sessions.len(), 1);
+        let first_owner = app.run_panel.sessions[0].id;
+        let first_stamp = app.file_watcher_lifecycle_stamp();
         assert!(app.run_panel.sessions[0].is_running());
         assert!(matches!(
             app.answer_coordinated_quit("watcher", QuitAnswer::Continue),
@@ -1262,11 +1270,18 @@ mod tests {
             app.answer_coordinated_quit("watcher", QuitAnswer::Save),
             QuitProgress::PendingProcesses { .. }
         ));
-        assert_eq!(app.run_panel.sessions.len(), 2);
-        assert_ne!(
-            app.run_panel.sessions[1].id, first_owner,
-            "same-label replacement must retain distinct ownership"
+        assert_eq!(
+            app.run_panel.sessions.len(),
+            1,
+            "watchers serialize their processes"
         );
+        assert_eq!(app.run_panel.sessions[0].id, first_owner);
+        assert_ne!(
+            app.file_watcher_lifecycle_stamp(),
+            first_stamp,
+            "same-label queued work must invalidate the earlier consent"
+        );
+        assert!(!app.file_watcher_pending_labels().is_empty());
         assert_eq!(
             app.answer_coordinated_quit("watcher", QuitAnswer::Cancel),
             QuitProgress::Aborted
@@ -1277,8 +1292,13 @@ mod tests {
             .sessions
             .iter()
             .all(|session| session.is_running()));
-        // Explicit test cleanup after proving Cancel does not terminate owners.
+        assert!(
+            !app.file_watcher_pending_labels().is_empty(),
+            "Cancel retains queued ownership too"
+        );
+        // Explicit test cleanup after proving Cancel retains both running and queued owners.
         app.terminate_processes();
+        assert!(app.file_watcher_pending_labels().is_empty());
     }
     #[test]
     fn native_close_is_cancelled_until_verified_commit_then_only_close_is_emitted() {

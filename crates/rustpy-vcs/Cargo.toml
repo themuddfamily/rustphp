@@ -19,7 +19,6 @@ similar.workspace = true
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
-url.workspace = true
 roxmltree = "=0.20.0"
 chrono.workspace = true
 regex.workspace = true
