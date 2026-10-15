@@ -209,7 +209,13 @@ impl IdeApp {
                 && self.run_workflows.coverage.as_deref() == Some(&cfg.name))
             || (self.profiler_panel.is_running()
                 && self.run_workflows.profile.as_deref() == Some(&cfg.name));
-        (pending||run||debug||measured).then(||format!("'{}' is already running. Enable Allow parallel run in Edit Configurations to start another instance.",cfg.name))
+        let concurrency = self.concurrency_panel.is_running()
+            && self
+                .concurrency_panel
+                .last_config
+                .as_ref()
+                .is_some_and(|config| config.name == cfg.name);
+        (pending||run||debug||measured||concurrency).then(||format!("'{}' is already running. Enable Allow parallel run in Edit Configurations to start another instance.",cfg.name))
     }
     fn prepare_before_steps(
         &self,

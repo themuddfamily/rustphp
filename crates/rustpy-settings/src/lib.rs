@@ -26,6 +26,7 @@ pub mod save_synchronization;
 pub mod scopes;
 pub mod sphinx;
 pub mod testing;
+pub mod concurrency;
 pub mod style_inspections;
 pub mod tab_policy;
 pub mod tasks;
@@ -957,6 +958,7 @@ pub struct Settings {
     pub documentation: documentation::DocumentationSettings,
     pub sphinx: sphinx::SphinxSettings,
     pub testing: testing::TestingSettings,
+    pub concurrency: concurrency::ConcurrencySettings,
     pub recent_projects: Vec<PathBuf>,
     pub reopen_last_project: bool,
     pub confirm_exit: bool,

@@ -569,6 +569,10 @@ impl IdeApp {
             );
             return;
         }
+        if action == Action::RunWithConcurrencyDiagram {
+            self.launch_path(&path, crate::run_context::RunMode::Concurrency);
+            return;
+        }
         if matches!(action, Action::RunWithCoverage | Action::ProfileRun) {
             self.launch_path(
                 &path,

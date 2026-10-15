@@ -11,9 +11,9 @@
 use std::path::{Path, PathBuf};
 
 use rustpy_project::{RunConfig, RunConfigKind};
-use rustpy_syntax::Parse;
 use rustpy_syntax::ast::{self, AstNode};
-use rustpy_test::{TestItem, TestKind, discover_parsed_in};
+use rustpy_syntax::Parse;
+use rustpy_test::{discover_parsed_in, TestItem, TestKind};
 
 /// How a configuration is launched.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -22,14 +22,16 @@ pub enum RunMode {
     Debug,
     Coverage,
     Profile,
+    Concurrency,
 }
 
 impl RunMode {
-    pub const ALL: [RunMode; 4] = [
+    pub const ALL: [RunMode; 5] = [
         RunMode::Run,
         RunMode::Debug,
         RunMode::Coverage,
         RunMode::Profile,
+        RunMode::Concurrency,
     ];
 
     pub fn label(self) -> &'static str {
@@ -38,6 +40,7 @@ impl RunMode {
             RunMode::Debug => "Debug",
             RunMode::Coverage => "Run with Coverage",
             RunMode::Profile => "Profile",
+            RunMode::Concurrency => "Run with Concurrency Diagram",
         }
     }
 
@@ -47,6 +50,7 @@ impl RunMode {
             RunMode::Debug => "🐞",
             RunMode::Coverage => "☂",
             RunMode::Profile => "⏱",
+            RunMode::Concurrency => "⇄",
         }
     }
 }
@@ -726,11 +730,12 @@ pub enum ContextAction {
     Create,
 }
 impl ContextAction {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Launch(RunMode::Run),
         Self::Launch(RunMode::Debug),
         Self::Launch(RunMode::Coverage),
         Self::Launch(RunMode::Profile),
+        Self::Launch(RunMode::Concurrency),
         Self::Modify,
         Self::Create,
     ];

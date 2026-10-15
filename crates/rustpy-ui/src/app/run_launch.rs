@@ -345,6 +345,7 @@ impl IdeApp {
             RunMode::Run => self.start_run(cfg, replaces),
             RunMode::Debug => self.start_debug(cfg),
             RunMode::Coverage | RunMode::Profile => self.start_measured(cfg, mode),
+            RunMode::Concurrency => self.start_concurrency_config(cfg),
         }
         // Retain the editable source config for restart/rerun. Lowering adds
         // type arguments, so persisting that result would append them twice.
@@ -364,10 +365,18 @@ impl IdeApp {
         {
             session.config = original.clone();
         }
+        if self
+            .concurrency_panel
+            .run
+            .as_ref()
+            .is_some_and(|run| run.id == new_session)
+        {
+            self.concurrency_panel.last_config = Some(original.clone());
+        }
         self.finish_run_workflow(&original, mode, previous_bottom);
     }
 
-    fn report_env_errors(&mut self, launch: &RunConfig) {
+    pub(super) fn report_env_errors(&mut self, launch: &RunConfig) {
         let (_, errors) = launch.load_env(&self.project_root());
         if let Some(e) = errors.into_iter().next() {
             self.set_status(e);
@@ -535,7 +544,7 @@ impl IdeApp {
     /// The debugger, coverage and profiler run test configurations as plain
     /// processes (`python -m pytest …` / `python -m unittest …`); a context
     /// (temporary) pytest configuration follows the detected framework.
-    fn process_test_cfg(&mut self, cfg: RunConfig) -> Option<RunConfig> {
+    pub(super) fn process_test_cfg(&mut self, cfg: RunConfig) -> Option<RunConfig> {
         if let Some(framework) = metadata_test_framework(&cfg).filter(|framework| {
             matches!(
                 framework,
@@ -1096,6 +1105,9 @@ impl IdeApp {
         if self.profiler_panel.is_running() {
             items.push(StopItem::Profiler);
         }
+        if self.concurrency_panel.is_running() {
+            items.push(StopItem::Concurrency);
+        }
         if items.len() > 1 {
             self.run_panel.launcher.open_stop(items);
         } else {
@@ -1121,6 +1133,7 @@ impl IdeApp {
                         r.stop();
                     }
                 }
+                StopItem::Concurrency => self.concurrency_panel.stop(),
                 StopItem::Profiler => {
                     if let Some(r) = &mut self.profiler_panel.run {
                         r.stop();

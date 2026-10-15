@@ -210,6 +210,8 @@ actions! {
     DetachTab => ("DetachEditor", "Detach Tab to Window", []),
     ReattachTab => ("ReattachEditor", "Reattach Detached Tab", []),
     RunWithCoverage => ("Coverage", "Run with Coverage", []),
+    RunWithConcurrencyDiagram => ("RunWithConcurrencyDiagram", "Run with Concurrency Diagram", []),
+    ToggleConcurrencyView => ("ActivateConcurrencyToolWindow", "Concurrency Diagram", []),
     ProfileRun => ("Profile", "Profile", []),
     ToggleCoverageView => ("ActivateCoverageToolWindow", "Coverage", []),
     ToggleProfilerView => ("ActivateProfilerToolWindow", "Profiler", []),
