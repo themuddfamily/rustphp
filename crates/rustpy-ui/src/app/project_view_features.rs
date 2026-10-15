@@ -1578,6 +1578,9 @@ mod tests {
         let path = root.path().join("π.py");
         std::fs::write(&path, "π = 1\n").unwrap();
         let mut app = app(root.path());
+        // Opening a project does not implicitly open its files. Keep a real
+        // editor buffer to mutate after the preview captures its snapshot.
+        app.open_file(&path);
         let ctx = egui::Context::default();
         app.project_create_gist(path.clone(), &ctx);
         let composer = app.github.panel.composer.as_ref().unwrap();
@@ -1606,6 +1609,9 @@ mod tests {
     fn retained_console_gist_uses_bound_secret_composer_without_publishing() {
         let root = tempfile::tempdir().unwrap();
         let mut app = app(root.path());
+        let unrelated = root.path().join("unrelated.py");
+        std::fs::write(&unrelated, "value = 1\n").unwrap();
+        app.open_file(&unrelated);
         app.console_create_gist("retained output π\n".into());
         let composer = app.github.panel.composer.as_ref().unwrap();
         assert_eq!(composer.kind, crate::github_panel::ComposeKind::Gist);

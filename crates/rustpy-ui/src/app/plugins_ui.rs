@@ -1354,14 +1354,14 @@ mod tests {
 
     #[test]
     fn plugin_keymaps_fall_back_to_default_when_gone() {
-        let with = plugins_with(None, Some("Emacs"));
+        let with = plugins_with(None, Some("Plugin Navigation"));
         let without = Contributions::default();
-        assert_eq!(keymap_after_plugin_change("Emacs", &with), None);
+        assert_eq!(keymap_after_plugin_change("Plugin Navigation", &with), None);
         assert_eq!(
-            keymap_after_plugin_change("Emacs", &without).as_deref(),
+            keymap_after_plugin_change("Plugin Navigation", &without).as_deref(),
             Some("Default")
         );
-        for builtin in ["", "Default", "VS Code", "macOS"] {
+        for builtin in std::iter::once("").chain(Keymap::preset_names()) {
             assert_eq!(
                 keymap_after_plugin_change(builtin, &without),
                 None,
