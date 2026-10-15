@@ -84,8 +84,10 @@ impl ChoicePopup {
 /// file name) or its description, by substring or word starts, ignoring case.
 pub(super) fn choice_matches(key: &str, desc: &str, filter: &str) -> bool {
     let filter = filter.trim();
-    super::dialog_workspace::label_matches(key, filter)
-        || super::dialog_workspace::label_matches(desc, filter)
+    // Keep the query ordered and intact: splitting it into independent words
+    // lets "with w" reuse the same "with" in every row's shared description.
+    crate::project_tree::speed_search_matches(key, filter)
+        || crate::project_tree::speed_search_matches(desc, filter)
 }
 
 const DIGITS: [egui::Key; 9] = [

@@ -1429,7 +1429,9 @@ mod tests {
         let big: String = (0..400)
             .map(|i| format!("def f{i}(x):\n    return undefined_{i} + x\n\n\n"))
             .collect();
-        let (db, files) = db_with(&[("big.py", &big), ("small.py", "x = 1\n")]);
+        // Keep the replacement module clean under the enabled default naming
+        // inspection; a lowercase literal binding is now a constant warning.
+        let (db, files) = db_with(&[("big.py", &big), ("small.py", "VALUE = 1\n")]);
         let mut s = AnalysisScheduler::default();
         s.request(&db, files[0].clone(), 1, inputs());
         assert!(s.is_running(&files[0].path, 1));
