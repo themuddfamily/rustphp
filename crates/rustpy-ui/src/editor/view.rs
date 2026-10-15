@@ -1260,6 +1260,10 @@ pub fn show(
             layouts.push(LineLayout { line, galley, origin, map, visual, hints: hint_layout });
         }
 
+        if crate::performance_trace::enabled() {
+            crate::performance_trace::event("viewport", serde_json::json!({"first":first_row,"last":last_row,"laid_out":layouts.len(),"total_rows":rows.len(),"document_lines":state.doc.line_count(),"large_file":state.is_large_file(),"clip_height":viewport.height(),"line_height":line_h}));
+        }
+
         // Boundaries are source positions; folding/wrapping determine their visible rows anew.
         for boundary in &methods {
             if let Some(ll) = layouts.iter().find(|ll| ll.line == boundary.line) {

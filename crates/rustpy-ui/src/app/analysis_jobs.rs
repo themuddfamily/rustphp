@@ -405,6 +405,7 @@ struct CacheKey {
 }
 
 struct Job {
+    measurement: u64,
     path: PathBuf,
     /// Document version the result is for (moved along when an edit is
     /// undone while the run for that content is still going).
@@ -466,6 +467,7 @@ impl AnalysisScheduler {
     /// Stops the run in flight.
     pub fn cancel(&mut self) {
         if let Some(job) = self.job.take() {
+            crate::performance_trace::event("analysis_cancel", serde_json::json!({"id":job.measurement}));
             job.handle.cancel();
         }
     }
@@ -512,6 +514,7 @@ impl AnalysisScheduler {
         };
         if let Some(hit) = self.cache.get(&key) {
             self.cache_hits += 1;
+            crate::performance_trace::event("analysis_cache_hit", serde_json::json!({"hits":self.cache_hits}));
             self.cancel_obsolete(&file.path, version);
             return Request::Cached(hit);
         }
@@ -538,13 +541,18 @@ impl AnalysisScheduler {
         inputs.inspections.editorconfig = Some(Arc::new(key.editorconfig.clone()));
         let db = analysis.clone();
         let path = file.path.clone();
+        let measurement = crate::performance_trace::next_id();
         let handle = TaskManager::global()
             .task(format!("Analyzing {name}"))
             .hidden()
             .spawn(move |progress| {
-                analyze_file(&db, &file, &inputs, progress.token()).map_err(TaskError::from)
+                crate::performance_trace::event("analysis_start", serde_json::json!({"id":measurement,"cancelled":progress.token().is_cancelled()}));
+                let result = analyze_file(&db, &file, &inputs, progress.token()).map_err(TaskError::from);
+                crate::performance_trace::event("analysis_end", serde_json::json!({"id":measurement,"cancelled":progress.token().is_cancelled()}));
+                result
             });
         self.job = Some(Job {
+            measurement,
             path,
             version,
             key,

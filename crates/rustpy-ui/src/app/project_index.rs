@@ -226,6 +226,7 @@ impl IdeApp {
     /// system without change events): changes there go unnoticed, so the cached
     /// list is not trusted for project-wide features. Reported once.
     pub(super) fn note_unwatched(&mut self, dir: &Path, error: &str) {
+        crate::performance_trace::event("watcher_unavailable", serde_json::json!({"path":dir,"error":error}));
         log::warn!("cannot watch {}: {error}", dir.display());
         if self.project_index.unwatched.iter().any(|d| d == dir) {
             return;

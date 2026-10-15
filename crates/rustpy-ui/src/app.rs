@@ -2896,6 +2896,7 @@ impl IdeApp {
     }
 
     fn open_completion(&mut self, explicit: bool) {
+        crate::performance_trace::completion_requested();
         if self.open_remote_completion(explicit) { return; }
         if self.web_completion(explicit){return;}
         if self.open_plugin_completion(explicit){return;}
@@ -5782,6 +5783,7 @@ impl IdeApp {
                     self.symbol_indexes.rebuild_library();
                     self.reindex();
                     self.refresh_project_files();
+                    crate::performance_trace::event("caches_invalidated", serde_json::json!({"analysis_replaced":true,"index_rebuild_requested":true}));
                     self.set_status(
                         "Caches invalidated: analysis rebuilt, symbol indexes rebuilding",
                     );
@@ -8438,6 +8440,7 @@ impl IdeApp {
     }
 
     fn draw_completion(&mut self, ui: &mut egui::Ui, caret: Rect) {
+        crate::performance_trace::completion_drawn(self.completion.items.len());
         let theme = self.theme.clone();
         let items = &self.completion.items;
         let selected = self.completion.selected;
@@ -10995,6 +10998,13 @@ impl eframe::App for IdeApp {
         self.clipboard_shortcuts.normalize(raw_input);
         if !self.coordinated_quit_active() && !self.coordinated_quit_committed { self.plugin_modal_input(ctx, raw_input); }
         self.save_synchronization.note_input(raw_input);
+        if self.editor_keyboard() {
+            if let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) {
+                if ctx.memory(|memory| memory.has_focus(tab.view.id)) {
+                    crate::performance_trace::input(raw_input, tab.state.doc.line_count(), tab.state.is_large_file());
+                }
+            }
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

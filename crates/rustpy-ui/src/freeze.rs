@@ -172,6 +172,7 @@ impl FreezeDetector {
         let s = &self.shared;
         s.frame_start.store(0, Ordering::Release);
         let duration = started.elapsed();
+        crate::performance_trace::frame(duration, had_input);
         if had_input {
             if let Some(summary) = s.stats.lock().record(
                 duration.as_millis().min(u32::MAX as u128) as u32,

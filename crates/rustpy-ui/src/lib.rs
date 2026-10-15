@@ -45,6 +45,7 @@ pub mod history_store;
 pub mod http_panel;
 pub mod i18n;
 pub mod input_script;
+mod performance_trace;
 pub mod launch;
 pub mod learn_panel;
 pub mod macos_open;

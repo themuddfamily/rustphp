@@ -324,9 +324,11 @@ impl IdeApp {
             self.project.as_ref().and_then(|p| p.interpreter.as_ref()),
         );
         self.symbol_indexes.maintain();
+        crate::performance_trace::mode(self.settings.power_save_mode, self.symbol_indexes.busy());
         self.symbol_indexes.poll();
         // Cheap: the snapshot only shares what the index jobs computed.
         let snapshot = self.symbol_indexes.snapshot();
+        crate::performance_trace::index(self.symbol_indexes.busy(), snapshot.project_files.as_ref().map_or(0, |files| files.len()), snapshot.generation);
         let current = &self.everywhere.index;
         if snapshot.generation != current.generation
             || snapshot.library_pending != current.library_pending

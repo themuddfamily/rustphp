@@ -130,6 +130,7 @@ impl IdeApp {
         }) {
             Ok(mut watcher) => match watcher.watch(root, notify::RecursiveMode::Recursive) {
                 Ok(()) => {
+                    crate::performance_trace::event("watcher_ready", serde_json::json!({"recursive":true}));
                     self.fs_watcher = Some(watcher);
                     self.fs_events = Some(rx);
                 }
@@ -159,6 +160,7 @@ impl IdeApp {
                         rescan = true;
                     }
                     Ok(event) => {
+                        crate::performance_trace::event("watcher_event", serde_json::json!({"paths":event.paths,"rescan":event.need_rescan()}));
                         let history_kind = match event.kind {
                             notify::EventKind::Create(_) => {
                                 Some(crate::history_store::EventKind::Created)
