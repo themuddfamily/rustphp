@@ -191,6 +191,10 @@ impl IdeApp {
             self.set_status(problem);
             return;
         }
+        if self.launch_configuration_type(&cfg,mode) { return; }
+        let cfg = if let Some(spec)=&cfg.type_options {
+            match spec.materialize(&cfg) { Ok(config)=>config,Err(error)=>{self.set_status(error);return;} }
+        } else {cfg};
         if let Some(id) = replaces {
             if let Some(old) = self
                 .run_panel

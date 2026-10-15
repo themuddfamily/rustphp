@@ -1,9 +1,9 @@
 //! Debug Adapter Protocol transport: `Content-Length` framed JSON over TCP.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
@@ -42,6 +42,8 @@ pub struct DapClient {
     connected: Arc<AtomicBool>,
     /// Set when the client is dropped: stops connection attempts.
     closed: Arc<AtomicBool>,
+    listener: Arc<Mutex<Option<TcpListener>>>,
+    socket: Arc<Mutex<Option<TcpStream>>>,
 }
 
 impl DapClient {
@@ -49,6 +51,24 @@ impl DapClient {
     /// returns at once: the caller (the UI thread) never waits for the adapter
     /// to come up. A failure arrives as [`Message::ConnectFailed`].
     pub fn connect(addr: &str, timeout: Duration) -> anyhow::Result<DapClient> {
+        Self::transport(addr, timeout, None)
+    }
+    /// Accept a pydevd peer configured with protocol='dap'. The socket and
+    /// cancellation flag remain owned by the same DAP transport as connections.
+    pub fn listen(addr: &str, timeout: Duration) -> anyhow::Result<Self> {
+        let listener = TcpListener::bind(addr)?;
+        listener.set_nonblocking(true)?;
+        Self::transport(addr, timeout, Some(listener))
+    }
+    fn transport(
+        addr: &str,
+        timeout: Duration,
+        listener: Option<TcpListener>,
+    ) -> anyhow::Result<Self> {
+        let listener = Arc::new(Mutex::new(listener));
+        let socket = Arc::new(Mutex::new(None::<TcpStream>));
+        let peer_listener = listener.clone();
+        let peer_socket = socket.clone();
         let (in_tx, incoming) = unbounded();
         let (outgoing, out_rx) = unbounded::<Vec<u8>>();
         let connected = Arc::new(AtomicBool::new(false));
@@ -57,13 +77,32 @@ impl DapClient {
         std::thread::Builder::new()
             .name("dap-connect".into())
             .spawn(move || {
-                let stream = match connect_until(&addr, timeout, &stop) {
+                let accepting = peer_listener
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .is_some();
+                let connection = if accepting {
+                    accept_until(peer_listener, timeout, &stop)
+                } else {
+                    connect_until(&addr, timeout, &stop)
+                };
+                let stream = match connection {
                     Ok(s) => s,
                     Err(e) => {
                         let _ = in_tx.send(Message::ConnectFailed(e));
                         return;
                     }
                 };
+                {
+                    let mut owned = peer_socket
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if stop.load(Ordering::SeqCst) {
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        return;
+                    }
+                    *owned = stream.try_clone().ok();
+                }
                 let mut writer = match stream.try_clone() {
                     Ok(w) => w,
                     Err(e) => {
@@ -93,6 +132,8 @@ impl DapClient {
             incoming,
             connected,
             closed,
+            listener,
+            socket,
         })
     }
 
@@ -137,11 +178,59 @@ impl DapClient {
 impl Drop for DapClient {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.listener
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(socket) = self
+            .socket
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+        {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 
 /// Connects to `addr`, retrying while the adapter starts, until `timeout`
 /// elapses or `closed` is set.
+fn accept_until(
+    listener: Arc<Mutex<Option<TcpListener>>>,
+    timeout: Duration,
+    closed: &AtomicBool,
+) -> Result<TcpStream, String> {
+    let start = Instant::now();
+    loop {
+        if closed.load(Ordering::SeqCst) {
+            return Err("Stopped waiting for pydevd connection".into());
+        }
+        let result = {
+            let guard = listener.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(listener) = guard.as_ref() else {
+                return Err("Stopped waiting for pydevd connection".into());
+            };
+            listener.accept()
+        };
+        match result {
+            Ok((stream, _)) => {
+                listener
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take();
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(format!("Cannot accept pydevd connection: {error}")),
+        }
+        if start.elapsed() > timeout {
+            return Err("Timed out waiting for pydevd connection".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn connect_until(addr: &str, timeout: Duration, closed: &AtomicBool) -> Result<TcpStream, String> {
     let start = Instant::now();
     loop {
@@ -336,5 +425,74 @@ mod tests {
             Ok(Message::ConnectFailed(e)) => assert!(e.contains("stopped connecting"), "{e}"),
             other => panic!("still connecting: {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod reverse_peer_tests {
+    use super::*;
+    #[test]
+    fn reverse_pydevd_connection_uses_real_dap_framing() {
+        let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reservation.local_addr().unwrap();
+        drop(reservation);
+        let mut client = DapClient::listen(&address.to_string(), Duration::from_secs(5)).unwrap();
+        let sequence = client
+            .request("initialize", json!({"adapterID":"pydevd"}))
+            .unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut socket = TcpStream::connect(address).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            let length: usize = header
+                .trim()
+                .strip_prefix("Content-Length: ")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut blank = String::new();
+            reader.read_line(&mut blank).unwrap();
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).unwrap();
+            let request: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(request["command"], "initialize");
+            assert_eq!(request["arguments"]["adapterID"], "pydevd");
+            let response=json!({"seq":1,"type":"response","request_seq":sequence,"success":true,"command":"initialize","body":{}}).to_string();
+            write!(
+                socket,
+                "Content-Length: {}\r\n\r\n{}",
+                response.len(),
+                response
+            )
+            .unwrap();
+        });
+        let response = client
+            .incoming
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert!(
+            matches!(response,Message::Response{request_seq,success:true,..}if request_seq==sequence)
+        );
+        peer.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod reverse_listener_ownership_tests {
+    use super::*;
+    #[test]
+    fn dropping_pending_listener_releases_its_port_synchronously() {
+        let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+        let listener = DapClient::listen(&address.to_string(), Duration::from_secs(30)).unwrap();
+        drop(listener);
+        let rebound =
+            TcpListener::bind(address).expect("cancelled reverse debugger must release port");
+        drop(rebound);
     }
 }

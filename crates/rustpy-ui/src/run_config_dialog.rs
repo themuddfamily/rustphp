@@ -13,6 +13,7 @@ use rustpy_project::{Interpreter, RunConfig, RunConfigKind, RunConfigStore};
 
 use crate::theme::UiTheme;
 mod workflow_form;
+use rustpy_project::configuration_types::{ConfigurationType, TargetKind};
 
 /// What the dialog asks the application to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +38,7 @@ pub enum NewKind {
     Unittest,
     Doctest,
     Shell,
+    Typed(ConfigurationType),
 }
 
 impl NewKind {
@@ -55,6 +57,7 @@ impl NewKind {
             NewKind::Unittest => "unittest",
             NewKind::Doctest => "Doctests",
             NewKind::Shell => "Shell Script",
+            NewKind::Typed(kind) => kind.label(),
         }
     }
 }
@@ -65,6 +68,9 @@ fn names(store: &RunConfigStore) -> Vec<&str> {
 
 /// A new permanent configuration of `kind` with a unique name.
 pub fn new_config(kind: NewKind, store: &RunConfigStore, root: &Path) -> RunConfig {
+    if let NewKind::Typed(kind) = kind {
+        return rustpy_project::configuration_types::new_config(kind, root, &names(store));
+    }
     let (base, kind_value, parameters) = match kind {
         NewKind::Python => (
             "Unnamed",
@@ -95,6 +101,7 @@ pub fn new_config(kind: NewKind, store: &RunConfigStore, root: &Path) -> RunConf
             },
             "-v".to_string(),
         ),
+        NewKind::Typed(_) => unreachable!(),
         NewKind::Shell => (
             "Shell Script",
             RunConfigKind::ShellScript {
@@ -137,6 +144,9 @@ pub fn validate(cfg: &RunConfig, store: &RunConfigStore, root: &Path) -> Option<
     }
     if store.configs.iter().filter(|c| c.name == cfg.name).count() > 1 {
         return Some(format!("Another configuration is named '{}'", cfg.name));
+    }
+    if let Some(spec) = &cfg.type_options {
+        return spec.validate().err().or_else(|| cfg.input_problem(root));
     }
     match &cfg.kind {
         RunConfigKind::Python { script } if script.as_os_str().is_empty() => {
@@ -199,7 +209,10 @@ pub fn show(
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.menu_button("+ Add", |ui| {
-                    for kind in NewKind::ALL {
+                    for kind in ConfigurationType::ALL
+                        .iter()
+                        .map(|kind| NewKind::Typed(*kind))
+                    {
                         if ui.button(kind.label()).clicked() {
                             let cfg = new_config(kind, store, input.root);
                             store.selected = Some(cfg.name.clone());
@@ -373,7 +386,8 @@ fn form(
     other_names: &[String],
     input: &DialogInput,
 ) -> bool {
-    let mut changed = false;
+    let mut changed = typed_form(ui, cfg);
+    let typed = cfg.type_options.is_some();
     let is_test = matches!(
         cfg.kind,
         RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. }
@@ -397,7 +411,7 @@ fn form(
             }
         });
         ui.end_row();
-        match &mut cfg.kind {
+        if !typed { match &mut cfg.kind {
             RunConfigKind::Python { .. } | RunConfigKind::PythonModule { .. } => {
                 let module = matches!(cfg.kind, RunConfigKind::PythonModule { .. });
                 let mut choice = module;
@@ -448,6 +462,7 @@ fn form(
                 ui.end_row();
             }
         }
+        } // type-specific targets are edited above.
         ui.label(if is_test { "Additional arguments:" } else { "Parameters:" });
         changed |= ui.add(egui::TextEdit::singleline(&mut cfg.parameters).desired_width(FIELD_WIDTH).hint_text("$FilePath$, $FileDir$, $ProjectFileDir$ and $Prompt$ are expanded")).changed();
         ui.end_row();
@@ -548,6 +563,15 @@ fn form(
         if !is_test {
             ui.label("Execution:");
             ui.vertical(|ui| {
+                changed |= ui.checkbox(&mut cfg.show_console_on_stdout, "Show console on stdout").changed();
+                changed |= ui.checkbox(&mut cfg.show_console_on_stderr, "Show console on stderr").changed();
+                ui.horizontal(|ui| {
+                    ui.label("Output encoding:");
+                    egui::ComboBox::from_id_salt("console_encoding").selected_text(&cfg.console_encoding).show_ui(ui,|ui|{ for encoding in ["utf-8","ascii","latin-1","windows-1252","utf-16le","utf-16be"] {changed |= ui.selectable_value(&mut cfg.console_encoding,encoding.into(),encoding).changed();} });
+                    let mut override_buffer=cfg.console_buffer_kib.is_some();
+                    if ui.checkbox(&mut override_buffer,"Override buffer (KiB)").changed(){cfg.console_buffer_kib=override_buffer.then_some(1024);changed=true;}
+                    if let Some(buffer)=&mut cfg.console_buffer_kib {changed |= ui.add(egui::DragValue::new(buffer).range(1..=1_048_576)).changed();}
+                });
                 changed |= ui.checkbox(&mut cfg.emulate_terminal, "Emulate terminal in output console").on_hover_text("Run in a terminal tab (colors, cursor control, interactive input)").changed();
                 if matches!(cfg.kind, RunConfigKind::Python { .. }) {
                     changed |= ui.checkbox(&mut cfg.run_with_console, "Run with Python Console").on_hover_text("Run the script in the Python Console and keep its variables").changed();
@@ -691,4 +715,203 @@ mod tests {
             None
         );
     }
+}
+
+/// The type-specific editor is intentionally separate from shared launch options.
+fn typed_form(ui: &mut egui::Ui, cfg: &mut RunConfig) -> bool {
+    let Some(spec) = &mut cfg.type_options else {
+        return false;
+    };
+    let mut changed = false;
+    ui.heading(spec.label());
+    egui::Grid::new("configuration_type_options")
+        .num_columns(2)
+        .show(ui, |ui| {
+            let mut field = |ui: &mut egui::Ui, label: &str, text: &mut String| {
+                ui.label(label);
+                changed |= ui.text_edit_singleline(text).changed();
+                ui.end_row();
+            };
+            field(ui, "Target / script / module", &mut spec.target);
+            field(ui, "Member / task / builder", &mut spec.member);
+            if spec.kind.is_test() {
+                field(ui, "Keywords / name filter", &mut spec.keywords);
+            }
+            if matches!(
+                spec.kind,
+                ConfigurationType::Docker | ConfigurationType::DockerImage
+            ) {
+                field(ui, "Image name / tag", &mut spec.image);
+            }
+            if spec.kind == ConfigurationType::DockerCompose {
+                field(ui, "Compose service (blank: all)", &mut spec.service);
+            }
+            if spec.kind == ConfigurationType::Conda {
+                field(ui, "Conda environment name", &mut spec.environment);
+            }
+            if matches!(
+                spec.kind,
+                ConfigurationType::AppEngine
+                    | ConfigurationType::Docker
+                    | ConfigurationType::DockerCompose
+                    | ConfigurationType::DockerImage
+                    | ConfigurationType::Npm
+                    | ConfigurationType::Node
+                    | ConfigurationType::Conda
+            ) {
+                let mut path = spec.executable.display().to_string();
+                ui.label("Executable override (blank: PATH)");
+                if ui.text_edit_singleline(&mut path).changed() {
+                    spec.executable = path.into();
+                    changed = true;
+                }
+                ui.end_row();
+            }
+            let mut args = rustpy_project::configuration_types::quote_arguments(&spec.arguments);
+            ui.label("Type arguments");
+            if ui.text_edit_singleline(&mut args).changed() {
+                spec.arguments = RunConfig::split_args(&args);
+                changed = true;
+            }
+            ui.end_row();
+            if spec.kind.is_test() {
+                ui.label("Target kind");
+                egui::ComboBox::from_id_salt("test_target_kind")
+                    .selected_text(format!("{:?}", spec.target_kind))
+                    .show_ui(ui, |ui| {
+                        for kind in [
+                            TargetKind::Custom,
+                            TargetKind::Script,
+                            TargetKind::Module,
+                            TargetKind::Class,
+                            TargetKind::Method,
+                            TargetKind::Function,
+                        ] {
+                            changed |= ui
+                                .selectable_value(&mut spec.target_kind, kind, format!("{kind:?}"))
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+            }
+            if spec.kind == ConfigurationType::Compound {
+                let mut children = spec.configurations.join("\n");
+                ui.label("Configuration names (one per line)");
+                if ui.text_edit_multiline(&mut children).changed() {
+                    spec.configurations = children
+                        .lines()
+                        .filter(|line| !line.trim().is_empty())
+                        .map(|line| line.trim().to_string())
+                        .collect();
+                    changed = true;
+                }
+                ui.end_row();
+            }
+            if matches!(
+                spec.kind,
+                ConfigurationType::PythonDebugServer
+                    | ConfigurationType::JavaScriptDebug
+                    | ConfigurationType::AttachProcess
+            ) {
+                if spec.kind==ConfigurationType::PythonDebugServer {
+                ui.label("Host");
+                changed |= ui.text_edit_singleline(&mut spec.host).changed();
+                ui.end_row();
+                ui.label("Port");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut spec.port).range(1..=65535))
+                    .changed();
+                ui.end_row();
+                if spec.kind==ConfigurationType::PythonDebugServer {
+                ui.label("pydevd DAP protocol");changed |= ui.checkbox(&mut spec.pydevd,"Accept pydevd.settrace(protocol='dap')").changed();ui.end_row();
+                if ui.button("Copy remote setup snippet").clicked() {
+                    let host=serde_json::to_string(&spec.host).unwrap_or_default();
+                    let snippet=if spec.pydevd {format!("import debugpy._vendored.force_pydevd\nimport pydevd\npydevd.settrace({host}, port={}, protocol='dap', suspend=False)\n",spec.port)}else if spec.listen{format!("import debugpy\ndebugpy.connect(({host}, {}))\ndebugpy.wait_for_client()\n",spec.port)}else{format!("import debugpy\ndebugpy.listen(({host}, {}))\ndebugpy.wait_for_client()\n",spec.port)};
+                    ui.ctx().copy_text(snippet);
+                }
+                ui.end_row();
+            }
+            ui.label("Listen for remote connection");
+                changed |= ui.checkbox(&mut spec.listen, "").changed();
+                ui.end_row();
+                }
+                ui.label("Path mappings (local = remote)");
+                let mut mappings = spec
+                    .path_mappings
+                    .iter()
+                    .map(|(local, remote)| format!("{local}={remote}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if ui.text_edit_multiline(&mut mappings).changed() {
+                    spec.path_mappings = mappings
+                        .lines()
+                        .filter_map(|line| line.split_once('='))
+                        .map(|(a, b)| (a.trim().into(), b.trim().into()))
+                        .collect();
+                    changed = true;
+                }
+                ui.end_row();
+            }
+            if spec.kind == ConfigurationType::AttachProcess {
+                ui.label("Process ID");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut spec.process_id).range(1..=u32::MAX))
+                    .changed();
+                ui.end_row();
+            }
+            if spec.kind == ConfigurationType::JavaScriptDebug {
+                let mut executable = spec.executable.display().to_string();
+                ui.label("DAP adapter executable");
+                if ui.text_edit_singleline(&mut executable).changed() {
+                    spec.executable = executable.into();
+                    changed = true;
+                }
+                ui.end_row();
+                let mut arguments =
+                    rustpy_project::configuration_types::quote_arguments(&spec.adapter_arguments);
+                ui.label("Adapter arguments ($Port$ replaced)");
+                if ui.text_edit_singleline(&mut arguments).changed() {
+                    spec.adapter_arguments = RunConfig::split_args(&arguments);
+                    changed = true;
+                }
+                ui.end_row();
+                ui.label("DAP request");
+                egui::ComboBox::from_id_salt("dap_request")
+                    .selected_text(&spec.debug_request)
+                    .show_ui(ui, |ui| {
+                        changed |= ui
+                            .selectable_value(&mut spec.debug_request, "launch".into(), "launch")
+                            .changed();
+                        changed |= ui
+                            .selectable_value(&mut spec.debug_request, "attach".into(), "attach")
+                            .changed();
+                    });
+                ui.end_row();
+                let mut json =
+                    serde_json::to_string_pretty(&spec.debug_options).unwrap_or_default();
+                ui.label("DAP launch / attach options");
+                if ui.text_edit_multiline(&mut json).changed() {
+                    if let Ok(value) = serde_json::from_str(&json) {
+                        spec.debug_options = value;
+                        changed = true;
+                    }
+                }
+                ui.end_row();
+            }
+            if spec.kind == ConfigurationType::HttpRequest {
+                ui.label("Request line (zero based)");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut spec.request_line))
+                    .changed();
+                ui.end_row();
+            }
+        });
+    let options = spec.clone();
+    if changed {
+        if let Ok(lowered) = options.materialize(cfg) {
+            cfg.kind = lowered.kind;
+            cfg.run_with_console = lowered.run_with_console;
+        }
+    }
+    changed
 }

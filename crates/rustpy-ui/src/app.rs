@@ -51,6 +51,7 @@ mod completion_ui;
 #[cfg(test)]
 mod console_accessibility_tests;
 mod console_exec;
+mod configuration_types_ui;
 mod conversion_ui;
 mod copy_reference_paths;
 mod copyright_ui;

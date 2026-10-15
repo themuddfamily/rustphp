@@ -237,12 +237,53 @@ impl DebugSession {
             address.is_loopback() && port != 0,
             "Console debugger endpoint must be loopback with a nonzero port"
         );
+        Self::attach_adapter(host, port, options, breakpoints, "debugpy")
+    }
+
+    /// Attach to a DAP adapter, including remote debugpy and configured JS
+    /// adapters. The adapter owns any injection; disconnect never kills the
+    /// externally owned debuggee. Connection retries happen on the DAP worker.
+    pub fn attach_adapter(
+        host: &str,
+        port: u16,
+        options: DebugOptions,
+        breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
+        adapter_id: &str,
+    ) -> anyhow::Result<Self> {
+        Self::attach_transport(host, port, options, breakpoints, adapter_id, false)
+    }
+    pub fn listen_pydevd(
+        host: &str,
+        port: u16,
+        options: DebugOptions,
+        breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
+    ) -> anyhow::Result<Self> {
+        Self::attach_transport(host, port, options, breakpoints, "pydevd", true)
+    }
+    fn attach_transport(
+        host: &str,
+        port: u16,
+        options: DebugOptions,
+        breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
+        adapter_id: &str,
+        listen: bool,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            !host.trim().is_empty() && port != 0,
+            "Specify adapter host and nonzero port"
+        );
         let lease = DebugPortLease::claim(port)?;
-        let mut client = DapClient::connect(
-            &std::net::SocketAddr::new(address, port).to_string(),
-            Duration::from_secs(20),
-        )?;
-        let seq = client.request("initialize", json!({"clientID":"rustpy", "clientName":"RustPy", "adapterID":"debugpy", "pathFormat":"path", "linesStartAt1":true, "columnsStartAt1":true, "supportsVariableType":true, "supportsVariablePaging":false, "supportsRunInTerminalRequest":false}))?;
+        let address = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        let mut client = if listen {
+            DapClient::listen(&address, Duration::from_secs(86_400))?
+        } else {
+            DapClient::connect(&address, Duration::from_secs(20))?
+        };
+        let seq = client.request("initialize", json!({"clientID":"rustpy", "clientName":"RustPy", "adapterID":adapter_id, "pathFormat":"path", "linesStartAt1":true, "columnsStartAt1":true, "supportsVariableType":true, "supportsVariablePaging":false, "supportsRunInTerminalRequest":false}))?;
         let (_, rx) = unbounded();
         let mut pending = HashMap::new();
         pending.insert(seq, Pending::Initialize);
@@ -681,6 +722,16 @@ impl DebugSession {
 
     fn handle_event(&mut self, event: &str, body: Value) {
         match event {
+            "debugpyWaitingForServer" => {
+                self.output.push(OutputChunk {
+                    kind: OutputKind::System,
+                    text: format!(
+                        "Waiting for remote Python connection at {}:{}\n",
+                        body["host"].as_str().unwrap_or(""),
+                        body["port"]
+                    ),
+                });
+            }
             "initialized" => {
                 self.initialized = true;
                 self.send_all_breakpoints();
@@ -855,8 +906,57 @@ impl DebugSession {
                     .map(|(p, _)| p.clone())
                     .collect();
                 files.sort();
-                let args = self.options.attach_args(&files);
-                self.request("attach", args, Pending::Attach);
+                let mut args = self.options.attach_args(&files);
+                let mut request = "attach".to_string();
+                if let Some(spec) = &self.config.type_options {
+                    use rustpy_project::configuration_types::ConfigurationType;
+                    match spec.kind {
+                        ConfigurationType::PythonDebugServer => {
+                            if spec.listen && !spec.pydevd {
+                                args["listen"] = json!({"host":spec.host,"port":spec.port});
+                            }
+                        }
+                        ConfigurationType::AttachProcess => {
+                            args["processId"] = json!(spec.process_id);
+                        }
+                        ConfigurationType::JavaScriptDebug => {
+                            request = spec.debug_request.clone();
+                            args = spec.debug_options.clone();
+                            if !spec.target.is_empty() {
+                                let target = PathBuf::from(&spec.target);
+                                let target = if target.is_absolute() {
+                                    target
+                                } else {
+                                    self.config
+                                        .working_dir
+                                        .clone()
+                                        .unwrap_or_default()
+                                        .join(target)
+                                };
+                                args.as_object_mut()
+                                    .unwrap()
+                                    .entry("program")
+                                    .or_insert(json!(target));
+                            }
+                            if let Some(cwd) = &self.config.working_dir {
+                                args.as_object_mut()
+                                    .unwrap()
+                                    .entry("cwd")
+                                    .or_insert(json!(cwd));
+                            }
+                        }
+                        _ => {}
+                    }
+                    if !spec.path_mappings.is_empty() {
+                        args["pathMappings"] = spec
+                            .path_mappings
+                            .iter()
+                            .map(|(local, remote)| json!({"localRoot":local,"remoteRoot":remote}))
+                            .collect::<Vec<_>>()
+                            .into();
+                    }
+                }
+                self.request(&request, args, Pending::Attach);
             }
             Pending::Attach => {
                 self.state = DebugState::Running;
@@ -1282,7 +1382,21 @@ impl DebugSession {
     }
 
     fn send_exception_breakpoints(&mut self) {
-        let args = self.exceptions.to_dap(self.muted);
+        let args = if self.is_javascript_adapter() {
+            let filters = if self.muted {
+                json!([])
+            } else {
+                self.config
+                    .type_options
+                    .as_ref()
+                    .and_then(|spec| spec.debug_options.get("exceptionFilters"))
+                    .cloned()
+                    .unwrap_or_else(|| json!(["uncaught"]))
+            };
+            json!({"filters":filters})
+        } else {
+            self.exceptions.to_dap(self.muted)
+        };
         self.request(
             "setExceptionBreakpoints",
             args,
@@ -1569,6 +1683,11 @@ impl DebugSession {
     /// Uses a console adapter's wire expression while retaining the user's
     /// original input in the shared DAP evaluation log.
     pub fn evaluate_console_expression(&mut self, expr: &str, wire_expression: &str) {
+        let wire_expression = if self.is_javascript_adapter() {
+            expr
+        } else {
+            wire_expression
+        };
         let fid = self.frames.get(self.selected_frame).map(|f| f.id);
         let mut args = json!({ "expression": wire_expression, "context": "repl" });
         if let Some(f) = fid {
@@ -1632,7 +1751,16 @@ impl DebugSession {
     /// Encoding used by this debugpy session for completion and frame columns.
     /// debugpy/pydevd uses scalar indices rather than the DAP UTF-16 contract.
     pub fn column_encoding(&self) -> ColumnEncoding {
-        ColumnEncoding::DebugpyScalar
+        if self.is_javascript_adapter() {
+            ColumnEncoding::Utf16
+        } else {
+            ColumnEncoding::DebugpyScalar
+        }
+    }
+    fn is_javascript_adapter(&self) -> bool {
+        self.config.type_options.as_ref().is_some_and(|spec| {
+            spec.kind == rustpy_project::configuration_types::ConfigurationType::JavaScriptDebug
+        })
     }
 
     /// Asks for debug console completions of `text` with a UTF-8 byte cursor;
@@ -1754,7 +1882,7 @@ impl DebugSession {
         } else {
             self.request(
                 "disconnect",
-                json!({ "terminateDebuggee": self.child.is_some() }),
+                json!({ "terminateDebuggee": self.child.is_some() || self.config.type_options.as_ref().is_some_and(|spec|spec.kind==rustpy_project::configuration_types::ConfigurationType::JavaScriptDebug && spec.debug_request=="launch") }),
                 Pending::Disconnect,
             );
             std::thread::sleep(Duration::from_millis(100));
