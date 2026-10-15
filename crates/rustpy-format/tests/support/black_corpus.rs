@@ -79,13 +79,12 @@ pub fn fixture(text: &str) -> (Vec<String>, String, String) {
     let mut output = String::new();
     let mut after = false;
     for line in text.split_inclusive('\n') {
-        if input.is_empty()
-            && !after
-            && let Some(raw) = line.strip_prefix("# flags: ")
-        {
-            flags.extend(raw.split_whitespace().map(str::to_owned));
-            if !raw.contains("--line-ranges") {
-                continue;
+        if input.is_empty() && !after {
+            if let Some(raw) = line.strip_prefix("# flags: ") {
+                flags.extend(raw.split_whitespace().map(str::to_owned));
+                if !raw.contains("--line-ranges") {
+                    continue;
+                }
             }
         }
         if line.trim_end() == "# output" {
