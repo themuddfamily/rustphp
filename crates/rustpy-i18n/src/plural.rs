@@ -126,7 +126,7 @@ pub(crate) enum PluralRules {
 
 impl PluralRules {
     pub(crate) fn category(self, i: u128) -> PluralCategory {
-        let millions = i != 0 && i % 1_000_000 == 0;
+        let millions = i != 0 && i.is_multiple_of(1_000_000);
         match self {
             Self::Invariant => PluralCategory::Other,
             Self::OneOther if i == 1 => PluralCategory::One,

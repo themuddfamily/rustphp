@@ -32,7 +32,9 @@ pub(crate) fn read_face_names(path: &Path) -> io::Result<Vec<FaceNames>> {
             let count = u32_at(&header, 8).min(MAX_FACES);
             let table = read_at(&mut file, 12, 4 * count as usize)?;
             table
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|c| u64::from(u32_at(c, 0)))
                 .collect()
         }
@@ -49,7 +51,7 @@ fn face_names(file: &mut File, offset: u64) -> io::Result<FaceNames> {
     let header = read_at(file, offset, 12)?;
     let tables = usize::from(u16_at(&header, 4)).min(MAX_TABLES);
     let records = read_at(file, offset + 12, 16 * tables)?;
-    let Some(record) = records.chunks_exact(16).find(|r| &r[..4] == b"name") else {
+    let Some(record) = records.as_chunks::<16>().0.iter().find(|r| &r[..4] == b"name") else {
         return Ok(FaceNames::default());
     };
     let length = (u32_at(record, 12) as usize).min(MAX_NAME_TABLE);
@@ -66,7 +68,9 @@ pub(crate) fn parse_name_table(table: &[u8]) -> FaceNames {
     for record in table
         .get(6..)
         .unwrap_or_default()
-        .chunks_exact(12)
+        .as_chunks::<12>()
+        .0
+        .iter()
         .take(count)
     {
         let (platform, encoding, name_id) =
@@ -78,7 +82,9 @@ pub(crate) fn parse_name_table(table: &[u8]) -> FaceNames {
         let text = match (platform, encoding) {
             (0, _) | (3, 0 | 1 | 10) => {
                 let units: Vec<u16> = bytes
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|c| u16::from_be_bytes([c[0], c[1]]))
                     .collect();
                 String::from_utf16_lossy(&units)
