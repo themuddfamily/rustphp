@@ -1,6 +1,55 @@
 //! Shared Run/Services console actions and retained-output exports.
 use super::*;
+#[derive(Default)]
+pub(super) struct State {
+    export: Option<Export>,
+}
+struct Export {
+    text: String,
+    path: String,
+    error: Option<String>,
+}
 impl IdeApp {
+    pub(super) fn run_console_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut export) = self.run_console_state.export.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut save = false;
+        egui::Window::new("Export Run Console")
+            .id(egui::Id::new("export-run-console"))
+            .collapsible(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("Save console output to:");
+                ui.add(egui::TextEdit::singleline(&mut export.path).desired_width(480.0));
+                if let Some(error) = &export.error {
+                    ui.colored_label(self.theme.warning, error);
+                }
+                if ui
+                    .add_enabled(
+                        !export.path.trim().is_empty(),
+                        egui::Button::new("Save output"),
+                    )
+                    .clicked()
+                {
+                    save = true;
+                }
+            });
+        if save {
+            let path = PathBuf::from(export.path.trim());
+            match std::fs::write(&path, &export.text) {
+                Ok(()) => {
+                    self.set_status(format!("Console exported to {}", path.display()));
+                    open = false;
+                }
+                Err(error) => export.error = Some(error.to_string()),
+            }
+        }
+        if open {
+            self.run_console_state.export = Some(export);
+        }
+    }
     pub(super) fn handle_run_panel_event(&mut self, event: RunPanelEvent) {
         match event {
             RunPanelEvent::Rerun(id) => self.rerun_session(id),
@@ -70,20 +119,16 @@ impl IdeApp {
             RunPanelEvent::Hide => self.bottom = None,
             RunPanelEvent::Export(id) => {
                 if let Some(text) = self.run_panel.retained_text(id) {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name("console-output.txt")
-                        .add_filter("Text", &["txt", "log"])
-                        .save_file()
-                    {
-                        match std::fs::write(&path, text) {
-                            Ok(()) => {
-                                self.set_status(format!("Console exported to {}", path.display()))
-                            }
-                            Err(error) => {
-                                self.set_status(format!("Cannot export console: {error}"))
-                            }
-                        }
-                    }
+                    let path = self
+                        .project
+                        .as_ref()
+                        .map(|project| project.root.join(format!("console-{id}.txt")))
+                        .unwrap_or_else(|| PathBuf::from(format!("console-{id}.txt")));
+                    self.run_console_state.export = Some(Export {
+                        text,
+                        path: path.display().to_string(),
+                        error: None,
+                    });
                 }
             }
             RunPanelEvent::Gist(id) => {

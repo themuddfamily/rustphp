@@ -496,6 +496,9 @@ impl IdeApp {
             self.bottom = previous;
         }
         if cfg.workflow.focus_window {
+            if self.bottom == Some(BottomTool::Run) {
+                self.run_panel.request_console_focus();
+            }
             if let Some(tool) = self.bottom {
                 self.editor_accessibility.pending_tool_focus = Some((
                     tool,

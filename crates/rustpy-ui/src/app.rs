@@ -830,6 +830,7 @@ pub struct IdeApp {
     native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi,
     interpreter_management: interpreter_management::State,
     run_workflows: run_configuration_workflows::State,
+    run_console_state: run_console::State,
     directory_diff_domain: rustpy_core::CancellationToken,
     directory_diff_draining: Vec<directory_diff::DirectoryJob>,
     directory_comparison_suspended: bool,
@@ -1079,6 +1080,7 @@ impl IdeApp {
             native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi::default(),
             interpreter_management: interpreter_management::State::default(),
             run_workflows: run_configuration_workflows::State::default(),
+            run_console_state: run_console::State::default(),
             directory_diff_domain: rustpy_core::CancellationToken::new(),
             directory_diff_draining: Vec::new(),
             directory_comparison_suspended: false,
@@ -11588,6 +11590,7 @@ impl eframe::App for IdeApp {
         self.dialogs(&ctx);
         self.interpreter_management_frame(&ctx);
         self.poll_run_workflows(&ctx);
+        self.run_console_dialog(&ctx);
         self.poll_directory_comparison(&ctx);
         self.draw_exit_prompt(&ctx);
         self.background_ui(&ctx);
