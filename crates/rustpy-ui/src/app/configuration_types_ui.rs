@@ -103,8 +103,9 @@ impl IdeApp {
             .map(|p| p.root.clone())
             .unwrap_or_default();
         let setup = self.debug_launch_setup();
-        let direct_pydevd =
-            spec.kind == ConfigurationType::PythonDebugServer && spec.listen && spec.pydevd;
+        let direct_pydevd = spec.kind == ConfigurationType::PythonDebugServer
+            && spec.listen
+            && (spec.pydevd || spec.pydevd_legacy);
         let local_adapter =
             !direct_pydevd && (spec.kind != ConfigurationType::PythonDebugServer || spec.listen);
         let (host, port) = if local_adapter {
@@ -171,7 +172,14 @@ impl IdeApp {
             "debugpy"
         };
         self.retain_debug_session();
-        let attached = if direct_pydevd {
+        let attached = if spec.pydevd_legacy {
+            rustpy_debug::DebugSession::listen_pydevd_legacy(
+                &host,
+                port,
+                setup.options,
+                setup.breakpoints,
+            )
+        } else if direct_pydevd {
             rustpy_debug::DebugSession::listen_pydevd(&host, port, setup.options, setup.breakpoints)
         } else {
             rustpy_debug::DebugSession::attach_adapter(

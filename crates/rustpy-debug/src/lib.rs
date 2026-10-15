@@ -17,3 +17,6 @@ pub use session::{
     DebugSession, DebugState, EvalResult, LaunchSetup, ReplEntry, ReplItem, Scope, StackFrame,
     Variable, Watch,
 };
+
+mod legacy_wire;
+mod legacy_pydevd;

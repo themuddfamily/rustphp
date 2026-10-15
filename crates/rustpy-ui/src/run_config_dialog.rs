@@ -824,10 +824,11 @@ fn typed_form(ui: &mut egui::Ui, cfg: &mut RunConfig) -> bool {
                     .changed();
                 ui.end_row();
                 if spec.kind==ConfigurationType::PythonDebugServer {
+                ui.label("PyCharm remote protocol");changed |= ui.checkbox(&mut spec.pydevd_legacy,"Accept pydevd_pycharm.settrace()").changed();ui.end_row();
                 ui.label("pydevd DAP protocol");changed |= ui.checkbox(&mut spec.pydevd,"Accept pydevd.settrace(protocol='dap')").changed();ui.end_row();
                 if ui.button("Copy remote setup snippet").clicked() {
                     let host=serde_json::to_string(&spec.host).unwrap_or_default();
-                    let snippet=if spec.pydevd {format!("import debugpy._vendored.force_pydevd\nimport pydevd\npydevd.settrace({host}, port={}, protocol='dap', suspend=False)\n",spec.port)}else if spec.listen{format!("import debugpy\ndebugpy.connect(({host}, {}))\ndebugpy.wait_for_client()\n",spec.port)}else{format!("import debugpy\ndebugpy.listen(({host}, {}))\ndebugpy.wait_for_client()\n",spec.port)};
+                    let snippet=if spec.pydevd_legacy{format!("import pydevd_pycharm\npydevd_pycharm.settrace({host}, port={}, stdout_to_server=True, stderr_to_server=True, suspend=True)\n",spec.port)}else if spec.pydevd {format!("import debugpy._vendored.force_pydevd\nimport pydevd\npydevd.settrace({host}, port={}, protocol='dap', suspend=False)\n",spec.port)}else if spec.listen{format!("import debugpy\ndebugpy.connect(({host}, {}))\ndebugpy.wait_for_client()\n",spec.port)}else{format!("import debugpy\ndebugpy.listen(({host}, {}))\ndebugpy.wait_for_client()\n",spec.port)};
                     ui.ctx().copy_text(snippet);
                 }
                 ui.end_row();

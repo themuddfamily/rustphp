@@ -273,6 +273,22 @@ impl DebugSession {
     ) -> anyhow::Result<Self> {
         Self::attach_transport(host, port, options, breakpoints, adapter_id, false, None)
     }
+    pub fn listen_pydevd_legacy(
+        host: &str,
+        port: u16,
+        options: DebugOptions,
+        breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
+    ) -> anyhow::Result<Self> {
+        Self::attach_transport(
+            host,
+            port,
+            options,
+            breakpoints,
+            "pydevd-legacy",
+            true,
+            None,
+        )
+    }
     pub fn listen_pydevd(
         host: &str,
         port: u16,
@@ -303,7 +319,9 @@ impl DebugSession {
         } else {
             format!("{host}:{port}")
         };
-        let mut client = if listen {
+        let mut client = if adapter_id == "pydevd-legacy" {
+            DapClient::listen_legacy(&address, Duration::from_secs(20))?
+        } else if listen {
             DapClient::listen(&address, Duration::from_secs(86_400))?
         } else {
             DapClient::connect(&address, Duration::from_secs(20))?

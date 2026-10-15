@@ -36,6 +36,7 @@ pub enum Message {
 /// A connection to a debug adapter. It is made in the background: requests
 /// sent before it is up wait in a queue and go out once it is.
 pub struct DapClient {
+    _legacy: Option<crate::legacy_wire::LegacyBridge>,
     seq: u64,
     queued_bytes: Arc<AtomicUsize>,
     /// Encoded messages for the writer thread.
@@ -61,6 +62,12 @@ impl DapClient {
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
         Self::transport(addr, timeout, Some(listener))
+    }
+    pub fn listen_legacy(addr: &str, timeout: Duration) -> anyhow::Result<Self> {
+        let (address, bridge) = crate::legacy_wire::start(addr)?;
+        let mut client = Self::connect(&address, timeout)?;
+        client._legacy = Some(bridge);
+        Ok(client)
     }
     fn transport(
         addr: &str,
@@ -142,6 +149,7 @@ impl DapClient {
                 up.store(false, Ordering::SeqCst);
             })?;
         Ok(DapClient {
+            _legacy: None,
             seq: 0,
             queued_bytes,
             outgoing,

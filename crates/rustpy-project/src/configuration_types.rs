@@ -172,6 +172,7 @@ pub struct ConfigurationSpec {
     pub port: u16,
     pub listen: bool,
     pub pydevd: bool,
+    pub pydevd_legacy: bool,
     pub path_mappings: BTreeMap<String, String>,
     pub process_id: u32,
     pub configurations: Vec<String>,
@@ -224,6 +225,7 @@ impl ConfigurationSpec {
             port: 5678,
             listen: kind == ConfigurationType::PythonDebugServer,
             pydevd: false,
+            pydevd_legacy: false,
             path_mappings: BTreeMap::new(),
             process_id: 0,
             configurations: Vec::new(),
@@ -296,7 +298,13 @@ impl ConfigurationSpec {
         {
             return Err("Specify the JavaScript DAP adapter executable (for example a configured js-debug adapter)".into());
         }
-        if self.kind == ConfigurationType::PythonDebugServer && self.pydevd && !self.listen {
+        if self.pydevd && self.pydevd_legacy {
+            return Err("Choose either pydevd DAP or PyCharm quoted-line protocol".into());
+        }
+        if self.kind == ConfigurationType::PythonDebugServer
+            && (self.pydevd || self.pydevd_legacy)
+            && !self.listen
+        {
             return Err("pydevd DAP mode requires Listen for remote connection".into());
         }
         if self.kind == ConfigurationType::JavaScriptDebug
