@@ -643,12 +643,25 @@ mod tests {
     use super::*;
     #[test]
     fn junit_preserves_failure_capture_and_escapes_xml() {
-        let result: TestResult = serde_json::from_value(serde_json::json!({"id":"tests/a.py::test_<x>","outcome":"Failed", "message":"a & b", "traceback":"bad <value>", "stdout":"\u{0}hello"})).unwrap();
+        // Runner protocol outcomes use lowercase names, including failures.
+        let result: TestResult = serde_json::from_value(serde_json::json!({
+            "id": "tests/a.py::test_<x>",
+            "outcome": "failed",
+            "message": "a & b",
+            "traceback": "bad <value>",
+            "stdout": "\u{0}hello",
+            "stderr": "error & detail"
+        }))
+        .unwrap();
+        assert_eq!(result.outcome, Outcome::Failed);
         let summary = summarize(std::slice::from_ref(&result));
         let report = junit(&[result], &summary, 1);
         assert!(report.contains("failures=\"1\""));
         assert!(report.contains("test_&lt;x&gt;"));
         assert!(report.contains("a &amp; b"));
+        assert!(report.contains("bad &lt;value&gt;</failure>"));
+        assert!(report.contains("<system-out>hello</system-out>"));
+        assert!(report.contains("<system-err>error &amp; detail</system-err>"));
         assert!(!report.contains('\0'));
     }
     #[test]
