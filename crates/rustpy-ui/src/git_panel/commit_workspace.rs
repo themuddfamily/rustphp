@@ -33,6 +33,15 @@ pub struct Workspace {
     pub body_limit: usize,
     pub check_todo: bool,
     pub check_spelling: bool,
+    pub prepare_before_commit: usize,
+    #[serde(skip)]
+    pub prepared_signature: Option<u64>,
+    #[serde(skip)]
+    pub preparation_test: Option<(u64, u64)>,
+    #[serde(skip)]
+    pub preparation_warnings: bool,
+    #[serde(skip)]
+    pub preparation: Option<(PathBuf, CheckKind, std::collections::VecDeque<PathBuf>)>,
     pub clear_message_after_commit: bool,
     pub check_conflicts: bool,
     pub require_clean_checks: bool,
@@ -59,6 +68,12 @@ pub struct Workspace {
     #[serde(skip)]
     pub notice: String,
     #[serde(skip)]
+    pub failure: Option<String>,
+    #[serde(skip)]
+    pub unsaved: HashSet<PathBuf>,
+    #[serde(skip)]
+    pub resolutions: Vec<PatchResolution>,
+    #[serde(skip)]
     pub results: Vec<String>,
     #[serde(skip)]
     pub rollback: Option<Vec<PathBuf>>,
@@ -69,12 +84,21 @@ pub struct Workspace {
     #[serde(skip)]
     pub loaded_root: PathBuf,
 }
+pub struct PatchResolution {
+    path: PathBuf,
+    base: String,
+    ours: Option<String>,
+    theirs: Option<String>,
+    result: String,
+    delete: bool,
+}
 pub enum Event {
     History(PathBuf),
     Annotate(PathBuf),
     Repository(PathBuf, String),
     CheckFiles(CheckKind),
     NewBranchCommit(String),
+    Signing(bool, bool),
 }
 #[derive(Clone, Copy)]
 pub enum CheckKind {
@@ -86,6 +110,16 @@ pub enum CheckKind {
     Tests,
 }
 impl Workspace {
+    pub(super) fn initial() -> Self {
+        Self {
+            show_unversioned: true,
+            preview: true,
+            clear_message_after_commit: true,
+            subject_limit: 72,
+            body_limit: 100,
+            ..Default::default()
+        }
+    }
     fn load(root: &Path) -> Self {
         let path = storage(root);
         let mut value: Self = std::fs::read(path)
@@ -269,8 +303,17 @@ pub fn hunk_at_line(
     }
     None
 }
+pub fn detected_base(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("base-commit: "))
+        .filter(|id| id.len() >= 7 && id.chars().all(|character| character.is_ascii_hexdigit()))
+        .map(str::to_string)
+}
 /// Rewrite prefixes and optionally reverse a patch; reject traversal before apply.
 pub fn prepare_patch(input: &str, strip: usize, reverse: bool) -> Result<String, String> {
+    if reverse && input.contains("GIT binary patch") {
+        return Err("Binary patches cannot be reversed in the text patch editor".into());
+    }
     let mut output = String::new();
     for line in input.lines() {
         let line = if let Some(path) = line
@@ -359,7 +402,7 @@ pub fn prepare_patch(input: &str, strip: usize, reverse: bool) -> Result<String,
     Ok(output)
 }
 impl GitPanel {
-    fn workspace_change_menu(
+    pub(super) fn workspace_change_menu(
         &mut self,
         ui: &mut egui::Ui,
         repo: &GitRepo,
@@ -437,6 +480,187 @@ impl GitPanel {
             ui.close();
         }
     }
+    pub(super) fn workspace_diff_hunks(
+        &mut self,
+        ui: &mut egui::Ui,
+        repo: &GitRepo,
+        path: &Path,
+        now: f64,
+        events: &mut Vec<GitEvent>,
+    ) {
+        if self.commit_workspace.unsaved.contains(path) {
+            ui.label("Save this file before selecting its commit hunks");
+            return;
+        }
+        let patch = repo
+            .diff_working_tree(Some(path))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|diff| diff.patch)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let staged = hunks(&repo.workspace_patch(true).unwrap_or_default());
+        egui::CollapsingHeader::new("Include changes in commit").show(ui, |ui| {
+            for (index, hunk) in hunks(&patch).iter().enumerate() {
+                let mut included = staged.contains(hunk);
+                if ui
+                    .checkbox(&mut included, format!("Include hunk {}", index + 1))
+                    .changed()
+                {
+                    let prepared = if included {
+                        Ok(hunk.clone())
+                    } else {
+                        prepare_patch(hunk, 0, true)
+                    };
+                    match prepared.map_err(anyhow::Error::msg).and_then(|text| {
+                        repo.workspace_apply_patch(&text, true, true)
+                            .and_then(|_| repo.workspace_apply_patch(&text, true, false))
+                    }) {
+                        Ok(()) => {
+                            self.commit_workspace.index_commit = true;
+                            self.refresh(repo, now);
+                            events.push(GitEvent::Status(
+                                "Updated hunk selection in staged index".into(),
+                            ));
+                        }
+                        Err(error) => events.push(GitEvent::Status(error.to_string())),
+                    }
+                }
+            }
+        });
+    }
+    fn workspace_resolution_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        repo: &GitRepo,
+        events: &mut Vec<GitEvent>,
+    ) {
+        let Some(resolution) = self.commit_workspace.resolutions.first_mut() else {
+            return;
+        };
+        let mut done = false;
+        let mut open = true;
+        egui::Window::new(format!(
+            "Resolve patch conflict — {}",
+            resolution.path.display()
+        ))
+        .open(&mut open)
+        .default_width(1000.0)
+        .show(ui.ctx(), |ui| {
+            ui.columns(3, |columns| {
+                for (column, (title, text)) in columns.iter_mut().zip([
+                    ("Base", resolution.base.as_str()),
+                    ("Local", resolution.ours.as_deref().unwrap_or("<absent>")),
+                    (
+                        "Patched base",
+                        resolution.theirs.as_deref().unwrap_or("<deleted>"),
+                    ),
+                ]) {
+                    column.label(title);
+                    egui::ScrollArea::both()
+                        .max_height(180.0)
+                        .show(column, |ui| {
+                            ui.monospace(text);
+                        });
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Accept local").clicked() {
+                    resolution.result = resolution.ours.clone().unwrap_or_default();
+                    resolution.delete = resolution.ours.is_none();
+                }
+                if ui.button("Accept patched base").clicked() {
+                    resolution.result = resolution.theirs.clone().unwrap_or_default();
+                    resolution.delete = resolution.theirs.is_none();
+                }
+                ui.checkbox(&mut resolution.delete, "Delete resulting file");
+            });
+            ui.add(
+                egui::TextEdit::multiline(&mut resolution.result)
+                    .code_editor()
+                    .desired_rows(12)
+                    .desired_width(f32::INFINITY),
+            );
+            if ui
+                .add_enabled(
+                    !self.commit_workspace.unsaved.contains(&resolution.path),
+                    egui::Button::new("Apply resolution / next file"),
+                )
+                .clicked()
+            {
+                let result = (|| -> anyhow::Result<()> {
+                    let _operation = rustpy_vcs::RepositoryOperation::enter(
+                        repo.root(),
+                        "Resolve patch conflict",
+                    )?;
+                    if std::fs::read_to_string(&resolution.path).ok() != resolution.ours {
+                        anyhow::bail!("Local file changed since preview; check patch again");
+                    }
+                    history_store::snapshot_paths(
+                        &history_store::base_dir(),
+                        Some(repo.root()),
+                        &[resolution.path.clone()],
+                        "Before patch resolution",
+                        resolution.delete,
+                    );
+                    if resolution.delete {
+                        if resolution.path.exists() {
+                            std::fs::remove_file(&resolution.path)?;
+                        }
+                    } else {
+                        if let Some(parent) = resolution.path.parent() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        std::fs::write(&resolution.path, &resolution.result)?;
+                    }
+                    Ok(())
+                })();
+                match result {
+                    Ok(()) => {
+                        done = true;
+                        events.push(GitEvent::FilesChanged);
+                    }
+                    Err(error) => {
+                        ui.label(error.to_string());
+                    }
+                }
+            }
+        });
+        if !open {
+            self.commit_workspace.resolutions.clear();
+        } else if done {
+            self.commit_workspace.resolutions.remove(0);
+            self.last_refresh = -100.0;
+        }
+    }
+    pub(crate) fn workspace_task(&mut self, root: &Path, task: Option<(String, String)>) {
+        self.workspace_root(root);
+        if !self.commit_workspace.track_tasks {
+            return;
+        }
+        let Some((id, summary)) = task else {
+            return;
+        };
+        if self.commit_workspace.task == id {
+            return;
+        }
+        let index = self
+            .commit_workspace
+            .lists
+            .iter()
+            .position(|list| list.task == id)
+            .unwrap_or_else(|| {
+                self.commit_workspace.lists.push(ChangeList {
+                    name: format!("{id} {summary}"),
+                    task: id.clone(),
+                    paths: HashSet::new(),
+                });
+                self.commit_workspace.lists.len() - 1
+            });
+        self.commit_workspace.task = id;
+        self.commit_workspace.active = index;
+        self.commit_workspace.save();
+    }
     pub(crate) fn workspace_move_to_active(&mut self, path: &Path) {
         let active = self.commit_workspace.active;
         self.commit_workspace.assign(&[path.to_path_buf()], active);
@@ -462,7 +686,7 @@ impl GitPanel {
         ])
     }
     pub fn commit_uses_index(&self) -> bool {
-        self.commit_workspace.index_commit
+        self.commit_workspace.index_commit || rustpy_vcs::policy::current().staging_area
     }
     pub(crate) fn workspace_root(&mut self, root: &Path) {
         if self.commit_workspace.loaded_root != root {
@@ -556,6 +780,14 @@ impl GitPanel {
         events: &mut Vec<GitEvent>,
     ) {
         self.workspace_root(repo.root());
+        self.workspace_resolution_ui(ui, repo, events);
+        if let Some(error) = self.commit_workspace.failure.clone() {
+            let mut open = true;
+            egui::Window::new("Commit failed").open(&mut open).show(ui.ctx(),|ui|{ui.label(error);ui.label("Your changes and commit message are retained. See the Git Console for hook output.");if ui.button("Dismiss").clicked(){self.commit_workspace.failure=None;}});
+            if !open {
+                self.commit_workspace.failure = None;
+            }
+        }
         // Each path has exactly one owner, including changes discovered after refresh.
         let unassigned: Vec<_> = self
             .entries
@@ -735,12 +967,40 @@ impl GitPanel {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Stage checked").clicked() {
+            if ui
+                .add_enabled(
+                    !self
+                        .checked
+                        .iter()
+                        .any(|path| self.commit_workspace.unsaved.contains(path)),
+                    egui::Button::new("Stage checked"),
+                )
+                .on_disabled_hover_text("Save checked editor buffers first")
+                .clicked()
+            {
                 let paths: Vec<_> = self.checked.iter().cloned().collect();
                 let result = paths.iter().try_for_each(|path| repo.workspace_stage(path));
                 self.commit_workspace.notice = result
                     .map(|_| "Changes staged".into())
                     .unwrap_or_else(|e| e.to_string());
+                self.refresh(repo, now);
+            }
+            if ui
+                .add_enabled(
+                    self.commit_workspace.unsaved.is_empty(),
+                    egui::Button::new("Stage all"),
+                )
+                .clicked()
+            {
+                for entry in &self.entries {
+                    if entry.status != FileStatus::Ignored {
+                        if let Err(error) = repo.workspace_stage(&entry.path) {
+                            self.commit_workspace.notice = error.to_string();
+                            break;
+                        }
+                    }
+                }
+                self.commit_workspace.index_commit = true;
                 self.refresh(repo, now);
             }
             if ui.button("Unstage checked").clicked() {
@@ -763,7 +1023,17 @@ impl GitPanel {
             if ui.button("Create patch from checked").clicked() {
                 self.workspace_create_patch(repo);
             }
-            if ui.button("Shelve checked").clicked() {
+            if ui
+                .add_enabled(
+                    !self
+                        .checked
+                        .iter()
+                        .any(|path| self.commit_workspace.unsaved.contains(path)),
+                    egui::Button::new("Shelve checked"),
+                )
+                .on_disabled_hover_text("Save checked editor buffers first")
+                .clicked()
+            {
                 self.workspace_create_patch(repo);
                 if !self.commit_workspace.patch.is_empty() {
                     self.commit_workspace.shelves.push(Shelf {
@@ -789,10 +1059,26 @@ impl GitPanel {
                     &mut self.commit_workspace.delete_added,
                     "Delete added/unversioned local files",
                 );
-                if ui.button("Confirm rollback").clicked() {
+                if ui
+                    .add_enabled(
+                        !paths
+                            .iter()
+                            .any(|path| self.commit_workspace.unsaved.contains(path)),
+                        egui::Button::new("Confirm rollback"),
+                    )
+                    .on_disabled_hover_text("Save or close affected editor buffers first")
+                    .clicked()
+                {
+                    history_store::snapshot_paths(
+                        &history_store::base_dir(),
+                        Some(repo.root()),
+                        &paths,
+                        "Before rollback",
+                        self.commit_workspace.delete_added,
+                    );
                     for path in &paths {
                         let result = if self.commit_workspace.delete_added
-                            || repo.head_text(path).is_some()
+                            || repo.head_bytes(path).is_some()
                         {
                             repo.rollback(path)
                         } else {
@@ -821,28 +1107,17 @@ impl GitPanel {
         }
     }
     fn workspace_create_patch(&mut self, repo: &GitRepo) {
-        match repo.diff_working_tree(None) {
-            Ok(diffs) => {
-                if diffs.iter().any(|diff| {
-                    self.checked.contains(&diff.path)
-                        && (diff.patch.contains("Binary files ")
-                            || diff.patch.contains("GIT binary patch")
-                            || diff.patch.is_empty())
-                }) {
-                    self.commit_workspace.notice="Cannot export this binary or empty change as a text patch; use Git stash for a lossless shelf".into();
-                    self.commit_workspace.patch.clear();
-                    return;
-                }
-                self.commit_workspace.patch = diffs
-                    .into_iter()
-                    .filter(|diff| self.checked.contains(&diff.path))
-                    .map(|diff| diff.patch)
-                    .collect::<Vec<_>>()
-                    .join("\n");
+        let paths: Vec<_> = self.checked.iter().cloned().collect();
+        match repo.workspace_export(&paths) {
+            Ok(patch) => {
+                self.commit_workspace.patch = patch;
                 self.commit_workspace.patch_base = repo.workspace_revision();
                 self.commit_workspace.preview_valid = None;
             }
-            Err(error) => self.commit_workspace.notice = error.to_string(),
+            Err(error) => {
+                self.commit_workspace.patch.clear();
+                self.commit_workspace.notice = error.to_string();
+            }
         }
     }
     fn workspace_shelf(
@@ -871,7 +1146,7 @@ impl GitPanel {
             .selected_shelf
             .filter(|index| *index < self.commit_workspace.shelves.len())
         {
-            ui.horizontal(|ui|{ui.text_edit_singleline(&mut self.commit_workspace.name);if ui.button("Rename shelf").clicked()&&!self.commit_workspace.name.trim().is_empty(){self.commit_workspace.shelves[index].name=self.commit_workspace.name.clone();self.commit_workspace.save();}if ui.button("Remove shelf").clicked(){self.commit_workspace.shelves.remove(index);self.commit_workspace.selected_shelf=None;self.commit_workspace.save();}if ui.button("Unshelve silently").clicked(){let patch=self.commit_workspace.patch.clone();match repo.workspace_apply_patch(&patch,false,true).and_then(|_|repo.workspace_apply_patch(&patch,false,false)){Ok(())=>{self.commit_workspace.notice="Shelf applied; retained for later use".into();events.push(GitEvent::FilesChanged);self.refresh(repo,now);},Err(error)=>self.commit_workspace.notice=format!("Shelf conflict: {error}. Working files unchanged; resolve using patch preview.")}}});
+            ui.horizontal(|ui|{ui.text_edit_singleline(&mut self.commit_workspace.name);if ui.button("Rename shelf").clicked()&&!self.commit_workspace.name.trim().is_empty(){self.commit_workspace.shelves[index].name=self.commit_workspace.name.clone();self.commit_workspace.save();}if ui.button("Remove shelf").clicked(){self.commit_workspace.shelves.remove(index);self.commit_workspace.selected_shelf=None;self.commit_workspace.save();}if ui.add_enabled(self.commit_workspace.unsaved.is_empty(),egui::Button::new("Unshelve silently")).clicked(){let patch=self.commit_workspace.patch.clone();match repo.workspace_apply_patch(&patch,false,true).and_then(|_|repo.workspace_apply_patch(&patch,false,false)){Ok(())=>{self.commit_workspace.notice="Shelf applied; retained for later use".into();events.push(GitEvent::FilesChanged);self.refresh(repo,now);},Err(error)=>self.commit_workspace.notice=format!("Shelf conflict: {error}. Working files unchanged; resolve using patch preview.")}}});
         }
         self.workspace_patch_ui(ui, repo, now, events);
     }
@@ -882,6 +1157,10 @@ impl GitPanel {
         now: f64,
         events: &mut Vec<GitEvent>,
     ) {
+        if !self.commit_workspace.unsaved.is_empty() {
+            ui.label("Save editor buffers before applying or staging patches");
+            return;
+        }
         egui::CollapsingHeader::new("Patch / hunk staging / import & export").show(ui,|ui|{
             ui.horizontal(|ui|{ui.label("Patch file:");ui.text_edit_singleline(&mut self.commit_workspace.patch_file);if ui.button("Read").clicked(){match std::fs::read_to_string(&self.commit_workspace.patch_file){Ok(text)if text.len()<=8*1024*1024=>{self.commit_workspace.patch=text;self.commit_workspace.preview_valid=None;},Ok(_)=>self.commit_workspace.notice="Patch exceeds 8 MiB".into(),Err(error)=>self.commit_workspace.notice=error.to_string()}}if ui.button("Write").clicked(){self.commit_workspace.notice=std::fs::write(&self.commit_workspace.patch_file,&self.commit_workspace.patch).map(|_|"Patch exported".into()).unwrap_or_else(|e|e.to_string());}});
             ui.horizontal_wrapped(|ui|{if ui.button("Copy patch").clicked(){ui.ctx().copy_text(self.commit_workspace.patch.clone());}if ui.button("Apply patch from clipboard").clicked(){if let Ok(mut clipboard)=arboard::Clipboard::new(){if let Ok(text)=clipboard.get_text(){if text.len()<=8*1024*1024&&text.contains("@@ "){self.commit_workspace.patch=text;self.commit_workspace.preview_valid=None;}}}}if ui.button("Import into shelf").clicked()&&!self.commit_workspace.patch.is_empty(){self.commit_workspace.shelves.push(Shelf{name:self.commit_workspace.name.clone(),base:self.commit_workspace.patch_base.clone(),patch:self.commit_workspace.patch.clone()});self.commit_workspace.save();}});
@@ -912,6 +1191,17 @@ impl GitPanel {
                     self.new_branch_name.trim().into(),
                 )));
             }
+        });
+        let policy = rustpy_vcs::policy::current();
+        let mut signoff = policy.sign_off;
+        let mut sign = policy.sign_commits;
+        ui.horizontal(|ui| {
+            let changed = ui.checkbox(&mut signoff, "Sign-off").changed()
+                | ui.checkbox(&mut sign, "GPG / SSH sign").changed();
+            if changed {
+                events.push(GitEvent::CommitWorkspace(Event::Signing(signoff, sign)));
+            }
+            ui.label("Git hooks run before commit; output is available in the Git Console.");
         });
         ui.horizontal(|ui| {
             ui.label("Author:");
@@ -968,6 +1258,50 @@ impl GitPanel {
                 if ui.small_button(format!("#{issue}")).clicked() {
                     self.message.push_str(issue.trim_start_matches('#'));
                 }
+            }
+        }
+        egui::ComboBox::from_id_salt("prepare-before-commit")
+            .selected_text(format!(
+                "Before commit: {}",
+                [
+                    "None",
+                    "Reformat",
+                    "Rearrange",
+                    "Cleanup",
+                    "Analyze",
+                    "Run tests"
+                ][self.commit_workspace.prepare_before_commit.min(5)]
+            ))
+            .show_ui(ui, |ui| {
+                for (index, label) in [
+                    "None",
+                    "Reformat",
+                    "Rearrange",
+                    "Cleanup",
+                    "Analyze",
+                    "Run tests",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    if ui
+                        .selectable_value(
+                            &mut self.commit_workspace.prepare_before_commit,
+                            index,
+                            *label,
+                        )
+                        .changed()
+                    {
+                        self.commit_workspace.prepared_signature = None;
+                        self.commit_workspace.save();
+                    }
+                }
+            });
+        if self.commit_workspace.preparation.is_some() {
+            ui.label("Commit preparation in progress; review each requested dialog / preview");
+            if ui.button("Cancel preparation").clicked() {
+                self.commit_workspace.preparation = None;
+                self.commit_workspace.prepared_signature = None;
             }
         }
         ui.horizontal_wrapped(|ui| {
@@ -1079,5 +1413,101 @@ mod tests {
         workspace.assign(&[PathBuf::from("a.py")], 1);
         assert!(workspace.lists[0].paths.is_empty());
         assert!(workspace.lists[1].paths.contains(Path::new("a.py")));
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    const PATCH:&str="diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,3 +1,3 @@\n one\n-two\n+changed\n three\n";
+    #[test]
+    fn single_line_and_file_identity_are_preserved() {
+        let root = Path::new("/project");
+        let selected = hunk_at_line(PATCH, Path::new("/project/a.py"), root, 1, true).unwrap();
+        assert!(selected.contains("-two\n+changed"));
+        assert!(hunk_at_line(PATCH, Path::new("/project/other.py"), root, 1, true).is_none());
+        assert!(hunk_at_line(PATCH, Path::new("/project/a.py"), root, 90, false).is_none());
+    }
+    #[test]
+    fn patch_base_and_binary_reverse_are_explicit() {
+        assert_eq!(
+            detected_base("base-commit: abcdef1234\n"),
+            Some("abcdef1234".into())
+        );
+        assert!(detected_base("base-commit: not-a-hash").is_none());
+        assert!(prepare_patch("GIT binary patch\nliteral 1\n", 0, true).is_err());
+    }
+}
+
+#[cfg(test)]
+mod commit_checks_tests {
+    use super::*;
+    #[test]
+    fn authors_and_message_inspections_are_real_submit_guards() {
+        let mut panel = GitPanel::default();
+        panel.commit_workspace.author = "Ada <ada@example.org>".into();
+        assert_eq!(
+            panel.commit_environment().unwrap()[0],
+            ("GIT_AUTHOR_NAME".into(), "Ada".into())
+        );
+        panel.commit_workspace.author = "Ada\nInjected <ada@example.org>".into();
+        assert!(panel.commit_environment().is_err());
+        panel.commit_workspace.author.clear();
+        panel.commit_workspace.subject_limit = 4;
+        panel.commit_workspace.require_clean_checks = true;
+        panel.message = "Long subject\nNo blank line".into();
+        assert!(panel.workspace_before_commit().is_err());
+        assert!(panel
+            .commit_workspace
+            .results
+            .iter()
+            .any(|message| message.contains("blank line")));
+    }
+    #[test]
+    fn task_lists_and_shelves_round_trip_without_runtime_authority() {
+        let mut workspace = Workspace::initial();
+        workspace.lists.push(ChangeList {
+            name: "Fix #23".into(),
+            task: "23".into(),
+            paths: [PathBuf::from("src/main.py")].into(),
+        });
+        workspace.active = 0;
+        workspace.shelves.push(Shelf {
+            name: "review".into(),
+            base: "abcdef12".into(),
+            patch: "--- a/x\n+++ b/x\n".into(),
+        });
+        workspace.index_commit = true;
+        workspace.prepared_signature = Some(44);
+        let restored: Workspace =
+            serde_json::from_str(&serde_json::to_string(&workspace).unwrap()).unwrap();
+        assert_eq!(restored.shelves[0].base, "abcdef12");
+        assert_eq!(restored.lists[0].task, "23");
+        assert!(!restored.index_commit);
+        assert!(restored.prepared_signature.is_none());
+    }
+}
+
+#[cfg(test)]
+mod patch_fixture_tests {
+    use super::*;
+    #[test]
+    fn multi_file_selection_never_stages_the_other_file() {
+        let patch = include_str!("../fixtures/commit_workspace/two-files.patch");
+        let selected = hunk_at_line(
+            patch,
+            Path::new("/repo/src/b.py"),
+            Path::new("/repo"),
+            0,
+            false,
+        )
+        .unwrap();
+        assert!(!selected.contains("src/a.py"));
+        assert!(selected.contains("+new = True"));
+    }
+    #[test]
+    fn mail_base_revision_is_detected() {
+        let patch = include_str!("../fixtures/commit_workspace/mail.patch");
+        assert_eq!(detected_base(patch).as_deref(), Some("0123456789abcdef"));
     }
 }

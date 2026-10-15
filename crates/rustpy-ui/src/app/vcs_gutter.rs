@@ -169,7 +169,7 @@ impl IdeApp {
             Next(usize),
             Rollback,
             Include(bool, bool),
-            MoveToList,
+            MoveToList(Option<usize>),
             ShowDiff,
             Copy,
             Close,
@@ -219,7 +219,8 @@ impl IdeApp {
                         if ui.small_button("Exclude hunk").clicked() {act=Some(Act::Include(false,false));}
                         if ui.small_button("Include line").clicked() {act=Some(Act::Include(true,true));}
                         if ui.small_button("Exclude line").clicked() {act=Some(Act::Include(false,true));}
-                        if ui.small_button("Move to active changelist").clicked() {act=Some(Act::MoveToList);}
+                        if ui.small_button("Move to active changelist").clicked() {act=Some(Act::MoveToList(None));}
+                        ui.menu_button("Move to changelist",|ui|{for(index,list)in self.git_panel.commit_workspace.lists.iter().enumerate(){if ui.button(&list.name).clicked(){act=Some(Act::MoveToList(Some(index)));ui.close();}}});
                         if ui.small_button("Show Diff").clicked() {
                             act = Some(Act::ShowDiff);
                         }
@@ -304,7 +305,7 @@ impl IdeApp {
             }
             Some(Act::Rollback) => self.rollback_change(i, &change),
             Some(Act::Include(include,single)) => self.commit_workspace_gutter(i,line,include,single),
-            Some(Act::MoveToList) => self.commit_workspace_move_gutter(i),
+            Some(Act::MoveToList(target)) => {if let Some(target)=target.filter(|index|*index<self.git_panel.commit_workspace.lists.len()){self.git_panel.commit_workspace.active=target;}self.commit_workspace_move_gutter(i);},
             Some(Act::ShowDiff) => {
                 self.tabs[i].view.change_popup = None;
                 self.show_diff_with_head();

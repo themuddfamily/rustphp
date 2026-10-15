@@ -436,6 +436,7 @@ impl IdeApp {
             );
             return;
         }
+        if !self.prepare_commit_workspace_submission(){return;}
         let Some(root) = self
             .project
             .as_ref()
@@ -474,6 +475,13 @@ impl IdeApp {
             ));
             return;
         }
+        if let Err(error) = self.git_panel.workspace_before_commit() {
+            self.report_git_status(format!("Commit cancelled: {error}"));
+            return;
+        }
+        if let Some(repo)=self.project.as_ref().and_then(|project|project.git.as_ref()) {
+            crate::git_panel::snapshot_working_tree(repo, &root, "Before commit", false);
+        }
         let message = self.git_panel.message.trim().to_string();
         let amend = self.git_panel.amend;
         let mut paths = self.git_panel.checked.iter().cloned().collect::<Vec<_>>();
@@ -501,7 +509,13 @@ impl IdeApp {
                 return;
             }
         };
-        let (id, env) = self.git_panel.git_jobs.new_job();
+        let mut author_environment = match self.git_panel.commit_environment() {
+            Ok(vars)=>vars,
+            Err(error)=>{self.report_git_status(error);return;}
+        };
+        if self.git_panel.commit_uses_index() {author_environment.push(("RUSTPY_COMMIT_INDEX".into(),"1".into()));}
+        let (id, mut env) = self.git_panel.git_jobs.new_job();
+        env.vars.extend(author_environment);
         let (tx, rx) = std::sync::mpsc::channel();
         self.vcs_workspace.commit = Some(super::vcs_mapping_ui::PendingCommit {
             rx,

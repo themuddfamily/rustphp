@@ -170,6 +170,13 @@ impl TestPanel {
         self.run.as_ref().is_some_and(|r| r.is_running())
     }
 
+    /// Result consumed by the explicit pre-commit test check.
+    pub fn commit_check_result(&self)->Option<Result<(),String>> {
+        if self.is_running(){return None;}
+        if let Some(error)=&self.error{return Some(Err(error.clone()));}
+        Some(self.summary.as_ref().map(|summary|if summary.failed==0&&summary.errors==0&&summary.exit_code==Some(0)&&summary.total()>0{Ok(())}else{Err(format!("Commit test check failed: {} failures, {} errors, exit {:?}",summary.failed,summary.errors,summary.exit_code))}).unwrap_or_else(||Err("Commit test check stopped without a completed summary".into())))
+    }
+
     pub fn has_run(&self) -> bool {
         self.last.is_some()
     }

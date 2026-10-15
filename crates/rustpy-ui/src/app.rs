@@ -8711,6 +8711,10 @@ impl IdeApp {
                     .unwrap_or_default();
                 let events = {
                     self.configure_git_grammar();
+                    let task=self.tasks.as_ref().and_then(|tasks|tasks.active_task()).map(|task|(task.id.clone(),task.summary.clone()));
+                    let workspace_root=self.project.as_ref().and_then(|project|project.git.as_ref()).map(|repo|repo.root().to_path_buf()).unwrap_or_else(||root.clone());
+                    self.git_panel.workspace_task(&workspace_root,task);
+                    self.git_panel.commit_workspace.unsaved=self.tabs.iter().filter(|tab|tab.has_unsaved_changes()).filter_map(|tab|tab.state.path.clone()).collect();
                     let menu_owner = self.component_menu_owner_available(false);
                     self.git_panel.set_accessibility_owner(menu_owner);
                     let git = self.project.as_ref().and_then(|p| p.git.as_ref());
@@ -10941,6 +10945,8 @@ impl eframe::App for IdeApp {
         }
         self.permissions_window_focused = focused;
         self.detect_clipboard_stack_trace(ui.ctx());
+        self.poll_commit_preparation();
+        if self.git_panel.commit_workspace.preparation.is_some(){ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));}
         if self.coordinated_quit_committed || self.coordinated_quit_active() {
             self.run_panel.launcher.reset_ctrl_gesture();
             self.emacs_editing.interrupt();

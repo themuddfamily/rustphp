@@ -45,10 +45,11 @@ impl IdeApp {
             );
             match result {
                 Ok(id) => {
-                    if self.git_panel.message.trim() == pending.message
+                    if self.git_panel.commit_workspace.loaded_root == pending.root
+                        && self.git_panel.message.trim() == pending.message
                         && self.git_panel.amend == pending.amend
                     {
-                        self.git_panel.message.clear();
+                        if self.git_panel.commit_workspace.clear_message_after_commit {self.git_panel.message.clear();}
                         self.git_panel.amend = false;
                     }
                     self.git_panel.last_refresh = -100.0;
@@ -73,7 +74,7 @@ impl IdeApp {
                         }
                     }
                 }
-                Err(error) => self.set_status(format!("Commit failed: {error}")),
+                Err(error) => {self.git_panel.commit_workspace.failure=Some(error.clone());self.report_git_status(format!("Commit failed: {error}"));},
             }
         }
         if self.vcs_workspace.commit.is_some() {

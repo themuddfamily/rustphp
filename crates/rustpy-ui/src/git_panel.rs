@@ -264,7 +264,7 @@ pub struct GitPanel {
 impl Default for GitPanel {
     fn default() -> Self {
         Self {
-            commit_workspace: Default::default(),
+            commit_workspace: commit_workspace::Workspace::initial(),
             accessibility_owner: true,
             log_workspace: log_workspace::Workspace::default(),
             tab: GitTab::LocalChanges,
@@ -578,13 +578,12 @@ impl GitPanel {
         // Amending a commit that is already on the upstream branch rewrites
         // published history: pushing it afterwards needs a force push.
         let rewrote_pushed = amend && matches!(repo.ahead_behind(), Some((0, _)));
-        snapshot_working_tree(repo,&self.root,"Before commit",false);
-        match repo.commit_with_policy(
-            &paths,
-            self.message.trim(),
-            amend,
-            &rustpy_vcs::GitEnv::default(),
-        ) {
+        let mut env = rustpy_vcs::GitEnv { vars: self.commit_environment()? };
+        if self.commit_uses_index() {
+            env.vars.push(("RUSTPY_COMMIT_INDEX".into(), "1".into()));
+        }
+        snapshot_working_tree(repo, &self.root, "Before commit", false);
+        match repo.commit_with_policy(&paths, self.message.trim(), amend, &env) {
             Ok(id) => {
                 let short = &id[..7.min(id.len())];
                 let status = if amend {
@@ -595,7 +594,7 @@ impl GitPanel {
                 } else {
                     format!("Committed {} file(s) as {short}", paths.len())
                 };
-                self.message.clear();
+                if self.commit_workspace.clear_message_after_commit {self.message.clear();}
                 self.amend = false;
                 self.refresh(repo, now);
                 Ok(Committed {
@@ -638,7 +637,7 @@ impl GitPanel {
     ) -> Vec<GitEvent> {
         let mut events = Vec::new();
         if self.root != root {
-            self.workspace_root(root);
+            self.workspace_root(repo.map(GitRepo::root).unwrap_or(root));
             self.root = root.to_path_buf();
             self.confirm = None;
         }
@@ -920,9 +919,9 @@ impl GitPanel {
     ) {
         let root = repo.root().to_path_buf();
         ui.collapsing("Ignored files", |ui| {
-            for path in repo.ignored_files().unwrap_or_default() {
+            if self.commit_workspace.show_ignored {for path in repo.ignored_files().unwrap_or_default() {
                 ui.label(path.strip_prefix(&root).unwrap_or(&path).display().to_string());
-            }
+            }}
             ui.label("Git uses .gitignore, .git/info/exclude and core.excludesfile. .ignore affects project indexing only.");
             for path in repo.ignore_sources() { ui.label(path.display().to_string()); }
             if ui.button("Generate Python .gitignore").clicked() {
@@ -1070,6 +1069,7 @@ impl GitPanel {
                             ui.selectable_value(&mut self.unified_preview, false, "Side-by-side");
                         });
                     });
+                    self.workspace_diff_hunks(ui, repo, &sel, now, events);
                     match &self.local_diff {
                         Some(d) if !self.unified_preview => d.ui(
                             ui,
@@ -1234,25 +1234,26 @@ impl GitPanel {
                     ui.separator();
                 }
                 let mut toggle: Option<PathBuf> = None;
-                let mut grouped = std::collections::BTreeMap::<String, Vec<usize>>::new();
-                for (index, entry) in self.entries.iter().enumerate() {
+                let mut grouped = std::collections::BTreeMap::<String, Vec<StatusEntry>>::new();
+                let visible_entries=if self.commit_uses_index(){repo.workspace_layers().unwrap_or_else(|_|self.entries.clone())}else{self.entries.clone()};
+                for entry in &visible_entries {
                     if entry.status == FileStatus::Ignored && !self.commit_workspace.show_ignored { continue; }
                     if entry.is_unversioned() && !self.commit_workspace.show_unversioned { continue; }
                     let title = if entry.status == FileStatus::Ignored { "Ignored Files".into() }
                         else if entry.is_unversioned() { "Unversioned Files".into() }
-                        else if self.commit_workspace.index_commit { if entry.staged { "Staged".into() } else { "Unstaged".into() } }
+                        else if self.commit_uses_index() { if entry.staged { "Staged".into() } else { "Unstaged".into() } }
                         else { self.commit_workspace.lists.iter().find(|list|list.paths.contains(&entry.path)).map(|list|list.name.clone()).unwrap_or_else(||"Default".into()) };
                     let title = if self.commit_workspace.tree {
                         let relative=entry.path.strip_prefix(&root).unwrap_or(&entry.path);
                         let group=match self.commit_workspace.grouping {0=>relative.parent().unwrap_or(Path::new("")).display().to_string(),1=>relative.components().next().map(|component|component.as_os_str().to_string_lossy().into_owned()).unwrap_or_default(),_=>root.display().to_string()};
                         format!("{title} / {group}")
                     } else {title};
-                    grouped.entry(title).or_default().push(index);
+                    grouped.entry(title).or_default().push(entry.clone());
                 }
                 let groups: Vec<_> = grouped.into_iter().collect();
                 let mut rollback: Option<PathBuf> = None;
                 let mut delete: Option<PathBuf> = None;
-                let mut select: Option<PathBuf> = None;
+                let mut select: Option<(PathBuf,bool)> = None;
                 let mut open: Option<PathBuf> = None;
                 for (title, idxs) in groups {
                     if idxs.is_empty() {
@@ -1261,11 +1262,12 @@ impl GitPanel {
                     ui.horizontal(|ui| {
                         let all = idxs
                             .iter()
-                            .all(|i| self.checked.contains(&self.entries[*i].path));
+                            .all(|entry| if self.commit_uses_index(){entry.staged}else{self.checked.contains(&entry.path)});
                         let mut v = all;
                         if ui.checkbox(&mut v, "").changed() && self.accessibility_owner {
                             for i in &idxs {
-                                let p = self.entries[*i].path.clone();
+                                let p = i.path.clone();
+                                if self.commit_uses_index(){let result=if v{repo.workspace_stage(&p)}else{repo.unstage(&p)};if let Err(error)=result{events.push(GitEvent::Status(error.to_string()));}self.last_refresh=-100.0;continue;}
                                 if v {
                                     self.checked.insert(p);
                                 } else {
@@ -1276,23 +1278,22 @@ impl GitPanel {
                         ui.label(egui::RichText::new(format!("{title} ({})", idxs.len())).strong());
                     });
                     if !self.commit_workspace.expanded { continue; }
-                    for i in idxs {
-                        let e = self.entries[i].clone();
+                    for e in idxs {
                         let rel = change_label(&e, &root);
                         let color = status_color(e.status, theme).unwrap_or(theme.text);
                         ui.push_id(("git-change", &root, &e.path, e.staged), |ui| {
                             ui.horizontal(|ui| {
                                 ui.add_space(16.0);
-                                let mut c = self.checked.contains(&e.path);
+                                let mut c = if self.commit_uses_index(){e.staged}else{self.checked.contains(&e.path)};
                                 if ui.checkbox(&mut c, "").changed() && self.accessibility_owner {
-                                    toggle = Some(e.path.clone());
+                                    if self.commit_uses_index(){let result=if c{repo.workspace_stage(&e.path)}else{repo.unstage(&e.path)};if let Err(error)=result{events.push(GitEvent::Status(error.to_string()));}self.last_refresh=-100.0;}else{toggle = Some(e.path.clone());}
                                 }
                                 let label = ui.add(
                                     egui::Label::new(egui::RichText::new(&rel).color(color))
                                         .sense(Sense::click()),
                                 );
                                 if label.clicked() && self.accessibility_owner {
-                                    select = Some(e.path.clone());
+                                    select = Some((e.path.clone(),e.staged));
                                 }
                                 if label.double_clicked() && self.accessibility_owner {
                                     open = Some(e.path.clone());
@@ -1313,7 +1314,7 @@ impl GitPanel {
                                         ui.disable();
                                     }
                                     if ui.button("Show Diff").clicked() {
-                                        select = Some(e.path.clone());
+                                        select = Some((e.path.clone(),e.staged));
                                         ui.close();
                                     }
                                     if ui.button("Open in Editor").clicked() {
@@ -1362,8 +1363,8 @@ impl GitPanel {
                         self.checked.insert(p);
                     }
                 }
-                if let Some(p) = select {
-                    let current = std::fs::read_to_string(&p).unwrap_or_default();
+                if let Some((p,staged)) = select {
+                    let current = if self.commit_uses_index() && staged {repo.workspace_index_text(&p).unwrap_or_default()} else {std::fs::read_to_string(&p).unwrap_or_default()};
                     // A renamed file is compared with HEAD's copy under its old name.
                     let head_path = self
                         .entries
@@ -1371,7 +1372,7 @@ impl GitPanel {
                         .find(|e| e.path == p)
                         .and_then(|e| e.old_path.clone())
                         .unwrap_or_else(|| p.clone());
-                    let old = repo.head_text(&head_path).unwrap_or_default();
+                    let old = if self.commit_uses_index() && !staged {repo.workspace_index_text(&p).unwrap_or_default()}else{repo.head_text(&head_path).unwrap_or_default()};
                     self.diff_text = unified_diff(
                         &old,
                         &current,
