@@ -12055,7 +12055,11 @@ impl eframe::App for IdeApp {
             }
         }
         if self.exit_requested {
-            match self.network_security_retire(&ctx) {
+            let vault_retirement = self.network_security_retire(&ctx).and_then(|pending| {
+                if !pending { self.finish_network_security_persistence()?; }
+                Ok(pending)
+            });
+            match vault_retirement {
                 Ok(true) => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     return;

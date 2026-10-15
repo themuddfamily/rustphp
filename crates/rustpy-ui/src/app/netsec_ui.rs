@@ -242,6 +242,21 @@ impl IdeApp {
         Ok(self.network_security_pending())
     }
 
+    /// Complete the one required settings write before a Quit guard is created.
+    /// The vault already owns the migrated key. Keep all read results private and
+    /// do not enqueue follow-up vault jobs or display unlock/certificate prompts.
+    pub(super) fn finish_network_security_persistence(&mut self) -> Result<(), String> {
+        if !self.settings_ui.netsec.retired_outcomes.iter().any(|outcome|
+            matches!(outcome, SafeOutcome::Loaded { legacy_moved: true, .. })) { return Ok(()); }
+        self.settings.ai.legacy_api_key.clear();
+        if let Some(snapshot) = &mut self.settings_ui.snapshot { snapshot.settings.ai.legacy_api_key.clear(); }
+        self.settings_to_persist().save().map_err(|error|format!("Cannot remove the migrated plaintext credential from settings: {error}"))?;
+        for outcome in &mut self.settings_ui.netsec.retired_outcomes {
+            if let SafeOutcome::Loaded { legacy_moved, .. } = outcome { *legacy_moved = false; }
+        }
+        Ok(())
+    }
+
     /// Each frame: starts the password-safe worker, applies its results, moves
     /// plain-text deployment passwords of a trusted project into the safe, and
     /// draws the certificate and master-password prompts.

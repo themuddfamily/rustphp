@@ -146,7 +146,13 @@ impl IdeApp {
             };
         }
         if self.coordinated_quit.as_ref().is_some_and(|quit| quit.transaction == transaction) {
-            match self.network_security_retire_poll() {
+            let retirement = self.network_security_retire_poll().and_then(|pending| {
+                if !pending && self.coordinated_quit.as_ref().is_some_and(|quit| quit.guard.is_none()) {
+                    self.finish_network_security_persistence()?;
+                }
+                Ok(pending)
+            });
+            match retirement {
                 Ok(true) => return QuitProgress::PendingPersistence {
                     message: "Finishing pending password-store operations…".into(),
                 },
