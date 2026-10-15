@@ -1037,8 +1037,7 @@ fn range_to_enumerate(
                 .index_expr()
                 .is_some_and(|expr| text(file, &expr) == index.name_text())
         {
-            let expr = ast::Expr::Subscript(node.clone());
-            if is_assignment_target(&expr) {
+            if is_assignment_target(node.syntax()) {
                 return;
             }
             edits.push((node.text_range(), value.clone()));
@@ -1230,7 +1229,7 @@ fn dict_iteration(
                 .index_expr()
                 .is_some_and(|expr| text(file, &expr) == key.name_text())
         {
-            if is_assignment_target(&ast::Expr::Subscript(node.clone())) {
+            if is_assignment_target(node.syntax()) {
                 return;
             }
             edits.push((node.text_range(), value.clone()));
@@ -1261,7 +1260,7 @@ fn expression_actions(
     let source = text(file, expr);
     let at = expr.text_range().start();
     if !matches!(expr, ast::Expr::Paren(_))
-        && !is_assignment_target(expr)
+        && !is_assignment_target(expr.syntax())
         && !matches!(expr, ast::Expr::Tuple(_))
     {
         offer(

@@ -1431,7 +1431,7 @@ fn call_actions(
             let positional_missing = missing
                 .iter()
                 .filter(|(_, p)| p.kind == ParamKind::PositionalOnly)
-                .map(|_| "None")
+                .map(|_| "None".to_owned())
                 .collect::<Vec<_>>();
             let keywords = missing
                 .iter()
@@ -2203,7 +2203,7 @@ pub fn at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Intentio
         scope_declarations(file, &name, &mut out);
     }
     if let Some(await_) = token.parent_ancestors().find_map(ast::AwaitExpr::cast) {
-        if let Some(operand) = await_.operand() {
+        if let Some(operand) = await_.expr() {
             offer(
                 &mut out,
                 await_.text_range(),
