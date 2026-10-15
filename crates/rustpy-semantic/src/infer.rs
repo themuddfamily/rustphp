@@ -1086,7 +1086,10 @@ impl<'a> Inferer<'a> {
         if self.expected_context.active.get()
             || !self.expected_context.overrides.borrow().is_empty()
             || self.member_protocol_depth.get() != 0
-            || self.db.file(file.id).is_none_or(|current| !Arc::ptr_eq(&current, file))
+            || self
+                .db
+                .file(file.id)
+                .is_none_or(|current| !Arc::ptr_eq(&current, file))
         {
             return None;
         }
@@ -1110,9 +1113,10 @@ impl<'a> Inferer<'a> {
             return;
         }
         let mut memo = self.binary_memo.borrow_mut();
-        if memo.as_ref().is_none_or(|entry| {
-            !Arc::ptr_eq(&entry.file, file) || entry.epoch != epoch
-        }) {
+        if memo
+            .as_ref()
+            .is_none_or(|entry| !Arc::ptr_eq(&entry.file, file) || entry.epoch != epoch)
+        {
             *memo = Some(BinaryMemo {
                 file: file.clone(),
                 epoch,
@@ -1134,8 +1138,8 @@ impl<'a> Inferer<'a> {
         let memo_epoch = (matches!(expr, ast::Expr::Binary(_)) && self.frames.borrow().is_empty())
             .then(|| self.binary_memo_epoch(file))
             .flatten();
-        if let Some(ty) = memo_epoch
-            .and_then(|epoch| self.memoized_binary(file, epoch, expr.text_range()))
+        if let Some(ty) =
+            memo_epoch.and_then(|epoch| self.memoized_binary(file, epoch, expr.text_range()))
         {
             return ty;
         }
@@ -1152,9 +1156,9 @@ impl<'a> Inferer<'a> {
         self.enum_query_file.replace(previous_enum_query);
         let dependency = self.leave(key);
         let ty = self.simplify_inferred_string_unions(t, &mut 1024, 0);
-        if let Some(epoch) = memo_epoch.filter(|epoch| {
-            dependency.is_none() && self.binary_memo_epoch(file) == Some(*epoch)
-        }) {
+        if let Some(epoch) = memo_epoch
+            .filter(|epoch| dependency.is_none() && self.binary_memo_epoch(file) == Some(*epoch))
+        {
             self.remember_binary(file, epoch, expr.text_range(), ty.clone());
         }
         ty

@@ -281,7 +281,8 @@ pub fn live_branches(stmt: &ast::IfStmt, env: Option<&StaticEnv>) -> Vec<ast::Bl
 /// `env` (e.g. `if sys.version_info < (3, 8):` on 3.12): such code is not
 /// checked against the target interpreter's API.
 pub fn in_dead_branch(node: &rustpy_syntax::SyntaxNode, env: &StaticEnv) -> bool {
-    node.ancestors().any(|ancestor| block_is_dead(&ancestor, env))
+    node.ancestors()
+        .any(|ancestor| block_is_dead(&ancestor, env))
 }
 
 fn block_is_dead(block: &rustpy_syntax::SyntaxNode, env: &StaticEnv) -> bool {
