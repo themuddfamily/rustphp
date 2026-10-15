@@ -694,8 +694,24 @@ if __name__ == "__main__":
                 module: "doctest".into()
             }
         );
-        assert_eq!(cfg.parameters, "-v \"/proj/lib.py\"");
+        assert_eq!(
+            RunConfig::split_args(&cfg.parameters),
+            vec!["-v", "/proj/lib.py"]
+        );
         assert_eq!(cfg.working_dir.as_deref(), Some(Path::new("/proj")));
+        // Argument identity matters; safe paths need no display quotes, while
+        // whitespace and quote characters must still preserve a single target.
+        for target in ["/proj/a file.py", "/proj/π's examples.py"] {
+            let cfg = doctest_config(Path::new(target));
+            assert_eq!(
+                cfg.kind,
+                RunConfigKind::PythonModule {
+                    module: "doctest".into()
+                }
+            );
+            assert_eq!(RunConfig::split_args(&cfg.parameters), vec!["-v", target]);
+            assert_eq!(cfg.working_dir.as_deref(), Some(Path::new("/proj")));
+        }
     }
 }
 
