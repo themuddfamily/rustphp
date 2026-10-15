@@ -3648,6 +3648,7 @@ impl IdeApp {
                 .settings
                 .editor
                 .insert_type_placeholders_in_docstring_stub,
+            return_type: self.settings.editor.insert_rtype_in_docstring_stub,
         };
         let result = rustpy_semantic::docstrings::generate_with_options(
             &analysis, &file, caret, fmt, options,

@@ -572,43 +572,10 @@ pub fn docstring_param_ranges(
     let Some(text) = file.text.get(start..usize::from(r.end())) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        let lead = line.len() - trimmed.len();
-        let name_at = if let Some(rest) = trimmed.strip_prefix(':') {
-            // `:param name:`, `:param str name:`, `:type name:`
-            rest.find(':').and_then(|end| {
-                let field = rest[..end].trim_end();
-                let mut words = field.split_whitespace();
-                let kind = words.next()?;
-                let is_param_field = matches!(
-                    kind,
-                    "param" | "parameter" | "arg" | "argument" | "key" | "keyword" | "type"
-                ) && words.next().is_some();
-                (is_param_field
-                    && field.ends_with(name)
-                    && field[..field.len() - name.len()].ends_with(' '))
-                .then(|| 1 + field.len() - name.len())
-            })
-        } else {
-            let rest = trimmed.strip_prefix(name);
-            rest.filter(|rest| {
-                rest.starts_with(" (") || rest.starts_with(':') || rest.starts_with(" :")
-            })
-            .map(|_| 0)
-        };
-        if let Some(at) = name_at {
-            let s = start + pos + lead + at;
-            out.push(TextRange::new(
-                TextSize::new(s as u32),
-                TextSize::new((s + name.len()) as u32),
-            ));
-        }
-        pos += line.len();
-    }
-    out
+    crate::docstrings::parameter_name_ranges(text, name)
+        .into_iter()
+        .map(|range| range + TextSize::new(start as u32))
+        .collect()
 }
 
 /// The import alias node of an import binding (`helper as h` in `from m

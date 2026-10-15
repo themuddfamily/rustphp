@@ -86,6 +86,23 @@ fn actual_enter_docstring_consumer_reads_type_flag_for_both_setting_values() {
     }
 }
 #[test]
+fn generate_docstring_reads_independent_return_type_option_and_preserves_disk() {
+    let source = "def f(value: int) -> str:\n    return str(value)\n";
+    let (root, mut app) = app(source, false);
+    app.settings.editor.insert_rtype_in_docstring_stub = true;
+    app.tabs[0].state.go_to_line(1, Some(5));
+    app.handle_action(Action::GenerateDocstring, &egui::Context::default());
+    let text = app.tabs[0].state.doc.text();
+    assert!(text.contains(":rtype: str"), "{text}");
+    assert!(!text.contains(":type value:"));
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("fixture.py")).unwrap(),
+        source
+    );
+    assert!(app.tabs[0].state.undo());
+    assert_eq!(app.tabs[0].state.doc.text(), source);
+}
+#[test]
 fn app_paste_uses_resolved_file_indent_and_code_style_before_single_apply() {
     let source = "def f():\n  pass\n";
     let (_root, mut app) = app(source, false);

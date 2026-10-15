@@ -212,6 +212,8 @@ pub struct EditorSettings {
     pub insert_docstring_stub: bool,
     /// Add editable type placeholders to generated structured docstrings.
     pub insert_type_placeholders_in_docstring_stub: bool,
+    /// Include a return-type field independently of parameter placeholders.
+    pub insert_rtype_in_docstring_stub: bool,
     pub show_intention_bulb: bool,
     pub show_intention_preview: bool,
     pub show_breadcrumbs: bool,
@@ -434,6 +436,7 @@ impl Default for EditorSettings {
             auto_close_triple_quotes: true,
             insert_docstring_stub: true,
             insert_type_placeholders_in_docstring_stub: false,
+            insert_rtype_in_docstring_stub: false,
             show_intention_bulb: true,
             show_intention_preview: true,
             show_breadcrumbs: true,
@@ -2310,6 +2313,19 @@ mod caret_settings_tests {
 #[cfg(test)]
 mod smart_paste_settings_tests {
     use super::*;
+    #[test]
+    fn return_type_docstring_option_roundtrips_independently_of_parameter_types() {
+        let legacy: EditorSettings = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.insert_rtype_in_docstring_stub);
+        let settings = EditorSettings {
+            insert_rtype_in_docstring_stub: true,
+            insert_type_placeholders_in_docstring_stub: false,
+            ..Default::default()
+        };
+        let decoded: EditorSettings = serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert!(decoded.insert_rtype_in_docstring_stub);
+        assert!(!decoded.insert_type_placeholders_in_docstring_stub);
+    }
     #[test]
     fn legacy_defaults_and_all_paste_modes_roundtrip() {
         let legacy: EditorSettings = serde_json::from_str("{}").unwrap();

@@ -13,6 +13,10 @@ use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::db::{Analysis, FileInfo};
 
+mod signature;
+pub(crate) use signature::parameter_name_ranges;
+pub use signature::synchronize_signature;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum DocstringFormat {
     Plain,
@@ -1069,6 +1073,8 @@ fn strip_stars(name: &str) -> &str {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StubOptions {
     pub type_placeholders: bool,
+    /// Include a return-type field independently of parameter type placeholders.
+    pub return_type: bool,
 }
 
 fn parameter_lines(
@@ -1130,7 +1136,7 @@ fn stub_lines(format: DocstringFormat, facts: &FuncFacts, options: StubOptions) 
             }
             if let Some(annotation) = &facts.returns {
                 lines.push(":return: ".into());
-                if options.type_placeholders {
+                if options.type_placeholders || options.return_type {
                     lines.push(format!(":rtype: {}", annotation.as_deref().unwrap_or("")));
                 }
             }
@@ -1152,7 +1158,7 @@ fn stub_lines(format: DocstringFormat, facts: &FuncFacts, options: StubOptions) 
             }
             if let Some(annotation) = &facts.returns {
                 lines.push("@return: ".into());
-                if options.type_placeholders {
+                if options.type_placeholders || options.return_type {
                     lines.push(format!("@rtype: {}", annotation.as_deref().unwrap_or("")));
                 }
             }
@@ -1304,6 +1310,77 @@ pub fn update(
 
 /// Option-aware version of [`update`]; Plain format never receives type slots.
 pub fn update_with_options(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    func_offset: TextSize,
+    format: DocstringFormat,
+    options: StubOptions,
+) -> Option<(TextRange, String)> {
+    let parameter_edit = update_parameters_with_options(db, file, func_offset, format, options);
+    if !options.return_type {
+        return parameter_edit;
+    }
+    let function = func_at(&file.parse.syntax_node(), func_offset)?;
+    let doc = function.docstring()?;
+    let original_range = doc.syntax().text_range();
+    let mut candidate = file.text.to_string();
+    if let Some((range, text)) = &parameter_edit {
+        candidate.replace_range(usize::from(range.start())..usize::from(range.end()), text);
+    }
+    let candidate = file.with_candidate_text(candidate);
+    let function = func_at(&candidate.parse.syntax_node(), func_offset)?;
+    let doc = function.docstring()?;
+    let facts = facts_for(&candidate, &function)?;
+    let selected = match detect_one(&doc.value()) {
+        DocstringFormat::Plain => format,
+        selected => selected,
+    };
+    let prefix = match selected {
+        DocstringFormat::ReStructuredText => ":",
+        DocstringFormat::Epytext => "@",
+        _ => return parameter_edit,
+    };
+    let Some(annotation) = facts.returns else {
+        return parameter_edit;
+    };
+    let range = doc.syntax().text_range();
+    let raw = &candidate.text[usize::from(range.start())..usize::from(range.end())];
+    if raw
+        .lines()
+        .any(|line| line.trim_start().starts_with(&format!("{prefix}rtype:")))
+    {
+        return parameter_edit;
+    }
+    let quote = if raw.ends_with("\"\"\"") {
+        "\"\"\""
+    } else if raw.ends_with("'''") {
+        "'''"
+    } else {
+        return parameter_edit;
+    };
+    let closing = raw.len() - quote.len();
+    let line_start = raw[..closing].rfind('\n').map_or(0, |at| at + 1);
+    let own_line = raw[line_start..closing]
+        .chars()
+        .all(|c| c == ' ' || c == '\t');
+    let insertion = if own_line { line_start } else { closing };
+    let mut replacement = raw.to_string();
+    let fields = format!(
+        "{}{}{prefix}rtype: {}\n{}",
+        if own_line { "" } else { "\n\n" },
+        facts.body_indent,
+        annotation.as_deref().unwrap_or(""),
+        if own_line {
+            ""
+        } else {
+            facts.body_indent.as_str()
+        }
+    );
+    replacement.insert_str(insertion, &fields);
+    Some((original_range, replacement))
+}
+
+fn update_parameters_with_options(
     db: &Analysis,
     file: &Arc<FileInfo>,
     func_offset: TextSize,
@@ -1972,6 +2049,7 @@ mod tests {
         let at = TextSize::new(src.find("def run").unwrap() as u32 + 4);
         let options = StubOptions {
             type_placeholders: true,
+            return_type: false,
         };
         for format in [
             DocstringFormat::ReStructuredText,
@@ -2070,6 +2148,7 @@ mod tests {
                 format,
                 StubOptions {
                     type_placeholders: true,
+                    return_type: false,
                 },
             )
             .unwrap();
@@ -2103,6 +2182,7 @@ mod tests {
                     format,
                     StubOptions {
                         type_placeholders: true,
+                        return_type: false,
                     },
                 )
                 .unwrap();
@@ -2125,6 +2205,7 @@ mod tests {
             DocstringFormat::Google,
             StubOptions {
                 type_placeholders: true,
+                return_type: false,
             },
         )
         .unwrap();
@@ -2143,7 +2224,8 @@ mod tests {
             TextSize::new(5),
             DocstringFormat::Google,
             StubOptions {
-                type_placeholders: true
+                type_placeholders: true,
+                return_type: false
             }
         )
         .is_none());
@@ -2161,6 +2243,7 @@ mod tests {
             DocstringFormat::Google,
             StubOptions {
                 type_placeholders: true,
+                return_type: false,
             },
         )
         .unwrap();
@@ -2178,6 +2261,7 @@ mod tests {
             DocstringFormat::Google,
             StubOptions {
                 type_placeholders: true,
+                return_type: false,
             },
         )
         .unwrap();

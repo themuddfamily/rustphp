@@ -2057,6 +2057,10 @@ impl IdeApp {
             "Insert type placeholders in the documentation comment stub",
         );
         ui.checkbox(
+            &mut e.insert_rtype_in_docstring_stub,
+            "Insert return type (:rtype:) in the documentation comment stub",
+        );
+        ui.checkbox(
             &mut e.auto_close_triple_quotes,
             "Insert closing triple quotes",
         );

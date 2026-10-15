@@ -15,15 +15,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rustpy_core::{TextRange, TextSize};
-use rustpy_syntax::SyntaxKind;
 use rustpy_syntax::ast::{self, AstNode};
+use rustpy_syntax::SyntaxKind;
 
 use crate::refactor2::MultiFileRefactoring;
 use rustpy_search::usages::function_call_sites;
 use rustpy_semantic::calls::CallSite;
 use rustpy_semantic::db::{Analysis, FileInfo};
 use rustpy_semantic::edit_helpers::{
-    Edit, ancestor_at, apply_edits, indent_at, is_identifier, node_with_range, slice,
+    ancestor_at, apply_edits, indent_at, is_identifier, node_with_range, slice, Edit,
 };
 use rustpy_semantic::scope::BindingKind;
 pub use rustpy_semantic::types::ParamKind;
@@ -691,6 +691,34 @@ fn change_single_signature(
             _ => {}
         }
     }
+    // Derive the docstring from the exact candidate signature without publishing
+    // candidate text into Analysis. Replace only the original literal so later
+    // call-site folding continues to operate in the original coordinate space.
+    if let Some(original_doc) = func.docstring() {
+        let candidate_text = crate::refactor::try_apply_edits(&file.text, &def_edits)?;
+        let candidate = std::sync::Arc::new(file.with_candidate_text(candidate_text));
+        let at = func
+            .name()
+            .ok_or("Missing function name")?
+            .text_range()
+            .start();
+        let original_names: Vec<_> = model
+            .original
+            .iter()
+            .map(|parameter| parameter.name.clone())
+            .collect();
+        if let Some((_, replacement)) = rustpy_semantic::docstrings::synchronize_signature(
+            db,
+            &candidate,
+            at,
+            &original_names,
+            rustpy_semantic::docstrings::StubOptions::default(),
+        ) {
+            let range = original_doc.syntax().text_range();
+            def_edits.retain(|(edit, _)| !range.contains_range(*edit));
+            def_edits.push((range, replacement));
+        }
+    }
     // Call sites, file by file; edits inside a rewritten argument list
     // (a renamed parameter in a recursive call, a nested call) are folded into it.
     let sites = function_call_sites(db, file, &func, project_files);
@@ -1184,6 +1212,33 @@ mod tests {
     const USER: &str = "from lib import connect\n\n\nconnect('b', 2, 3)\nconnect('c', port=4)\nconnect(host='d', port=5, timeout=6)\n";
 
     #[test]
+    fn signature_change_synchronizes_structured_doc_fields_and_callers_together() {
+        let source = "def calculate(retired, value: int) -> int:\n    \"\"\"Keep this summary.\n\n    @param retired: remove this obsolete explanation\n    @type retired: bool\n    @param value: keep this explanation\n    @type value: int\n    @return: keep the return description\n    @rtype: int\n    \"\"\"\n    return value\n\ncalculate(False, 2)\n";
+        let project = Project::new(&[("module.py", source)]);
+        let mut model = project.model("module.py", "def calculate");
+        model.params.remove(0);
+        model.params[0].name = "amount".into();
+        model.params[0].annotation = Some("float".into());
+        model.params.push(SigParam::added("scale", Some("1"), None));
+        model.return_annotation = Some("float".into());
+        let (output, _) = project.apply("module.py", &model).unwrap();
+        let output = get(&output, "module.py");
+        assert!(
+            output.contains("@param amount: keep this explanation"),
+            "{output}"
+        );
+        assert!(output.contains("@type amount: float"), "{output}");
+        assert!(output.contains("@param scale:"), "{output}");
+        assert!(output.contains("@return: keep the return description"));
+        assert!(output.contains("@rtype: float"));
+        assert!(!output.contains("obsolete explanation"));
+        assert!(!output.contains("@type retired"));
+        assert!(output.contains("return amount"));
+        assert!(!output.contains("calculate(False"));
+        assert_eq!(project.file("module.py").text.as_ref(), source);
+    }
+
+    #[test]
     fn add_parameter_passes_the_call_site_value_everywhere() {
         let p = Project::new(&[("lib.py", LIB), ("user.py", USER)]);
         let mut m = p.model("lib.py", "def connect");
@@ -1206,11 +1261,10 @@ mod tests {
         // A required parameter after one with a default is refused.
         let mut m = p.model("lib.py", "def connect");
         m.params.push(SigParam::added("flag", None, Some("1")));
-        assert!(
-            p.apply("lib.py", &m)
-                .unwrap_err()
-                .contains("follows a parameter with one")
-        );
+        assert!(p
+            .apply("lib.py", &m)
+            .unwrap_err()
+            .contains("follows a parameter with one"));
     }
 
     #[test]
@@ -1274,11 +1328,10 @@ mod tests {
         // A removed parameter that the body uses is refused.
         let mut m = p.model("lib.py", "def connect");
         m.params.remove(0);
-        assert!(
-            p.apply("lib.py", &m)
-                .unwrap_err()
-                .contains("used in the body")
-        );
+        assert!(p
+            .apply("lib.py", &m)
+            .unwrap_err()
+            .contains("used in the body"));
     }
 
     #[test]
@@ -1435,26 +1488,22 @@ mod tests {
         assert!(get(&project.apply("main.py", &model).unwrap().0, "main.py").contains("-> str:"));
         model.return_annotation = None;
         let output = project.apply("main.py", &model).unwrap().0;
-        assert!(
-            rustpy_syntax::parse(get(&output, "main.py"))
-                .errors()
-                .is_empty()
-        );
+        assert!(rustpy_syntax::parse(get(&output, "main.py"))
+            .errors()
+            .is_empty());
         assert!(!get(&output, "main.py").contains("->"));
         project.db.set_file_text(
             Path::new("/proj/main.py"),
             "def answer(value) -> bytes:\n    return value\n",
         );
-        assert!(
-            project
-                .apply("main.py", &model)
-                .unwrap_err()
-                .contains("changed")
-        );
+        assert!(project
+            .apply("main.py", &model)
+            .unwrap_err()
+            .contains("changed"));
     }
     #[test]
-    fn override_family_propagates_order_renames_defaults_and_calls_without_touching_unrelated_method()
-     {
+    fn override_family_propagates_order_renames_defaults_and_calls_without_touching_unrelated_method(
+    ) {
         let source = "class Base:\n    def send(self, value, flag=False):\n        return value\nclass Child(Base):\n    def send(self, payload, flag=True):\n        return payload\nclass Other:\n    def send(self, value, flag=False):\n        return value\nBase().send(1)\nChild().send(2)\nOther().send(3)\n";
         let project = Project::new(&[("main.py", source)]);
         let mut model = project.model("main.py", "def send");
@@ -1489,12 +1538,10 @@ mod tests {
         )]);
         let mut model = project.model("main.py", "def run");
         model.params[1].name = "payload".into();
-        assert!(
-            project
-                .apply("main.py", &model)
-                .unwrap_err()
-                .contains("different parameter layout")
-        );
+        assert!(project
+            .apply("main.py", &model)
+            .unwrap_err()
+            .contains("different parameter layout"));
         model.propagate_overrides = false;
         model.params[0].name = "receiver".into();
         assert!(validate(&model).unwrap_err().contains("first parameter"));
