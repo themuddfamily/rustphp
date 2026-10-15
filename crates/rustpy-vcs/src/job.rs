@@ -51,6 +51,7 @@ pub struct GitEnv {
 /// ssh has no controlling terminal and falls back to `SSH_ASKPASS`.
 pub fn git_command(cwd: &Path, args: &[String], env: &GitEnv) -> Command {
     let mut cmd = Command::new(git_program());
+    crate::policy::apply(&mut cmd);
     cmd.args(args).current_dir(cwd).stdin(Stdio::null());
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     for (k, v) in &env.vars {
@@ -468,6 +469,9 @@ impl Drop for GitJob {
 /// a cancelled credential prompt ("… terminal prompts disabled", as the
 /// IDE runs git without a terminal) said in words.
 pub fn describe_failure(line: &str) -> String {
+    if line.contains("dubious ownership") || line.contains("not owned by current user") {
+        return format!("Git refused this repository's ownership. Verify the directory owner, then explicitly trust its canonical path with git config --global --add safe.directory <path>. RustPy does not change safe.directory automatically.\n{}", line.trim());
+    }
     let s = line.trim();
     let s = s
         .strip_prefix("fatal: ")

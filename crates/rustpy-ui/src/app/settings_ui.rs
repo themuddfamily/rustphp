@@ -2980,19 +2980,7 @@ impl IdeApp {
                     .desired_width(320.0),
             );
             if ui.button("Test").clicked() {
-                let exe = if self.settings.vcs.git_executable.trim().is_empty() {
-                    "git".to_string()
-                } else {
-                    self.settings.vcs.git_executable.clone()
-                };
-                let out = std::process::Command::new(&exe).arg("--version").output();
-                self.settings_ui.message = Some(match out {
-                    Ok(o) if o.status.success() => {
-                        String::from_utf8_lossy(&o.stdout).trim().to_string()
-                    }
-                    Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
-                    Err(e) => e.to_string(),
-                });
+                self.test_git_executable();
             }
         });
         ui.checkbox(&mut self.settings.vcs.confirm_before_push, "Confirm before push").on_hover_text("Push in the Git tool window and Commit and Push open the Push dialog instead of pushing at once (Git › Push… always shows it)");
@@ -3021,6 +3009,7 @@ impl IdeApp {
         if let Some(p) = &self.project {
             ui.label(egui::RichText::new(match &p.git { Some(_) => format!("Repository: {}", p.root.display()), None => "No Git repository in this project (Git › Enable Version Control Integration)".into() }).color(self.theme.text_dim).small());
         }
+        self.vcs_mapping_settings(ui);
     }
 }
 

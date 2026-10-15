@@ -289,7 +289,7 @@ impl PushRequest {
 
 /// Branches force pushes are refused for ("Protected branches" default).
 pub fn is_protected_branch(name: &str) -> bool {
-    matches!(name, "main" | "master")
+    crate::policy::protected(name, &crate::policy::current().protected_branches)
 }
 
 /// Whether `name` can name a remote (`origin`, `upstream`, `my-fork`).

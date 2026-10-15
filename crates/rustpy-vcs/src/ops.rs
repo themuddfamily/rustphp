@@ -796,6 +796,9 @@ impl GitRepo {
         if !conflicts.is_empty() {
             return Ok(conflicts);
         }
+        if !crate::policy::current().cherry_pick_commit {
+            return Ok(Vec::new());
+        }
         let message = c.message().unwrap_or("").to_string();
         self.commit_index_with(&message, Some(c.author().to_owned()))?;
         self.repo.cleanup_state()?;

@@ -35,6 +35,7 @@ impl GitOp {
 }
 
 pub struct RunningJob {
+    pub root: PathBuf,
     pub id: u64,
     pub op: GitOp,
     pub job: GitJob,
@@ -43,6 +44,7 @@ pub struct RunningJob {
 /// A job that ended, for the app to react to.
 #[derive(Clone, Debug)]
 pub struct FinishedJob {
+    pub root: PathBuf,
     pub op: GitOp,
     pub success: bool,
     pub stopped: bool,
@@ -125,7 +127,12 @@ impl GitJobs {
         let (id, env) = self.new_job();
         let job = GitJob::spawn(cwd, &args, &env).map_err(|e| format!("{e:#}"))?;
         self.log(ConsoleKind::Command, format!("$ {}", job.command_line));
-        self.running = Some(RunningJob { id, op, job });
+        self.running = Some(RunningJob {
+            id,
+            op,
+            job,
+            root: cwd.to_path_buf(),
+        });
         Ok(())
     }
 
@@ -180,6 +187,7 @@ impl GitJobs {
             note,
         );
         Some(FinishedJob {
+            root: r.root,
             op: r.op,
             success,
             stopped,

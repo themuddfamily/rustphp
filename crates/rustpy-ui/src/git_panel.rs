@@ -541,7 +541,10 @@ impl GitPanel {
             Some("Resolve the merge conflicts first")
         } else if self.message.trim().is_empty() {
             Some("Enter a commit message")
-        } else if self.checked.is_empty() && !self.amend {
+        } else if self.checked.is_empty()
+            && !self.amend
+            && !rustpy_vcs::policy::current().staging_area
+        {
             Some("Check the changes to commit")
         } else {
             None
@@ -561,7 +564,12 @@ impl GitPanel {
         // Amending a commit that is already on the upstream branch rewrites
         // published history: pushing it afterwards needs a force push.
         let rewrote_pushed = amend && matches!(repo.ahead_behind(), Some((0, _)));
-        match repo.commit(&paths, self.message.trim(), amend) {
+        match repo.commit_with_policy(
+            &paths,
+            self.message.trim(),
+            amend,
+            &rustpy_vcs::GitEnv::default(),
+        ) {
             Ok(id) => {
                 let short = &id[..7.min(id.len())];
                 let status = if amend {
@@ -701,7 +709,20 @@ impl GitPanel {
             ui.disable();
         }
         match self.tab {
-            GitTab::LocalChanges => self.local_changes(ui, theme, repo, now, &mut events),
+            GitTab::LocalChanges => {
+                if rustpy_vcs::policy::current().non_modal_commit {
+                    self.local_changes(ui, theme, repo, now, &mut events);
+                } else {
+                    egui::Modal::new(egui::Id::new("vcs_modal_commit")).show(ui.ctx(), |ui| {
+                        ui.set_min_size(egui::vec2(800.0, 500.0));
+                        ui.heading("Commit Changes");
+                        if ui.button("Close").clicked() {
+                            self.tab = GitTab::Log;
+                        }
+                        self.local_changes(ui, theme, repo, now, &mut events);
+                    });
+                }
+            }
             GitTab::Log => self.log_ui(ui, theme, repo, &mut events),
             GitTab::Console => self.git_jobs.console_ui(ui, theme),
         }
@@ -882,6 +903,54 @@ impl GitPanel {
         events: &mut Vec<GitEvent>,
     ) {
         let root = repo.root().to_path_buf();
+        ui.collapsing("Ignored files", |ui| {
+            for path in repo.ignored_files().unwrap_or_default() {
+                ui.label(path.strip_prefix(&root).unwrap_or(&path).display().to_string());
+            }
+            ui.label("Git uses .gitignore, .git/info/exclude and core.excludesfile. .ignore affects project indexing only.");
+            for path in repo.ignore_sources() { ui.label(path.display().to_string()); }
+            if ui.button("Generate Python .gitignore").clicked() {
+                for pattern in ["__pycache__/", "*.py[cod]", ".venv/", ".pytest_cache/", ".coverage", "htmlcov/"] {
+                    if let Err(e) = repo.add_to_gitignore(pattern) { events.push(GitEvent::Status(e.to_string())); }
+                }
+                self.last_refresh = -100.0;
+            }
+            if !repo.root().join(".gitignore").is_file() || !std::fs::read_to_string(repo.root().join(".gitignore")).unwrap_or_default().contains(".rustpy/workspace.json") {
+                if ui.button("Ignore private .rustpy/workspace.json").clicked() {
+                    if let Err(e)=repo.add_to_gitignore("/.rustpy/workspace.json") { events.push(GitEvent::Status(e.to_string())); }
+                }
+            }
+        });
+        if rustpy_vcs::policy::current().staging_area {
+            ui.collapsing("Staging area", |ui| {
+                for entry in self.entries.clone() {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            entry
+                                .path
+                                .strip_prefix(&root)
+                                .unwrap_or(&entry.path)
+                                .display()
+                                .to_string(),
+                        );
+                        if ui
+                            .small_button(if entry.staged { "Unstage" } else { "Stage" })
+                            .clicked()
+                        {
+                            let result = if entry.staged {
+                                repo.unstage(&entry.path)
+                            } else {
+                                repo.stage(&entry.path)
+                            };
+                            if let Err(e) = result {
+                                events.push(GitEvent::Status(e.to_string()));
+                            }
+                            self.last_refresh = -100.0;
+                        }
+                    });
+                }
+            });
+        }
         egui::Panel::right("git_commit_pane")
             .resizable(true)
             .default_size(380.0)
@@ -1235,6 +1304,20 @@ impl GitPanel {
                                         ui.close();
                                     }
                                     if e.status == FileStatus::Untracked {
+                                        if ui.button("Add to .gitignore").clicked() {
+                                            let rel = e
+                                                .path
+                                                .strip_prefix(&root)
+                                                .unwrap_or(&e.path)
+                                                .to_string_lossy()
+                                                .replace('\\', "/");
+                                            if let Err(error) =
+                                                repo.add_to_gitignore(&format!("/{rel}"))
+                                            {
+                                                events.push(GitEvent::Status(error.to_string()));
+                                            }
+                                            ui.close();
+                                        }
                                         if ui.button("Delete…").clicked() {
                                             delete = Some(e.path.clone());
                                             ui.close();
