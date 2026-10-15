@@ -247,22 +247,17 @@ fn suite_insert(file: &FileInfo, body: &ast::Block) -> Option<(TextSize, String)
     let first = statements.next()?;
     let indent = indent_at(&file.text, usize::from(first.text_range().start()));
     if indent.is_empty()
-        || file.text[line_start(&file.text, usize::from(first.text_range().start()))
+        || !file.text[line_start(&file.text, usize::from(first.text_range().start()))
             ..usize::from(first.text_range().start())]
             .trim()
-            .len()
-            > 0
+            .is_empty()
     {
         return None;
     }
     let after_doc =
         matches!(&first,ast::Stmt::Expr(expr) if matches!(expr.expr(),Some(ast::Expr::String(_))));
     let offset = if after_doc {
-        if let Some(next) = statements.next() {
-            next.text_range().start()
-        } else {
-            return None;
-        }
+        statements.next()?.text_range().start()
     } else {
         first.text_range().start()
     };
