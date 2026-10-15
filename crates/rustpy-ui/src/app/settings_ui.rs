@@ -64,7 +64,7 @@ impl SettingsPage {
             SettingsPage::EditorGeneral => "Editor › General",
             SettingsPage::EditorFont => "Editor › Font",
             SettingsPage::ColorScheme => "Editor › Color Scheme › Python",
-            SettingsPage::CodeStyle => "Editor › Code Style › Python",
+            SettingsPage::CodeStyle => "Editor › Code Style",
             SettingsPage::InlayHints => "Editor › Inlay Hints",
             SettingsPage::ReaderMode => "Editor › Reader Mode",
             SettingsPage::CodeCompletion => "Editor › General › Code Completion",
@@ -226,6 +226,7 @@ pub(super) struct SettingsUi {
     pub recording: Option<Action>,
     pub scheme_tag: Option<HighlightTag>,
     pub scheme_save_name: String,
+    pub code_style: super::code_style_ui::State,
     pub scheme_advanced: super::scheme_editor::State,
     pub ui_theme_file: String,
     pub ui_theme_entries: Option<Vec<(String, Result<rustpy_settings::ui_themes::Theme, String>)>>,
@@ -465,6 +466,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         }
         SettingsPage::CodeStyle => {
             old.code_style != new.code_style
+                || old.code_style_schemes != new.code_style_schemes
                 || old.copyright != new.copyright
                 || old.copyright_profiles != new.copyright_profiles
                 || (
@@ -1350,6 +1352,17 @@ impl IdeApp {
             });
         });
         if ok || apply {
+            if let Some(project) = &self.project {
+                if self.settings.code_style_schemes.selected == "Project" {
+                    if let Err(error) = rustpy_settings::code_style_schemes::save_project(
+                        &project.root,
+                        &rustpy_settings::code_style_schemes::Scheme::capture(&self.settings),
+                    ) {
+                        self.settings_ui.message = Some(error);
+                        return;
+                    }
+                }
+            }
             self.settings_ui.message = Some(match self.settings.save() {
                 Ok(()) => "Settings saved".into(),
                 Err(e) => format!("Cannot save settings: {e}"),
@@ -2405,6 +2418,9 @@ impl IdeApp {
     }
 
     fn page_code_style(&mut self, ui: &mut egui::Ui) {
+        if !self.code_style_header(ui) {
+            return;
+        }
         let e = &mut self.settings.editor;
         ui.heading("Tabs and Indents");
         ui.checkbox(&mut e.use_tab_character, "Use tab character");

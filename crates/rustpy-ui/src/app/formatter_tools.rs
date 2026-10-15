@@ -219,6 +219,25 @@ impl IdeApp {
             }
         };
         if !diagnostics {
+            let style = &self.settings.code_style;
+            let path = self.tabs[index]
+                .state
+                .path
+                .as_deref()
+                .unwrap_or_else(|| Path::new("."));
+            if self.code_style_excludes(path).unwrap_or(true) {
+                self.set_status("File excluded by Code Style do-not-format scopes");
+                return;
+            }
+            if style.reformat_scope != "all"
+                || style.formatter_markers
+                || style.keep_line_breaks
+                || style.keep_simple_blocks
+                || style.keep_first_column_comments
+            {
+                self.set_status("Changed-text/keep/marker policy requires the builtin formatter");
+                return;
+            }
             let path = self.tabs[index]
                 .state
                 .path

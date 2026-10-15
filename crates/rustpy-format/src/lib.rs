@@ -37,6 +37,7 @@ use rustpy_syntax::SyntaxNode;
 
 pub mod candidate;
 pub mod imports;
+pub mod style_policy;
 
 mod black;
 mod equiv;
@@ -127,6 +128,10 @@ pub struct FormatOptions {
     pub magic_trailing_comma: bool,
     pub blank_lines_top_level: usize,
     pub blank_lines_in_class: usize,
+    pub changed_lines: Option<Vec<(usize, usize)>>,
+    pub keep_line_breaks: bool,
+    pub keep_simple_blocks: bool,
+    pub keep_first_column_comments: bool,
 }
 
 impl FormatOptions {
@@ -142,6 +147,10 @@ impl FormatOptions {
             magic_trailing_comma: true,
             blank_lines_top_level: 2,
             blank_lines_in_class: 1,
+            changed_lines: None,
+            keep_line_breaks: false,
+            keep_simple_blocks: false,
+            keep_first_column_comments: false,
         }
     }
 
@@ -157,6 +166,10 @@ impl FormatOptions {
             magic_trailing_comma: true,
             blank_lines_top_level: 2,
             blank_lines_in_class: 1,
+            changed_lines: None,
+            keep_line_breaks: false,
+            keep_simple_blocks: false,
+            keep_first_column_comments: false,
         }
     }
 }
@@ -266,7 +279,12 @@ fn format_lf(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
             ));
         }
     }
-    Ok(out)
+    let out = style_policy::keep(src, out, opts)?;
+    if let Some(lines) = &opts.changed_lines {
+        style_policy::changed_lines(src, &out, lines)
+    } else {
+        Ok(out)
+    }
 }
 
 /// Formats the file and returns the edits that turn `src` into the formatted

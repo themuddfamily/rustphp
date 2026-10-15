@@ -5,6 +5,7 @@
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
 pub mod bundle;
+pub mod code_style_schemes;
 pub mod copyright;
 pub mod documentation;
 pub mod editorconfig;
@@ -540,6 +541,17 @@ pub struct CodeStyleSettings {
     /// Per-tool stdin runner configuration; empty executable uses the project Python -m.
     pub external_formatters: Vec<ExternalFormatterSettings>,
     pub use_black_default: bool,
+    pub languages: std::collections::BTreeMap<String, code_style_schemes::LanguageStyle>,
+    /// all | changed | vcs (HEAD-relative current document ranges).
+    pub reformat_scope: String,
+    pub formatter_markers: bool,
+    pub formatter_off: String,
+    pub formatter_on: String,
+    pub do_not_format: Vec<String>,
+    pub do_not_format_scopes: Vec<String>,
+    pub keep_line_breaks: bool,
+    pub keep_simple_blocks: bool,
+    pub keep_first_column_comments: bool,
 }
 
 impl Default for CodeStyleSettings {
@@ -558,6 +570,16 @@ impl Default for CodeStyleSettings {
                 .map(ExternalFormatterSettings::for_tool)
                 .collect(),
             use_black_default: false,
+            languages: Default::default(),
+            reformat_scope: "all".into(),
+            formatter_markers: false,
+            formatter_off: "@formatter:off".into(),
+            formatter_on: "@formatter:on".into(),
+            do_not_format: Vec::new(),
+            do_not_format_scopes: Vec::new(),
+            keep_line_breaks: false,
+            keep_simple_blocks: false,
+            keep_first_column_comments: false,
         }
     }
 }
@@ -846,6 +868,7 @@ pub struct Settings {
     /// Named macro shortcuts, edited alongside the macro rather than the last-recorded action.
     pub macro_shortcuts: Vec<macro_shortcuts::MacroShortcut>,
     pub code_style: CodeStyleSettings,
+    pub code_style_schemes: code_style_schemes::Schemes,
     pub copyright: CopyrightSettings,
     pub copyright_profiles: copyright::CopyrightProfilesSettings,
     pub todo: todo::TodoSettings,

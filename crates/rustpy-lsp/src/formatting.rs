@@ -20,15 +20,17 @@ pub fn format_options(
 ) -> rustpy_format::FormatOptions {
     let settings = &snap.config.settings;
     let cs = &settings.code_style;
+    let mut editor = settings.editor.clone();
+    cs.apply_language(path, &mut editor);
     // Indentation layers: the editor's options (the client's tab size and
     // spaces), the file's detected indentation, then `.editorconfig`.
     let mut indent = if client.tab_size > 0 {
         client.tab_size as usize
     } else {
-        settings.editor.indent_size
+        editor.indent_size
     };
     let mut use_tabs = !client.insert_spaces;
-    if settings.editor.detect_indents {
+    if editor.detect_indents {
         match rustpy_text::util::detect_indent(text, true) {
             Some(rustpy_text::util::IndentStyle::Spaces(n)) => {
                 indent = n;
@@ -38,9 +40,13 @@ pub fn format_options(
             None => {}
         }
     }
-    let mut margin = settings.editor.right_margin;
+    let mut margin = editor.right_margin;
+    let ec = if !crate::paths::is_virtual_stub(path) {
+        editor.editorconfig_for(path)
+    } else {
+        Default::default()
+    };
     if !crate::paths::is_virtual_stub(path) {
-        let ec = rustpy_settings::editorconfig::resolve(path);
         if let Some(style) = &ec.indent_style {
             use_tabs = style.eq_ignore_ascii_case("tab");
         }
@@ -51,10 +57,25 @@ pub fn format_options(
             margin = n;
         }
     }
-    let _ = use_tabs; // The formatter indents with spaces (PEP 8).
+
     let mut opts = rustpy_format::FormatOptions::pep8();
     opts.max_line_length = margin.max(40);
     opts.indent = indent.clamp(1, 16);
+    opts.tabs = use_tabs.then_some(rustpy_format::TabIndent {
+        width: ec.tab_width.unwrap_or(editor.tab_size).clamp(1, 16),
+        smart: ec.ide.smart_tabs.unwrap_or(false),
+    });
+    if ec.max_line_length_off {
+        opts.max_line_length = 16384;
+    }
+    if let Some(width) = ec.ide.continuation_indent_size {
+        opts.continuation_indent = Some(rustpy_format::ContinuationIndent {
+            width,
+            parameters: ec.ide.continuation_parameters.unwrap_or(true),
+            arguments: ec.ide.continuation_arguments.unwrap_or(true),
+            collections: ec.ide.continuation_collections.unwrap_or(true),
+        })
+    }
     opts.quote = match cs.quote_style.as_str() {
         "double" => rustpy_format::QuoteStyle::Double,
         "single" => rustpy_format::QuoteStyle::Single,
@@ -63,6 +84,7 @@ pub fn format_options(
     opts.magic_trailing_comma = cs.magic_trailing_comma;
     opts.blank_lines_top_level = cs.blank_lines_top_level;
     opts.blank_lines_in_class = cs.blank_lines_in_class;
+    rustpy_format::style_policy::apply(&mut opts, cs, &ec);
     opts
 }
 
@@ -74,14 +96,96 @@ pub fn format(
     range: Option<TextRange>,
     client: &FormattingOptions,
 ) -> HResult<Vec<TextEdit>> {
+    let mut effective = snap.clone();
+    let mut config = (*snap.config).clone();
+    let root = snap
+        .analysis
+        .resolver
+        .roots
+        .iter()
+        .filter(|root| path.starts_with(root))
+        .max_by_key(|root| root.components().count());
+    if let Some(root) = root {
+        config
+            .settings
+            .load_project_code_style(root)
+            .map_err(LspError::failed)?;
+    }
+    effective.config = std::sync::Arc::new(config);
+    let snap = &effective;
     let text = index.text();
+    let style = &snap.config.settings.code_style;
+    if snap
+        .config
+        .settings
+        .editor
+        .editorconfig_for(path)
+        .ide
+        .formatter_enabled
+        == Some(false)
+    {
+        return Ok(Vec::new());
+    }
+    let context = rustpy_settings::scopes::ScopeContext {
+        root: root.cloned().unwrap_or_default(),
+        project_files: snap.project_files(),
+        ..Default::default()
+    };
+    if snap
+        .config
+        .settings
+        .formatting_excluded(path, &context)
+        .map_err(LspError::failed)?
+    {
+        return Ok(Vec::new());
+    }
+    if style.formatter != "builtin"
+        && (style.reformat_scope != "all"
+            || style.formatter_markers
+            || style.keep_line_breaks
+            || style.keep_simple_blocks
+            || style.keep_first_column_comments)
+    {
+        return Err(LspError::failed(
+            "Keep/marker preferences require the builtin formatter",
+        ));
+    }
     let formatter = snap.config.settings.code_style.formatter.as_str();
     if formatter != "builtin" && !formatter.is_empty() && range.is_none() {
         if let Some(formatted) = external_format(snap, formatter, text)? {
             return Ok(minimal_edits(text, &formatted, index, snap.enc));
         }
     }
-    let opts = format_options(snap, path, text, client);
+    let mut opts = format_options(snap, path, text, client);
+    if range.is_none() {
+        opts.changed_lines = match style.reformat_scope.as_str() {
+            "vcs" => {
+                let git = rustpy_vcs::GitRepo::discover(path)
+                    .ok_or_else(|| LspError::failed("VCS changed text requires Git"))?;
+                Some(
+                    git.line_changes(path, text)
+                        .iter()
+                        .map(|change| (change.start, change.count))
+                        .collect(),
+                )
+            }
+            "changed" => {
+                let saved = std::fs::read_to_string(path).map_err(|_| {
+                    LspError::failed("Changed-lines formatting requires a saved UTF-8 file")
+                })?;
+                Some(
+                    rustpy_vcs::line_changes(
+                        &rustpy_text::LineEnding::normalize_to_lf(&saved),
+                        text,
+                    )
+                    .iter()
+                    .map(|change| (change.start, change.count))
+                    .collect(),
+                )
+            }
+            _ => None,
+        };
+    }
     // The formatter works on `\n` text; documents with `\r\n` keep their line breaks.
     let crlf = text.contains('\r');
     if crlf {

@@ -18,6 +18,7 @@ rustpy-search.workspace = true
 rustpy-highlight.workspace = true
 rustpy-settings.workspace = true
 rustpy-project.workspace = true
+rustpy-vcs.workspace = true
 rustpy-regex.workspace = true
 rustpy-spell.workspace = true
 rustpy-grammar.workspace = true

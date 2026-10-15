@@ -81,12 +81,14 @@ pub fn builtin_options(
     text: &str,
     use_editorconfig: bool,
 ) -> FormatOptions {
-    let e = &settings.editor;
+    let mut editor = settings.editor.clone();
+    settings.code_style.apply_language(file, &mut editor);
+    let e = &editor;
     let mut tab_size = e.tab_size.max(1);
     let mut indent = e.indent_size;
     let mut use_tabs = e.use_tab_character;
     let mut margin = e.right_margin;
-    let ec = if use_editorconfig {
+    let ec = if use_editorconfig && e.editorconfig_enabled {
         rustpy_settings::editorconfig::resolve(file)
     } else {
         Default::default()
@@ -121,11 +123,28 @@ pub fn builtin_options(
     let cs = &settings.code_style;
     let mut o = FormatOptions::pep8();
     o.indent = indent.max(1);
-    o.max_line_length = margin.max(40);
+    o.tabs = use_tabs.then_some(rustpy_format::TabIndent {
+        width: tab_size,
+        smart: ec.ide.smart_tabs.unwrap_or(false),
+    });
+    if let Some(width) = ec.ide.continuation_indent_size {
+        o.continuation_indent = Some(rustpy_format::ContinuationIndent {
+            width,
+            parameters: ec.ide.continuation_parameters.unwrap_or(true),
+            arguments: ec.ide.continuation_arguments.unwrap_or(true),
+            collections: ec.ide.continuation_collections.unwrap_or(true),
+        })
+    }
+    o.max_line_length = if ec.max_line_length_off {
+        16384
+    } else {
+        margin.max(40)
+    };
     o.quote = quote_style(&cs.quote_style);
     o.magic_trailing_comma = cs.magic_trailing_comma;
     o.blank_lines_top_level = cs.blank_lines_top_level;
     o.blank_lines_in_class = cs.blank_lines_in_class;
+    rustpy_format::style_policy::apply(&mut o, cs, &ec);
     o
 }
 
@@ -358,10 +377,61 @@ impl StyleResolver {
 
     /// The formatter options for `file` with contents `text`.
     pub fn decide(&mut self, file: &Path, text: &str) -> Decision {
+        let mut effective = self.settings.clone();
+        if self.style_file.is_none() {
+            if let Some(root) = project_root_of(file) {
+                if let Err(error) = effective.load_project_code_style(&root) {
+                    return Decision::Skip(error);
+                }
+            }
+        }
+        let policy_settings = match &self.style_file {
+            Some(StyleFile::Settings(settings)) => settings.as_ref().clone(),
+            _ => effective.clone(),
+        };
+        let root =
+            project_root_of(file).unwrap_or_else(|| file.parent().unwrap_or(file).to_path_buf());
+        let context = rustpy_settings::scopes::ScopeContext {
+            root: root.clone(),
+            ..Default::default()
+        };
+        match policy_settings.formatting_excluded(file, &context) {
+            Ok(true) => return Decision::Skip("Excluded by Code Style".into()),
+            Err(error) => return Decision::Skip(format!("Invalid do-not-format scope: {error}")),
+            _ => {}
+        }
+        let lines = match policy_settings.code_style.reformat_scope.as_str() {
+            "vcs" => {
+                let Some(git) = rustpy_vcs::GitRepo::discover(file) else {
+                    return Decision::Skip("VCS changed text requires Git".into());
+                };
+                Some(
+                    git.line_changes(file, text)
+                        .iter()
+                        .map(|change| (change.start, change.count))
+                        .collect::<Vec<_>>(),
+                )
+            }
+            "changed" => Some(Vec::new()),
+            _ => None,
+        };
+        let ec = if self.style_file.is_none() {
+            policy_settings.editor.editorconfig_for(file)
+        } else {
+            Default::default()
+        };
+        if ec.ide.formatter_enabled == Some(false) {
+            return Decision::Skip("Formatting disabled by EditorConfig".into());
+        }
+        let restrict = |mut options: FormatOptions| {
+            rustpy_format::style_policy::apply(&mut options, &policy_settings.code_style, &ec);
+            options.changed_lines = lines.clone();
+            Decision::Format(options)
+        };
         match &self.style_file {
-            Some(StyleFile::Options(o)) => return Decision::Format(o.clone()),
+            Some(StyleFile::Options(o)) => return restrict(o.clone()),
             Some(StyleFile::Settings(s)) => {
-                return Decision::Format(match s.code_style.formatter.as_str() {
+                return restrict(match s.code_style.formatter.as_str() {
                     "black" | "ruff" => FormatOptions::black(),
                     _ => builtin_options(s, file, text, false),
                 })
@@ -374,7 +444,7 @@ impl StyleResolver {
         }
         let defaults;
         let settings = if in_project {
-            &self.settings
+            &effective
         } else {
             defaults = Settings::default();
             &defaults
@@ -382,7 +452,7 @@ impl StyleResolver {
         match settings.code_style.formatter.clone().as_str() {
             "black" => {
                 let config = self.tool_config(file, "black");
-                Decision::Format(black_options(
+                restrict(black_options(
                     config.as_ref().and_then(|(_, t)| tool_table(t, "black")),
                 ))
             }
@@ -395,9 +465,9 @@ impl StyleResolver {
                         tool_table(t, "ruff")
                     }
                 });
-                Decision::Format(ruff_options(table.flatten()))
+                restrict(ruff_options(table.flatten()))
             }
-            _ => Decision::Format(builtin_options(settings, file, text, true)),
+            _ => restrict(builtin_options(settings, file, text, true)),
         }
     }
 
@@ -730,5 +800,47 @@ mod tests {
             project_root_of(&dir.path().join("p/src")),
             Some(dir.path().join("p"))
         );
+    }
+}
+
+#[cfg(test)]
+mod scheme_consumers {
+    use super::*;
+    #[test]
+    fn project_scheme_and_editorconfig_precedence_reach_cli_options() {
+        let root = tempfile::tempdir().unwrap();
+        let mut scheme = rustpy_settings::code_style_schemes::Scheme::preset("Google").unwrap();
+        scheme.indent.indent = 2;
+        scheme.detect_indents = false;
+        rustpy_settings::code_style_schemes::save_project(root.path(), &scheme).unwrap();
+        let path = root.path().join("code.py");
+        let mut resolver = StyleResolver::new(Settings::default(), None, false);
+        let Decision::Format(options) = resolver.decide(&path, "x=1\n") else {
+            panic!("project scheme was not selected")
+        };
+        assert_eq!(options.indent, 2);
+        assert_eq!(options.quote, QuoteStyle::Single);
+        std::fs::write(
+            root.path().join(".editorconfig"),
+            "root=true\n[*.py]\nindent_size=8\nij_python_quote_style=double\n",
+        )
+        .unwrap();
+        let Decision::Format(options) = resolver.decide(&path, "x=1\n") else {
+            panic!()
+        };
+        assert_eq!(options.indent, 8);
+        assert_eq!(options.quote, QuoteStyle::Double)
+    }
+    #[test]
+    fn cli_exclusions_precede_builtin_or_explicit_engine() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".rustpy")).unwrap();
+        let mut settings = Settings::default();
+        settings.code_style.do_not_format = vec!["*.py".into()];
+        let mut resolver = StyleResolver::new(settings, None, false);
+        assert!(matches!(
+            resolver.decide(&root.path().join("code.py"), "x=1\n"),
+            Decision::Skip(_)
+        ))
     }
 }
