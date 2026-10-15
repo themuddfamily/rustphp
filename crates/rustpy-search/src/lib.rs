@@ -689,9 +689,9 @@ pub fn find_files_among(
                 .replace('\\', "/");
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             let s = if q.contains('/') {
-                fuzzy_score(&rel, q)
+                navigation_score(&rel, q)
             } else {
-                fuzzy_score(name, q).or_else(|| fuzzy_score(&rel, q).map(|s| s - 200))
+                navigation_score(name, q).or_else(|| navigation_score(&rel, q).map(|s| s - 200))
             }?;
             Some((p.clone(), s))
         })
@@ -699,6 +699,21 @@ pub fn find_files_among(
     scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     scored.truncate(limit);
     scored
+}
+
+/// File and symbol navigation patterns retain ordinary camel-hump scoring.
+/// Wildcards match the entire name/path, with bounded dynamic programming.
+pub fn navigation_score(candidate: &str, query: &str) -> Option<i32> {
+    if !query.contains(['*', '?']) { return fuzzy_score(candidate, query); }
+    if candidate.len()>4096 || query.len()>256 {return None;}
+    let value:Vec<_>=candidate.to_lowercase().chars().collect();
+    let mut row=vec![false;value.len()+1];row[0]=true;
+    for token in query.to_lowercase().chars() {
+        let mut next=vec![false;row.len()];if token=='*'{next[0]=row[0];}
+        for i in 1..row.len(){next[i]=if token=='*'{row[i]||next[i-1]}else{row[i-1]&&(token=='?'||token==value[i-1])};}
+        row=next;
+    }
+    row[value.len()].then_some(600)
 }
 
 /// Splits `name:12:3` into (`name`, Some((12, Some(3)))).
@@ -716,6 +731,18 @@ pub fn split_line_suffix(query: &str) -> (&str, Option<(usize, Option<usize>)>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcard_navigation_and_line_suffix_use_cached_file_authority() {
+        let root=Path::new("/project");
+        let files=vec![root.join("src/UserModel.py"),root.join("src/UserView.py"),root.join("other.txt")];
+        let wildcard=find_files_among(root,&files,"src/*Model.py:12:3",10);
+        assert_eq!(wildcard.len(),1);assert_eq!(wildcard[0].0,files[0]);
+        assert!(navigation_score("UserModel","UM").is_some());
+        assert!(navigation_score("UserModel.py","UserM?del.*").is_some());
+        assert!(navigation_score("UserView.py","*Model.py").is_none());
+        assert_eq!(split_line_suffix("src/UserModel.py:12:3"),("src/UserModel.py",Some((12,Some(3)))));
+    }
 
     #[test]
     fn fuzzy_score_handles_non_ascii_names() {
