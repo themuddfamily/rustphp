@@ -389,6 +389,44 @@ fn collect_structure(
                 }
             }
         }
+        ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) => {
+            let aliases: Vec<_> = match stmt {
+                ast::Stmt::Import(import) => import.aliases().collect(),
+                ast::Stmt::ImportFrom(import) => import.aliases().collect(),
+                _ => unreachable!(),
+            };
+            for alias in aliases {
+                let name = alias
+                    .alias()
+                    .map(|token| token.text().to_owned())
+                    .unwrap_or_else(|| alias.name());
+                let name_range = alias
+                    .alias()
+                    .or_else(|| alias.name_token())
+                    .map(|token| token.text_range())
+                    .unwrap_or_else(|| alias.text_range());
+                out.push(StructureItem {
+                    name,
+                    detail: format!(" ← {}", stmt.syntax().text().to_string().trim()),
+                    kind: StructureKind::Import,
+                    range: stmt.text_range(),
+                    name_range,
+                    depth,
+                    line: line_of(name_range.start()),
+                });
+            }
+            if matches!(stmt,ast::Stmt::ImportFrom(import) if import.is_star()) {
+                out.push(StructureItem {
+                    name: "*".into(),
+                    detail: stmt.syntax().text().to_string(),
+                    kind: StructureKind::Import,
+                    range: stmt.text_range(),
+                    name_range: stmt.text_range(),
+                    depth,
+                    line: line_of(stmt.text_range().start()),
+                });
+            }
+        }
         ast::Stmt::Assign(a) if depth <= 1 => {
             for t in a.targets() {
                 if let ast::Expr::Name(n) = t {

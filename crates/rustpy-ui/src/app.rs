@@ -185,6 +185,7 @@ mod smart_completion_rendered_keyboard_tests;
 #[cfg(test)]
 mod smartkeys_tests;
 mod string_paste_prompt;
+mod structure_ui;
 #[cfg(test)]
 mod stub_edit_connected_tests;
 #[cfg(test)]
@@ -766,6 +767,7 @@ pub struct IdeApp {
     /// Expression candidates for the extract popup.
     extract_candidates: Vec<TextRange>,
     location_choices: Vec<features::Location>,
+    structure_ui: structure_ui::State,
     /// Dialog to open after the current one closes (set from inside a dialog closure).
     pending_dialog: Option<Dialog>,
     /// File-system watcher for the project root.
@@ -1011,6 +1013,7 @@ impl IdeApp {
             context_info: None,
             extract_candidates: Vec::new(),
             location_choices: Vec::new(),
+            structure_ui: structure_ui::State::default(),
             pending_dialog: None,
             fs_watcher: None,
             fs_events: None,
@@ -5877,6 +5880,7 @@ impl IdeApp {
                 self.settings.editor.error_navigation_errors_only,
             ),
             FileStructure => {
+                self.structure_ui.focus_popup = true;
                 self.dialog = Dialog::FileStructure {
                     query: String::new(),
                     selected: 0,
@@ -6877,7 +6881,10 @@ impl IdeApp {
             TogglePowerSaveMode => self.set_power_save_mode(!self.settings.power_save_mode),
             ShowBackgroundTasks => self.bg.tasks_popup = !self.bg.tasks_popup,
             ToggleRunView => self.toggle_bottom(BottomTool::Run),
-            ToggleStructureView => self.toggle_left_tool(LeftTool::Structure),
+            ToggleStructureView => {
+                self.structure_ui.focus_tool = true;
+                self.toggle_left_tool(LeftTool::Structure);
+            }
             ToggleProjectView => {
                 // Alt+1 activates the Project view (it takes the keyboard); in the focused view it hides it.
                 if self.left_tool == LeftTool::Project
@@ -8916,63 +8923,6 @@ impl IdeApp {
         }
     }
 
-    /// Structure tool window: outline of the active file.
-    fn structure_view(&mut self, ui: &mut egui::Ui) {
-        let theme = self.theme.clone();
-        let Some(i) = self.active else {
-            ui.label(egui::RichText::new("Nothing to show").color(theme.text_dim));
-            return;
-        };
-        let items = self.tabs[i].state.structure();
-        let caret = self.tabs[i].state.primary().head();
-        let current = items
-            .iter()
-            .enumerate()
-            .filter(|(_, it)| it.range.contains(caret))
-            .max_by_key(|(_, it)| it.depth)
-            .map(|(idx, _)| idx);
-        let mut jump = None;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .id_salt("structure_view")
-            .show(ui, |ui| {
-                for (idx, it) in items.iter().enumerate() {
-                    let row = ui.horizontal(|ui| {
-                        ui.add_space(12.0 * it.depth as f32);
-                        let (badge, color) = structure_badge(it.kind);
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                        ui.painter().rect_filled(r, 7.0, color);
-                        ui.painter().text(
-                            r.center(),
-                            Align2::CENTER_CENTER,
-                            badge,
-                            egui::FontId::proportional(9.0),
-                            Color32::WHITE,
-                        );
-                        let text = egui::RichText::new(format!("{}{}", it.name, it.detail)).color(
-                            if Some(idx) == current {
-                                theme.accent
-                            } else {
-                                theme.text
-                            },
-                        );
-                        ui.add(egui::Label::new(text).sense(Sense::click()).truncate())
-                    });
-                    if row.inner.clicked() {
-                        jump = Some(it.name_range);
-                    }
-                }
-            });
-        if let Some(r) = jump {
-            self.mark_nav_jump();
-            let tab = &mut self.tabs[i];
-            tab.state.reveal_offset(r.start());
-            tab.state
-                .set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
-            self.focus_editor = true;
-        }
-    }
-
     /// Find tool window: usages results.
     fn usages_view(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
@@ -10025,112 +9975,8 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::FileStructure {
-                mut query,
-                mut selected,
-            } => {
-                let Some(i) = self.active else { return };
-                let items = self.tabs[i].state.structure();
-                let q = query.to_lowercase();
-                let filtered: Vec<usize> = items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, it)| q.is_empty() || it.name.to_lowercase().contains(&q))
-                    .map(|(idx, _)| idx)
-                    .collect();
-                let mut open = true;
-                let mut jump: Option<rustpy_core::TextRange> = None;
-                let mut close = false;
-                let theme = self.theme.clone();
-                egui::Window::new("File Structure")
-                    .collapsible(false)
-                    .resizable(true)
-                    .default_size([420.0, 480.0])
-                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                    .open(&mut open)
-                    .show(ctx, |ui| {
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut query)
-                                .hint_text("Type to filter")
-                                .desired_width(f32::INFINITY),
-                        );
-                        r.request_focus();
-                        if r.changed() {
-                            selected = 0;
-                        }
-                        let (up, down, enter, esc) = ui.input(|inp| {
-                            (
-                                inp.key_pressed(egui::Key::ArrowUp),
-                                inp.key_pressed(egui::Key::ArrowDown),
-                                inp.key_pressed(egui::Key::Enter),
-                                inp.key_pressed(egui::Key::Escape),
-                            )
-                        });
-                        if down && selected + 1 < filtered.len() {
-                            selected += 1;
-                        }
-                        if up && selected > 0 {
-                            selected -= 1;
-                        }
-                        if esc {
-                            close = true;
-                        }
-                        if enter {
-                            if let Some(&idx) = filtered.get(selected) {
-                                jump = Some(items[idx].name_range);
-                            }
-                        }
-                        ui.separator();
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                for (pos, &idx) in filtered.iter().enumerate() {
-                                    let it = &items[idx];
-                                    let (badge, color) = structure_badge(it.kind);
-                                    let row = ui.horizontal(|ui| {
-                                        ui.add_space(12.0 * it.depth as f32);
-                                        let (r, _) = ui
-                                            .allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                                        ui.painter().rect_filled(r, 7.0, color);
-                                        ui.painter().text(
-                                            r.center(),
-                                            Align2::CENTER_CENTER,
-                                            badge,
-                                            egui::FontId::proportional(9.0),
-                                            Color32::WHITE,
-                                        );
-                                        let sel = pos == selected;
-                                        let resp = ui.selectable_label(
-                                            sel,
-                                            egui::RichText::new(format!(
-                                                "{}{}",
-                                                it.name, it.detail
-                                            ))
-                                            .color(theme.text),
-                                        );
-                                        if sel {
-                                            resp.scroll_to_me(None);
-                                        }
-                                        resp
-                                    });
-                                    if row.inner.clicked() {
-                                        jump = Some(it.name_range);
-                                    }
-                                }
-                            });
-                    });
-                if let Some(r) = jump {
-                    self.mark_nav_jump();
-                    let tab = &mut self.tabs[i];
-                    tab.state.reveal_offset(r.start());
-                    tab.state
-                        .set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
-                    self.focus_editor = true;
-                } else if open && !close {
-                    self.dialog = Dialog::FileStructure { query, selected };
-                } else {
-                    self.focus_editor = true;
-                }
+            Dialog::FileStructure { query, selected } => {
+                self.file_structure_popup(ctx, query, selected)
             }
             Dialog::EvaluateExpression(mut expr) => {
                 let mut open = true;
@@ -12651,6 +12497,11 @@ impl eframe::App for IdeApp {
                         self.bookmarks_view(ui);
                         return;
                     }
+                    ui.checkbox(
+                        &mut self.settings.editor.structure.show_members_in_project,
+                        "Show Members in Project View",
+                    );
+                    self.project_members_view(ui);
                     let mut action = None;
                     let keyboard = self.editor_controls_available();
                     if let Some(p) = &mut self.project {

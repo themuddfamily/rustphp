@@ -227,10 +227,43 @@ pub struct EditorSettings {
     pub open_in_preview_tab: bool,
     pub autoscroll_from_source: bool,
     pub autoscroll_to_source: bool,
+    pub structure: StructureSettings,
     /// Appearance › Render documentation comments: docstrings show as formatted text.
     pub render_doc_comments: bool,
     /// Editor › Reader Mode.
     pub reader_mode: ReaderModeSettings,
+}
+
+/// Shared structure popup/tool-window preferences.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StructureSettings {
+    pub show_fields: bool,
+    pub show_inherited: bool,
+    pub show_imports: bool,
+    pub show_dunder: bool,
+    pub sort_alphabetically: bool,
+    pub sort_visibility: bool,
+    pub group_by_kind: bool,
+    pub autoscroll_from_source: bool,
+    pub autoscroll_to_source: bool,
+    pub show_members_in_project: bool,
+}
+impl Default for StructureSettings {
+    fn default() -> Self {
+        Self {
+            show_fields: true,
+            show_inherited: false,
+            show_imports: false,
+            show_dunder: true,
+            sort_alphabetically: false,
+            sort_visibility: false,
+            group_by_kind: false,
+            autoscroll_from_source: true,
+            autoscroll_to_source: false,
+            show_members_in_project: false,
+        }
+    }
 }
 
 /// Editor › Reader Mode: how library and read-only files are shown.
@@ -360,6 +393,7 @@ impl Default for EditorSettings {
             open_in_preview_tab: false,
             autoscroll_from_source: false,
             autoscroll_to_source: false,
+            structure: StructureSettings::default(),
             render_doc_comments: false,
             reader_mode: ReaderModeSettings::default(),
         }
