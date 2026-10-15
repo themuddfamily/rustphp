@@ -2550,7 +2550,7 @@ mod tests {
             // Typing in an editor, and file-system events that drop the
             // module lookups (a file the analysis never read: structural).
             db.set_file_text(&editor, &format!("X = {round}\n"));
-            if round % 4 == 0 {
+            if round.is_multiple_of(4) {
                 db.invalidate_path(&unrelated);
             }
         };

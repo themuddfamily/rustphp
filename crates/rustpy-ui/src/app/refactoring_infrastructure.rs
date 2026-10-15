@@ -1519,7 +1519,7 @@ mod filesystem_tests {
         let mut state = EditorState::from_text("value = 1\n", Language::Python);
         state.path = Some(path.clone());
         app.push_tab(state);
-        let tree = capture_tree(&[path.clone()]).unwrap();
+        let tree = capture_tree(std::slice::from_ref(&path)).unwrap();
         app.acknowledge_refactoring_snapshot(&tree);
         let baseline = app.disk_revisions[&path];
         std::fs::write(&path, "external = 2\n").unwrap();

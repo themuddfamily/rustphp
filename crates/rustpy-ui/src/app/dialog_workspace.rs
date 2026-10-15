@@ -46,11 +46,6 @@ impl State {
         let _ = self.prefs.save();
     }
 }
-pub(super) fn label_matches(label: &str, filter: &str) -> bool {
-    filter
-        .split_whitespace()
-        .all(|word| crate::project_tree::speed_search_matches(label, word))
-}
 pub(super) fn highlighted(text: &str, query: &str, color: Color32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let query = query.trim().to_lowercase();
@@ -738,9 +733,17 @@ mod tests {
         assert!(job.sections.len() > 1);
     }
     #[test]
-    fn popup_search_uses_existing_word_start_policy() {
-        assert!(label_matches("Python Interpreter", "py in"));
-        assert!(!label_matches("Python Interpreter", "unrelated"));
+    fn popup_search_uses_current_ordered_word_start_policy() {
+        assert!(super::super::choice_popup::choice_matches(
+            "Python Interpreter",
+            "",
+            "pyin"
+        ));
+        assert!(!super::super::choice_popup::choice_matches(
+            "Python Interpreter",
+            "",
+            "unrelated"
+        ));
     }
     #[test]
     fn new_project_run_templates_rebase_only_captured_root_paths() {
