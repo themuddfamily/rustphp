@@ -46,8 +46,10 @@ pub fn launch(profile: &Profile, url: &str) -> Result<Launch, String> {
     if !had_url {
         args.push(url);
     }
-    let mut program = PathBuf::from(&profile.program);
+    let program = PathBuf::from(&profile.program);
     #[cfg(windows)]
+    let program = {
+    let mut program = program;
     if !program.is_absolute() {
         let relative = match profile.kind {
             Kind::Chrome => Some("Google/Chrome/Application/chrome.exe"),
@@ -67,6 +69,8 @@ pub fn launch(profile: &Profile, url: &str) -> Result<Launch, String> {
             }
         }
     }
+    program
+    };
     Ok(Launch::Program { program, args })
 }
 pub fn file_url(path: &std::path::Path) -> Result<String, String> {

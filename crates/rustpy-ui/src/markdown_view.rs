@@ -470,7 +470,6 @@ pub fn render_document(
                 code_bg,
                 link_color,
             ),
-            _ => {}
         }
     }
     flush(ui, &mut block, quote_depth, &mut events);
@@ -616,7 +615,7 @@ impl Resources {
                 }
             }
             if IMAGE_WORKERS
-                .fetch_update(
+                .try_update(
                     std::sync::atomic::Ordering::AcqRel,
                     std::sync::atomic::Ordering::Acquire,
                     |count| (count < 2).then_some(count + 1),

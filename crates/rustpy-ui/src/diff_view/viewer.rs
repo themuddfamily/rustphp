@@ -325,10 +325,8 @@ impl Viewer {
                 if let Some(row) = entry {
                     let row = &model.rows[*row];
                     if self.options.unified {
-                        if let Some(line) = row.left {
-                            if row.changed {
-                                paint_row(ui, row, &model, false, &self.options, theme, &mono);
-                            }
+                        if row.left.is_some() && row.changed {
+                            paint_row(ui, row, &model, false, &self.options, theme, &mono);
                         }
                         if row.right.is_some() {
                             paint_row(ui, row, &model, true, &self.options, theme, &mono);
