@@ -605,6 +605,9 @@ mod tests {
         let target = root.path().join("target.py");
         std::fs::write(&target, "class Unicodeπ:\n    pass\n").unwrap();
         let before = app.tabs[0].state.doc.text();
+        // Production diagram builders install project ownership before their
+        // captured model. First paint correctly clears a foreign/unowned model.
+        app.diagram_panel.project_context(root.path());
         app.diagram_panel.set(
             "Target".into(),
             vec![crate::diagram_panel::DiagramClass {
@@ -617,10 +620,12 @@ mod tests {
                 methods: vec![],
             }],
         );
+        app.diagram_panel
+            .capture_sources(&app.project.as_ref().unwrap().analysis);
         app.handle_action(Action::ToggleDiagramView, &ctx);
         assert_eq!(app.bottom, Some(BottomTool::Diagram));
         for (time, events) in [(0.2, vec![]), (0.3, vec![]), (0.4, key(egui::Key::Enter))] {
-            ctx.run_ui(
+            let output = ctx.run_ui(
                 egui::RawInput {
                     time: Some(time),
                     focused: true,
@@ -633,8 +638,18 @@ mod tests {
                     app.bottom_panel(ui);
                     egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
                 },
-            )
-            .drop_without_applying_deltas();
+            );
+            if time == 0.3 {
+                let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+                assert!(
+                    tree.nodes.iter().any(|(id, node)| {
+                        *id == tree.focus && node.label() == Some("Open selected class")
+                    }),
+                    "diagram activation must focus the actual navigation button before Enter"
+                );
+                assert_eq!(app.diagram_panel.classes.len(), 1);
+            }
+            output.drop_without_applying_deltas();
         }
         assert_eq!(
             app.tabs[app.active.unwrap()].state.path.as_deref(),

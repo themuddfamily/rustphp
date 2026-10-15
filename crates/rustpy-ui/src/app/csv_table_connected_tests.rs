@@ -137,7 +137,11 @@ fn csv_plugin_connected_child() {
     assert_eq!(app.tabs[i].state.doc.text(), source);
     assert_eq!(app.tabs[i].state.primary(), initial_caret);
     assert!(!app.tabs[i].state.doc.can_undo());
-    let source_point = labels.iter().find(|(text, _)| text == "Source").unwrap().1;
+    let source_point = labels
+        .iter()
+        .find(|(text, _)| text == "Show as text")
+        .expect("actual CSV Show as text control")
+        .1;
     app.handle_action(Action::Settings, &ctx);
     click(&mut app, &ctx, 0.12, source_point);
     assert!(matches!(app.dialog, Dialog::Settings));
@@ -217,7 +221,7 @@ fn csv_plugin_connected_child() {
     let labels = frame(&mut app, &ctx, 0.62, vec![]);
     let right_source = labels
         .iter()
-        .filter(|(text, _)| text == "Source")
+        .filter(|(text, _)| text == "Show as text")
         .max_by(|a, b| a.1.x.total_cmp(&b.1.x))
         .unwrap()
         .1;
