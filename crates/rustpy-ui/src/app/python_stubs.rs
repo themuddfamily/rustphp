@@ -115,10 +115,14 @@ mod tests {
         app.apply_interpreter_paths();
         let builtin = PathBuf::from("<typeshed>/builtins.pyi");
         let tree = &mut app.project.as_mut().unwrap().tree;
-        tree.expanded.insert(PathBuf::from("<python-stubs>"));
-        tree.expanded.insert(PathBuf::from("<typeshed>"));
+        // Use the actual navigation route: Python Stubs is nested below the
+        // External Libraries group, whose collapsed parent hides its children.
+        tree.reveal(&builtin);
+        for parent in ["<external-libraries>", "<python-stubs>", "<typeshed>"] {
+            assert!(tree.expanded.contains(Path::new(parent)));
+        }
         assert!(tree.visible_rows().iter().any(|row| row.path == builtin));
-        tree.selected = Some(builtin.clone());
+        assert_eq!(tree.selected.as_deref(), Some(builtin.as_path()));
         assert!(tree.key(TreeKey::Delete).is_none());
         assert!(tree.key(TreeKey::Rename).is_none());
         assert!(
@@ -126,6 +130,7 @@ mod tests {
         );
         app.open_file(&builtin);
         let editor = &app.tabs[app.active.unwrap()].state;
+        assert_eq!(editor.path.as_deref(), Some(builtin.as_path()));
         assert!(editor.doc.is_read_only());
         assert!(editor.doc.text().contains("class int"));
     }
