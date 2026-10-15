@@ -1023,9 +1023,15 @@ fn incompatible_message_checked(
     if compatible(inf, arg, param) {
         return None;
     }
+    // Retain literal constraints on the expected side: Expected str / got
+    // str would hide the actual rejected Literal value.
+    let expected = match param {
+        Type::Literal(_) => param.to_string(),
+        _ => display(param),
+    };
     Some(format!(
         "Expected type '{}', got '{}' instead",
-        display(param),
+        expected,
         display(arg)
     ))
 }

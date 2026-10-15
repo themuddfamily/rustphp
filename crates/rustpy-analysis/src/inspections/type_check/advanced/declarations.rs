@@ -76,6 +76,24 @@ fn class_contract(
         }
         property_contract(inf, file, definition, &method, sink);
     }
+    // Slot synthesis may have inserted an InstanceVar before a later class
+    // assignment. Read explicit class defaults from their source owner as well.
+    let class_defaults = definition
+        .body()
+        .into_iter()
+        .flat_map(|body| body.statements())
+        .flat_map(|statement| match statement {
+            ast::Stmt::Assign(assignment) => assignment.targets(),
+            ast::Stmt::AnnAssign(assignment) if assignment.value().is_some() => {
+                assignment.target().into_iter().collect()
+            }
+            _ => Vec::new(),
+        })
+        .filter_map(|target| match target {
+            ast::Expr::Name(name) => Some(name.name_text()),
+            _ => None,
+        })
+        .collect::<std::collections::HashSet<_>>();
     if let Some(slots) = info.members.get("__slots__").and_then(|m| m.value) {
         if let Some(value) =
             rustpy_semantic::edit_helpers::node_with_range(&file.parse.syntax_node(), slots)
@@ -83,15 +101,15 @@ fn class_contract(
             for string in value.descendants().filter_map(ast::StringExpr::cast) {
                 let name = string.value();
                 if let Some(member) = info.members.get(name.as_str()) {
-                    if member.kind != MemberKind::InstanceVar
-                        && (member.value.is_some()
-                            || matches!(
-                                member.kind,
-                                MemberKind::Method
-                                    | MemberKind::Property
-                                    | MemberKind::ClassMethod
-                                    | MemberKind::StaticMethod
-                            ))
+                    if class_defaults.contains(&name)
+                        || member.value.is_some()
+                        || matches!(
+                            member.kind,
+                            MemberKind::Method
+                                | MemberKind::Property
+                                | MemberKind::ClassMethod
+                                | MemberKind::StaticMethod
+                        )
                     {
                         warn(
                             string.syntax(),

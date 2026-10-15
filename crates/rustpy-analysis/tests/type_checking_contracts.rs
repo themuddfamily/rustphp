@@ -358,3 +358,13 @@ fn literal_collection_fixes_and_finally_loop_boundaries_preserve_runtime_roles()
     let p = inspect("def f():\n try: return 1\n finally: return 2\n");
     assert!(has(&p, "PyFinallyTransfer", "Control transfer"), "{p:?}");
 }
+
+#[test]
+fn generic_aliases_and_union_annotations_do_not_borrow_runtime_operation_checks() {
+    let p = inspect(
+        "from typing import Generic as Base, TypeVar\nT=TypeVar('T')\nclass Real(Base[T]): pass\ndef keep(value:int|None)->int|None: return value\n",
+    );
+    no(&p, "PyTypeChecker");
+    let p = inspect("class Generic: pass\nBase=Generic()\nBase[int]\n");
+    assert!(has(&p, "PyTypeChecker", "not subscriptable"), "{p:?}");
+}

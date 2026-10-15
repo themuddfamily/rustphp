@@ -14,7 +14,10 @@ fn type_checks_use_narrowed_and_reaching_types() {
             .collect()
     };
     // No "got 'int | None'" inside a None check.
-    assert!(run("def g(n: int) -> int:\n    return n\n\n\ndef f(x: int | None):\n    if x is not None:\n        g(x)\n").is_empty());
+    let narrowed = run(
+        "def g(n: int) -> int:\n    return n\n\n\ndef f(x: int | None):\n    if x is not None:\n        g(x)\n",
+    );
+    assert!(narrowed.is_empty(), "{narrowed:?}");
     // A rebound name is checked with the binding that reaches the call.
     let m = run("def g(n: int) -> int:\n    return n\n\n\nv = 1\ng(v)\nv = 'a'\ng(v)\n");
     assert_eq!(

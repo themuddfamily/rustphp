@@ -6,6 +6,16 @@ pub(super) fn node(
     version: (u32, u32),
     sink: &mut Sink,
 ) {
+    // Annotation operands describe types, not runtime instance operations.
+    // Their legality is checked by hints; int | None must not dispatch int.__or__.
+    if node.ancestors().any(|ancestor| {
+        matches!(
+            ancestor.kind(),
+            K::ANNOTATION | K::RETURN_ANNOTATION | K::TYPE_ALIAS_STMT
+        )
+    }) {
+        return;
+    }
     protocol_results(inf, file, node, version, sink);
     match node.kind() {
         K::CALL_EXPR => {
@@ -261,11 +271,7 @@ fn accepts(inf: &Inferer<'_>, receiver: &Type, name: &str, arg: &Type) -> Option
             return Some(true);
         }
     }
-    if uncertain {
-        None
-    } else {
-        Some(false)
-    }
+    if uncertain { None } else { Some(false) }
 }
 fn subscript_check(
     inf: &Inferer<'_>,
@@ -284,6 +290,13 @@ fn subscript_check(
     let Some(object) = subscript.object() else {
         return;
     };
+    let scope = file.scopes.scope_at(object.text_range().start());
+    if canonical(inf, file, &object, scope).is_some_and(|(module, name)| {
+        matches!(module.as_str(), "typing" | "typing_extensions")
+            && matches!(name.as_str(), "Generic" | "Protocol")
+    }) {
+        return;
+    }
     let ty = inf.type_of_expr(file, &object);
     if matches!(ty, Type::Class(_, _)) {
         return;

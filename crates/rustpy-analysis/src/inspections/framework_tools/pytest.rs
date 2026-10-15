@@ -444,6 +444,18 @@ fn unittest(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
                     .then(|| owner.clone())
             })
         });
+        // Python 3.12+ stubs omit removed aliases. An absent alias still gets
+        // migration advice when the real TestCase owns its replacement; a
+        // local alias override remains the first selected definition.
+        let selected = selected.or_else(|| {
+            inf.mro(class).iter().find_map(|owner| {
+                inf.class_info(owner).and_then(|info| {
+                    info.members
+                        .contains_key(replacement)
+                        .then(|| owner.clone())
+                })
+            })
+        });
         let canonical = selected.is_some_and(|owner| {
             inf.db.file(owner.file).is_some_and(|file| {
                 file.path.starts_with("<typeshed>")

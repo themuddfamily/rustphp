@@ -574,9 +574,9 @@ fn function_hints(
         }
         if let ast::Expr::Attribute(attr) = annotation.clone().unparen() {
             if matches!(attr.attr_text().as_str(), "args" | "kwargs")
-                && attr.object().is_some_and(|base| {
-                    matches!(inf.annotation_type(file, &base), Type::ParamSpec(_))
-                })
+                && attr
+                    .object()
+                    .is_some_and(|base| matches!(inf.type_of_expr(file, &base), Type::ParamSpec(_)))
             {
                 let valid = matches!(
                     (&param, attr.attr_text().as_str()),
