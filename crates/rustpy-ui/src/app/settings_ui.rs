@@ -538,7 +538,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::ExternalDocumentation => old.external_doc_urls != new.external_doc_urls,
         SettingsPage::AiAssistant => old.ai != new.ai,
         SettingsPage::Terminal => old.terminal != new.terminal,
-        SettingsPage::VersionControl => old.vcs != new.vcs,
+        SettingsPage::VersionControl => old.vcs != new.vcs || old.local_history != new.local_history,
         SettingsPage::TrustedLocations => {
             old.trusted_locations != new.trusted_locations
                 || old.trusted_projects != new.trusted_projects

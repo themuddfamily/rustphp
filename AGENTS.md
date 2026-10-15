@@ -4,6 +4,7 @@
 
 - Before substantial work with independent workstreams, assign two to four bounded tasks to existing agents in separate linked Git worktrees. Keep feature ownership disjoint and give each branch a concrete roadmap item to complete.
 - Use GPT-6.1-sol. Aim to maintain five active subagents on independent implementation, verification or review tasks, plus the orchestrator. Reuse existing agents before starting additional ones; do not invent duplicate work just to fill slots.
+- Integrate feature branches directly into local `main`, as requested by the user. Keep final verification deferred and preserve the required checks before any agent-initiated push.
 - Agents commit explicit owned source and test paths on their feature branches. The orchestrator owns integration, roadmap status, review and pushes, and merges completed branches one at a time.
 - Keep worktrees under an existing RustPy temporary root. Share Git objects and the existing Cargo target; do not copy build directories or dependency caches into worktrees. Coordinate builds centrally to avoid competing Cargo jobs and repeated compilation.
 - Resolve merge conflicts and integrate completed feature source first. Mark each roadmap item complete only after the final verification stage described below.

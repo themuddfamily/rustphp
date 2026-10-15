@@ -5099,7 +5099,7 @@ impl IdeApp {
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
     fn editor_controls_available(&self) -> bool {
-        !self.stack_trace_state.active() && !self.interpreter_management_active() && !self.run_panel.modal_active() && !self.run_console_state.modal_active() && self.editor_accessibility.owner.is_none()
+        !self.stack_trace_state.active() && !self.interpreter_management_active() && !self.run_panel.modal_active() && !self.run_console_state.modal_active() && !self.local_history_runtime.modal_active() && self.editor_accessibility.owner.is_none()
             && !self.project_view.modal_active()
             && !self.intention_menu.dialog_active()
             && !self.bg.problems.infrastructure.dialog

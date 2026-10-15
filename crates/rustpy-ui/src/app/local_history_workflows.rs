@@ -29,6 +29,11 @@ impl Default for Runtime {
         }
     }
 }
+impl Runtime {
+    pub(super) fn modal_active(&self) -> bool {
+        self.label.is_some() || self.export.is_some()
+    }
+}
 pub(super) struct Selection {
     pub range: TextRange,
     pub document: rustpy_text::DocumentId,
@@ -37,6 +42,43 @@ pub(super) struct Selection {
     pub current: String,
     pub first_line: usize,
     pub last_line: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn selection_revert_is_undoable_and_refuses_an_edited_document() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("main.py");
+        let current = "head\nvalue = 2\ntail\n";
+        std::fs::write(&path, current).unwrap();
+        let snapshot = directory.path().join("old.txt");
+        std::fs::write(&snapshot, "head\nvalue = 1\ntail\n").unwrap();
+        let entry = history_store::HistoryEntry {
+            file: snapshot,
+            label: "Earlier".into(),
+            time: 1,
+        };
+        let mut app = IdeApp::new(Settings::default(), Some(directory.path().into()));
+        app.open_file(&path);
+        let document = &app.tabs[0].state.doc;
+        let selection = Selection {
+            range: document.line_range_with_newline(1),
+            document: document.identity(),
+            version: document.version(),
+            source: current.into(),
+            current: document.line_text(1),
+            first_line: 1,
+            last_line: 1,
+        };
+        assert!(app.restore_history_selection(&path, &entry, &selection));
+        assert_eq!(app.tabs[0].state.doc.text(), "head\nvalue = 1\ntail\n");
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), current);
+        assert!(!app.restore_history_selection(&path, &entry, &selection));
+        assert_eq!(app.tabs[0].state.doc.text(), current);
+    }
 }
 impl IdeApp {
     pub(super) fn checkpoint_execution_history(&self, label: &str) {
