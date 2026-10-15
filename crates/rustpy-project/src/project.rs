@@ -370,16 +370,13 @@ impl ProjectModel {
         self.content_roots.push(dir.to_path_buf());
         // Attaching an existing project preserves its SDK/language identity.
         // Folder marks remain in this project's one authoritative root model.
-        if let Ok(attached) = Self::try_load(dir) {
-            if attached.sdk.is_some() || attached.language_level.is_some() {
-                self.modules.push(ProjectModule {
-                    content_root: dir.to_path_buf(),
-                    sdk: attached.sdk,
-                    language_level: attached.language_level,
-                    ..Default::default()
-                });
-            }
-        }
+        let attached = Self::try_load(dir).unwrap_or_default();
+        self.modules.push(ProjectModule {
+            content_root: dir.to_path_buf(),
+            sdk: attached.sdk,
+            language_level: attached.language_level,
+            ..Default::default()
+        });
         self.content_roots.sort();
         true
     }
