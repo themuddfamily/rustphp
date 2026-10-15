@@ -96,13 +96,13 @@ impl IdeShell {
             return;
         }
         if self.startup.unresolved() {
-            self.app.cancel_pending_update_restart();
+            self.app.cancel_requested_restart();
             self.app.lifecycle_error("Previous windows are still starting", "The previous-window restore has not confirmed its complete outcome. Close this window locally or wait for confirmation before quitting all windows.".into());
             return;
         }
         if let Some(server) = &self.server {
             if let Err(error) = self.quit.request(&self.config, &server.window_id()) {
-                self.app.cancel_pending_update_restart();
+                self.app.cancel_requested_restart();
                 self.app.lifecycle_error("Cannot quit all windows", error);
             } else {
                 self.quit_failure = None;

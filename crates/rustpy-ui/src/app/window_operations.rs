@@ -31,4 +31,8 @@ impl IdeApp {
             self.finish_dialog_restart();
         }
     }
+    pub(crate) fn cancel_requested_restart(&mut self) {
+        self.cancel_pending_update_restart();
+        self.cancel_dialog_restart();
+    }
 }
