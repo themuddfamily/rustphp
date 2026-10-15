@@ -12,7 +12,7 @@ anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml = "0.9"
+serde-saphyr = { version = "2.0", default-features = false, features = ["deserialize"] }
 crossbeam-channel.workspace = true
 ureq = { version = "2", default-features = false, features = ["tls", "gzip", "cookies"] }
 # Proxy (Settings › HTTP Proxy) and certificate trust (Server Certificates).

@@ -72,6 +72,71 @@ fn imports_generate_runnable_requests_instead_of_labels() {
         .contains("multipart/form-data"));
 }
 #[test]
+fn yaml_openapi_aliases_unicode_and_json_examples_generate_equivalent_requests() {
+    let source = r#"openapi: 3.0.3
+# Imported as data only: comments, anchors and scalar styles remain supported.
+servers:
+  - url: https://example.invalid
+paths:
+  /records/{id}:
+    post: &operation
+      summary: >-
+        Create π
+        record
+      parameters:
+        - name: id
+          in: path
+        - name: expand
+          in: query
+      requestBody:
+        content:
+          application/json:
+            example:
+              name: "π🙂"
+              enabled: true
+              optional: null
+              count: 3
+              "on": "yes"
+      responses:
+        200:
+          description: Created
+    put: *operation
+"#;
+    let requests = workspace::openapi(source).unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[1].method, "PUT");
+    for request in requests {
+        assert_eq!(request.name.as_deref(), Some("Create π record"));
+        assert_eq!(
+            request.url,
+            "https://example.invalid/records/{{id}}?expand={{expand}}"
+        );
+        assert_eq!(
+            request.headers,
+            vec![("Content-Type".to_string(), "application/json".to_string())]
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(request.body.as_deref().unwrap()).unwrap(),
+            serde_json::json!({"name":"π🙂","enabled":true,"optional":null,"count":3,"on":"yes"})
+        );
+        let reparsed = parse(&workspace::to_http(&request));
+        assert_eq!(reparsed[0].body, request.body);
+        assert_eq!(reparsed[0].url, request.url);
+    }
+}
+
+#[test]
+fn yaml_openapi_retains_parse_failures_and_missing_paths_diagnostics() {
+    assert!(workspace::openapi("paths:\n  /records:\n    get: [unterminated\n").is_err());
+    assert!(workspace::openapi("paths: {}\n---\npaths: {}\n").is_err());
+    assert_eq!(
+        workspace::openapi("openapi: 3.1.0\npaths: []\n").unwrap_err(),
+        "OpenAPI spec has no paths object"
+    );
+}
+
+#[test]
 fn aws_signature_changes_with_payload_and_retains_session_token() {
     let auth = serde_json::json!({"region":"us-east-1","service":"execute-api","access_key":"fixture","secret_key":"fixture-secret","session_token":"fixture-session"});
     let mut request = HttpRequest {

@@ -247,7 +247,7 @@ pub fn template(name: &str, url: &str) -> Result<String, String> {
 }
 pub fn openapi(text: &str) -> Result<Vec<HttpRequest>, String> {
     let document: serde_json::Value = serde_json::from_str(text)
-        .or_else(|_| serde_yaml::from_str(text))
+        .or_else(|_| serde_saphyr::from_str(text))
         .map_err(|error| error.to_string())?;
     let base = document
         .pointer("/servers/0/url")
