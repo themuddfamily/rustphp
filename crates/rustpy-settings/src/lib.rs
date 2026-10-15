@@ -6,6 +6,7 @@
 
 pub mod accessibility;
 pub mod branches;
+pub mod dialogs;
 pub mod help;
 pub mod tool_windows;
 pub mod web_browsers;
@@ -1189,6 +1190,7 @@ impl Settings {
             ..Default::default()
         }
     }
+    pub fn shipped_defaults()->Settings{Self::default_with_flags()}
 
     /// Writes `settings.json` atomically. When another RustPy process changed the
     /// file since this one loaded or saved it, the two are merged: values this

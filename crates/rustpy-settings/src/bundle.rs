@@ -173,14 +173,43 @@ pub fn import_bundle(config_dir: &Path, bundle: &Path) -> anyhow::Result<Vec<Str
 /// Moves settings.json (and user keymaps/templates) aside so defaults apply;
 /// returns the backup directory.
 pub fn reset_to_defaults(config_dir: &Path) -> anyhow::Result<PathBuf> {
-    let backup = config_dir
-        .join("backups")
-        .join(format!("reset-{}", crate::tasks::now_secs()));
-    std::fs::create_dir_all(&backup)?;
-    for name in ["settings.json", "live_templates.json", "keymap.json"] {
+    let backup = config_dir.join("backups").join(format!(
+        "reset-{}-{}",
+        crate::tasks::now_secs(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos()
+    ));
+    std::fs::create_dir_all(config_dir.join("backups"))?;
+    std::fs::create_dir(&backup)?;
+    let mut moved = Vec::new();
+    for name in [
+        "settings.json",
+        "live_templates.json",
+        "fileTemplates.json",
+        "structural-templates.json",
+        "keymap.json",
+        "macros.json",
+        "colors",
+        "themes",
+        "ui-themes",
+        "keymaps",
+        "templates",
+        "codeStyles",
+        "dialog-policies.json",
+        "new-project-preferences.json",
+        "new-project-run-templates.json",
+    ] {
         let p = config_dir.join(name);
-        if p.is_file() {
-            std::fs::rename(&p, backup.join(name))?;
+        if p.exists() {
+            if let Err(error) = std::fs::rename(&p, backup.join(name)) {
+                for previous in moved.into_iter().rev() {
+                    let _ = std::fs::rename(backup.join(previous), config_dir.join(previous));
+                }
+                return Err(error.into());
+            }
+            moved.push(name);
         }
     }
     Ok(backup)
@@ -189,6 +218,22 @@ pub fn reset_to_defaults(config_dir: &Path) -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resetting_defaults_backs_up_custom_ui_and_retains_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("themes")).unwrap();
+        std::fs::write(dir.path().join("themes/custom.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("dialog-policies.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("passwords.db"), "secret").unwrap();
+        let backup = reset_to_defaults(dir.path()).unwrap();
+        assert!(backup.join("themes/custom.json").is_file());
+        assert!(backup.join("dialog-policies.json").is_file());
+        assert!(!dir.path().join("themes").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("passwords.db")).unwrap(),
+            "secret"
+        );
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("rustpy-bundle-{name}-{}", std::process::id()));

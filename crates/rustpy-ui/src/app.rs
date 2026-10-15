@@ -247,6 +247,7 @@ mod search_navigation;
 mod service_profile_accessibility_tests;
 mod session_ui;
 mod settings_ui;
+mod dialog_workspace;
 mod settings_sync;
 mod keymap_workspace;
 mod coverage_ui;
@@ -870,6 +871,7 @@ pub struct IdeApp {
     detached_bounds: Option<rustpy_settings::LogicalScreenBounds>,
     detached_bounds_pending: bool,
     settings_ui: settings_ui::SettingsUi,
+    dialog_workspace: dialog_workspace::State,
     shortcuts_applied: bool,
     /// Remembered active tab (view id) per editor group.
     group_active: [Option<egui::Id>; 2],
@@ -1165,6 +1167,7 @@ impl IdeApp {
             detached_bounds_pending: false,
             group_active: [None, None],
             settings_ui: settings_ui::SettingsUi::default(),
+            dialog_workspace: Default::default(),
             shortcuts_applied: false,
             exec_point: None,
             exec_point_column: None,
@@ -1367,12 +1370,14 @@ impl IdeApp {
         if !self.workspace_transition(workspace_ui::WorkspaceTransition::Switch(root.clone())) {
             return;
         }
+        self.restore_dialog_project_base();
         if let Err(error) = self.settings.load_project_code_style(&root) {
             self.set_status(format!("Cannot load project code style: {error}"));
         }
         if let Err(error) = self.settings.inspections.profiles.load_project(&root) {
             self.set_status(format!("Cannot load project inspection profiles: {error}"));
         }
+        self.load_dialog_project_preferences(&root);
         self.reset_documentation();
         self.py_console.reset();
         self.cancel_startup_terminal();
@@ -5481,6 +5486,7 @@ impl IdeApp {
         self.bg.freeze.note_action(action.text());
         self.learn_observe(action);
         if self.remote_development_action(action) { return; }
+        if self.dialog_policy_action(action,ctx){return;}
         self.macro_record_action(action);
         if self.route_other_vcs_action(action) {return;}
         if let Some(digit) = action.bookmark_digit() {
@@ -5996,7 +6002,7 @@ impl IdeApp {
                 let path = if mode == 2 {
                     String::new()
                 } else {
-                    home.join("rustpy-settings.json").display().to_string()
+                    home.join("rustpy-settings.zip").display().to_string()
                 };
                 self.dialog = Dialog::ManageSettings {
                     mode,
@@ -7178,6 +7184,7 @@ impl IdeApp {
                     ui.close();
                 }
                 ui.menu_button("Manage IDE Settings", |ui| {
+                    for a in [Action::NewProjectSettings,Action::DialogPreferences,Action::AdvancedRegistry,Action::UiInspector,Action::RepairIde,Action::RestartIde]{item(ui,&mut pending,a);}
                     for a in [Action::SettingsSync, Action::SettingsRepository, Action::ExportSettings, Action::ImportSettings, Action::RestoreDefaultSettings] {
                         item(ui, &mut pending, a);
                     }
@@ -10180,7 +10187,6 @@ impl IdeApp {
                 ][mode.min(2) as usize];
                 let mut open = true;
                 let mut close = false;
-                let mut reload = false;
                 egui::Window::new(title).collapsible(false).resizable(false).default_width(560.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                     let config = Settings::config_dir();
                     if mode == 2 {
@@ -10190,6 +10196,7 @@ impl IdeApp {
                         ui.add(egui::TextEdit::singleline(&mut path).desired_width(f32::INFINITY));
                     }
                     ui.label(egui::RichText::new(format!("Configuration directory: {}", config.display())).color(theme.text_dim).small());
+                    self.dialog_workspace_progress(ui);
                     match &result {
                         Some(Ok(m)) => {
                             ui.colored_label(theme.success, m);
@@ -10202,22 +10209,13 @@ impl IdeApp {
                     ui.horizontal(|ui| {
                         let label = ["Export", "Import", "Restore Defaults"][mode.min(2) as usize];
                         if result.as_ref().is_none_or(|r| r.is_err()) && ui.button(label).clicked() {
-                            let p = PathBuf::from(path.trim());
-                            result = Some(match mode {
-                                0 => rustpy_settings::bundle::export_bundle(&config, &p).map(|f| format!("Exported {} file(s) to {}", f.len(), p.display())).map_err(|e| e.to_string()),
-                                1 => rustpy_settings::bundle::import_bundle(&config, &p).map(|f| format!("Imported {} file(s); settings reloaded", f.len())).map_err(|e| e.to_string()),
-                                _ => rustpy_settings::bundle::reset_to_defaults(&config).map(|b| format!("Defaults restored (previous files in {})", b.display())).map_err(|e| e.to_string()),
-                            });
-                            reload = mode != 0 && result.as_ref().is_some_and(|r| r.is_ok());
+                            result = Some(self.start_settings_archive(mode,&path));
                         }
                         if ui.button(crate::i18n::tr_static("Close")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
                         }
                     });
                 });
-                if reload {
-                    self.reload_settings(ctx);
-                }
                 if open && !close {
                     self.dialog = Dialog::ManageSettings { mode, path, result };
                 } else {
@@ -11441,6 +11439,7 @@ impl eframe::App for IdeApp {
         self.layout_frame_end(&ctx);
         self.help_workspace_tick(&ctx);
         self.remote_development_tick(&ctx);
+        self.dialog_workspace_tick(&ctx);
         self.diagnostics_workspace_ui(&ctx);
         self.frame_count += 1;
         if self.run_on_start && self.frame_count == 3 {

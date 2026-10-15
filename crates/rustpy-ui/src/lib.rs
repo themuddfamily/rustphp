@@ -23,6 +23,7 @@ pub mod debug_protocol_workspace;
 pub mod deploy_ui;
 pub mod diagram_panel;
 mod diagnostic_tools;
+mod settings_archive;
 pub mod diff_view;
 mod documentation_assets;
 mod documentation_view;

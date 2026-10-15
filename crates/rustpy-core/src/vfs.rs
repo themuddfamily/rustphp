@@ -280,11 +280,33 @@ impl Vfs {
         let state = self.state.lock();
         (state.snapshots.len(), state.bytes)
     }
+    /// Drop cached disk bytes while preserving stable file IDs and live editors.
+    pub fn clear_cached_snapshots(&self) {
+        let mut state = self.state.lock();
+        state.snapshots.clear();
+        state.bytes = 0;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clearing_disk_snapshots_preserves_file_identity_and_live_bytes() {
+        let dir = Scratch::new();
+        let path = dir.0.join("cache.py");
+        std::fs::write(&path, b"value=1\n").unwrap();
+        let vfs = Vfs::new();
+        let before = vfs.read(&path, ReadLimits::default()).unwrap();
+        assert_eq!(vfs.cached_usage().0, 1);
+        vfs.clear_cached_snapshots();
+        assert_eq!(vfs.cached_usage(), (0, 0));
+        std::fs::write(&path, b"value=2\n").unwrap();
+        let after = vfs.read(&path, ReadLimits::default()).unwrap();
+        assert_eq!(before.id, after.id);
+        assert_eq!(&*before.bytes, b"value=1\n");
+        assert_eq!(&*after.bytes, b"value=2\n");
+    }
     struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {

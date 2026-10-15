@@ -487,6 +487,7 @@ impl IdeApp {
         if !self.workspace_transition(workspace_ui::WorkspaceTransition::Close) {
             return;
         }
+        self.restore_dialog_project_base();
         self.reset_documentation();
         self.emmet_ui = Default::default();
         self.cancel_startup_terminal();
@@ -656,14 +657,16 @@ impl IdeApp {
         let mut open = true;
         let mut create = false;
         let mut cancel = false;
-        egui::Window::new("New Project")
+        let size=self.dialog_workspace.size("new-project",[680.,520.]);
+        let response=egui::Window::new("New Project")
             .collapsible(false)
             .resizable(true)
             .vscroll(true)
-            .default_size([680.0, 520.0])
+            .default_size(size)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
             .show(ctx, |ui| {
+                if ui.small_button("Help: project setup").clicked(){self.dialog_workspace.help=Some("# New Project\n\nChoose a writable parent and a unique project name. Interpreter and environment creation are explicit setup steps. Validation errors retain this dialog. Settings for New Projects supplies formatting and run templates; existing project files are never replaced by those defaults.".into());}
                 egui::Grid::new("newproj_grid")
                     .num_columns(2)
                     .spacing([12.0, 8.0])
@@ -829,6 +832,7 @@ impl IdeApp {
                     cancel = true;
                 }
             });
+        if create||cancel||!open{if let Some(response)=response{self.dialog_workspace.remember_size("new-project",response.response.rect.size().into());}}
         if create {
             let root = st.browser.dir.join(st.name.trim());
             match self.create_project(&root, &st) {

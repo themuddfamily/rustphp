@@ -99,7 +99,7 @@ pub(super) enum SettingsPage {
 
 impl SettingsPage {
     /// The page header (`Group › Page`) in the UI language.
-    fn title(self) -> &'static str {
+    pub(super) fn title(self) -> &'static str {
         tr_static(match self {
             SettingsPage::Scopes => "Appearance & Behavior › Scopes",
             SettingsPage::Appearance => "Appearance & Behavior › Appearance",
@@ -1186,10 +1186,11 @@ impl IdeApp {
     ) {
         let mut open = true;
         let mut ok = false;
-        egui::Window::new(title.as_str())
+        let size=self.dialog_workspace.size("notice",[520.,280.]);
+        let response=egui::Window::new(title.as_str())
             .collapsible(false)
-            .resizable(false)
-            .default_width(520.0)
+            .resizable(true)
+            .default_size(size)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
             .show(ctx, |ui| {
@@ -1204,6 +1205,7 @@ impl IdeApp {
                 }
             });
         if ok || !open {
+            if let Some(response)=response{self.dialog_workspace.remember_size("notice",response.response.rect.size().into());}
             self.dialog = then.map(|d| *d).unwrap_or(Dialog::None);
             self.focus_editor = true;
         } else {
@@ -1250,7 +1252,8 @@ impl IdeApp {
         let mut open = true;
         let theme = self.theme.clone();
         let (mut ok, mut apply, mut cancel) = (false, false, false);
-        egui::Window::new(tr_static("Settings")).id(egui::Id::new("Settings")).collapsible(false).resizable(true).default_size([900.0, 600.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        let size=self.dialog_workspace.size("settings",[900.,600.]);
+        let response=egui::Window::new(tr_static("Settings")).id(egui::Id::new("Settings")).collapsible(false).resizable(true).default_size(size).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let search = ui.add(egui::TextEdit::singleline(&mut self.settings_ui.search).hint_text(format!("🔍 {}", tr_static("Search settings"))).desired_width(220.0));
                 if opened {
@@ -1265,7 +1268,8 @@ impl IdeApp {
                 egui::ScrollArea::vertical().id_salt("settings_tree_scroll").show(ui, |ui| {
                     let filter = self.settings_ui.search.trim().to_lowercase();
                     for (group, pages) in TREE {
-                        let visible: Vec<&(&str, SettingsPage)> = pages.iter().filter(|(name, _)| crate::i18n::matches_filter(name, &filter) || crate::i18n::matches_filter(group, &filter)).collect();
+                        if !filter.is_empty()&&self.dialog_workspace.prefs.search_sections.contains(*group){continue;}
+                        let visible: Vec<&(&str, SettingsPage)> = pages.iter().filter(|(name, page)| crate::i18n::matches_filter(name, &filter) || crate::i18n::matches_filter(group, &filter)||self.settings_option_matches(*page,&filter)).collect();
                         if visible.is_empty() {
                             continue;
                         }
@@ -1281,6 +1285,7 @@ impl IdeApp {
                             if strong {
                                 t = t.strong();
                             }
+                            if !filter.is_empty(){t=t.background_color(theme.accent.gamma_multiply(0.15));}
                             t
                         };
                         if pages.len() == 1 && pages[0].0 == *group {
@@ -1324,6 +1329,7 @@ impl IdeApp {
             });
             egui::ScrollArea::vertical().id_salt("settings_page_scroll").auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(4.0);
+                self.settings_page_shell(ui,ctx);
                 match self.settings_ui.page {
                     SettingsPage::Appearance => self.page_appearance(ui, ctx),
                     SettingsPage::Keymap => self.page_keymap(ui),
@@ -1573,7 +1579,10 @@ impl IdeApp {
                 }
             });
         });
+        if ok||apply||cancel||!open{if let Some(response)=response{self.dialog_workspace.remember_size("settings",response.response.rect.size().into());}}
         if ok || apply {
+            if let Err(error)=self.validate_dialog_settings(){self.settings_ui.message=Some(error);self.dialog=Dialog::Settings;return;}
+            if let Err(error)=self.sync_dialog_project_preferences(){self.settings_ui.message=Some(error);self.dialog=Dialog::Settings;return;}
             if self
                 .settings_ui
                 .snapshot
@@ -1596,10 +1605,8 @@ impl IdeApp {
                     }
                 }
             }
-            self.settings_ui.message = Some(match self.settings.save() {
-                Ok(()) => "Settings saved".into(),
-                Err(e) => format!("Cannot save settings: {e}"),
-            });
+            if let Err(error)=self.settings.save(){self.settings_ui.message=Some(format!("Cannot save settings: {error}"));self.dialog=Dialog::Settings;return;}
+            self.settings_ui.message=Some("Settings saved".into());
             // Proxy, certificates and secrets take effect (secrets go to the password safe).
             if let Some(old) = self
                 .settings_ui

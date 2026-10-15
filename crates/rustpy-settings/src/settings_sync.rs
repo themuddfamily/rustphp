@@ -184,7 +184,7 @@ fn allowed(key: &str) -> bool {
         return matches!(first, "colors" | "ui-themes" | "keymaps") && path.ends_with(".json")
             || matches!(
                 path,
-                "live_templates.json" | "fileTemplates.json" | "structural-templates.json"
+                "live_templates.json" | "fileTemplates.json" | "structural-templates.json" | "dialog-policies.json" | "new-project-preferences.json" | "new-project-run-templates.json"
             );
     }
     false
@@ -235,6 +235,7 @@ pub fn capture(
     }
     let mut files = Vec::new();
     if selection.appearance {
+        if config.join("dialog-policies.json").is_file(){files.push(config.join("dialog-policies.json"));}
         for name in ["colors", "ui-themes"] {
             collect(config, &config.join(name), 0, &mut files, cancel)?;
         }
@@ -247,6 +248,8 @@ pub fn capture(
             "live_templates.json",
             "fileTemplates.json",
             "structural-templates.json",
+            "new-project-preferences.json",
+            "new-project-run-templates.json",
         ] {
             let path = config.join(name);
             if path.is_file() {

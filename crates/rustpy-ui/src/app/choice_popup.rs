@@ -6,7 +6,6 @@
 //! rows (speed search), and with nothing typed the digits 1-9 pick a row.
 
 use super::*;
-use crate::project_tree::speed_search_matches;
 
 impl ChoicePopup {
     pub(super) fn new(kind: ChoiceKind, title: String, items: Vec<(String, String)>) -> Self {
@@ -85,7 +84,7 @@ impl ChoicePopup {
 /// file name) or its description, by substring or word starts, ignoring case.
 pub(super) fn choice_matches(key: &str, desc: &str, filter: &str) -> bool {
     let filter = filter.trim();
-    speed_search_matches(key, filter) || speed_search_matches(desc, filter)
+    super::dialog_workspace::label_matches(key, filter) || super::dialog_workspace::label_matches(desc, filter)
 }
 
 const DIGITS: [egui::Key; 9] = [
@@ -218,7 +217,7 @@ impl IdeApp {
                         }
                     });
                     egui::ScrollArea::vertical()
-                        .max_height(320.0)
+                        .max_height(22.0*f32::from(self.dialog_workspace.prefs.popup_rows.clamp(6,30)))
                         .show(ui, |ui| {
                             for (row, &i) in shown.iter().enumerate() {
                                 let (key, desc) = &choice.items[i];
