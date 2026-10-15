@@ -76,3 +76,30 @@ fn empty_selection_set_means_no_selected_statement() {
     assert!(result.edits.is_empty());
     assert!(result.mapped_ranges.is_empty());
 }
+
+#[test]
+fn empty_eof_caret_owns_unterminated_final_statement() {
+    for source in ["value=  1", "π=0\r\nvalue=  1"] {
+        let (output, mapped) = apply(source, &[TextRange::empty(TextSize::of(source))]);
+        let expected = if source.starts_with('π') {
+            "π=0\r\nvalue = 1\r\n"
+        } else {
+            "value = 1\n"
+        };
+        assert_eq!(output, expected);
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(usize::from(mapped[0].end()), output.len());
+    }
+}
+#[test]
+fn empty_interior_boundary_caret_does_not_acquire_previous_statement() {
+    for source in ["first=  1\nvalue=  2", "π=  1\r\nvalue=  2"] {
+        let at = source.find("value=").unwrap();
+        let caret = TextRange::empty(TextSize::new(u32::try_from(at).unwrap()));
+        let (output, mapped) = apply(source, &[caret]);
+        assert_eq!(&output[..at], &source[..at]);
+        assert!(output[at..].starts_with("value = 2"));
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(usize::from(mapped[0].start()), at);
+    }
+}

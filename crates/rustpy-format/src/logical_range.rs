@@ -104,9 +104,13 @@ fn units(source: &str, root: &SyntaxNode) -> Result<Vec<Unit>, FormatError> {
         })
         .collect()
 }
-fn intersects(selection: TextRange, owned: TextRange) -> bool {
+fn intersects(selection: TextRange, owned: TextRange, eof: TextSize) -> bool {
     if selection.is_empty() {
-        owned.start() <= selection.start() && selection.start() < owned.end()
+        owned.start() <= selection.start()
+            && (selection.start() < owned.end()
+                // Only the true document end is closed. Interior boundaries
+                // belong to the following logical unit, never its predecessor.
+                || (!owned.is_empty() && selection.start() == eof && owned.end() == eof))
     } else {
         selection.start() < owned.end() && owned.start() < selection.end()
     }
@@ -160,7 +164,7 @@ pub fn format_logical_ranges(
     for (index, unit) in old.iter().enumerate().filter(|(_, unit)| {
         selections
             .iter()
-            .any(|selection| intersects(*selection, unit.header))
+            .any(|selection| intersects(*selection, unit.header, TextSize::of(source)))
     }) {
         let mut owner = index;
         let mut entire = false;
