@@ -94,8 +94,10 @@ impl Decoder {
                 }
                 let mut output = String::from_utf16_lossy(
                     &self.pending[..length]
-                        .chunks_exact(2)
-                        .map(unit)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|bytes| unit(bytes))
                         .collect::<Vec<_>>(),
                 );
                 self.pending.drain(..length);
