@@ -184,6 +184,7 @@ pub fn speed_search_matches(name: &str, pattern: &str) -> bool {
 }
 
 pub struct ProjectTree {
+    display_name: String,
     pub options: rustpy_settings::ProjectViewSettings,
     pub selected_paths: HashSet<PathBuf>,
     pub allowed_paths: Option<HashSet<PathBuf>>,
@@ -245,6 +246,7 @@ const HIDDEN_DIRS: &[&str] = &[
 impl ProjectTree {
     pub fn new(root: PathBuf) -> Self {
         let mut t = Self {
+            display_name: rustpy_project::ProjectModel::display_name(&root),
             options: Default::default(),
             selected_paths: HashSet::new(),
             allowed_paths: None,
@@ -691,12 +693,12 @@ impl ProjectTree {
         self.speed_search.as_deref()
     }
 
+    pub fn refresh_display_name(&mut self) {
+        self.display_name = rustpy_project::ProjectModel::display_name(&self.root);
+    }
+
     fn root_entry(&self) -> Entry {
-        let name = self
-            .root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.root.display().to_string());
+        let name = self.display_name.clone();
         Entry {
             path: self.root.clone(),
             name,
