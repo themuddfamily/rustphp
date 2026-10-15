@@ -168,6 +168,8 @@ impl IdeApp {
             Prev(usize),
             Next(usize),
             Rollback,
+            Include(bool, bool),
+            MoveToList,
             ShowDiff,
             Copy,
             Close,
@@ -213,6 +215,11 @@ impl IdeApp {
                         {
                             act = Some(Act::Rollback);
                         }
+                        if ui.small_button("Include hunk").clicked() {act=Some(Act::Include(true,false));}
+                        if ui.small_button("Exclude hunk").clicked() {act=Some(Act::Include(false,false));}
+                        if ui.small_button("Include line").clicked() {act=Some(Act::Include(true,true));}
+                        if ui.small_button("Exclude line").clicked() {act=Some(Act::Include(false,true));}
+                        if ui.small_button("Move to active changelist").clicked() {act=Some(Act::MoveToList);}
                         if ui.small_button("Show Diff").clicked() {
                             act = Some(Act::ShowDiff);
                         }
@@ -296,6 +303,8 @@ impl IdeApp {
                 self.move_to_change(i, changes[k].marker_line(line_count))
             }
             Some(Act::Rollback) => self.rollback_change(i, &change),
+            Some(Act::Include(include,single)) => self.commit_workspace_gutter(i,line,include,single),
+            Some(Act::MoveToList) => self.commit_workspace_move_gutter(i),
             Some(Act::ShowDiff) => {
                 self.tabs[i].view.change_popup = None;
                 self.show_diff_with_head();

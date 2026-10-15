@@ -116,6 +116,7 @@ mod gutter_context;
 mod gutter_actions_ui;
 mod test_frameworks;
 mod stack_trace_ui;
+mod commit_workspace;
 mod hidden_source_actions;
 mod hierarchy_ui;
 mod image_grid;
@@ -7406,6 +7407,12 @@ impl IdeApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.status_bar_widgets(ui);
+                if !self.git_panel.entries.is_empty() {
+                    if ui.link(format!("Changes to commit: {} / {}", self.git_panel.checked.len(), self.git_panel.entries.len())).clicked() {
+                        self.git_panel.tab = crate::git_panel::GitTab::LocalChanges;
+                        self.bottom = Some(BottomTool::Git);
+                    }
+                }
                 let tab_info = self.active.and_then(|i| self.tabs.get(i)).map(|tab| {
                     let pos = tab.state.virtual_caret(0).head;
                     let sel = crate::status_text::selected_codepoints(&tab.state.doc, tab.state.carets.iter().map(|k| k.range()));
@@ -8713,6 +8720,7 @@ impl IdeApp {
                 for ev in events {
                     match ev {
                         GitEvent::OpenFile(p) => self.open_file(&p),
+                        GitEvent::CommitWorkspace(event) => self.commit_workspace_event(event),
                         GitEvent::ShowCommit(id) => {
                             self.git_panel.tab = crate::git_panel::GitTab::Log;
                             self.git_panel.selected_commit = Some(id);

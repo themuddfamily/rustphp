@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod askpass;
 pub mod code_vision;
+mod commit_workspace;
 mod graph;
 mod job;
 pub mod local_history;

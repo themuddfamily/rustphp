@@ -13,6 +13,7 @@ use crate::diff_view::SideBySide;
 use crate::git_jobs::{GitJobs, GitOp};
 use crate::history_store;
 use crate::theme::UiTheme;
+pub mod commit_workspace;
 
 /// A destructive operation waiting for the user's confirmation.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,6 +153,7 @@ pub enum GitTab {
 
 pub enum GitEvent {
     OpenFile(PathBuf),
+    CommitWorkspace(commit_workspace::Event),
     /// Open the conflict resolver for a path.
     ResolveConflict(PathBuf),
     /// Navigate to a commit in the log (e.g. from annotations).
@@ -198,6 +200,7 @@ struct PendingTag {
 
 pub struct GitPanel {
     pub log_workspace: log_workspace::Workspace,
+    pub commit_workspace: commit_workspace::Workspace,
     accessibility_owner: bool,
     /// Grammar hints under the commit message (Settings › Inspections › Grammar).
     pub check_grammar: bool,
@@ -261,6 +264,7 @@ pub struct GitPanel {
 impl Default for GitPanel {
     fn default() -> Self {
         Self {
+            commit_workspace: Default::default(),
             accessibility_owner: true,
             log_workspace: log_workspace::Workspace::default(),
             tab: GitTab::LocalChanges,
@@ -551,7 +555,8 @@ impl GitPanel {
             Some("Enter a commit message")
         } else if self.checked.is_empty()
             && !self.amend
-            && !rustpy_vcs::policy::current().staging_area
+            && !((self.commit_uses_index() || rustpy_vcs::policy::current().staging_area)
+                && self.entries.iter().any(|entry| entry.staged))
         {
             Some("Check the changes to commit")
         } else {
@@ -563,6 +568,7 @@ impl GitPanel {
     /// when Amend is on (the app saves the editors first). Clears the message and
     /// Amend afterwards; on failure nothing changes and the reason is returned.
     pub fn commit_checked(&mut self, repo: &GitRepo, now: f64) -> Result<Committed, String> {
+        self.workspace_before_commit()?;
         if let Some(why) = self.commit_blocker() {
             return Err(format!("Commit failed: {}", why.to_lowercase()));
         }
@@ -632,6 +638,7 @@ impl GitPanel {
     ) -> Vec<GitEvent> {
         let mut events = Vec::new();
         if self.root != root {
+            self.workspace_root(root);
             self.root = root.to_path_buf();
             self.confirm = None;
         }
@@ -960,6 +967,9 @@ impl GitPanel {
                 }
             });
         }
+        self.workspace_tools(ui, repo, now, events);
+        if self.commit_workspace.shelf_tab { return; }
+
         egui::Panel::right("git_commit_pane")
             .resizable(true)
             .default_size(380.0)
@@ -986,6 +996,7 @@ impl GitPanel {
                     resp.request_focus();
                     self.focus_message = false;
                 }
+                self.workspace_message_tools(ui, repo, events);
                 // Grammar hints for the commit message, each with a one-click fix.
                 if self.check_grammar && !self.message.trim().is_empty() {
                     let issues = match self.grammar_issues() {
@@ -1042,7 +1053,7 @@ impl GitPanel {
                 });
                 ui.separator();
                 // Diff preview of the selected file (HEAD on the left, working tree on the right).
-                if let Some(sel) = self.selected_file.clone() {
+                if let Some(sel) = self.selected_file.clone().filter(|_| self.commit_workspace.preview) {
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(
@@ -1223,26 +1234,22 @@ impl GitPanel {
                     ui.separator();
                 }
                 let mut toggle: Option<PathBuf> = None;
-                let groups: [(&str, Vec<usize>); 2] = [
-                    (
-                        "Changes",
-                        self.entries
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, e)| e.status != FileStatus::Untracked)
-                            .map(|(i, _)| i)
-                            .collect(),
-                    ),
-                    (
-                        "Unversioned Files",
-                        self.entries
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, e)| e.status == FileStatus::Untracked)
-                            .map(|(i, _)| i)
-                            .collect(),
-                    ),
-                ];
+                let mut grouped = std::collections::BTreeMap::<String, Vec<usize>>::new();
+                for (index, entry) in self.entries.iter().enumerate() {
+                    if entry.status == FileStatus::Ignored && !self.commit_workspace.show_ignored { continue; }
+                    if entry.is_unversioned() && !self.commit_workspace.show_unversioned { continue; }
+                    let title = if entry.status == FileStatus::Ignored { "Ignored Files".into() }
+                        else if entry.is_unversioned() { "Unversioned Files".into() }
+                        else if self.commit_workspace.index_commit { if entry.staged { "Staged".into() } else { "Unstaged".into() } }
+                        else { self.commit_workspace.lists.iter().find(|list|list.paths.contains(&entry.path)).map(|list|list.name.clone()).unwrap_or_else(||"Default".into()) };
+                    let title = if self.commit_workspace.tree {
+                        let relative=entry.path.strip_prefix(&root).unwrap_or(&entry.path);
+                        let group=match self.commit_workspace.grouping {0=>relative.parent().unwrap_or(Path::new("")).display().to_string(),1=>relative.components().next().map(|component|component.as_os_str().to_string_lossy().into_owned()).unwrap_or_default(),_=>root.display().to_string()};
+                        format!("{title} / {group}")
+                    } else {title};
+                    grouped.entry(title).or_default().push(index);
+                }
+                let groups: Vec<_> = grouped.into_iter().collect();
                 let mut rollback: Option<PathBuf> = None;
                 let mut delete: Option<PathBuf> = None;
                 let mut select: Option<PathBuf> = None;
@@ -1268,9 +1275,10 @@ impl GitPanel {
                         }
                         ui.label(egui::RichText::new(format!("{title} ({})", idxs.len())).strong());
                     });
+                    if !self.commit_workspace.expanded { continue; }
                     for i in idxs {
-                        let e = &self.entries[i];
-                        let rel = change_label(e, &root);
+                        let e = self.entries[i].clone();
+                        let rel = change_label(&e, &root);
                         let color = status_color(e.status, theme).unwrap_or(theme.text);
                         ui.push_id(("git-change", &root, &e.path, e.staged), |ui| {
                             ui.horizontal(|ui| {
@@ -1312,6 +1320,7 @@ impl GitPanel {
                                         open = Some(e.path.clone());
                                         ui.close();
                                     }
+                                    self.workspace_change_menu(ui, repo, &e, events);
                                     if e.status == FileStatus::Untracked {
                                         if ui.button("Add to .gitignore").clicked() {
                                             let rel = e
