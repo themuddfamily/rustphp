@@ -3,6 +3,11 @@
 //! Every user-invokable command is an [`Action`] with a stable id, a menu
 //! text and default shortcuts in the *Default* (PyCharm Windows/Linux) keymap.
 
+#[path = "actions/reference.rs"]
+mod reference;
+#[path = "actions/shortcuts.rs"]
+mod shortcuts;
+
 use std::fmt;
 
 use egui::{Key, Modifiers};
@@ -575,8 +580,13 @@ impl KeyChord {
                         .strip_prefix("Num")
                         .filter(|r| r.len() == 1 && r.chars().all(|c| c.is_ascii_digit()))
                         .unwrap_or(part);
-                    key =
-                        Key::from_name(name).or_else(|| Key::from_name(&name.to_ascii_uppercase()));
+                    if key.is_some() {
+                        return None;
+                    }
+                    key = Some(
+                        Key::from_name(name)
+                            .or_else(|| Key::from_name(&name.to_ascii_uppercase()))?,
+                    );
                 }
             }
         }
@@ -623,6 +633,8 @@ pub struct Keymap {
     /// The preset's own shortcuts per action: what the user's changes are
     /// measured against (custom shortcuts, Reset).
     base: FxHashMap<Action, Vec<KeyChord>>,
+    extended: Vec<(Action, shortcuts::Shortcut)>,
+    base_extended: Vec<(Action, shortcuts::Shortcut)>,
 }
 
 /// `format` of an exported keymap file.
@@ -631,6 +643,13 @@ const KEYMAP_FORMAT: &str = "rustpy-keymap";
 /// Keymap presets layered over the Default keymap: `(name, json)` where the
 /// JSON's `bindings` map action ids to their shortcuts in that preset.
 const PRESETS: &[(&str, &str)] = &[
+    ("Emacs", include_str!("../assets/keymaps/emacs.json")),
+    (
+        "Visual Studio",
+        include_str!("../assets/keymaps/visualstudio.json"),
+    ),
+    ("NetBeans", include_str!("../assets/keymaps/netbeans.json")),
+    ("Xcode", include_str!("../assets/keymaps/xcode.json")),
     ("macOS", include_str!("../assets/keymaps/macos.json")),
     ("VS Code", include_str!("../assets/keymaps/vscode.json")),
     ("Eclipse", include_str!("../assets/keymaps/eclipse.json")),
@@ -696,20 +715,29 @@ impl Keymap {
                 problems.push(format!("unknown action id {id}"));
                 continue;
             };
+            let inherited_mouse: Vec<_> = km
+                .extended
+                .iter()
+                .filter(|(a, s)| *a == action && matches!(s, shortcuts::Shortcut::Mouse { .. }))
+                .cloned()
+                .collect();
             km.clear_action(action);
+            if !shortcuts.iter().any(|s| s.as_ref().starts_with("Mouse:")) {
+                km.extended.extend(inherited_mouse);
+            }
             for s in shortcuts {
-                match KeyChord::parse(s.as_ref()) {
-                    Some(chord) => km.bind(chord, action),
-                    None => problems.push(format!(
+                if km.bind_definition(action, s.as_ref(), false).is_err() {
+                    problems.push(format!(
                         "cannot parse the shortcut {:?} of {id}",
                         s.as_ref()
-                    )),
+                    ));
                 }
             }
         }
         km.name = name.to_string();
         // A preset or plugin keymap is its own default: Reset and "modified" compare with it.
         km.base = km.by_action.clone();
+        km.base_extended = km.extended.clone();
         (km, problems)
     }
 
@@ -728,11 +756,24 @@ impl Keymap {
                 }
             }
         }
+        for definition in ["Mouse:Ctrl+Primary", "Mouse:Middle"] {
+            let _ = km.bind_definition(Action::GoToDeclaration, definition, false);
+        }
         km.base = km.by_action.clone();
+        km.base_extended = km.extended.clone();
         km
     }
 
     pub fn bind(&mut self, chord: KeyChord, action: Action) {
+        self.extended.retain(|(_, s)| match s {
+            shortcuts::Shortcut::Sequence(keys) => keys.first() != Some(&chord),
+            shortcuts::Shortcut::ControlSequence(keys) if !cfg!(target_os = "macos") => {
+                keys.first() != Some(&chord)
+            }
+            shortcuts::Shortcut::PhysicalControl(c) if !cfg!(target_os = "macos") => *c != chord,
+            shortcuts::Shortcut::Shared(c) => *c != chord,
+            _ => true,
+        });
         if let Some(old) = self.bindings.insert(chord, action) {
             if let Some(list) = self.by_action.get_mut(&old) {
                 list.retain(|c| *c != chord);
@@ -743,6 +784,7 @@ impl Keymap {
 
     /// Removes every shortcut of `action`.
     pub fn clear_action(&mut self, action: Action) {
+        self.extended.retain(|(a, _)| *a != action);
         if let Some(list) = self.by_action.remove(&action) {
             for c in list {
                 self.bindings.remove(&c);
@@ -763,6 +805,16 @@ impl Keymap {
             v
         };
         sorted(self.shortcuts(action)) == sorted(self.preset_shortcuts(action))
+            && self
+                .extended
+                .iter()
+                .filter(|(a, _)| *a == action)
+                .collect::<Vec<_>>()
+                == self
+                    .base_extended
+                    .iter()
+                    .filter(|(a, _)| *a == action)
+                    .collect::<Vec<_>>()
     }
 
     /// The shortcuts `action` has in this keymap's preset.
@@ -774,6 +826,15 @@ impl Keymap {
     /// any action they were moved to).
     pub fn reset_action(&mut self, action: Action) {
         self.clear_action(action);
+        let definitions: Vec<_> = self
+            .base_extended
+            .iter()
+            .filter(|(a, _)| *a == action)
+            .map(|(_, s)| s.text())
+            .collect();
+        for definition in definitions {
+            let _ = self.bind_definition(action, &definition, false);
+        }
         for chord in self.preset_shortcuts(action).to_vec() {
             self.bind(chord, action);
         }
@@ -782,7 +843,7 @@ impl Keymap {
     /// Whether `action` has the same shortcuts here and in `base` (order ignored).
     pub fn same_shortcuts(&self, base: &Keymap, action: Action) -> bool {
         let sorted = |km: &Keymap| {
-            let mut v: Vec<String> = km.shortcuts(action).iter().map(|c| c.to_string()).collect();
+            let mut v = km.shortcut_definitions(action);
             v.sort();
             v
         };
@@ -797,23 +858,26 @@ impl Keymap {
             .iter()
             .copied()
             .filter(|a| !self.same_shortcuts(base, *a))
-            .map(|a| {
-                (
-                    a.id().to_string(),
-                    self.shortcuts(a).iter().map(|c| c.to_string()).collect(),
-                )
-            })
+            .map(|a| (a.id().to_string(), self.shortcut_definitions(a)))
             .collect()
     }
 
     /// Applies stored overrides (see [`Keymap::overrides_from`]) on top of this keymap.
     pub fn apply_overrides(&mut self, overrides: &[(String, Vec<String>)]) {
-        for (id, chords) in overrides {
-            if let Some(action) = Self::action_by_id(id) {
-                self.clear_action(action);
-                for c in chords {
-                    if let Some(chord) = KeyChord::parse(c) {
-                        self.bind(chord, action);
+        let entries: Vec<_> = overrides
+            .iter()
+            .filter_map(|(id, shortcuts)| Self::action_by_id(id).map(|action| (action, shortcuts)))
+            .collect();
+        for (action, _) in &entries {
+            self.clear_action(*action);
+        }
+        // Shared bindings are applied last: restoring another action's ordinary
+        // binding must not erase an explicitly retained conflict.
+        for shared in [false, true] {
+            for (action, shortcuts) in &entries {
+                for definition in *shortcuts {
+                    if definition.starts_with("Shared:") == shared {
+                        let _ = self.bind_definition(*action, definition, false);
                     }
                 }
             }
@@ -822,7 +886,7 @@ impl Keymap {
 
     /// The other action `chord` would be taken from if it were given to `action`.
     pub fn conflict(&self, chord: KeyChord, action: Action) -> Option<Action> {
-        self.lookup(chord).filter(|owner| *owner != action)
+        self.chord_owner(chord).filter(|owner| *owner != action)
     }
 
     /// Makes `chord` the only shortcut of `action` (Settings › Keymap › Change…),
@@ -849,6 +913,9 @@ impl Keymap {
     pub fn import_json(
         text: &str,
     ) -> Result<(String, rustpy_settings::ShortcutOverrides, Vec<String>), String> {
+        if text.len() > 4 * 1024 * 1024 {
+            return Err("Keymap exceeds 4 MiB".into());
+        }
         let v: serde_json::Value =
             serde_json::from_str(text).map_err(|e| format!("not a JSON keymap: {e}"))?;
         let bindings = v["bindings"]
@@ -867,11 +934,22 @@ impl Keymap {
                 skipped.push(format!("unknown action {id}"));
                 continue;
             }
+            let Some(chords) = chords.as_array() else {
+                skipped.push(format!("{id}: shortcuts must be an array"));
+                continue;
+            };
             let mut list = Vec::new();
-            for c in chords.as_array().into_iter().flatten() {
-                match c.as_str().and_then(KeyChord::parse) {
+            for c in chords {
+                match c
+                    .as_str()
+                    .filter(|s| shortcuts::Shortcut::parse(s).is_none())
+                    .and_then(KeyChord::parse)
+                {
                     Some(chord) => list.push(chord.to_string()),
-                    None => skipped.push(format!("{id}: cannot read shortcut {c}")),
+                    None => match c.as_str().and_then(shortcuts::Shortcut::parse) {
+                        Some(s) => list.push(s.text()),
+                        None => skipped.push(format!("{id}: cannot read shortcut {c}")),
+                    },
                 }
             }
             overrides.push((id.clone(), list));
@@ -892,6 +970,9 @@ impl Keymap {
         physical_key: Option<Key>,
         mods: Modifiers,
     ) -> Option<Action> {
+        if cfg!(target_os = "macos") && mods.ctrl && !mods.mac_cmd {
+            return None;
+        }
         self.lookup(KeyChord::new(key, mods)).or_else(|| {
             physical_key
                 .filter(|p| *p != key)
@@ -908,10 +989,19 @@ impl Keymap {
 
     /// First shortcut rendered for menus, e.g. `"Ctrl+S"`.
     pub fn shortcut_text(&self, action: Action) -> String {
-        self.shortcuts(action)
+        let text = self
+            .shortcut_definitions(action)
             .first()
-            .map(|c| c.to_string())
-            .unwrap_or_default()
+            .cloned()
+            .unwrap_or_default();
+        if cfg!(target_os = "macos") || matches!(self.name.as_str(), "macOS" | "Xcode") {
+            text.replace("Ctrl+", "⌘")
+                .replace("Alt+", "⌥")
+                .replace("Shift+", "⇧")
+                .replace("Control+", "⌃")
+        } else {
+            text
+        }
     }
 }
 
@@ -949,8 +1039,12 @@ mod tests {
                     "{name}: unknown action id {id}"
                 );
                 for s in shortcuts.as_array().unwrap() {
-                    let chord = KeyChord::parse(s.as_str().unwrap())
-                        .unwrap_or_else(|| panic!("{name}: cannot parse {s}"));
+                    let raw = s.as_str().unwrap();
+                    assert!(
+                        KeyChord::parse(raw).is_some() || shortcuts::Shortcut::parse(raw).is_some(),
+                        "{name}: cannot parse {s}"
+                    );
+                    let chord = raw.to_owned();
                     if let Some(other) = seen.insert(chord, id.clone()) {
                         panic!("{name}: {s} is assigned to both {other} and {id}");
                     }
@@ -961,9 +1055,9 @@ mod tests {
             for (id, shortcuts) in v["bindings"].as_object().unwrap() {
                 let a = Keymap::action_by_id(id).unwrap();
                 for s in shortcuts.as_array().unwrap() {
-                    assert_eq!(
-                        km.lookup(KeyChord::parse(s.as_str().unwrap()).unwrap()),
-                        Some(a),
+                    assert!(
+                        km.shortcut_definitions(a)
+                            .contains(&s.as_str().unwrap().to_owned()),
                         "{name}: {s} should run {id}"
                     );
                 }

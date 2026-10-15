@@ -229,6 +229,7 @@ mod search_navigation;
 mod service_profile_accessibility_tests;
 mod session_ui;
 mod settings_ui;
+mod keymap_workspace;
 mod coverage_ui;
 mod profiler_ui;
 mod services_workspace;
@@ -751,6 +752,7 @@ pub struct IdeApp {
     theme: UiTheme,
     scheme: ColorScheme,
     keymap: Keymap,
+    keymap_workspace: keymap_workspace::KeymapWorkspace,
     project: Option<Project>,
     tabs: Vec<Tab>,
     active: Option<usize>,
@@ -1040,6 +1042,7 @@ impl IdeApp {
             theme,
             scheme,
             keymap,
+            keymap_workspace: Default::default(),
             project: None,
             tabs: Vec::new(),
             active: None,
@@ -6863,6 +6866,7 @@ impl IdeApp {
             }
             return;
         }
+        if self.keymap_sequence(ui, editor_focused) { return; }
         if editor_focused && self.macro_shortcut(ui) {
             return;
         }
@@ -7911,6 +7915,9 @@ impl IdeApp {
         for ev in events {
             match ev {
                 ViewEvent::BlameCommit{revision,intent}=>self.open_blame_context(i,revision,intent),
+                ViewEvent::ShortcutChoices(actions) => {
+                    self.offer_keymap_choices(actions,Some(self.tabs[i].view.id));
+                }
                 ViewEvent::Action(a) => {
                     // A context menu belongs to this rendered editor, including an inactive split.
                     if a == Action::Paste {
@@ -10623,6 +10630,7 @@ impl IdeApp {
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
                     .show(ctx, |ui| {
+                        self.keymap_reference_export(ui);
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             egui::Grid::new("keymap_ref")
                                 .num_columns(2)

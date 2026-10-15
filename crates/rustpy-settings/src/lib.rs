@@ -961,6 +961,10 @@ pub struct Settings {
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
     pub keymap: String,
+    /// User keymap name and immutable bundled/plugin parent.
+    pub custom_keymaps: Vec<(String, String)>,
+    /// Named Quick Lists: name, action IDs, keyboard shortcut.
+    pub keymap_quick_lists: Vec<(String, Vec<String>, String)>,
     /// Keymap overrides of the selected preset (`keymap`): `(action id, shortcuts)`;
     /// an empty list unbinds the action.
     pub custom_shortcuts: Vec<(String, Vec<String>)>,
@@ -1126,6 +1130,8 @@ impl Settings {
     pub(crate) fn default_with_flags() -> Settings {
         Settings {
             keymap: "Default".into(),
+            custom_keymaps: Vec::new(),
+            keymap_quick_lists: Vec::new(),
             reopen_last_project: true,
             confirm_exit: true,
             show_tips_on_startup: false,
@@ -2549,3 +2555,6 @@ mod external_formatter_settings_tests {
 
 pub mod scientific;
 pub mod shared_indexes;
+#[cfg(test)]
+#[path = "keymap_workspace_fixtures.rs"]
+mod keymap_workspace_fixtures;

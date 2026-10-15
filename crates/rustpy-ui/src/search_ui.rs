@@ -1665,8 +1665,8 @@ impl SearchEverywhere {
                 if let Some(s) = everywhere_features::match_score(text, q)
                     .max(english)
                     .max(everywhere_features::match_score(a.id(), q))
+                    .max(keymap.abbreviation_score(*a, q))
                 {
-                    let _ = keymap;
                     items.push(NavItem::Action {
                         action: *a,
                         score: s - if tab == EverywhereTab::All { 100 } else { 0 },

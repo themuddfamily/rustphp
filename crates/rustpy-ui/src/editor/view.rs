@@ -371,6 +371,7 @@ pub enum ViewEvent {
     GutterIntent(super::gutter_actions::Intent),
     CodeVisionFindUsages(super::code_vision_view::FindUsagesTarget),
     Action(Action),
+    ShortcutChoices(Vec<Action>),
     /// Idempotently open current-file Problems for this rendered editor.
     OpenProblems,
     Zoom(f32),
@@ -961,6 +962,24 @@ pub fn show(
     // that easing only under this editor's pointer, keeping zoom and other panes
     // on their normal routes; no wheel event is synthesized or replayed.
     let options = ui.ctx().options(|options| options.input_options);
+    // A configured wheel shortcut owns the vertical gesture before ScrollArea
+    // consumes it; another editor or a tool under the pointer keeps its input.
+    let keymap_wheel_actions = if cfg.keyboard && ui.memory(|m| m.has_focus(view.id)) && ui.rect_contains_pointer(avail) {
+        ui.input(|input| input.events.iter().find_map(|event| match event {
+            egui::Event::MouseWheel {delta,modifiers,..} if delta.y != 0.0 => {
+                let actions = cfg.keymap.mouse_candidates(if delta.y > 0.0 { "WheelUp" } else { "WheelDown" },*modifiers);
+                (!actions.is_empty()).then_some(actions)
+            }
+            _ => None,
+        })).unwrap_or_default()
+    } else { Vec::new() };
+    if !keymap_wheel_actions.is_empty() {
+        ui.input_mut(|input| {
+            input.raw_scroll_delta.y = 0.0;
+            input.smooth_scroll_delta.y = 0.0;
+            input.events.retain(|event| !matches!(event,egui::Event::MouseWheel {delta,..} if delta.y != 0.0));
+        });
+    }
     let immediate = ui.input(|input| {
         view.wheel_gesture
             .immediate_wheel(&input.events, &options, input.viewport_rect().height())
@@ -2258,7 +2277,7 @@ pub fn show(
         }
         // The gutter next to a rendered docstring only has its toggle.
         let doc_gutter_click = press_pointer.is_some_and(|p| p.x < text_origin.x - 6.0 && line_at_pointer(p).is_some_and(|l| doc_at_line(l).is_some()));
-        if doc_link_click.is_none() && !doc_gutter_click && !view.sticky_consumed_click && !stripe_consumed_pointer && view.dnd.is_none() && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary) || resp.clicked_by(egui::PointerButton::Middle)) {
+        if doc_link_click.is_none() && !doc_gutter_click && !view.sticky_consumed_click && !stripe_consumed_pointer && view.dnd.is_none() && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary) || resp.clicked_by(egui::PointerButton::Middle) || resp.clicked_by(egui::PointerButton::Secondary) || resp.clicked_by(egui::PointerButton::Extra1) || resp.clicked_by(egui::PointerButton::Extra2)) {
             if let Some(pointer) = press_pointer {
                 let pos = pos_from_pointer(state, pointer);
                 // A click on a rendered docstring edits its source, at the clicked part's line.
@@ -2281,9 +2300,27 @@ pub fn show(
                         events.push(ViewEvent::GutterClick(line));
                     }
                     view.click_count = 0;
-                } else if (resp.clicked_by(egui::PointerButton::Middle) || (resp.clicked() && (mods.ctrl || mods.command) && !mods.shift && !mods.alt)) && doc.is_none() && cfg.keyboard {
-                    // Ctrl+click and middle-click use the same declaration route.
-                    view.ctrl_click = Some(off);
+                } else if let Some(action) = (doc.is_none() && cfg.keyboard).then(|| {
+                    let button = if resp.clicked_by(egui::PointerButton::Secondary) { "Secondary" }
+                        else if resp.clicked_by(egui::PointerButton::Extra1) { "Extra1" }
+                        else if resp.clicked_by(egui::PointerButton::Extra2) { "Extra2" }
+                        else if resp.clicked_by(egui::PointerButton::Middle) { "Middle" }
+                        else if resp.double_clicked() { "PrimaryDouble" } else { "Primary" };
+                    let candidates = cfg.keymap.mouse_candidates(button,mods);
+                    if candidates.len() > 1 {
+                        state.set_carets(vec![Caret::at(off)]);
+                        events.push(ViewEvent::ShortcutChoices(candidates));
+                        Some(None)
+                    } else { candidates.first().copied().map(Some) }
+                }).flatten() {
+                    if action.is_none() { view.click_count = 0; }
+                    else if action == Some(Action::GoToDeclaration) { view.ctrl_click = Some(off); }
+                    else {
+                        state.set_carets(vec![Caret::at(off)]);
+                        let action = action.unwrap();
+                        if handle_editor_action(action,state,cfg.opts) { events.push(ViewEvent::Performed(action)); }
+                        else { events.push(ViewEvent::Action(action)); }
+                    }
                     view.click_count = 0;
                 } else if resp.clicked() {
                     if time - view.last_click_time < 0.4 && pointer.distance(view.last_click_pos) < 6.0 {
@@ -2380,7 +2417,13 @@ pub fn show(
         let mut consumed: Vec<(egui::Key, egui::Modifiers)> = Vec::new();
         if focused {
             let zoom = ui.input(|i| i.zoom_delta()) - 1.0;
-            if zoom != 0.0 && cfg.settings.mouse_wheel_zoom {
+            let wheel_actions = &keymap_wheel_actions;
+            if wheel_actions.len() > 1 { events.push(ViewEvent::ShortcutChoices(wheel_actions.to_vec())); }
+            else if let Some(action) = wheel_actions.first().copied() {
+                if handle_editor_action(action,state,cfg.opts) { events.push(ViewEvent::Performed(action)); }
+                else { events.push(ViewEvent::Action(action)); }
+            }
+            if wheel_actions.is_empty() && zoom != 0.0 && cfg.settings.mouse_wheel_zoom {
                 events.push(ViewEvent::Zoom(zoom.signum()));
             }
             let evs = ui.input(|i| i.events.clone());

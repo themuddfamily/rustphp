@@ -489,7 +489,7 @@ pub fn tool_chord(shortcut: &str, keymap: &Keymap) -> Result<Option<KeyChord>, S
     let Some(chord) = KeyChord::parse(s) else {
         return Err("not a shortcut (e.g. Ctrl+Alt+Shift+B)".into());
     };
-    if let Some(a) = keymap.lookup(chord) {
+    if let Some(a) = keymap.chord_owner(chord) {
         return Err(format!(
             "{chord} is {} in the keymap, which wins",
             a.text().trim_end_matches('…')
@@ -549,7 +549,7 @@ pub fn take_shortcut(
                 modifiers,
                 ..
             } => {
-                if keymap.lookup_key(*key, *physical_key, *modifiers).is_some() {
+                if !Keymap::primary_modifiers(*modifiers) || keymap.lookup_key(*key, *physical_key, *modifiers).is_some() {
                     return None;
                 }
                 let chord = KeyChord::new(*key, *modifiers);

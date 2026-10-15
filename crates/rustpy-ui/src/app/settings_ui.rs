@@ -363,7 +363,7 @@ fn custom_shortcuts_of(keymap: &Keymap) -> Vec<(String, Vec<String>)> {
         .map(|a| {
             (
                 a.id().to_string(),
-                keymap.shortcuts(a).iter().map(|c| c.to_string()).collect(),
+                keymap.shortcut_definitions(a),
             )
         })
         .collect()
@@ -450,6 +450,9 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
             old.keymap != new.keymap
                 || old.custom_shortcuts != new.custom_shortcuts
                 || old.keymap_overrides != new.keymap_overrides
+                || old.custom_keymaps != new.custom_keymaps
+                || old.keymap_quick_lists != new.keymap_quick_lists
+                || old.macro_shortcuts != new.macro_shortcuts
                 || old.quick_list != new.quick_list
                 || old.external_tools != new.external_tools
         }
@@ -750,6 +753,7 @@ impl IdeApp {
     /// recorded instead of run, and Esc ends only the recording. Returns
     /// whether the recorder was armed.
     pub(super) fn capture_shortcut_keys(&mut self, ctx: &egui::Context) -> bool {
+        if self.capture_extended_shortcut(ctx) { return true; }
         if !matches!(self.dialog, Dialog::Settings) || !self.settings_ui.capturing_keys() {
             return false;
         }
@@ -776,17 +780,10 @@ impl IdeApp {
     /// bundled preset or a plugin's keymap) with `settings.custom_shortcuts`
     /// on top. Runs on the first frame and whenever the keymap or the plugins change.
     pub(super) fn apply_custom_shortcuts(&mut self) {
-        self.keymap = crate::plugin_host::keymap(&self.settings.keymap);
-        for (id, chords) in &self.settings.custom_shortcuts {
-            if let Some(action) = Keymap::action_by_id(id) {
-                self.keymap.clear_action(action);
-                for c in chords {
-                    if let Some(chord) = KeyChord::parse(c) {
-                        self.keymap.bind(chord, action);
-                    }
-                }
-            }
-        }
+        self.reset_keymap_input();
+        self.keymap = crate::plugin_host::keymap(self.keymap_parent());
+        self.keymap.name = self.settings.keymap_name().to_owned();
+        self.keymap.apply_overrides(&self.settings.custom_shortcuts);
     }
 
     /// Mirrors the keymap's overrides into the settings (saved by Apply / OK).
@@ -1763,6 +1760,7 @@ impl IdeApp {
     }
 
     fn page_keymap(&mut self, ui: &mut egui::Ui) {
+        self.keymap_workspace_ui(ui);
         let theme = self.theme.clone();
         crate::external_tool_settings::shortcuts(
             ui,
@@ -1780,7 +1778,7 @@ impl IdeApp {
             egui::ComboBox::from_id_salt("keymap_preset")
                 .selected_text(&current)
                 .show_ui(ui, |ui| {
-                    for n in crate::plugin_host::keymap_names() {
+                    for n in crate::plugin_host::keymap_names().into_iter().chain(self.settings.custom_keymaps.iter().map(|(name,_)| name.clone())) {
                         if ui.selectable_label(current == n, &n).clicked() {
                             pick = Some(n);
                         }
@@ -1788,7 +1786,7 @@ impl IdeApp {
                 });
             if let Some(n) = pick {
                 // The user's own changes carry over to the new preset (saved by Apply / OK).
-                self.settings.keymap = n;
+                self.settings.switch_keymap(&n);
                 self.apply_custom_shortcuts();
             }
             ui.add(
@@ -1810,7 +1808,8 @@ impl IdeApp {
                 .on_hover_text("Drop your own shortcut changes")
                 .clicked()
             {
-                self.keymap = crate::plugin_host::keymap(&self.settings.keymap);
+                self.keymap = crate::plugin_host::keymap(self.keymap_parent());
+                self.keymap.name = self.settings.keymap_name().to_owned();
                 self.settings.custom_shortcuts.clear();
                 self.settings_ui.keymap_conflict = None;
             }
@@ -1899,10 +1898,9 @@ impl IdeApp {
                 .on_hover_text("Write the keymap's name and your changes to the file")
                 .clicked()
             {
-                let json = Keymap::export_json(
-                    self.settings.keymap_name(),
-                    &self.settings.custom_shortcuts,
-                );
+                let json = if self.settings_ui.keymap_file.ends_with(".xml") {
+                    Keymap::export_xml(self.keymap_parent(), &self.settings.custom_shortcuts)
+                } else { Keymap::export_json(self.keymap_parent(), &self.settings.custom_shortcuts) };
                 let path = PathBuf::from(self.settings_ui.keymap_file.trim());
                 self.settings_ui.message = Some(match std::fs::write(&path, json) {
                     Ok(()) => format!("Keymap exported to {}", path.display()),
@@ -1917,9 +1915,7 @@ impl IdeApp {
                 .clicked()
             {
                 let path = PathBuf::from(self.settings_ui.keymap_file.trim());
-                let result = std::fs::read_to_string(&path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|t| Keymap::import_json(&t));
+                let result = Keymap::import_file(&path);
                 self.settings_ui.message = Some(match result {
                     Ok((preset, overrides, skipped)) => {
                         self.settings.switch_keymap(&preset);
@@ -1961,7 +1957,7 @@ impl IdeApp {
                         && !a.id().to_lowercase().contains(&filter)
                         && !self
                             .keymap
-                            .shortcut_text(a)
+                            .shortcut_definitions(a).join(" ")
                             .to_lowercase()
                             .contains(&filter)
                     {
@@ -1971,7 +1967,7 @@ impl IdeApp {
                     // Changed relative to the selected preset.
                     let custom = !self.keymap.is_default(a);
                     ui.label(
-                        egui::RichText::new(self.keymap.shortcut_text(a)).color(if custom {
+                        egui::RichText::new(self.keymap.shortcut_definitions(a).join("; ")).color(if custom {
                             theme.accent
                         } else {
                             theme.text
