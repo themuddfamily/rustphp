@@ -65,7 +65,7 @@ fn source(cfg: &NetConfig) -> Result<Arc<String>, String> {
             .redirects(3)
             .user_agent(crate::USER_AGENT)
             .build()
-            .get(&key)
+            .get(location)
             .call()
             .map_err(|e| format!("Cannot load PAC: {e}"))?;
         response
@@ -123,6 +123,23 @@ struct DnsBudget {
 }
 thread_local! { static DNS:RefCell<DnsBudget>=RefCell::new(DnsBudget {started:Instant::now(),calls:0,answers:HashMap::new()}); }
 static DNS_WORKERS: AtomicUsize = AtomicUsize::new(0);
+fn reserve_worker(counter: &AtomicUsize, limit: usize) -> bool {
+    let mut current = counter.load(Ordering::SeqCst);
+    loop {
+        if current >= limit {
+            return false;
+        }
+        match counter.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => return true,
+            Err(observed) => current = observed,
+        }
+    }
+}
 fn dns_lookup(host: String) -> Option<String> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Some(ip.to_string());
@@ -141,12 +158,7 @@ fn dns_lookup(host: String) -> Option<String> {
     if let Some(cached) = allowed {
         return cached;
     }
-    if DNS_WORKERS
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-            (n < 4).then_some(n + 1)
-        })
-        .is_err()
-    {
+    if !reserve_worker(&DNS_WORKERS, 4) {
         return None;
     }
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -361,12 +373,7 @@ static BRIDGES: AtomicUsize = AtomicUsize::new(0);
 impl ureq::Resolver for PacResolver {
     fn resolve(&self, netloc: &str) -> io::Result<Vec<SocketAddr>> {
         let (host, port) = crate::socks::split_netloc(netloc)?;
-        if BRIDGES
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                (n < 32).then_some(n + 1)
-            })
-            .is_err()
-        {
+        if !reserve_worker(&BRIDGES, 32) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "Too many active PAC connections",
