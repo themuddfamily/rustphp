@@ -520,7 +520,12 @@ impl IdeApp {
         if let Some((path, range)) = navigate {
             // Double-click uses the same owned-row route as central F4; the
             // explicit preview button may itself own focus instead of the row.
-            if !self.jump_to_selected_usage() {
+            let selected_matches = self
+                .usage_ui
+                .selected
+                .and_then(|index| self.usage_ui.session.hits.get(index))
+                .is_some_and(|hit| hit.usage.path == path && hit.usage.range == range);
+            if !selected_matches || !self.jump_to_selected_usage() {
                 self.navigate_usage(&path, range);
             }
         }
