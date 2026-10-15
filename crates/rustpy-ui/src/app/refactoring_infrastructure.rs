@@ -1089,7 +1089,7 @@ impl IdeApp {
         // Publish editor/navigation/index side effects only after every write
         // and recoverable poststate capture succeeded.
         for (from, to) in moves {
-            self.vcs_file_moved(&from,&to);
+            self.vcs_file_moved(&from, &to);
             for tab in &mut self.tabs {
                 if let Some(rest) = tab
                     .state

@@ -15,13 +15,13 @@
 //! ever written to stdout (logs go to stderr and the IDE log file).
 
 mod caps;
-pub mod gateway;
 mod code_actions;
 mod completion;
 mod config;
 mod diagnostics;
 mod docs;
 mod formatting;
+pub mod gateway;
 mod handlers;
 mod line_index;
 mod paths;

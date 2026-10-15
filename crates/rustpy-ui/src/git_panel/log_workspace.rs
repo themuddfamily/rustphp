@@ -534,11 +534,11 @@ impl Workspace {
         if seconds < 60 {
             rustpy_i18n::tr("just now").into_owned()
         } else if seconds < 3600 {
-            rustpy_i18n::tr_fmt("{n}m ago",&[("n",&(seconds/60).to_string())])
+            rustpy_i18n::tr_fmt("{n}m ago", &[("n", &(seconds / 60).to_string())])
         } else if seconds < 86400 {
-            rustpy_i18n::tr_fmt("{n}h ago",&[("n",&(seconds/3600).to_string())])
+            rustpy_i18n::tr_fmt("{n}h ago", &[("n", &(seconds / 3600).to_string())])
         } else {
-            rustpy_i18n::tr_fmt("{n}d ago",&[("n",&(seconds/86400).to_string())])
+            rustpy_i18n::tr_fmt("{n}d ago", &[("n", &(seconds / 86400).to_string())])
         }
     }
     pub fn refs(&self, c: &CommitInfo) -> Vec<String> {

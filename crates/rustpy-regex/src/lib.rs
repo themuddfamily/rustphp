@@ -10,8 +10,8 @@ pub mod inspection_checks;
 pub mod test_match;
 pub mod tokenizer;
 
-pub use check::{RegexError, check, first_error};
-pub use inject::{Injection, injections};
+pub use check::{check, first_error, RegexError};
+pub use inject::{injections, Injection};
 pub use rustpy_core::{TextRange, TextSize};
-pub use test_match::{MatchResult, test_match};
-pub use tokenizer::{RegexToken, RegexTokenKind, tokenize};
+pub use test_match::{test_match, MatchResult};
+pub use tokenizer::{tokenize, RegexToken, RegexTokenKind};

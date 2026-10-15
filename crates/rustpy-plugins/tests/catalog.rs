@@ -570,11 +570,16 @@ fn shipped_csv_catalog_install_registers_the_table_editor_and_disable_retires_it
 
 #[test]
 fn file_type_suggestions_are_validated_advisory_catalog_data() {
-    let catalog=Catalog::bundled();
-    let csv=catalog.latest("org.rustpy.csv-table").unwrap();
-    assert!(csv.file_extensions.iter().any(|extension|extension=="csv"));
-    let mut invalid=csv.clone();invalid.file_extensions=vec!["../escape".into()];
+    let catalog = Catalog::bundled();
+    let csv = catalog.latest("org.rustpy.csv-table").unwrap();
+    assert!(csv
+        .file_extensions
+        .iter()
+        .any(|extension| extension == "csv"));
+    let mut invalid = csv.clone();
+    invalid.file_extensions = vec!["../escape".into()];
     assert!(!invalid.problems().is_empty());
-    invalid=csv.clone();invalid.screenshots=vec!["file:///etc/passwd".into()];
+    invalid = csv.clone();
+    invalid.screenshots = vec!["file:///etc/passwd".into()];
     assert!(!invalid.problems().is_empty());
 }

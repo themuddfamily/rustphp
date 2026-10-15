@@ -9,7 +9,10 @@ use crate::git_jobs::{FinishedJob, GitOp};
 impl IdeApp {
     /// Starts Fetch or Pull (Update Project) in the background.
     pub(super) fn start_git_op(&mut self, op: GitOp) {
-        if !self.builtin_plugin_enabled("git"){self.set_status("Git bundled capability is disabled in Plugins");return;}
+        if !self.builtin_plugin_enabled("git") {
+            self.set_status("Git bundled capability is disabled in Plugins");
+            return;
+        }
         if self.project_safe_mode() {
             self.notify_safe_mode("Git network operations and hooks");
             return;

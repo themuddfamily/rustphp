@@ -46,7 +46,9 @@ pub(super) fn decide_open(
 /// processes, see `rustpy_settings::persist`). `--new-window` keeps it from
 /// handing the folder back to this IDE (the single-instance launcher).
 pub(super) fn spawn_new_window(root: &Path) -> std::io::Result<()> {
-    if let Some(result)=crate::launch::native_project_windows::open_project(root){return result.map_err(std::io::Error::other);}
+    if let Some(result) = crate::launch::native_project_windows::open_project(root) {
+        return result.map_err(std::io::Error::other);
+    }
     let exe = std::env::current_exe()?;
     let mut child = rustpy_cli::instance::spawn_detached(
         &exe,
@@ -63,11 +65,14 @@ pub(super) fn spawn_new_window(root: &Path) -> std::io::Result<()> {
 impl IdeApp {
     /// Recheck at each execution admission; a cached UI flag is not authority.
     pub(super) fn project_safe_mode(&self) -> bool {
-        self.safe_mode || self.project.as_ref().is_some_and(|project| {
-            self.project_trust_identity.as_ref().is_none_or(|identity| !identity.matches(&project.root))
-                || !(rustpy_settings::trust_all_from_env()
-                    || self.settings.is_project_trusted(&project.root))
-        })
+        self.safe_mode
+            || self.project.as_ref().is_some_and(|project| {
+                self.project_trust_identity
+                    .as_ref()
+                    .is_none_or(|identity| !identity.matches(&project.root))
+                    || !(rustpy_settings::trust_all_from_env()
+                        || self.settings.is_project_trusted(&project.root))
+            })
     }
 
     /// Earliest ordinary-frame hook. Never upgrades trust implicitly. Root's
@@ -87,13 +92,29 @@ impl IdeApp {
             self.git_panel.git_jobs.cancel();
             self.stop_other_vcs_operations();
             for tab in &mut self.tabs {
-                if let Some(notebook) = tab.notebook.as_mut() { notebook.stop_quit_process(); }
+                if let Some(notebook) = tab.notebook.as_mut() {
+                    notebook.stop_quit_process();
+                }
             }
-            for index in (0..self.terminal_panel.tab_count()).rev() { self.terminal_panel.close(index); }
-            let runs = self.run_panel.sessions.iter().filter(|run| run.is_running()).map(|run| run.id).collect::<Vec<_>>();
-            for id in runs { self.run_panel.request_stop(id); }
-            if let Some(debug) = self.debug.as_mut() { debug.stop(); }
-            for (debug, _) in &mut self.debug_sessions { debug.stop(); }
+            for index in (0..self.terminal_panel.tab_count()).rev() {
+                self.terminal_panel.close(index);
+            }
+            let runs = self
+                .run_panel
+                .sessions
+                .iter()
+                .filter(|run| run.is_running())
+                .map(|run| run.id)
+                .collect::<Vec<_>>();
+            for id in runs {
+                self.run_panel.request_stop(id);
+            }
+            if let Some(debug) = self.debug.as_mut() {
+                debug.stop();
+            }
+            for (debug, _) in &mut self.debug_sessions {
+                debug.stop();
+            }
             self.deploy.cancel_all();
             self.db_panel.stop_all_database();
             self.cancel_docker_services_project();
@@ -108,7 +129,9 @@ impl IdeApp {
             if let Some(project) = self.project.as_mut() {
                 project.interpreter_rx = None;
             }
-            self.set_status("Project trust changed; execution is disabled until you trust this root again");
+            self.set_status(
+                "Project trust changed; execution is disabled until you trust this root again",
+            );
         }
     }
 
@@ -276,8 +299,15 @@ impl IdeApp {
             self.set_status("Cannot trust a missing or non-directory project");
             return;
         };
-        if canonical != root || self.project.as_ref().is_some_and(|project| project.root == root
-            && self.project_trust_identity.as_ref().is_none_or(|identity| !identity.matches(root))) {
+        if canonical != root
+            || self.project.as_ref().is_some_and(|project| {
+                project.root == root
+                    && self
+                        .project_trust_identity
+                        .as_ref()
+                        .is_none_or(|identity| !identity.matches(root))
+            })
+        {
             self.set_status("Project root changed; reopen it before granting trust");
             return;
         }
@@ -312,7 +342,10 @@ mod tests {
         assert!(!app.ensure_py_console());
         let config = RunConfig {
             name: "must remain preview only".into(),
-            kind: RunConfigKind::Program { program: root.join("must-not-execute"), args: vec![] },
+            kind: RunConfigKind::Program {
+                program: root.join("must-not-execute"),
+                args: vec![],
+            },
             ..Default::default()
         };
         assert!(app.launch_configuration_type(&config, crate::run_context::RunMode::Run));
@@ -329,7 +362,10 @@ mod tests {
         app.safe_mode = false;
         assert!(!app.project_safe_mode());
         app.settings.trusted_projects.clear();
-        assert!(app.project_safe_mode(), "cached safe_mode=false cannot authorize execution");
+        assert!(
+            app.project_safe_mode(),
+            "cached safe_mode=false cannot authorize execution"
+        );
         assert!(!app.ensure_py_console());
         app.refresh_project_trust();
         assert!(app.safe_mode);

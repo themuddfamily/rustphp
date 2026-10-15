@@ -357,7 +357,8 @@ impl IdeApp {
             state.popup = false;
         }
         let mut regions = Vec::new();
-        let in_toolbar = self.settings.chrome.navigation_location == rustpy_settings::chrome::NavigationLocation::Toolbar
+        let in_toolbar = self.settings.chrome.navigation_location
+            == rustpy_settings::chrome::NavigationLocation::Toolbar
             && self.settings.appearance.show_main_toolbar;
         if self.settings.appearance.show_navigation_bar && !in_toolbar {
             let panel = egui::Panel::top("project_navigation_bar")
@@ -504,8 +505,14 @@ impl IdeApp {
     }
 
     pub(super) fn navigation_toolbar(&mut self, ui: &mut egui::Ui) {
-        if self.settings.chrome.navigation_location != rustpy_settings::chrome::NavigationLocation::Toolbar
-            || !self.settings.appearance.show_navigation_bar || self.project.is_none() || !self.shows_chrome() { return; }
+        if self.settings.chrome.navigation_location
+            != rustpy_settings::chrome::NavigationLocation::Toolbar
+            || !self.settings.appearance.show_navigation_bar
+            || self.project.is_none()
+            || !self.shows_chrome()
+        {
+            return;
+        }
         let mut state = self.nav_bar_state(ui.ctx());
         self.navigation_bar_segments(ui, &mut state);
         state.save(ui.ctx());
@@ -536,8 +543,14 @@ impl IdeApp {
                 )
             });
         }
-        let owner=self.project.as_ref().map(|project|crate::run_context::ProjectOwner{root:project.root.clone(),session:self.file_session});
-        let mut customized_action=None;
+        let owner = self
+            .project
+            .as_ref()
+            .map(|project| crate::run_context::ProjectOwner {
+                root: project.root.clone(),
+                session: self.file_session,
+            });
+        let mut customized_action = None;
         let crumbs = self.nav_bar_crumbs(state);
         state.crumb = state.crumb.min(crumbs.len().saturating_sub(1));
         let reveal_crumb = std::mem::take(&mut state.reveal_crumb);
@@ -553,7 +566,54 @@ impl IdeApp {
                         let response = ui
                             .selectable_label(state.focused && state.crumb == index, &crumb.name)
                             .on_hover_text(crumb.path.display().to_string());
-                        if let Some(owner)=&owner{let authority=egui::Id::new(("navigation-context",owner,&crumb.path,crate::run_context::PathStamp::read(&crumb.path)));crate::a11y::bound_context_menu_for_owner(&response,ui.is_enabled(),state.focused&&state.crumb==index&&focus.has_focus(),authority).show(|ui|{if !crate::custom_menus::render(ui,"navigation.popup",|ui,action|{if crate::custom_menus::action_button(ui,action).clicked(){customized_action=crate::custom_menus::path_action(owner,&crumb.path,action);ui.close();}}){for action in [Action::CopyPath,Action::FindUsages,Action::Rename,Action::LocalHistory]{if crate::custom_menus::action_button(ui,action).clicked(){customized_action=crate::custom_menus::path_action(owner,&crumb.path,action);ui.close();}}}});}
+                        if let Some(owner) = &owner {
+                            let authority = egui::Id::new((
+                                "navigation-context",
+                                owner,
+                                &crumb.path,
+                                crate::run_context::PathStamp::read(&crumb.path),
+                            ));
+                            crate::a11y::bound_context_menu_for_owner(
+                                &response,
+                                ui.is_enabled(),
+                                state.focused && state.crumb == index && focus.has_focus(),
+                                authority,
+                            )
+                            .show(|ui| {
+                                if !crate::custom_menus::render(
+                                    ui,
+                                    "navigation.popup",
+                                    |ui, action| {
+                                        if crate::custom_menus::action_button(ui, action).clicked()
+                                        {
+                                            customized_action = crate::custom_menus::path_action(
+                                                owner,
+                                                &crumb.path,
+                                                action,
+                                            );
+                                            ui.close();
+                                        }
+                                    },
+                                ) {
+                                    for action in [
+                                        Action::CopyPath,
+                                        Action::FindUsages,
+                                        Action::Rename,
+                                        Action::LocalHistory,
+                                    ] {
+                                        if crate::custom_menus::action_button(ui, action).clicked()
+                                        {
+                                            customized_action = crate::custom_menus::path_action(
+                                                owner,
+                                                &crumb.path,
+                                                action,
+                                            );
+                                            ui.close();
+                                        }
+                                    }
+                                }
+                            });
+                        }
                         #[cfg(test)]
                         remember_nav_hit(ui.ctx(), crumb.path.clone(), true, response.rect);
                         if reveal_crumb && state.focused && state.crumb == index {
@@ -568,12 +628,21 @@ impl IdeApp {
                         }
                     }
                     if self.settings.chrome.navigation_members {
-                        if let Some(index) = self.active.filter(|index| self.tabs[*index].state.language == Language::Python) {
+                        if let Some(index) = self
+                            .active
+                            .filter(|index| self.tabs[*index].state.language == Language::Python)
+                        {
                             let members = self.tabs[index].state.breadcrumbs();
                             let mut target = None;
                             for (name, range) in members {
                                 ui.label("›");
-                                if ui.button(name).on_hover_text("Navigate to containing member").clicked() { target = Some(range); }
+                                if ui
+                                    .button(name)
+                                    .on_hover_text("Navigate to containing member")
+                                    .clicked()
+                                {
+                                    target = Some(range);
+                                }
                             }
                             if let Some(range) = target {
                                 self.mark_nav_jump();
@@ -587,7 +656,9 @@ impl IdeApp {
                     }
                 });
             });
-        if let (Some(owner),Some(action))=(owner,customized_action){self.dispatch_custom_path_menu(&owner,action,ui.ctx());}
+        if let (Some(owner), Some(action)) = (owner, customized_action) {
+            self.dispatch_custom_path_menu(&owner, action, ui.ctx());
+        }
     }
 }
 

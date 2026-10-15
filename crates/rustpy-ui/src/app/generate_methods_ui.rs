@@ -288,7 +288,11 @@ impl IdeApp {
                     super::test_frameworks::customize_test_source(
                         source,
                         if framework == "auto" {
-                            if *pytest { "pytest" } else { "unittest" }
+                            if *pytest {
+                                "pytest"
+                            } else {
+                                "unittest"
+                            }
                         } else {
                             framework
                         },
@@ -496,7 +500,11 @@ impl IdeApp {
                         } => {
                             egui::ComboBox::from_id_salt("create-test-framework")
                                 .selected_text(if framework == "auto" {
-                                    if *pytest { "pytest" } else { "unittest" }
+                                    if *pytest {
+                                        "pytest"
+                                    } else {
+                                        "unittest"
+                                    }
                                 } else {
                                     framework.as_str()
                                 })

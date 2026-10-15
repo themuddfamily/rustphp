@@ -97,38 +97,82 @@ pub fn external_doc_url(
     python: (u32, u32),
     user_patterns: &[(String, String)],
 ) -> Option<String> {
-    if let Some(target)=target_at(db,file,offset) { return url_for(&target,python,user_patterns); }
-    let token=crate::features::ident_at(file,offset)?;
-    if token.kind()!=SyntaxKind::IDENT || token.parent().is_some_and(|parent|matches!(parent.kind(),SyntaxKind::TYPE_ALIAS_STMT|SyntaxKind::MATCH_STMT|SyntaxKind::CASE_CLAUSE)) {
-        return keyword_doc_url(token.text(),python);
+    if let Some(target) = target_at(db, file, offset) {
+        return url_for(&target, python, user_patterns);
+    }
+    let token = crate::features::ident_at(file, offset)?;
+    if token.kind() != SyntaxKind::IDENT
+        || token.parent().is_some_and(|parent| {
+            matches!(
+                parent.kind(),
+                SyntaxKind::TYPE_ALIAS_STMT | SyntaxKind::MATCH_STMT | SyntaxKind::CASE_CLAUSE
+            )
+        })
+    {
+        return keyword_doc_url(token.text(), python);
     }
     None
 }
 
 /// Language-reference documentation for real keyword tokens, also used by
 /// Shift+F1 when no callable/class documentation target exists.
-pub fn keyword_doc_url(word:&str,(major,minor):(u32,u32))->Option<String>{
-    let page=match word {
-        "if"|"elif"|"else"|"while"|"for"|"try"|"except"|"finally"|"with"|"def"|"class"|"async"|"match"|"case"=>"compound_stmts",
-        "assert"|"pass"|"del"|"return"|"yield"|"raise"|"break"|"continue"|"import"|"from"|"global"|"nonlocal"|"type"=>"simple_stmts",
-        "and"|"or"|"not"|"in"|"is"|"lambda"|"await"=>"expressions",
-        "True"|"False"|"None"|"as"=>"lexical_analysis",_=>return None,
+pub fn keyword_doc_url(word: &str, (major, minor): (u32, u32)) -> Option<String> {
+    let page = match word {
+        "if" | "elif" | "else" | "while" | "for" | "try" | "except" | "finally" | "with"
+        | "def" | "class" | "async" | "match" | "case" => "compound_stmts",
+        "assert" | "pass" | "del" | "return" | "yield" | "raise" | "break" | "continue"
+        | "import" | "from" | "global" | "nonlocal" | "type" => "simple_stmts",
+        "and" | "or" | "not" | "in" | "is" | "lambda" | "await" => "expressions",
+        "True" | "False" | "None" | "as" => "lexical_analysis",
+        _ => return None,
     };
-    Some(format!("https://docs.python.org/{major}.{minor}/reference/{page}.html"))
+    Some(format!(
+        "https://docs.python.org/{major}.{minor}/reference/{page}.html"
+    ))
 }
 /// Reject malformed or executable URL schemes before launching a browser.
-pub fn pattern_error(module:&str,pattern:&str)->Option<&'static str>{
-    if module.trim().is_empty()||!module.trim().split('.').all(|part|part.chars().next().is_some_and(rustpy_core::is_ident_start)&&part.chars().all(rustpy_core::is_ident_continue)){return Some("Enter a dotted Python module or package name");}
-    if pattern.len()>4096 || !(pattern.starts_with("https://")||pattern.starts_with("http://")) || pattern.chars().any(char::is_whitespace){return Some("Use an http:// or https:// URL without whitespace (maximum 4096 bytes)");}
-    let mut remaining=pattern;
-    while let Some(at)=remaining.find('{') {
-        if remaining[..at].contains('}') { return Some("Unmatched URL placeholder delimiter"); }
-        remaining=&remaining[at..];
-        let Some(end)=remaining.find('}') else{return Some("Unclosed URL placeholder")};
-        if !matches!(&remaining[..=end],"{module.name}"|"{module.basename}"|"{element.name}"|"{element.qname}"|"{class.name}"|"{function.name}"|"{package}"|"{python.version}"){return Some("Unknown URL placeholder");}
-        remaining=&remaining[end+1..];
+pub fn pattern_error(module: &str, pattern: &str) -> Option<&'static str> {
+    if module.trim().is_empty()
+        || !module.trim().split('.').all(|part| {
+            part.chars().next().is_some_and(rustpy_core::is_ident_start)
+                && part.chars().all(rustpy_core::is_ident_continue)
+        })
+    {
+        return Some("Enter a dotted Python module or package name");
     }
-    remaining.contains('}').then_some("Unmatched URL placeholder delimiter")
+    if pattern.len() > 4096
+        || !(pattern.starts_with("https://") || pattern.starts_with("http://"))
+        || pattern.chars().any(char::is_whitespace)
+    {
+        return Some("Use an http:// or https:// URL without whitespace (maximum 4096 bytes)");
+    }
+    let mut remaining = pattern;
+    while let Some(at) = remaining.find('{') {
+        if remaining[..at].contains('}') {
+            return Some("Unmatched URL placeholder delimiter");
+        }
+        remaining = &remaining[at..];
+        let Some(end) = remaining.find('}') else {
+            return Some("Unclosed URL placeholder");
+        };
+        if !matches!(
+            &remaining[..=end],
+            "{module.name}"
+                | "{module.basename}"
+                | "{element.name}"
+                | "{element.qname}"
+                | "{class.name}"
+                | "{function.name}"
+                | "{package}"
+                | "{python.version}"
+        ) {
+            return Some("Unknown URL placeholder");
+        }
+        remaining = &remaining[end + 1..];
+    }
+    remaining
+        .contains('}')
+        .then_some("Unmatched URL placeholder delimiter")
 }
 
 /// What the identifier at `offset` refers to, as a documentation target.
@@ -455,8 +499,16 @@ pub fn url_for(
 ) -> Option<String> {
     // Explicit user mappings apply to modules as well as members, including
     // project-hosted documentation and standard-library mirror overrides.
-    if let Some((_,pattern))=user_patterns.iter().filter(|(module,pattern)|pattern_error(module.trim(),pattern.trim()).is_none() && (target.module==module.trim()||target.module.starts_with(&format!("{}.",module.trim())))).max_by_key(|(module,_)|module.trim().len()) {
-        return Some(expand_pattern(pattern.trim(),target,python));
+    if let Some((_, pattern)) = user_patterns
+        .iter()
+        .filter(|(module, pattern)| {
+            pattern_error(module.trim(), pattern.trim()).is_none()
+                && (target.module == module.trim()
+                    || target.module.starts_with(&format!("{}.", module.trim())))
+        })
+        .max_by_key(|(module, _)| module.trim().len())
+    {
+        return Some(expand_pattern(pattern.trim(), target, python));
     }
     match target.origin {
         Origin::Project => None,
@@ -520,7 +572,7 @@ fn library_url(t: &DocTarget, python: (u32, u32), user_patterns: &[(String, Stri
     let pattern = user_patterns
         .iter()
         .map(|(m, u)| (m.trim(), u.trim()))
-        .find(|(m, u)| matches(m) && pattern_error(m,u).is_none())
+        .find(|(m, u)| matches(m) && pattern_error(m, u).is_none())
         .or_else(|| DEFAULT_PATTERNS.iter().copied().find(|(m, _)| matches(m)));
     match pattern {
         Some((_, url)) if !t.qualname.is_empty() => expand_pattern(url, t, python),
@@ -778,23 +830,81 @@ mod tests {
     }
     #[test]
     fn configured_module_project_and_stdlib_mirror_urls_use_most_specific_valid_prefix() {
-        let mut target=DocTarget{module:"project.api".into(),defined_in:"project.api".into(),qualname:vec![],kind:DocKind::Module,exception:false,origin:Origin::Project,path:PathBuf::from("/project/api.py")};
-        let patterns=vec![("project".into(),"https://docs.example/{module.name}/".into()),("project.api".into(),"https://api.example/{python.version}/{module.name}.html".into())];
-        assert_eq!(url_for(&target,(3,13),&patterns).as_deref(),Some("https://api.example/3.13/project.api.html"));
-        assert_eq!(url_for(&target,(3,13),&[]),None);
-        target.module="math".into();target.origin=Origin::Stdlib;target.kind=DocKind::Function;target.qualname=vec!["sqrt".into()];
-        assert_eq!(url_for(&target,(3,13),&[("math".into(),"https://mirror.example/{element.qname}".into())]).as_deref(),Some("https://mirror.example/sqrt"));
-        for bad in ["javascript:alert(1)","https://docs.example/{unknown}","https://docs.example/}x/{module.name}"] {
-            assert!(pattern_error("math",bad).is_some());
-            assert!(url_for(&target,(3,13),&[("math".into(),bad.into())]).unwrap().starts_with("https://docs.python.org/3.13/"));
+        let mut target = DocTarget {
+            module: "project.api".into(),
+            defined_in: "project.api".into(),
+            qualname: vec![],
+            kind: DocKind::Module,
+            exception: false,
+            origin: Origin::Project,
+            path: PathBuf::from("/project/api.py"),
+        };
+        let patterns = vec![
+            (
+                "project".into(),
+                "https://docs.example/{module.name}/".into(),
+            ),
+            (
+                "project.api".into(),
+                "https://api.example/{python.version}/{module.name}.html".into(),
+            ),
+        ];
+        assert_eq!(
+            url_for(&target, (3, 13), &patterns).as_deref(),
+            Some("https://api.example/3.13/project.api.html")
+        );
+        assert_eq!(url_for(&target, (3, 13), &[]), None);
+        target.module = "math".into();
+        target.origin = Origin::Stdlib;
+        target.kind = DocKind::Function;
+        target.qualname = vec!["sqrt".into()];
+        assert_eq!(
+            url_for(
+                &target,
+                (3, 13),
+                &[(
+                    "math".into(),
+                    "https://mirror.example/{element.qname}".into()
+                )]
+            )
+            .as_deref(),
+            Some("https://mirror.example/sqrt")
+        );
+        for bad in [
+            "javascript:alert(1)",
+            "https://docs.example/{unknown}",
+            "https://docs.example/}x/{module.name}",
+        ] {
+            assert!(pattern_error("math", bad).is_some());
+            assert!(url_for(&target, (3, 13), &[("math".into(), bad.into())])
+                .unwrap()
+                .starts_with("https://docs.python.org/3.13/"));
         }
     }
     #[test]
     fn shift_f1_keyword_reference_does_not_turn_a_shadowed_soft_keyword_into_language_docs() {
-        let db=Analysis::for_project(Path::new("/project"));let source="def match(): pass\nmatch()\nwhile True:\n    break\n";
-        let id=db.set_file_text(Path::new("/project/main.py"),source);let file=db.file(id).unwrap();
-        assert!(external_doc_url(&db,&file,TextSize::new(source.find("while").unwrap() as u32),(3,12),&[]).unwrap().ends_with("/reference/compound_stmts.html"));
-        assert_eq!(external_doc_url(&db,&file,TextSize::new(source.rfind("match()").unwrap() as u32),(3,12),&[]),None);
+        let db = Analysis::for_project(Path::new("/project"));
+        let source = "def match(): pass\nmatch()\nwhile True:\n    break\n";
+        let id = db.set_file_text(Path::new("/project/main.py"), source);
+        let file = db.file(id).unwrap();
+        assert!(external_doc_url(
+            &db,
+            &file,
+            TextSize::new(source.find("while").unwrap() as u32),
+            (3, 12),
+            &[]
+        )
+        .unwrap()
+        .ends_with("/reference/compound_stmts.html"));
+        assert_eq!(
+            external_doc_url(
+                &db,
+                &file,
+                TextSize::new(source.rfind("match()").unwrap() as u32),
+                (3, 12),
+                &[]
+            ),
+            None
+        );
     }
-
 }

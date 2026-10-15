@@ -1,8 +1,8 @@
 //! Security identities come from bindings, never a bare callee suffix.
 use rustpy_semantic::{db::FileInfo, infer::Inferer, scope::BindingKind, types::Type};
 use rustpy_syntax::{
-    SyntaxKind as K,
     ast::{self, AstNode},
+    SyntaxKind as K,
 };
 use std::sync::Arc;
 

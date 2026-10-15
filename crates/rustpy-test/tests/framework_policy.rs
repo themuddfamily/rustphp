@@ -1,7 +1,7 @@
 //! Configuration, selectors and discovery fixtures: no interpreter is executed.
 use rustpy_test::{
-    Framework, PytestConfiguration, configured_framework, discover_file_in, is_test_file_in,
-    tox_environment_plans,
+    configured_framework, discover_file_in, is_test_file_in, tox_environment_plans, Framework,
+    PytestConfiguration,
 };
 #[test]
 fn pytest_toml_evidence_and_custom_naming_feed_static_context_discovery() {
@@ -47,11 +47,9 @@ addopts="-ra --strict-markers"
     );
     assert_eq!(tests.len(), 2);
     assert_eq!(tests[1].children[0].name, "check_two");
-    assert!(
-        PytestConfiguration::load(root.path())
-            .values
-            .contains_key("markers")
-    );
+    assert!(PytestConfiguration::load(root.path())
+        .values
+        .contains_key("markers"));
 }
 #[test]
 fn tox_brace_factors_produce_distinct_tab_plans_and_explicit_selection_wins() {

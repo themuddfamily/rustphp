@@ -31,24 +31,24 @@ const TOOL_WINDOWS: &[(&str, Action)] = &[
     ("TODO", Action::ToggleTodoView),
     ("Services", Action::ToggleServicesView),
     ("Notifications", Action::ToggleNotificationsView),
-    ("AI Assistant",Action::ToggleAiAssistant),
-    ("Learn",Action::LearnIdeFeatures),
-    ("Python Packages",Action::TogglePythonPackages),
-    ("Tests",Action::ToggleTestsView),
-    ("Coverage",Action::ToggleCoverageView),
-    ("Profiler",Action::ToggleProfilerView),
-    ("Concurrency Diagram",Action::ToggleConcurrencyView),
-    ("HTTP Client",Action::ToggleHttpClientView),
-    ("Database",Action::ToggleDatabaseView),
-    ("Web Preview",Action::ToggleWebPreview),
-    ("Endpoints",Action::ToggleEndpointsView),
-    ("Diagram",Action::ToggleDiagramView),
-    ("Documentation",Action::ToggleDocumentationView),
-    ("SciView",Action::ToggleSciView),
-    ("Branches",Action::ToggleBranchesView),
-    ("Pull Requests",Action::GitHubPullRequests),
-    ("Other VCS",Action::ToggleOtherVcsView),
-    ("Hierarchy",Action::ToggleHierarchyView),
+    ("AI Assistant", Action::ToggleAiAssistant),
+    ("Learn", Action::LearnIdeFeatures),
+    ("Python Packages", Action::TogglePythonPackages),
+    ("Tests", Action::ToggleTestsView),
+    ("Coverage", Action::ToggleCoverageView),
+    ("Profiler", Action::ToggleProfilerView),
+    ("Concurrency Diagram", Action::ToggleConcurrencyView),
+    ("HTTP Client", Action::ToggleHttpClientView),
+    ("Database", Action::ToggleDatabaseView),
+    ("Web Preview", Action::ToggleWebPreview),
+    ("Endpoints", Action::ToggleEndpointsView),
+    ("Diagram", Action::ToggleDiagramView),
+    ("Documentation", Action::ToggleDocumentationView),
+    ("SciView", Action::ToggleSciView),
+    ("Branches", Action::ToggleBranchesView),
+    ("Pull Requests", Action::GitHubPullRequests),
+    ("Other VCS", Action::ToggleOtherVcsView),
+    ("Hierarchy", Action::ToggleHierarchyView),
 ];
 
 /// What a row of a navigation chooser (`ChoiceKind::Nav`) does.
@@ -132,8 +132,9 @@ impl IdeApp {
         self.observe_navigation_edits();
         let context = self.capture_navigation_context();
         let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
-            let mut point = NavPoint::new(PathBuf::new(),0,0); point.context=Some(context);
-            self.nav.history.observe(point,0);
+            let mut point = NavPoint::new(PathBuf::new(), 0, 0);
+            point.context = Some(context);
+            self.nav.history.observe(point, 0);
             return;
         };
         let Some(path) = tab.state.path.clone() else {
@@ -147,8 +148,8 @@ impl IdeApp {
             self.everywhere.note_recent(&path);
         }
         let mut point = NavPoint::new(path, pos.line as usize, pos.column as usize);
-        point.context=Some(context);
-        self.nav.history.observe(point,version);
+        point.context = Some(context);
+        self.nav.history.observe(point, version);
     }
 
     /// Opens `path` with the caret at 0-based `line` and character `col`.
@@ -173,8 +174,17 @@ impl IdeApp {
     /// Back (Ctrl+Alt+←) / Forward (Ctrl+Alt+→).
     pub(super) fn nav_history_step(&mut self, back: bool) {
         let current = Some(self.navigation_point());
-        let open: Vec<_> = self.tabs.iter().filter_map(|tab|tab.state.path.clone()).collect();
-        let valid = |p: &NavPoint| p.path.as_os_str().is_empty() || p.path.starts_with("<typeshed>") || p.path.exists() || open.contains(&p.path);
+        let open: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.state.path.clone())
+            .collect();
+        let valid = |p: &NavPoint| {
+            p.path.as_os_str().is_empty()
+                || p.path.starts_with("<typeshed>")
+                || p.path.exists()
+                || open.contains(&p.path)
+        };
         let target = if back {
             self.nav.history.back(current, valid)
         } else {
@@ -240,7 +250,11 @@ impl IdeApp {
         TOOL_WINDOWS
             .iter()
             .map(|(label, a)| ToolEntry {
-                label:Self::framework_tool_for_action(*a).map(layout::tool_ref_id).map(|id|self.layout.tools.saved.placement(&id).title).filter(|title|!title.trim().is_empty()).unwrap_or_else(||(*label).to_string()),
+                label: Self::framework_tool_for_action(*a)
+                    .map(layout::tool_ref_id)
+                    .map(|id| self.layout.tools.saved.placement(&id).title)
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or_else(|| (*label).to_string()),
                 shortcut: self.keymap.shortcut_text(*a),
             })
             .collect()
@@ -282,7 +296,7 @@ impl IdeApp {
             return;
         }
         let mut files = self.recent_file_entries();
-        files.truncate(self.settings.navigation_history.recent_limit.clamp(10,100));
+        files.truncate(self.settings.navigation_history.recent_limit.clamp(10, 100));
         let tools = self.tool_entries();
         self.nav.recent_files.open(files, tools, false);
         self.focus_editor = false;
@@ -410,7 +424,7 @@ impl IdeApp {
             .recent_places()
             .into_iter()
             .filter(|p| !current.as_ref().is_some_and(|c| c.same_line(p)))
-            .take(self.settings.navigation_history.recent_limit.clamp(10,100))
+            .take(self.settings.navigation_history.recent_limit.clamp(10, 100))
             .filter_map(|p| self.place_entry(&p, &mut cache))
             .collect();
         let changed: Vec<PlaceEntry> = self
@@ -418,7 +432,7 @@ impl IdeApp {
             .history
             .changed_places()
             .into_iter()
-            .take(self.settings.navigation_history.recent_limit.clamp(10,100))
+            .take(self.settings.navigation_history.recent_limit.clamp(10, 100))
             .filter_map(|p| self.place_entry(&p, &mut cache))
             .collect();
         if recent.is_empty() && changed.is_empty() {
@@ -434,7 +448,9 @@ impl IdeApp {
 
     /// Shows a tool window (the Switcher and Recent Files never toggle one off).
     fn show_tool_window(&mut self, action: Action) {
-        if let Some(tool)=Self::framework_tool_for_action(action){self.open_framework_tool(&layout::tool_ref_id(tool));}
+        if let Some(tool) = Self::framework_tool_for_action(action) {
+            self.open_framework_tool(&layout::tool_ref_id(tool));
+        }
         let bottom = match action {
             Action::ToggleFindView => Some(BottomTool::Find),
             Action::ToggleRunView => Some(BottomTool::Run),
@@ -466,7 +482,10 @@ impl IdeApp {
         if let Some(l) = left {
             self.left_tool = l;
             self.layout.left_visible = true;
-        }else if let Some(layout::ToolRef::Bottom(tool))=Self::framework_tool_for_action(action){self.bottom=Some(tool);}
+        } else if let Some(layout::ToolRef::Bottom(tool)) = Self::framework_tool_for_action(action)
+        {
+            self.bottom = Some(tool);
+        }
     }
 
     /// Draws Recent Files, the Switcher and Recent Locations at the top level
@@ -491,7 +510,10 @@ impl IdeApp {
         for outcome in outcomes {
             match outcome {
                 PopupOutcome::Cancel => self.focus_editor = true,
-                PopupOutcome::File(path) => { self.mark_nav_jump(); self.open_file(&path); },
+                PopupOutcome::File(path) => {
+                    self.mark_nav_jump();
+                    self.open_file(&path);
+                }
                 PopupOutcome::Editor(id) => {
                     // A closed captured editor is never replaced by a different tab at its index.
                     if let Some(i) = self.tabs.iter().position(|t| t.view.id == id) {
@@ -980,19 +1002,36 @@ impl IdeApp {
         let Some((_, matches)) = &self.nav.pinned else {
             return;
         };
-        ui.horizontal_wrapped(|ui|{
-            ui.add(egui::TextEdit::singleline(&mut self.tool_lists.legacy_find_query).hint_text("Speed search results"));
-            ui.checkbox(&mut self.tool_lists.legacy_find_group,"Group by file");
-            ui.checkbox(&mut self.tool_lists.legacy_find_to,"Autoscroll to source");
-            ui.checkbox(&mut self.tool_lists.legacy_find_from,"Autoscroll from source");
-            ui.checkbox(&mut self.tool_lists.legacy_find_preview,"Preview");
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.tool_lists.legacy_find_query)
+                    .hint_text("Speed search results"),
+            );
+            ui.checkbox(&mut self.tool_lists.legacy_find_group, "Group by file");
+            ui.checkbox(&mut self.tool_lists.legacy_find_to, "Autoscroll to source");
+            ui.checkbox(
+                &mut self.tool_lists.legacy_find_from,
+                "Autoscroll from source",
+            );
+            ui.checkbox(&mut self.tool_lists.legacy_find_preview, "Preview");
         });
-        let mut follow_scroll=false;
+        let mut follow_scroll = false;
         if self.tool_lists.legacy_find_from {
-            if let Some(tab)=self.active.and_then(|index|self.tabs.get(index)) {if let Some(path)=tab.state.path.as_ref(){
-                let line=tab.state.doc.line_of(tab.state.primary().head()) as usize;
-                if let Some(found)=matches.iter().filter(|found|&found.path==path).min_by_key(|found|found.line.abs_diff(line)){let selected=(path.clone(),found.line);follow_scroll=self.tool_lists.legacy_find_selected.as_ref()!=Some(&selected);self.tool_lists.legacy_find_selected=Some(selected);}
-            }}
+            if let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) {
+                if let Some(path) = tab.state.path.as_ref() {
+                    let line = tab.state.doc.line_of(tab.state.primary().head()) as usize;
+                    if let Some(found) = matches
+                        .iter()
+                        .filter(|found| &found.path == path)
+                        .min_by_key(|found| found.line.abs_diff(line))
+                    {
+                        let selected = (path.clone(), found.line);
+                        follow_scroll =
+                            self.tool_lists.legacy_find_selected.as_ref() != Some(&selected);
+                        self.tool_lists.legacy_find_selected = Some(selected);
+                    }
+                }
+            }
         }
         let theme = self.theme.clone();
         let root = self
@@ -1013,7 +1052,12 @@ impl IdeApp {
             .show(ui, |ui| {
                 let mut last: Option<&Path> = None;
                 for m in matches {
-                    if !crate::project_tree::speed_search_matches(&format!("{} {}",m.path.display(),m.line_text),&self.tool_lists.legacy_find_query){continue;}
+                    if !crate::project_tree::speed_search_matches(
+                        &format!("{} {}", m.path.display(), m.line_text),
+                        &self.tool_lists.legacy_find_query,
+                    ) {
+                        continue;
+                    }
                     if self.tool_lists.legacy_find_group && last != Some(m.path.as_path()) {
                         ui.label(
                             egui::RichText::new(
@@ -1065,14 +1109,27 @@ impl IdeApp {
                         ui.add(egui::Label::new(job).sense(Sense::click()))
                     });
                     if resp.inner.clicked() {
-                        self.tool_lists.legacy_find_selected=Some((m.path.clone(),m.line));
-                        if self.tool_lists.legacy_find_to{open = Some((m.path.clone(), m.line, m.start));}
+                        self.tool_lists.legacy_find_selected = Some((m.path.clone(), m.line));
+                        if self.tool_lists.legacy_find_to {
+                            open = Some((m.path.clone(), m.line, m.start));
+                        }
                     }
-                    if follow_scroll&&self.tool_lists.legacy_find_selected.as_ref()==Some(&(m.path.clone(),m.line)){resp.inner.scroll_to_me(Some(egui::Align::Center));}
-                    if resp.inner.double_clicked(){open=Some((m.path.clone(),m.line,m.start));}
+                    if follow_scroll
+                        && self.tool_lists.legacy_find_selected.as_ref()
+                            == Some(&(m.path.clone(), m.line))
+                    {
+                        resp.inner.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if resp.inner.double_clicked() {
+                        open = Some((m.path.clone(), m.line, m.start));
+                    }
                 }
             });
-        if self.tool_lists.legacy_find_preview{if let Some((path,line))=&self.tool_lists.legacy_find_selected{self.tool_source_preview(ui,path,*line);}}
+        if self.tool_lists.legacy_find_preview {
+            if let Some((path, line)) = &self.tool_lists.legacy_find_selected {
+                self.tool_source_preview(ui, path, *line);
+            }
+        }
         if let Some((path, line, column)) = open {
             let ctx = ui.ctx().clone();
             self.handle_nav_event(

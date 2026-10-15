@@ -3,8 +3,8 @@
 //! describe by itself: rows and tabs drawn with the painter, and buttons that
 //! show only an icon.
 
+pub use crate::accessibility_policy::{reduced_motion, spinner, spinner_sized};
 use egui::accesskit::Role;
-pub use crate::accessibility_policy::{reduced_motion,spinner,spinner_sized};
 
 /// Accessible names for icon-only widgets.
 pub trait Accessible {
@@ -17,7 +17,11 @@ pub trait Accessible {
 impl Accessible for egui::Response {
     fn icon_hint(self, hint: &str) -> Self {
         let (label, shortcut) = split_hint(hint);
-        let hover=if crate::custom_menus::tooltip_shortcuts(&self.ctx){hint.to_string()}else{label.clone()};
+        let hover = if crate::custom_menus::tooltip_shortcuts(&self.ctx) {
+            hint.to_string()
+        } else {
+            label.clone()
+        };
         self.ctx.accesskit_node_builder(self.id, |node| {
             node.set_label(label);
             if let Some(s) = shortcut {

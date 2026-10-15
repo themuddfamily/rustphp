@@ -4,8 +4,8 @@ use super::{QuickFix, Sink};
 use rustpy_core::{Severity, TextRange};
 use rustpy_semantic::db::FileInfo;
 use rustpy_syntax::{
-    SyntaxKind as K, SyntaxNode,
     ast::{self, AstNode},
+    SyntaxKind as K, SyntaxNode,
 };
 
 fn require(

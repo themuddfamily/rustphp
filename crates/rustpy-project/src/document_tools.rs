@@ -7,8 +7,8 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
+        Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };

@@ -217,7 +217,9 @@ impl IdeApp {
 
     /// Project view Run / Debug: a script, a test file or the tests of a directory.
     pub(super) fn launch_path(&mut self, path: &Path, mode: RunMode) {
-        if self.remote_development_document_run(path,mode){return;}
+        if self.remote_development_document_run(path, mode) {
+            return;
+        }
         let cfg = run_context::config_for_path(&self.project_root(), path);
         self.launch_context(cfg, mode);
     }
@@ -277,7 +279,7 @@ impl IdeApp {
             self.set_status(format!("Cannot save run configurations: {error}"));
             return;
         }
-        let mut cfg=cfg;
+        let mut cfg = cfg;
         self.framework_run_policy(&mut cfg);
         let prompt = self.before_launch_requires_prompt(&cfg)
             || cfg.parameters.contains("$Prompt$")
@@ -841,8 +843,14 @@ impl IdeApp {
     /// The ▶ of `line` in tab `i` was used: run it in `mode`.
     pub(super) fn gutter_run(&mut self, i: usize, line: usize, mode: RunMode) {
         let language = self.tabs[i].state.language;
-        if language==Language::Shell{self.data_run_file(i);return;}
-        if language==Language::Requirements{self.data_requirement_gutter(i,line);return;}
+        if language == Language::Shell {
+            self.data_run_file(i);
+            return;
+        }
+        if language == Language::Requirements {
+            self.data_requirement_gutter(i, line);
+            return;
+        }
         if language == Language::Http {
             self.run_http_at(i, line);
             return;
@@ -886,8 +894,12 @@ impl IdeApp {
             self.run_tests(vec![target], "");
             return;
         }
-        if self.remote_development_document_run(&path,mode){return;}
-        if self.deployment_document_run(&path,mode){return;}
+        if self.remote_development_document_run(&path, mode) {
+            return;
+        }
+        if self.deployment_document_run(&path, mode) {
+            return;
+        }
         let text = self.tabs[i].state.doc.text();
         let Some(target) = run_context::target_at(&root, &path, &text, line) else {
             self.set_status("Run target changed; reopen the gutter menu");
@@ -1162,25 +1174,61 @@ impl IdeApp {
         }
         items.extend(self.py_console.configuration_stop_items());
         let ai = self.ai_worker_ids();
-        if !ai.is_empty() { items.push(StopItem::AiWorkers(ai)); }
-        if self.web_languages.is_running() { items.push(StopItem::WebLanguages(self.web_languages.stamps())); }
-        if self.collaboration_running() { items.push(StopItem::Collaboration(self.collaboration_stamp())); }
-        items.extend(self.settings_sync_pending().into_iter().map(|(id, name, stamp)|StopItem::SettingsSync(id,name,stamp)));
-        items.extend(self.remote_development_pending().into_iter().map(|(id, name, stamp)|StopItem::RemoteDevelopment(id,name,stamp)));
-        items.extend(self.plugin_jobs().into_iter().map(|(id, name)| StopItem::PluginJob(id,name)));
-        items.extend(self.window_operation_jobs().into_iter().map(|(id, name)| StopItem::WindowOperation(id,name)));
+        if !ai.is_empty() {
+            items.push(StopItem::AiWorkers(ai));
+        }
+        if self.web_languages.is_running() {
+            items.push(StopItem::WebLanguages(self.web_languages.stamps()));
+        }
+        if self.collaboration_running() {
+            items.push(StopItem::Collaboration(self.collaboration_stamp()));
+        }
+        items.extend(
+            self.settings_sync_pending()
+                .into_iter()
+                .map(|(id, name, stamp)| StopItem::SettingsSync(id, name, stamp)),
+        );
+        items.extend(
+            self.remote_development_pending()
+                .into_iter()
+                .map(|(id, name, stamp)| StopItem::RemoteDevelopment(id, name, stamp)),
+        );
+        items.extend(
+            self.plugin_jobs()
+                .into_iter()
+                .map(|(id, name)| StopItem::PluginJob(id, name)),
+        );
+        items.extend(
+            self.window_operation_jobs()
+                .into_iter()
+                .map(|(id, name)| StopItem::WindowOperation(id, name)),
+        );
         if let Some((id, name, stamp)) = self.docker_services_pending() {
             items.push(StopItem::DockerSnapshot(id, name, stamp));
         }
-        if let Some((id, title)) = self.ide_capture_owner() { items.push(StopItem::IdeDiagnostic(id, title)); }
-        if let Some(id) = self.diagram_panel.capture_owner() { items.push(StopItem::DiagramCapture(id)); }
-        items.extend(self.db_panel.database_owners().into_iter().map(|(id,name,_,_)|StopItem::Database(id,name)));
+        if let Some((id, title)) = self.ide_capture_owner() {
+            items.push(StopItem::IdeDiagnostic(id, title));
+        }
+        if let Some(id) = self.diagram_panel.capture_owner() {
+            items.push(StopItem::DiagramCapture(id));
+        }
+        items.extend(
+            self.db_panel
+                .database_owners()
+                .into_iter()
+                .map(|(id, name, _, _)| StopItem::Database(id, name)),
+        );
         items.extend(self.before_launch_stop_items());
         items.extend(self.measured_stop_items());
         if let Some((id, label, _)) = self.update_transfer_state() {
             items.push(StopItem::Update(id, label));
         }
-        items.extend(self.deploy.pending_transfers().into_iter().map(|(id, label, stamp)| StopItem::Deployment(id, label, stamp)));
+        items.extend(
+            self.deploy
+                .pending_transfers()
+                .into_iter()
+                .map(|(id, label, stamp)| StopItem::Deployment(id, label, stamp)),
+        );
         if let Some((id, host)) = self.shared_index_download_owner() {
             items.push(StopItem::SharedIndex(id, host));
         }
@@ -1210,17 +1258,49 @@ impl IdeApp {
         for item in items {
             match item {
                 StopItem::AiWorkers(ids) => rustpy_ai::cancel_workers(&ids),
-                StopItem::PluginJob(id, _) => { self.stop_plugin_job(id); },
+                StopItem::PluginJob(id, _) => {
+                    self.stop_plugin_job(id);
+                }
                 StopItem::WindowOperation(id, _) => self.stop_window_operation(id),
                 StopItem::DockerSnapshot(id, _, stamp) => self.stop_docker_services(id, &stamp),
-                StopItem::RemoteDevelopment(id, _, stamp) => { if self.remote_development_pending().iter().any(|owner| owner.0==id && owner.2==stamp) { self.stop_remote_development(id); } },
-                StopItem::WebLanguages(stamps) => { if stamps==self.web_languages.stamps() { self.stop_web_languages(); } },
-                StopItem::Collaboration(stamp) => { if stamp==self.collaboration_stamp() { self.stop_collaboration(); } },
-                StopItem::SettingsSync(id, _, stamp) => { if self.settings_sync_pending().iter().any(|owner|owner.0==id && owner.2==stamp) { self.stop_settings_sync(id); } },
+                StopItem::RemoteDevelopment(id, _, stamp) => {
+                    if self
+                        .remote_development_pending()
+                        .iter()
+                        .any(|owner| owner.0 == id && owner.2 == stamp)
+                    {
+                        self.stop_remote_development(id);
+                    }
+                }
+                StopItem::WebLanguages(stamps) => {
+                    if stamps == self.web_languages.stamps() {
+                        self.stop_web_languages();
+                    }
+                }
+                StopItem::Collaboration(stamp) => {
+                    if stamp == self.collaboration_stamp() {
+                        self.stop_collaboration();
+                    }
+                }
+                StopItem::SettingsSync(id, _, stamp) => {
+                    if self
+                        .settings_sync_pending()
+                        .iter()
+                        .any(|owner| owner.0 == id && owner.2 == stamp)
+                    {
+                        self.stop_settings_sync(id);
+                    }
+                }
                 StopItem::Database(id, _) => self.db_panel.stop_database(id),
                 StopItem::IdeDiagnostic(id, _) => self.stop_ide_capture(Some(id)),
-                StopItem::DiagramCapture(id) => { if self.diagram_panel.capture_owner()==Some(id) { self.diagram_panel.cancel_capture(); } }
-                StopItem::Update(id, _) => { self.cancel_update_transfer(id); }
+                StopItem::DiagramCapture(id) => {
+                    if self.diagram_panel.capture_owner() == Some(id) {
+                        self.diagram_panel.cancel_capture();
+                    }
+                }
+                StopItem::Update(id, _) => {
+                    self.cancel_update_transfer(id);
+                }
                 StopItem::Deployment(id, _, stamp) => {
                     self.stop_deployment(id, &stamp);
                 }

@@ -1,6 +1,6 @@
 //! Reference/name checks complementary to semantic unresolved references and the
 //! existing flow, member-visibility, unused-import and method inspections.
-use super::{InspectionOptions, QuickFix, Sink, full_lines, ts};
+use super::{full_lines, ts, InspectionOptions, QuickFix, Sink};
 use rustpy_core::{Severity, TextRange};
 use rustpy_semantic::{
     db::{Analysis, FileInfo},
@@ -9,8 +9,8 @@ use rustpy_semantic::{
     types::{ClassRef, LiteralValue, Type},
 };
 use rustpy_syntax::{
-    SyntaxKind as K, SyntaxNode,
     ast::{self, AstNode},
+    SyntaxKind as K, SyntaxNode,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},

@@ -1,5 +1,5 @@
 //! Python Join Lines preserves comment ownership, block boundaries and literals.
-use rustpy_syntax::{SyntaxKind as K, tokenize};
+use rustpy_syntax::{tokenize, SyntaxKind as K};
 
 fn significant(kind: K) -> bool {
     !matches!(

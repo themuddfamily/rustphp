@@ -8,8 +8,8 @@ use rustpy_project::{RunConfig, RunConfigKind};
 use rustpy_run::SessionStatus;
 
 use crate::theme::UiTheme;
-mod tabs;
 mod docker_state;
+mod tabs;
 pub use docker_state::DockerState;
 
 pub enum ServicesEvent {
@@ -102,7 +102,7 @@ pub struct ServicesInput<'a> {
 
 #[derive(Default)]
 pub struct ServicesPanel {
-    tabs: Vec<(ServiceId,crate::tool_tabs::Appearance)>,
+    tabs: Vec<(ServiceId, crate::tool_tabs::Appearance)>,
     accessibility_blocked: bool,
     menu_owner: Option<(egui::Id, bool, String)>,
     pub selected_config: Option<String>,
@@ -153,15 +153,36 @@ impl ServicesPanel {
     fn docker_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, events: &mut Vec<ServicesEvent>) {
         use rustpy_docker::{compose_args, container_args, ContainerAction};
         let now = ui.input(|i| i.time);
-        let mut refresh_requested=false;
-        if self.docker.pending().is_some(){ui.horizontal(|ui|{ui.label("Docker refresh is running or draining");if ui.small_button("Cancel refresh").clicked(){self.docker.cancel();}});}
-        if self.docker.paused(){ui.horizontal(|ui|{ui.label("Docker refresh paused");if ui.small_button("Refresh Docker").clicked(){refresh_requested=true;}});}
+        let mut refresh_requested = false;
+        if self.docker.pending().is_some() {
+            ui.horizontal(|ui| {
+                ui.label("Docker refresh is running or draining");
+                if ui.small_button("Cancel refresh").clicked() {
+                    self.docker.cancel();
+                }
+            });
+        }
+        if self.docker.paused() {
+            ui.horizontal(|ui| {
+                ui.label("Docker refresh paused");
+                if ui.small_button("Refresh Docker").clicked() {
+                    refresh_requested = true;
+                }
+            });
+        }
         let open = egui::CollapsingHeader::new(egui::RichText::new("Docker").strong())
             .id_salt("svc_docker")
             .default_open(true)
             .show(ui, |ui| match &self.docker.snapshot {
                 None => {
-                    ui.label(egui::RichText::new(if self.docker.paused(){"Refresh cancelled"}else{"Waiting for Docker snapshot…"}).color(theme.text_dim));
+                    ui.label(
+                        egui::RichText::new(if self.docker.paused() {
+                            "Refresh cancelled"
+                        } else {
+                            "Waiting for Docker snapshot…"
+                        })
+                        .color(theme.text_dim),
+                    );
                 }
                 Some(Err(e)) => {
                     ui.label(
@@ -173,7 +194,9 @@ impl ServicesPanel {
                     }
                 }
                 Some(Ok(snap)) => {
-                    for warning in &snap.warnings{ui.colored_label(theme.warning,warning);}
+                    for warning in &snap.warnings {
+                        ui.colored_label(theme.warning, warning);
+                    }
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(format!("Engine {}", snap.server_version))
@@ -406,7 +429,9 @@ impl ServicesPanel {
                         });
                 }
             });
-        if refresh_requested{self.docker.request_refresh();}
+        if refresh_requested {
+            self.docker.request_refresh();
+        }
         if open.fully_open() || open.openness > 0.0 {
             self.docker.refresh_if_needed(now, ui.ctx());
         }
@@ -419,7 +444,7 @@ impl ServicesPanel {
         input: ServicesInput<'_>,
     ) -> Vec<ServicesEvent> {
         let mut events = Vec::new();
-        self.content_tabs(ui,&input,&mut events);
+        self.content_tabs(ui, &input, &mut events);
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("+ Add service", |ui| {
                 for (label, service) in [
@@ -449,9 +474,16 @@ impl ServicesPanel {
                 });
             ui.checkbox(&mut self.show_finished, "Show finished");
         });
-        let speed=crate::tool_tabs::type_to_filter(ui.ctx(),self.menu_owner.as_ref().map(|(id,_,_)|*id),&mut self.filter);
-        let search=ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter services…"));
-        if speed{search.request_focus();}
+        let speed = crate::tool_tabs::type_to_filter(
+            ui.ctx(),
+            self.menu_owner.as_ref().map(|(id, _, _)| *id),
+            &mut self.filter,
+        );
+        let search =
+            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter services…"));
+        if speed {
+            search.request_focus();
+        }
         egui::ScrollArea::vertical()
             .id_salt("services_scroll")
             .auto_shrink([false, false])
@@ -634,7 +666,9 @@ impl ServicesPanel {
                             }
                         });
                 }
-                if self.docker_enabled { self.docker_ui(ui, theme, &mut events); }
+                if self.docker_enabled {
+                    self.docker_ui(ui, theme, &mut events);
+                }
             });
         events
     }

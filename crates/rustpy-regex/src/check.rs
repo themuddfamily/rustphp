@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use rustpy_core::TextRange;
 
-use crate::tokenizer::{RegexToken, RegexTokenKind, tokenize};
+use crate::tokenizer::{tokenize, RegexToken, RegexTokenKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegexError {

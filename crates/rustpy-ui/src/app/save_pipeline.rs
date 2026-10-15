@@ -223,9 +223,10 @@ impl IdeApp {
             stage(&mut candidate, &mut carets, &mut stages, edits)?;
         }
         let actions_apply = self.save_actions_apply(&path);
-        let transforms_allowed = actions_apply && !self
-            .code_style_excludes(&path)
-            .map_err(anyhow::Error::msg)?
+        let transforms_allowed = actions_apply
+            && !self
+                .code_style_excludes(&path)
+                .map_err(anyhow::Error::msg)?
             && ec.ide.formatter_enabled != Some(false);
         if transforms_allowed
             && tab.state.language == Language::Python
@@ -372,12 +373,17 @@ impl IdeApp {
                     stage(&mut candidate, &mut carets, &mut stages, vec![edit])?;
                 }
             }
-            if transforms_allowed && (self.settings.save_actions.prettier.enabled || self.settings.save_actions.eslint.enabled) {
+            if transforms_allowed
+                && (self.settings.save_actions.prettier.enabled
+                    || self.settings.save_actions.eslint.enabled)
+            {
                 let source = candidate.text();
                 let output = self.prepare_web_save_candidate(&path, &source)?;
                 if output != source {
-                    let edits = document_markers::refine_formatter_edits(&candidate,
-                        &[(TextRange::new(TextSize::new(0), candidate.len()), output)]);
+                    let edits = document_markers::refine_formatter_edits(
+                        &candidate,
+                        &[(TextRange::new(TextSize::new(0), candidate.len()), output)],
+                    );
                     stage(&mut candidate, &mut carets, &mut stages, edits)?;
                 }
             }
@@ -556,7 +562,13 @@ impl IdeApp {
         if path.file_name().is_some_and(|name| name == ".editorconfig") {
             rustpy_settings::editorconfig::invalidate_cache();
         }
-        self.finish_saved_tab(index, path, revision, &prepared.original_text, prepared.disk_changed);
+        self.finish_saved_tab(
+            index,
+            path,
+            revision,
+            &prepared.original_text,
+            prepared.disk_changed,
+        );
         true
     }
 }

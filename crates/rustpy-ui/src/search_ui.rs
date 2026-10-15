@@ -372,7 +372,11 @@ impl FindInFiles {
         }
 
         let sources = SearchSources {
-            ignored_patterns:self.project_scope.as_ref().map(|scope|scope.ignored_patterns.clone()).unwrap_or_default(),
+            ignored_patterns: self
+                .project_scope
+                .as_ref()
+                .map(|scope| scope.ignored_patterns.clone())
+                .unwrap_or_default(),
             overrides,
             excluded,
             only,

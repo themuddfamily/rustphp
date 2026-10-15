@@ -357,12 +357,10 @@ mod tests {
             r"C:\Repo With Spaces\main.py"
         );
         assert_eq!(parsed.frames[2].source.as_ref().unwrap().line, 13);
-        assert!(
-            parsed
-                .lines
-                .iter()
-                .any(|line| line == "RuntimeError: chained")
-        );
+        assert!(parsed
+            .lines
+            .iter()
+            .any(|line| line == "RuntimeError: chained"));
         assert!(looks_like_dump(PYTHON));
     }
     #[test]
@@ -370,13 +368,11 @@ mod tests {
         let parsed = parse(JAVA);
         assert_eq!(parsed.threads.len(), 2);
         assert_eq!(parsed.frames.len(), 4);
-        assert!(
-            parsed.threads[0]
-                .state
-                .as_deref()
-                .unwrap()
-                .starts_with("BLOCKED")
-        );
+        assert!(parsed.threads[0]
+            .state
+            .as_deref()
+            .unwrap()
+            .starts_with("BLOCKED"));
         assert_eq!(parsed.threads[1].state.as_deref(), Some("RUNNABLE"));
         assert_eq!(parsed.frames[0].symbol, "app.module/com.example.Worker.run");
         assert!(parsed.frames[1].source.is_none());
@@ -450,11 +446,9 @@ mod tests {
         assert!(!looks_like_dump(
             "ordinary copied prose\nwith no stack frames"
         ));
-        assert!(
-            parse("at com.Foo.method(Foo.java:0)").frames[0]
-                .source
-                .is_none()
-        );
+        assert!(parse("at com.Foo.method(Foo.java:0)").frames[0]
+            .source
+            .is_none());
         let parsed = parse("\u{1b}[31m  File \"<stdin>\", line 1, in run\u{1b}[0m");
         assert_eq!(
             resolve(&parsed.frames[0], &[], &[], None),

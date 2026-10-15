@@ -29,11 +29,11 @@
 //! ```
 
 use rustpy_core::{TextRange, TextSize};
-use rustpy_syntax::SyntaxKind::{self, *};
-use rustpy_syntax::SyntaxNode;
 use rustpy_syntax::ast::decode_string_literal;
 use rustpy_syntax::lexer::Token;
 use rustpy_syntax::rowan::NodeOrToken;
+use rustpy_syntax::SyntaxKind::{self, *};
+use rustpy_syntax::SyntaxNode;
 
 pub mod candidate;
 pub mod fragments;
@@ -279,9 +279,17 @@ fn newline_style(src: &str) -> &'static str {
         None => src,
     };
     if let Some(body) = first.strip_suffix("\r\n") {
-        if body.contains('\r') { "\r" } else { "\r\n" }
+        if body.contains('\r') {
+            "\r"
+        } else {
+            "\r\n"
+        }
     } else if let Some(body) = first.strip_suffix('\n') {
-        if body.contains('\r') { "\r" } else { "\n" }
+        if body.contains('\r') {
+            "\r"
+        } else {
+            "\n"
+        }
     } else if first.contains('\r') {
         "\r"
     } else {
@@ -2568,28 +2576,22 @@ mod formatter_control_tags_tests {
     #[test]
     fn strings_disabled_empty_and_unterminated_markers_obey_authority() {
         let source = "text = '@formatter:off'\ny=2\n";
-        assert!(
-            !options("@formatter:off", "@formatter:on")
-                .formatter_tags
-                .unwrap()
-                .has_start(source)
-        );
+        assert!(!options("@formatter:off", "@formatter:on")
+            .formatter_tags
+            .unwrap()
+            .has_start(source));
         assert!(
             format_source(source, &options("@formatter:off", "@formatter:on"))
                 .unwrap()
                 .contains("y = 2\n")
         );
         let controlled = "# KEEP\nuntidy = [ 1,2 ]\n# RESUME\n";
-        assert!(
-            format_source(controlled, &FormatOptions::pep8())
-                .unwrap()
-                .contains("untidy = [1, 2]")
-        );
-        assert!(
-            format_source(controlled, &options("", "RESUME"))
-                .unwrap()
-                .contains("untidy = [1, 2]")
-        );
+        assert!(format_source(controlled, &FormatOptions::pep8())
+            .unwrap()
+            .contains("untidy = [1, 2]"));
+        assert!(format_source(controlled, &options("", "RESUME"))
+            .unwrap()
+            .contains("untidy = [1, 2]"));
         for tail in ["", "\n\n"] {
             let source = format!("before=1\n# KEEP\nuntidy = [ 1,2 ]{tail}");
             assert_eq!(
@@ -2626,14 +2628,12 @@ mod formatter_control_tags_tests {
         let source = "before=1\n# KEEP\nuntidy = [ 1,2 ]\n# RESUME\nafter=2\n";
         let start = source.find("untidy").unwrap();
         let end = source.find("# RESUME").unwrap();
-        assert!(
-            format_range(
-                source,
-                TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)),
-                &options("KEEP", "RESUME")
-            )
-            .unwrap()
-            .is_empty()
-        );
+        assert!(format_range(
+            source,
+            TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)),
+            &options("KEEP", "RESUME")
+        )
+        .unwrap()
+        .is_empty());
     }
 }

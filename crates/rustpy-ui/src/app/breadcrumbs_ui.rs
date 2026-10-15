@@ -1,6 +1,6 @@
 //! Editor breadcrumbs share the current syntax tree with Context Info.
 use super::*;
-use rustpy_syntax::{SyntaxKind as K, SyntaxNode, ast};
+use rustpy_syntax::{ast, SyntaxKind as K, SyntaxNode};
 
 fn definition(node: SyntaxNode) -> Option<(String, TextRange)> {
     match node.kind() {
@@ -31,7 +31,18 @@ impl IdeApp {
             return;
         }
         let tab = &mut self.tabs[index];
-        if self.settings.editor.preferences.breadcrumbs_disabled.iter().any(|name|name.eq_ignore_ascii_case(&crate::editor::preferences::language_key(&tab.state))) {return;}
+        if self
+            .settings
+            .editor
+            .preferences
+            .breadcrumbs_disabled
+            .iter()
+            .any(|name| {
+                name.eq_ignore_ascii_case(&crate::editor::preferences::language_key(&tab.state))
+            })
+        {
+            return;
+        }
         let title = tab.state.title();
         let crumbs = if tab.state.language == Language::Python {
             tab.state.breadcrumbs()

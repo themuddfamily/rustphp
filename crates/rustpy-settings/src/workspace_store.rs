@@ -306,7 +306,12 @@ impl WorkspaceStore {
         let base = &baseline.workspace;
         let mut fields: Vec<&str> = Vec::new();
         if let Some(value) = &patch.run_configurations {
-            merge(&baseline.raw["run_configurations"], &current.raw["run_configurations"], value, "run_configurations")?;
+            merge(
+                &baseline.raw["run_configurations"],
+                &current.raw["run_configurations"],
+                value,
+                "run_configurations",
+            )?;
             fields.push("run_configurations");
         }
         if let Some(value) = &patch.interpreter {

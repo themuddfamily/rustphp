@@ -22,7 +22,9 @@ impl IdeApp {
     /// Contrast brings the High Contrast editor scheme; leaving it brings back
     /// the scheme last used with the new theme. Does not save.
     pub(super) fn set_ui_theme(&mut self, name: &str, ctx: &egui::Context) {
-        if name == "High Contrast" { self.settings.menus.appearance.sync_with_os = false; }
+        if name == "High Contrast" {
+            self.settings.menus.appearance.sync_with_os = false;
+        }
         if name == self.settings.appearance.theme
             && name == self.theme.name()
             && !name.starts_with(rustpy_settings::ui_themes::PREFIX)

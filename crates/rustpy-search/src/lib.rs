@@ -313,7 +313,7 @@ fn search_here(
                 .filter(|_| !opts.include_excluded)
                 .cloned(),
         );
-    scope.ignored_patterns=sources.ignored_patterns.clone();
+    scope.ignored_patterns = sources.ignored_patterns.clone();
     let mut files: Vec<PathBuf> = match &sources.only {
         Some(only) => {
             let mut files = Vec::new();
@@ -322,8 +322,12 @@ fn search_here(
                     break;
                 }
                 if path.is_dir() {
-                    let nested =
-                        {let mut nested=ProjectScope::new(path).with_excluded(scope.excluded.iter().cloned());nested.ignored_patterns=scope.ignored_patterns.clone();nested};
+                    let nested = {
+                        let mut nested =
+                            ProjectScope::new(path).with_excluded(scope.excluded.iter().cloned());
+                        nested.ignored_patterns = scope.ignored_patterns.clone();
+                        nested
+                    };
                     let found = if opts.include_generated {
                         file_search::expanded_files(&nested, opts, &|| control.is_cancelled())
                     } else {
@@ -474,7 +478,7 @@ pub fn find_in_files_in(
 ) -> Result<SearchResults, String> {
     let sources = SearchSources {
         excluded: scope.excluded.clone(),
-        ignored_patterns:scope.ignored_patterns.clone(),
+        ignored_patterns: scope.ignored_patterns.clone(),
         content_roots: scope.content_roots.clone(),
         ..Default::default()
     };

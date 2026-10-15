@@ -439,7 +439,9 @@ impl DebugSession {
         };
         let bootstrap_source = if cfg.env.contains_key("RUSTPY_SCIENTIFIC_OUTPUT") {
             format!("{}\nscientific_install(True)\nimport atexit\natexit.register(scientific_capture)\n{}",crate::scientific::PLOT_SOURCE,bootstrap_source)
-        } else {bootstrap_source};
+        } else {
+            bootstrap_source
+        };
         let mut actual_args = debug_args.clone();
         actual_args.splice(module..module + 2, ["-c".into(), bootstrap_source]);
         let (tx, rx) = unbounded();

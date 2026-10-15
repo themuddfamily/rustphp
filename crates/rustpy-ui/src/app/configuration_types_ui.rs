@@ -17,11 +17,17 @@ impl IdeApp {
         let Some(spec) = cfg.type_options.as_ref() else {
             return false;
         };
-        let builtin=match spec.kind {
-            ConfigurationType::Docker|ConfigurationType::DockerCompose|ConfigurationType::DockerImage=>Some("docker"),
-            ConfigurationType::Jupyter=>Some("jupyter"),_=>None,
+        let builtin = match spec.kind {
+            ConfigurationType::Docker
+            | ConfigurationType::DockerCompose
+            | ConfigurationType::DockerImage => Some("docker"),
+            ConfigurationType::Jupyter => Some("jupyter"),
+            _ => None,
         };
-        if builtin.is_some_and(|id|!self.builtin_plugin_enabled(id)){self.set_status("This configuration's bundled capability is disabled in Plugins");return true;}
+        if builtin.is_some_and(|id| !self.builtin_plugin_enabled(id)) {
+            self.set_status("This configuration's bundled capability is disabled in Plugins");
+            return true;
+        }
         if let Err(error) = spec.validate() {
             self.set_status(error);
             return true;

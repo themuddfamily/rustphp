@@ -22,26 +22,105 @@ impl IdeApp {
                 id: ServiceId::DockerSnapshot(id, stamp),
                 name,
                 group: "Docker".into(),
-                status: self.services_panel.docker.drain_status().unwrap_or_default(),
+                status: self
+                    .services_panel
+                    .docker
+                    .drain_status()
+                    .unwrap_or_default(),
                 running: true,
                 restartable: false,
             });
         }
-        for (id, name) in self.window_operation_jobs() { resources.push(ResourceRow {id:ServiceId::WindowOperation(id),name,group:"IDE background operations".into(),status:"running or stopping".into(),running:true,restartable:false}); }
-        for (id, name) in self.plugin_jobs() { resources.push(ResourceRow {id:ServiceId::PluginJob(id),name,group:"Plugins and IDE scripts".into(),status:"running or stopping".into(),running:true,restartable:false}); }
+        for (id, name) in self.window_operation_jobs() {
+            resources.push(ResourceRow {
+                id: ServiceId::WindowOperation(id),
+                name,
+                group: "IDE background operations".into(),
+                status: "running or stopping".into(),
+                running: true,
+                restartable: false,
+            });
+        }
+        for (id, name) in self.plugin_jobs() {
+            resources.push(ResourceRow {
+                id: ServiceId::PluginJob(id),
+                name,
+                group: "Plugins and IDE scripts".into(),
+                status: "running or stopping".into(),
+                running: true,
+                restartable: false,
+            });
+        }
         for (id, name, stamp) in self.remote_development_pending() {
-            resources.push(ResourceRow { id:ServiceId::RemoteDevelopment(id,stamp), name,group:"Remote Development".into(),status:"connected or stopping".into(),running:true,restartable:false });
+            resources.push(ResourceRow {
+                id: ServiceId::RemoteDevelopment(id, stamp),
+                name,
+                group: "Remote Development".into(),
+                status: "connected or stopping".into(),
+                running: true,
+                restartable: false,
+            });
         }
         let ai = self.ai_worker_ids();
-        if !ai.is_empty() { resources.push(ResourceRow {id:ServiceId::AiWorkers(ai),name:"AI requests".into(),group:"AI Assistant".into(),status:"running or retiring".into(),running:true,restartable:false}); }
-        if self.web_languages.is_running() { resources.push(ResourceRow {id:ServiceId::WebLanguages(self.web_languages.stamps()),name:"Web language servers".into(),group:"Web development".into(),status:"running".into(),running:true,restartable:false}); }
-        if self.collaboration_running() { resources.push(ResourceRow {id:ServiceId::Collaboration(self.collaboration_stamp()),name:"Code With Me".into(),group:"Collaboration".into(),status:"connected or stopping".into(),running:true,restartable:false}); }
-        for (id, name, stamp) in self.settings_sync_pending() {
-            resources.push(ResourceRow { id:ServiceId::SettingsSync(id,stamp), name,group:"Settings".into(),status:"running".into(),running:true,restartable:false });
+        if !ai.is_empty() {
+            resources.push(ResourceRow {
+                id: ServiceId::AiWorkers(ai),
+                name: "AI requests".into(),
+                group: "AI Assistant".into(),
+                status: "running or retiring".into(),
+                running: true,
+                restartable: false,
+            });
         }
-        self.db_panel.set_database_execution_allowed(self.builtin_plugin_enabled("database") && !self.project_safe_mode());
-        for (id,name,busy,stopping) in self.db_panel.database_owners() {
-            resources.push(ResourceRow {id:ServiceId::DatabaseSession(id),name,group:"Database sessions".into(),status:if stopping {"stopping"} else if busy {"running"} else {"connected"}.into(),running:true,restartable:false});
+        if self.web_languages.is_running() {
+            resources.push(ResourceRow {
+                id: ServiceId::WebLanguages(self.web_languages.stamps()),
+                name: "Web language servers".into(),
+                group: "Web development".into(),
+                status: "running".into(),
+                running: true,
+                restartable: false,
+            });
+        }
+        if self.collaboration_running() {
+            resources.push(ResourceRow {
+                id: ServiceId::Collaboration(self.collaboration_stamp()),
+                name: "Code With Me".into(),
+                group: "Collaboration".into(),
+                status: "connected or stopping".into(),
+                running: true,
+                restartable: false,
+            });
+        }
+        for (id, name, stamp) in self.settings_sync_pending() {
+            resources.push(ResourceRow {
+                id: ServiceId::SettingsSync(id, stamp),
+                name,
+                group: "Settings".into(),
+                status: "running".into(),
+                running: true,
+                restartable: false,
+            });
+        }
+        self.db_panel.set_database_execution_allowed(
+            self.builtin_plugin_enabled("database") && !self.project_safe_mode(),
+        );
+        for (id, name, busy, stopping) in self.db_panel.database_owners() {
+            resources.push(ResourceRow {
+                id: ServiceId::DatabaseSession(id),
+                name,
+                group: "Database sessions".into(),
+                status: if stopping {
+                    "stopping"
+                } else if busy {
+                    "running"
+                } else {
+                    "connected"
+                }
+                .into(),
+                running: true,
+                restartable: false,
+            });
         }
         if let Some(project) = &self.project {
             self.db_panel.load(&project.root);
@@ -124,14 +203,19 @@ impl IdeApp {
             });
         }
         resources.extend(self.measured_service_rows());
-        resources.extend(self.deploy.pending_transfers().into_iter().map(|(id, label, stamp)| ResourceRow {
-            id: ServiceId::Deployment(id, stamp),
-            name: label,
-            group: "Deployment".into(),
-            status: if id == 0 { "queued" } else { "running" }.into(),
-            running: true,
-            restartable: false,
-        }));
+        resources.extend(
+            self.deploy
+                .pending_transfers()
+                .into_iter()
+                .map(|(id, label, stamp)| ResourceRow {
+                    id: ServiceId::Deployment(id, stamp),
+                    name: label,
+                    group: "Deployment".into(),
+                    status: if id == 0 { "queued" } else { "running" }.into(),
+                    running: true,
+                    restartable: false,
+                }),
+        );
         if self.web_preview_pending() {
             resources.push(ResourceRow {
                 id: ServiceId::WebPreview(self.web_preview_stamps()),
@@ -399,14 +483,40 @@ impl IdeApp {
                 }
             }
             ServiceId::Database(id) => self.db_panel.disconnect_service(&id),
-            ServiceId::SettingsSync(id, stamp) => { if self.settings_sync_pending().iter().any(|owner|owner.0==id && owner.2==stamp) { self.stop_settings_sync(id); } },
-            ServiceId::WebLanguages(stamps) => { if stamps==self.web_languages.stamps() { self.stop_web_languages(); } },
-            ServiceId::Collaboration(stamp) => { if stamp==self.collaboration_stamp() { self.stop_collaboration(); } },
+            ServiceId::SettingsSync(id, stamp) => {
+                if self
+                    .settings_sync_pending()
+                    .iter()
+                    .any(|owner| owner.0 == id && owner.2 == stamp)
+                {
+                    self.stop_settings_sync(id);
+                }
+            }
+            ServiceId::WebLanguages(stamps) => {
+                if stamps == self.web_languages.stamps() {
+                    self.stop_web_languages();
+                }
+            }
+            ServiceId::Collaboration(stamp) => {
+                if stamp == self.collaboration_stamp() {
+                    self.stop_collaboration();
+                }
+            }
             ServiceId::AiWorkers(ids) => rustpy_ai::cancel_workers(&ids),
-            ServiceId::PluginJob(id) => { self.stop_plugin_job(id); },
+            ServiceId::PluginJob(id) => {
+                self.stop_plugin_job(id);
+            }
             ServiceId::WindowOperation(id) => self.stop_window_operation(id),
             ServiceId::DockerSnapshot(id, stamp) => self.stop_docker_services(id, &stamp),
-            ServiceId::RemoteDevelopment(id, stamp) => { if self.remote_development_pending().iter().any(|owner| owner.0==id && owner.2==stamp) { self.stop_remote_development(id); } },
+            ServiceId::RemoteDevelopment(id, stamp) => {
+                if self
+                    .remote_development_pending()
+                    .iter()
+                    .any(|owner| owner.0 == id && owner.2 == stamp)
+                {
+                    self.stop_remote_development(id);
+                }
+            }
             ServiceId::DatabaseSession(id) => self.db_panel.stop_database(id),
             ServiceId::Notebook(id) => {
                 if let Some(notebook) = self
@@ -456,17 +566,29 @@ impl IdeApp {
                         self.test_panel.service_id().map(ServiceId::Tests);
                 }
             }
-            ServiceId::SettingsSync(_, _) => self.set_status("Open Settings Sync to start a new operation"),
-            ServiceId::PluginJob(_) => self.plugin_runtime.open=true,
-            ServiceId::WindowOperation(_) => self.bg.tasks_popup=true,
-            ServiceId::DockerSnapshot(_, _) => self.set_status("Use Refresh in Docker Services to start another snapshot"),
-            ServiceId::WebLanguages(_) => { self.dialog=Dialog::WebLanguages; },
-            ServiceId::Collaboration(_) => { self.collaboration.visible=true; },
-            ServiceId::AiWorkers(_) => self.ai_panel.visible=true,
-            ServiceId::RemoteDevelopment(_, _) => self.remote_development.open=true,
-            ServiceId::DatabaseSession(_) => self.set_status("Open a new database console to reconnect a stopped session"),
+            ServiceId::SettingsSync(_, _) => {
+                self.set_status("Open Settings Sync to start a new operation")
+            }
+            ServiceId::PluginJob(_) => self.plugin_runtime.open = true,
+            ServiceId::WindowOperation(_) => self.bg.tasks_popup = true,
+            ServiceId::DockerSnapshot(_, _) => {
+                self.set_status("Use Refresh in Docker Services to start another snapshot")
+            }
+            ServiceId::WebLanguages(_) => {
+                self.dialog = Dialog::WebLanguages;
+            }
+            ServiceId::Collaboration(_) => {
+                self.collaboration.visible = true;
+            }
+            ServiceId::AiWorkers(_) => self.ai_panel.visible = true,
+            ServiceId::RemoteDevelopment(_, _) => self.remote_development.open = true,
+            ServiceId::DatabaseSession(_) => {
+                self.set_status("Open a new database console to reconnect a stopped session")
+            }
             ServiceId::Database(id) => {
-                self.db_panel.set_database_execution_allowed(self.builtin_plugin_enabled("database") && !self.project_safe_mode());
+                self.db_panel.set_database_execution_allowed(
+                    self.builtin_plugin_enabled("database") && !self.project_safe_mode(),
+                );
                 self.db_panel.disconnect_service(&id);
                 if let Err(error) = self.db_panel.connect_service(&id) {
                     self.set_status(error);
@@ -501,7 +623,12 @@ impl IdeApp {
     fn show_service(&mut self, id: ServiceId) {
         match id {
             ServiceId::Deployment(id, stamp) => {
-                if self.deploy.pending_transfers().iter().any(|(key, _, state)| *key == id && state == &stamp) {
+                if self
+                    .deploy
+                    .pending_transfers()
+                    .iter()
+                    .any(|(key, _, state)| *key == id && state == &stamp)
+                {
                     if let Some(project) = &self.project {
                         self.deploy.open_targets(&project.root);
                     }
@@ -542,15 +669,21 @@ impl IdeApp {
                 }
             }
             ServiceId::SettingsSync(_, _) => self.open_settings_sync(false),
-            ServiceId::PluginJob(_) => self.plugin_runtime.open=true,
-            ServiceId::WindowOperation(_) => self.bg.tasks_popup=true,
+            ServiceId::PluginJob(_) => self.plugin_runtime.open = true,
+            ServiceId::WindowOperation(_) => self.bg.tasks_popup = true,
             ServiceId::DockerSnapshot(_, _) => self.bottom = Some(BottomTool::Services),
-            ServiceId::WebLanguages(_) => { self.dialog=Dialog::WebLanguages; },
-            ServiceId::Collaboration(_) => { self.collaboration.visible=true; },
-            ServiceId::AiWorkers(_) => self.ai_panel.visible=true,
-            ServiceId::RemoteDevelopment(_, _) => self.remote_development.open=true,
+            ServiceId::WebLanguages(_) => {
+                self.dialog = Dialog::WebLanguages;
+            }
+            ServiceId::Collaboration(_) => {
+                self.collaboration.visible = true;
+            }
+            ServiceId::AiWorkers(_) => self.ai_panel.visible = true,
+            ServiceId::RemoteDevelopment(_, _) => self.remote_development.open = true,
             ServiceId::DatabaseSession(id) => {
-                if self.db_panel.select_database_owner(id) { self.bottom = Some(BottomTool::Database); }
+                if self.db_panel.select_database_owner(id) {
+                    self.bottom = Some(BottomTool::Database);
+                }
             }
             ServiceId::Database(id) => {
                 if self.db_panel.select_service(&id) {
@@ -611,7 +744,12 @@ impl IdeApp {
         };
         match selected {
             ServiceId::Deployment(id, stamp) => {
-                if let Some((_, label, _)) = self.deploy.pending_transfers().into_iter().find(|(key, _, state)| *key == id && state == &stamp) {
+                if let Some((_, label, _)) = self
+                    .deploy
+                    .pending_transfers()
+                    .into_iter()
+                    .find(|(key, _, state)| *key == id && state == &stamp)
+                {
                     ui.heading(label);
                     if ui.button("Stop operation").clicked() {
                         self.stop_deployment(id, &stamp);
@@ -659,15 +797,33 @@ impl IdeApp {
                 }
             }
             ServiceId::WindowOperation(id) => {
-                if let Some((_, name)) = self.window_operation_jobs().into_iter().find(|job| job.0==id) {
+                if let Some((_, name)) = self
+                    .window_operation_jobs()
+                    .into_iter()
+                    .find(|job| job.0 == id)
+                {
                     ui.label(name);
-                    if ui.button("Show Background Tasks").clicked() { self.bg.tasks_popup=true; }
-                    if ui.button("Cancel").clicked() { self.stop_window_operation(id); }
-                } else { ui.label("This operation has retired."); }
+                    if ui.button("Show Background Tasks").clicked() {
+                        self.bg.tasks_popup = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.stop_window_operation(id);
+                    }
+                } else {
+                    ui.label("This operation has retired.");
+                }
             }
             ServiceId::DockerSnapshot(id, stamp) => {
-                if self.docker_services_pending().is_some_and(|owner| owner.0 == id && owner.2 == stamp) {
-                    ui.label(self.services_panel.docker.drain_status().unwrap_or_default());
+                if self
+                    .docker_services_pending()
+                    .is_some_and(|owner| owner.0 == id && owner.2 == stamp)
+                {
+                    ui.label(
+                        self.services_panel
+                            .docker
+                            .drain_status()
+                            .unwrap_or_default(),
+                    );
                     if ui.button("Stop snapshot").clicked() {
                         self.stop_docker_services(id, &stamp);
                     }
@@ -676,46 +832,122 @@ impl IdeApp {
                 }
             }
             ServiceId::PluginJob(id) => {
-                if let Some((_, name)) = self.plugin_jobs().into_iter().find(|owner| owner.0==id) {
+                if let Some((_, name)) = self.plugin_jobs().into_iter().find(|owner| owner.0 == id)
+                {
                     ui.label(name);
-                    if ui.button("Open Executable Plugins / IDE Scripting").clicked() { self.plugin_runtime.open=true; }
-                    if ui.button("Stop").clicked() { self.stop_plugin_job(id); }
-                } else { ui.label("This plugin job has retired."); }
+                    if ui
+                        .button("Open Executable Plugins / IDE Scripting")
+                        .clicked()
+                    {
+                        self.plugin_runtime.open = true;
+                    }
+                    if ui.button("Stop").clicked() {
+                        self.stop_plugin_job(id);
+                    }
+                } else {
+                    ui.label("This plugin job has retired.");
+                }
             }
             ServiceId::SettingsSync(id, stamp) => {
-                if self.settings_sync_pending().iter().any(|owner|owner.0==id && owner.2==stamp) {
+                if self
+                    .settings_sync_pending()
+                    .iter()
+                    .any(|owner| owner.0 == id && owner.2 == stamp)
+                {
                     ui.label("Settings synchronization is running");
-                    if ui.button("Open Settings Sync").clicked() { self.open_settings_sync(false); }
-                    if ui.button("Stop").clicked() { self.stop_settings_sync(id); }
-                } else { ui.label("This settings operation has finished."); }
+                    if ui.button("Open Settings Sync").clicked() {
+                        self.open_settings_sync(false);
+                    }
+                    if ui.button("Stop").clicked() {
+                        self.stop_settings_sync(id);
+                    }
+                } else {
+                    ui.label("This settings operation has finished.");
+                }
             }
             ServiceId::WebLanguages(stamps) => {
-                if stamps==self.web_languages.stamps() { if ui.button("Open Web Development").clicked() { self.dialog=Dialog::WebLanguages; } if ui.button("Stop servers").clicked() { self.stop_web_languages(); } }
-                else {ui.label("These language-server owners have retired.");}
+                if stamps == self.web_languages.stamps() {
+                    if ui.button("Open Web Development").clicked() {
+                        self.dialog = Dialog::WebLanguages;
+                    }
+                    if ui.button("Stop servers").clicked() {
+                        self.stop_web_languages();
+                    }
+                } else {
+                    ui.label("These language-server owners have retired.");
+                }
             }
             ServiceId::Collaboration(stamp) => {
-                if stamp==self.collaboration_stamp() { if ui.button("Open Code With Me").clicked() { self.collaboration.visible=true; } if ui.button("Disconnect").clicked() { self.stop_collaboration(); } }
-                else {ui.label("This collaboration session has retired.");}
+                if stamp == self.collaboration_stamp() {
+                    if ui.button("Open Code With Me").clicked() {
+                        self.collaboration.visible = true;
+                    }
+                    if ui.button("Disconnect").clicked() {
+                        self.stop_collaboration();
+                    }
+                } else {
+                    ui.label("This collaboration session has retired.");
+                }
             }
             ServiceId::AiWorkers(ids) => {
-                ui.label(if rustpy_ai::workers_running(&ids) {"AI request readers are still running or finishing cancellation"} else {"These AI requests have retired"});
-                if ui.button("Open AI Assistant").clicked() { self.ai_panel.visible=true; }
-                if ui.button("Cancel requests").clicked() { rustpy_ai::cancel_workers(&ids); }
+                ui.label(if rustpy_ai::workers_running(&ids) {
+                    "AI request readers are still running or finishing cancellation"
+                } else {
+                    "These AI requests have retired"
+                });
+                if ui.button("Open AI Assistant").clicked() {
+                    self.ai_panel.visible = true;
+                }
+                if ui.button("Cancel requests").clicked() {
+                    rustpy_ai::cancel_workers(&ids);
+                }
             }
             ServiceId::RemoteDevelopment(id, stamp) => {
-                if self.remote_development_pending().iter().any(|owner| owner.0==id && owner.2==stamp) {
+                if self
+                    .remote_development_pending()
+                    .iter()
+                    .any(|owner| owner.0 == id && owner.2 == stamp)
+                {
                     ui.label("Remote workspace transport or port forward is active");
-                    if ui.button("Open Remote Development").clicked() { self.remote_development.open=true; }
-                    if ui.button("Disconnect / Stop forward").clicked() { self.stop_remote_development(id); }
-                } else { ui.label("This remote owner has retired."); }
+                    if ui.button("Open Remote Development").clicked() {
+                        self.remote_development.open = true;
+                    }
+                    if ui.button("Disconnect / Stop forward").clicked() {
+                        self.stop_remote_development(id);
+                    }
+                } else {
+                    ui.label("This remote owner has retired.");
+                }
             }
             ServiceId::DatabaseSession(id) => {
-                if let Some((_, name, busy, stopping)) = self.db_panel.database_owners().into_iter().find(|owner|owner.0==id) {
+                if let Some((_, name, busy, stopping)) = self
+                    .db_panel
+                    .database_owners()
+                    .into_iter()
+                    .find(|owner| owner.0 == id)
+                {
                     ui.heading(name);
-                    ui.label(if stopping {"Waiting for the driver to finish stopping"} else if busy {"Executing database operation"} else {"Connected database session"});
-                    if ui.button("Open Database Console").clicked() && self.db_panel.select_database_owner(id) { self.bottom=Some(BottomTool::Database); }
-                    if ui.add_enabled(!stopping,egui::Button::new("Stop")).clicked() { self.db_panel.stop_database(id); }
-                } else { ui.label("This database session has closed."); }
+                    ui.label(if stopping {
+                        "Waiting for the driver to finish stopping"
+                    } else if busy {
+                        "Executing database operation"
+                    } else {
+                        "Connected database session"
+                    });
+                    if ui.button("Open Database Console").clicked()
+                        && self.db_panel.select_database_owner(id)
+                    {
+                        self.bottom = Some(BottomTool::Database);
+                    }
+                    if ui
+                        .add_enabled(!stopping, egui::Button::new("Stop"))
+                        .clicked()
+                    {
+                        self.db_panel.stop_database(id);
+                    }
+                } else {
+                    ui.label("This database session has closed.");
+                }
             }
             ServiceId::Database(id) => {
                 if !self.db_panel.select_service(&id) {
@@ -725,7 +957,12 @@ impl IdeApp {
                 for event in self.db_panel.ui(ui, theme, mono, &root) {
                     match event {
                         DbEvent::Status(message) => self.set_status(message),
-                        DbEvent::Navigate(path,line)=>{self.open_file(&path);if let Some(index)=self.active{self.tabs[index].state.go_to_line(line,None);}},
+                        DbEvent::Navigate(path, line) => {
+                            self.open_file(&path);
+                            if let Some(index) = self.active {
+                                self.tabs[index].state.go_to_line(line, None);
+                            }
+                        }
                     }
                 }
                 if let Some((id, _, _)) =

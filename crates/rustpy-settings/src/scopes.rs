@@ -552,11 +552,9 @@ mod tests {
             color: None,
         });
         let selected = ScopeSelection::Custom("$\"Python source\"&&!file:*bad*".into());
-        assert!(
-            settings
-                .matches(&selected, Path::new("/p/src/pkg/a.py"), &context)
-                .unwrap()
-        );
+        assert!(settings
+            .matches(&selected, Path::new("/p/src/pkg/a.py"), &context)
+            .unwrap());
         let module = settings
             .compile(&ScopeSelection::Custom("file[p]:src//*".into()))
             .unwrap();
@@ -567,11 +565,9 @@ mod tests {
             pattern: "$cycle".into(),
             color: None,
         });
-        assert!(
-            settings
-                .compile(&ScopeSelection::Named("cycle".into()))
-                .is_err()
-        );
+        assert!(settings
+            .compile(&ScopeSelection::Named("cycle".into()))
+            .is_err());
         for invalid in [
             "",
             "file:src//*&&",
@@ -586,15 +582,13 @@ mod tests {
                 "{invalid}"
             );
         }
-        assert!(
-            settings
-                .compile(&ScopeSelection::Custom(format!(
-                    "{}file:*.py{}",
-                    "(".repeat(40),
-                    ")".repeat(40)
-                )))
-                .is_err()
-        );
+        assert!(settings
+            .compile(&ScopeSelection::Custom(format!(
+                "{}file:*.py{}",
+                "(".repeat(40),
+                ")".repeat(40)
+            )))
+            .is_err());
     }
     #[test]
     fn all_predefined_scopes_use_captured_authority_and_ordered_file_colors_roundtrip() {
@@ -642,11 +636,9 @@ mod tests {
             serde_json::from_str::<ScopeSettings>(&encoded).unwrap(),
             settings
         );
-        assert!(
-            !settings
-                .compile(&ScopeSelection::Predefined(PredefinedScope::Project))
-                .unwrap()
-                .includes_non_project()
-        );
+        assert!(!settings
+            .compile(&ScopeSelection::Predefined(PredefinedScope::Project))
+            .unwrap()
+            .includes_non_project());
     }
 }

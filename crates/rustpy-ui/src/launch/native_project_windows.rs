@@ -13,9 +13,9 @@ use std::path::Path;
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
+        Arc, Mutex,
     },
 };
 #[cfg(target_os = "macos")]

@@ -1,7 +1,7 @@
 //! Bounded finite-width proof for lookbehind plus semantics-preserving escape hints.
 use crate::{
+    tokenizer::{tokenize, RegexTokenKind as K},
     RegexError,
-    tokenizer::{RegexTokenKind as K, tokenize},
 };
 use rustpy_core::{TextRange, TextSize};
 #[derive(Clone)]

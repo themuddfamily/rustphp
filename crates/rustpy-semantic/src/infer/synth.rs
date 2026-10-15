@@ -417,7 +417,8 @@ impl<'a> Inferer<'a> {
         for base in class.bases() {
             if let Some((m, n)) = self.symbol_origin(&file, &base) {
                 let root = m.split('.').next().unwrap_or("");
-                if ((root == "pydantic" && matches!(n.as_str(),"BaseModel"|"BaseSettings")) || (root == "pydantic_settings" && n == "BaseSettings"))
+                if ((root == "pydantic" && matches!(n.as_str(), "BaseModel" | "BaseSettings"))
+                    || (root == "pydantic_settings" && n == "BaseSettings"))
                     || (root == "sqlmodel" && n == "SQLModel")
                 {
                     return Some(spec(

@@ -185,7 +185,10 @@ impl egui::plugin::Plugin for AppearancePlugin {
             aa.editor_text_antialiasing.coverage(aa.subpixel_bgr),
         );
         ui.ctx().style_mut(|style| {
-            style.scroll_animation = if settings.appearance.animate_scrolling(crate::a11y::reduced_motion()) {
+            style.scroll_animation = if settings
+                .appearance
+                .animate_scrolling(crate::a11y::reduced_motion())
+            {
                 egui::style::ScrollAnimation::default()
             } else {
                 egui::style::ScrollAnimation::none()

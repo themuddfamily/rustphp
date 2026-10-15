@@ -123,9 +123,10 @@ impl IdeApp {
     ) {
         let (title, body) = (title.into(), body.into());
         self.set_status(status_text(&title, &body));
-        let id=self.notifications
-            .notify(notification_clock(), kind, group, &title, &body, actions);
-        self.accessibility_notification(id,kind,&title,&body);
+        let id =
+            self.notifications
+                .notify(notification_clock(), kind, group, &title, &body, actions);
+        self.accessibility_notification(id, kind, &title, &body);
     }
 
     /// An error notification without actions.
@@ -288,10 +289,10 @@ impl IdeApp {
     pub(super) fn draw_notifications(&mut self, ctx: &egui::Context) {
         self.sync_notification_groups();
         let theme = self.theme.clone();
-        let anchor=self.tool_notification_anchor(ctx);
+        let anchor = self.tool_notification_anchor(ctx);
         for ev in self
             .notifications
-            .show_balloons_at(ctx, &theme, notification_clock(),anchor)
+            .show_balloons_at(ctx, &theme, notification_clock(), anchor)
         {
             self.handle_notification_event(ev, ctx);
         }
@@ -311,13 +312,44 @@ impl IdeApp {
             NotificationEvent::Action(NotificationAction::RetrySetupWorkspace) => {
                 self.retry_setup_workspace_choice();
             }
-            NotificationEvent::Action(NotificationAction::GitLog{root,revision})=>{self.git_panel.reveal_log_root(root,revision);self.bottom=Some(BottomTool::Git);}
-            NotificationEvent::Action(NotificationAction::GitContinuation{root,operation,action})=>{if self.vcs_workspace.mappings.roots.contains(&root){match rustpy_vcs::operations_workspace::Request::continuation(&operation,&action){Ok(request)=>self.git_panel.operations_workspace.queue.push_back(crate::git_jobs::GitOp::BranchNetwork{root,label:request.label,args:request.args}),Err(error)=>self.set_status(error.to_string())}}else{self.set_status("Open the operation's project before continuing it");}}
+            NotificationEvent::Action(NotificationAction::GitLog { root, revision }) => {
+                self.git_panel.reveal_log_root(root, revision);
+                self.bottom = Some(BottomTool::Git);
+            }
+            NotificationEvent::Action(NotificationAction::GitContinuation {
+                root,
+                operation,
+                action,
+            }) => {
+                if self.vcs_workspace.mappings.roots.contains(&root) {
+                    match rustpy_vcs::operations_workspace::Request::continuation(
+                        &operation, &action,
+                    ) {
+                        Ok(request) => self.git_panel.operations_workspace.queue.push_back(
+                            crate::git_jobs::GitOp::BranchNetwork {
+                                root,
+                                label: request.label,
+                                args: request.args,
+                            },
+                        ),
+                        Err(error) => self.set_status(error.to_string()),
+                    }
+                } else {
+                    self.set_status("Open the operation's project before continuing it");
+                }
+            }
             NotificationEvent::Action(NotificationAction::OpenFile(path, line)) => match line {
                 Some(l) => self.goto_file_line(&path, l),
                 None => self.open_file(&path),
             },
-            NotificationEvent::Action(NotificationAction::RestoreBranch { root, name, oid }) => self.handle_branch_workspace_event(crate::git_panel::branch_workspace::Event { root, command: crate::git_panel::branch_workspace::Command::Local(rustpy_vcs::branches::LocalAction::Restore { branch: name, oid }) }),
+            NotificationEvent::Action(NotificationAction::RestoreBranch { root, name, oid }) => {
+                self.handle_branch_workspace_event(crate::git_panel::branch_workspace::Event {
+                    root,
+                    command: crate::git_panel::branch_workspace::Command::Local(
+                        rustpy_vcs::branches::LocalAction::Restore { branch: name, oid },
+                    ),
+                })
+            }
             NotificationEvent::Action(NotificationAction::RunAction(a)) => {
                 self.handle_action(a, ctx)
             }
@@ -382,7 +414,10 @@ impl IdeApp {
                     let disabled = &mut self.settings.notifications.disabled_groups;
                     let mut balloons = !disabled.contains(&g);
                     ui.label(crate::i18n::tr(&g));
-                    if ui.checkbox(&mut balloons, crate::i18n::tr_static("Show balloons")).changed() {
+                    if ui
+                        .checkbox(&mut balloons, crate::i18n::tr_static("Show balloons"))
+                        .changed()
+                    {
                         *disabled = with_group_balloons(disabled, &g, balloons);
                     }
                     ui.end_row();

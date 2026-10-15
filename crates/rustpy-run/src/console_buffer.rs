@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use crate::ansi::{SgrState, apply_sgr};
+use crate::ansi::{apply_sgr, SgrState};
 use crate::process::OutputKind;
 
 /// Lines a console keeps before it drops the oldest (cf. PyCharm's

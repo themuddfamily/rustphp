@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use rustpy_core::Severity;
-use rustpy_syntax::SyntaxKind;
 use rustpy_syntax::ast::{self, AstNode};
+use rustpy_syntax::SyntaxKind;
 
 use super::{InspectionOptions, Sink};
 use rustpy_semantic::infer::Inferer;
@@ -224,4 +224,6 @@ fn check_secret(name: &str, value: &ast::Expr, sink: &mut Sink) {
     );
 }
 
-pub(super) fn calls_text(expr: &ast::Expr) -> Option<String> { calls::text(expr) }
+pub(super) fn calls_text(expr: &ast::Expr) -> Option<String> {
+    calls::text(expr)
+}

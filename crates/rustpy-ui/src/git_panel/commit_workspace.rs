@@ -113,10 +113,33 @@ pub enum CheckKind {
 }
 impl Workspace {
     /// Read the same persisted/in-memory changelist authority used by Local Changes.
-    pub(crate) fn default_paths_for(&self,root:&Path,changed:&std::collections::BTreeSet<PathBuf>)->HashSet<PathBuf>{
+    pub(crate) fn default_paths_for(
+        &self,
+        root: &Path,
+        changed: &std::collections::BTreeSet<PathBuf>,
+    ) -> HashSet<PathBuf> {
         let loaded;
-        let workspace=if self.loaded_root==root{self}else{loaded=Self::load(root);&loaded};
-        changed.iter().filter(|path|workspace.lists.first().is_some_and(|list|list.paths.contains(*path))||!workspace.lists.iter().skip(1).any(|list|list.paths.contains(*path))).cloned().collect()
+        let workspace = if self.loaded_root == root {
+            self
+        } else {
+            loaded = Self::load(root);
+            &loaded
+        };
+        changed
+            .iter()
+            .filter(|path| {
+                workspace
+                    .lists
+                    .first()
+                    .is_some_and(|list| list.paths.contains(*path))
+                    || !workspace
+                        .lists
+                        .iter()
+                        .skip(1)
+                        .any(|list| list.paths.contains(*path))
+            })
+            .cloned()
+            .collect()
     }
     pub(super) fn initial() -> Self {
         Self {
@@ -1548,12 +1571,34 @@ mod patch_fixture_tests {
 mod default_list_fixtures {
     use super::*;
     #[test]
-    fn todo_default_changelist_uses_explicit_membership_and_unassigned_changes(){
-        let root=PathBuf::from("/project");let a=root.join("a.py");let b=root.join("b.py");let c=root.join("c.py");
-        let mut workspace=Workspace::initial();workspace.loaded_root=root.clone();
-        workspace.lists=vec![ChangeList{name:"Default".into(),task:String::new(),paths:HashSet::from([a.clone()])},ChangeList{name:"Feature".into(),task:String::new(),paths:HashSet::from([b.clone()])}];
-        let changed=std::collections::BTreeSet::from([a.clone(),b.clone(),c.clone()]);
-        assert_eq!(workspace.default_paths_for(&root,&changed),HashSet::from([a.clone(),c.clone()]));
-        workspace.lists[1].paths.insert(c);assert_eq!(workspace.default_paths_for(&root,&changed),HashSet::from([a]));
+    fn todo_default_changelist_uses_explicit_membership_and_unassigned_changes() {
+        let root = PathBuf::from("/project");
+        let a = root.join("a.py");
+        let b = root.join("b.py");
+        let c = root.join("c.py");
+        let mut workspace = Workspace::initial();
+        workspace.loaded_root = root.clone();
+        workspace.lists = vec![
+            ChangeList {
+                name: "Default".into(),
+                task: String::new(),
+                paths: HashSet::from([a.clone()]),
+            },
+            ChangeList {
+                name: "Feature".into(),
+                task: String::new(),
+                paths: HashSet::from([b.clone()]),
+            },
+        ];
+        let changed = std::collections::BTreeSet::from([a.clone(), b.clone(), c.clone()]);
+        assert_eq!(
+            workspace.default_paths_for(&root, &changed),
+            HashSet::from([a.clone(), c.clone()])
+        );
+        workspace.lists[1].paths.insert(c);
+        assert_eq!(
+            workspace.default_paths_for(&root, &changed),
+            HashSet::from([a])
+        );
     }
 }

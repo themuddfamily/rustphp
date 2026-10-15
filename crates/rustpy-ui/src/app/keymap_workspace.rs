@@ -50,7 +50,10 @@ impl IdeApp {
                 && !name.chars().any(char::is_control)
                 && !crate::plugin_host::keymap_names().contains(&name)
                 && !self.settings.custom_keymaps.iter().any(|(n, _)| *n == name);
-            if ui.add_enabled(valid, egui::Button::new(crate::i18n::tr_static("Copy"))).clicked() {
+            if ui
+                .add_enabled(valid, egui::Button::new(crate::i18n::tr_static("Copy")))
+                .clicked()
+            {
                 let parent = self.keymap_parent().to_owned();
                 let overrides = self.settings.custom_shortcuts.clone();
                 self.settings.switch_keymap(&name);
@@ -64,7 +67,10 @@ impl IdeApp {
                 .iter()
                 .position(|(n, _)| n == &self.settings.keymap);
             if ui
-                .add_enabled(valid && custom.is_some(), egui::Button::new(crate::i18n::tr_static("Rename")))
+                .add_enabled(
+                    valid && custom.is_some(),
+                    egui::Button::new(crate::i18n::tr_static("Rename")),
+                )
                 .clicked()
             {
                 let index = custom.unwrap();
@@ -79,7 +85,10 @@ impl IdeApp {
                 self.apply_custom_shortcuts();
             }
             if ui
-                .add_enabled(custom.is_some(), egui::Button::new(crate::i18n::tr_static("Delete")))
+                .add_enabled(
+                    custom.is_some(),
+                    egui::Button::new(crate::i18n::tr_static("Delete")),
+                )
                 .clicked()
             {
                 let (name, parent) = self.settings.custom_keymaps.remove(custom.unwrap());
@@ -312,7 +321,10 @@ impl IdeApp {
         }
         ui.horizontal(|ui| {
             ui.text_edit_singleline(&mut self.keymap_workspace.reference_file);
-            if ui.button(crate::i18n::tr_static("Export printable PDF")).clicked() {
+            if ui
+                .button(crate::i18n::tr_static("Export printable PDF"))
+                .clicked()
+            {
                 let path = PathBuf::from(self.keymap_workspace.reference_file.trim());
                 self.settings_ui.message =
                     Some(match std::fs::write(&path, self.keymap.reference_pdf()) {

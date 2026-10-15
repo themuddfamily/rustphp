@@ -1,14 +1,14 @@
 //! Read-only history inspections never block the UI or publish cancelled results.
 use crate::{
-    BlameLine, FileDiff, GitRepo,
     operations_workspace::{HistoryRevision, RevisionEntry},
+    BlameLine, FileDiff, GitRepo,
 };
 use std::{
     path::PathBuf,
     sync::{
-        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver},
+        Arc,
     },
 };
 pub enum Request {

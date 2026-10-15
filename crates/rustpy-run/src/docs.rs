@@ -205,16 +205,12 @@ mod tests {
             "{}",
             docs["builtins.len"]
         );
-        assert!(
-            docs["builtins.str.split"]
-                .as_str()
-                .is_some_and(|d| d.contains("substrings"))
-        );
-        assert!(
-            docs["math.sqrt"]
-                .as_str()
-                .is_some_and(|d| d.contains("square root"))
-        );
+        assert!(docs["builtins.str.split"]
+            .as_str()
+            .is_some_and(|d| d.contains("substrings")));
+        assert!(docs["math.sqrt"]
+            .as_str()
+            .is_some_and(|d| d.contains("square root")));
         assert!(docs["itertools.chain"].is_string() && docs["time.sleep"].is_string());
         // Cached: the second call reads the file.
         assert!(dir.path().join(cache_file_name(&i)).is_file());

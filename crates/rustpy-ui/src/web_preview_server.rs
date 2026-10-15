@@ -7,8 +7,8 @@ use std::{
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Component, Path, PathBuf},
     sync::{
-        Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -709,9 +709,7 @@ mod tests {
         assert!(js.contains("text/javascript"));
         assert!(js.ends_with("window.answer=42;"));
         assert!(exchange(root.path(), &state, "/app.js", "").starts_with("HTTP/1.1 403"));
-        assert!(
-            exchange(root.path(), &state, "/cap/%2e%2e/secret", "").starts_with("HTTP/1.1 404")
-        );
+        assert!(exchange(root.path(), &state, "/cap/%2e%2e/secret", "").starts_with("HTTP/1.1 404"));
     }
     #[test]
     fn markdown_http_preview_uses_renderer_and_relative_host_assets() {

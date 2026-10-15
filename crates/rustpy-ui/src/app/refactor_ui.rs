@@ -255,7 +255,9 @@ impl IdeApp {
 
     /// F6: lifts a nested function to the module level, or moves the
     /// top-level function / class around the caret to another module.
-    pub(super) fn move_refactoring(&mut self) {self.open_move_dialog();}
+    pub(super) fn move_refactoring(&mut self) {
+        self.open_move_dialog();
+    }
 
     // ----- Project view: Rename / Delete -------------------------------------
 
@@ -288,7 +290,10 @@ impl IdeApp {
         typed: &str,
     ) -> Result<(), String> {
         let typed = typed.trim();
-        let name = typed.strip_suffix(".pyi").or_else(|| typed.strip_suffix(".py")).unwrap_or(typed);
+        let name = typed
+            .strip_suffix(".pyi")
+            .or_else(|| typed.strip_suffix(".py"))
+            .unwrap_or(typed);
         let Some(analysis) = self.analysis_handle() else {
             return Err("No project".into());
         };
@@ -310,7 +315,9 @@ impl IdeApp {
         let importable =
             analysis.resolver.module_name_of(&module_file).is_some() || path.starts_with(&root);
         if is_module_name(name) && importable {
-            let ops = rustpy_refactor::rename_family::module_rename(&analysis, &root, path, name, &files)?;
+            let ops = rustpy_refactor::rename_family::module_rename(
+                &analysis, &root, path, name, &files,
+            )?;
             self.apply_file_ops(ops, "Rename module");
             return Ok(());
         }

@@ -748,13 +748,29 @@ fn change_single_signature(
     let mut summary = ChangeSummary::default();
     if allow_removed_uses {
         for (origin, original) in model.original.iter().enumerate() {
-            if model.params.iter().any(|parameter| parameter.origin == Some(origin)) { continue; }
+            if model
+                .params
+                .iter()
+                .any(|parameter| parameter.origin == Some(origin))
+            {
+                continue;
+            }
             for id in file.scopes.bindings_in(scope, &original.name) {
-                if !is_param(&file.scopes.binding(*id).kind) { continue; }
+                if !is_param(&file.scopes.binding(*id).kind) {
+                    continue;
+                }
                 for reference in file.scopes.references_to(*id) {
                     summary.skipped.push((
-                        rustpy_semantic::usages::usage_at(file, reference.range, reference.is_write, false),
-                        format!("Deleted parameter '{}' remains used in '{}'", original.name, model.func_name),
+                        rustpy_semantic::usages::usage_at(
+                            file,
+                            reference.range,
+                            reference.is_write,
+                            false,
+                        ),
+                        format!(
+                            "Deleted parameter '{}' remains used in '{}'",
+                            original.name, model.func_name
+                        ),
                     ));
                 }
             }

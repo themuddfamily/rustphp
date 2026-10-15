@@ -33,12 +33,28 @@ pub(super) struct State {
 }
 /// The accessible identity and hover description always retain the complete
 /// cached signature, including when optional visual details are hidden.
-fn structure_row_label(ui: &mut egui::Ui, row: &Row, selected: bool, indent: bool, details: bool) -> egui::Response {
-    let prefix = format!("{}{} {}", if indent {"  ".repeat(row.item.depth)}else{String::new()},
-        structure_badge(row.item.kind).0,row.item.name);
-    let full = format!("{prefix}{}",row.item.detail);
-    let response=ui.selectable_label(selected,if details {full.clone()}else{prefix});
-    response.ctx.accesskit_node_builder(response.id,|node|node.set_label(full.clone()));
+fn structure_row_label(
+    ui: &mut egui::Ui,
+    row: &Row,
+    selected: bool,
+    indent: bool,
+    details: bool,
+) -> egui::Response {
+    let prefix = format!(
+        "{}{} {}",
+        if indent {
+            "  ".repeat(row.item.depth)
+        } else {
+            String::new()
+        },
+        structure_badge(row.item.kind).0,
+        row.item.name
+    );
+    let full = format!("{prefix}{}", row.item.detail);
+    let response = ui.selectable_label(selected, if details { full.clone() } else { prefix });
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |node| node.set_label(full.clone()));
     response.on_hover_text(full)
 }
 
@@ -474,7 +490,13 @@ impl IdeApp {
                             ui.add_space(18.0);
                         }
                         let selected = self.structure_ui.selected.as_ref() == Some(&row.key());
-                        let response = structure_row_label(ui,row,selected,false,self.settings.appearance.show_tree_details);
+                        let response = structure_row_label(
+                            ui,
+                            row,
+                            selected,
+                            false,
+                            self.settings.appearance.show_tree_details,
+                        );
                         if response.clicked() {
                             response.request_focus();
                             self.structure_ui.selected_focus =
@@ -572,7 +594,13 @@ impl IdeApp {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for (position, index) in indices.iter().enumerate() {
                         let row = &rows[*index];
-                        let response = structure_row_label(ui,row,position==selected,true,self.settings.appearance.show_tree_details);
+                        let response = structure_row_label(
+                            ui,
+                            row,
+                            position == selected,
+                            true,
+                            self.settings.appearance.show_tree_details,
+                        );
                         if position == selected {
                             response.scroll_to_me(None);
                         }
@@ -612,7 +640,14 @@ impl IdeApp {
                         visible(&rows, &self.settings.editor.structure, "", &HashSet::new())
                     {
                         let row = &rows[index];
-                        if structure_row_label(ui,row,false,true,self.settings.appearance.show_tree_details).clicked()
+                        if structure_row_label(
+                            ui,
+                            row,
+                            false,
+                            true,
+                            self.settings.appearance.show_tree_details,
+                        )
+                        .clicked()
                         {
                             jump = Some(row.clone());
                         }
@@ -640,33 +675,64 @@ mod tests {
     }
     #[test]
     fn tree_details_action_is_canonical_persisted_and_legacy_defaults_preserve_signatures() {
-        let legacy:rustpy_settings::AppearanceSettings=serde_json::from_str("{}").unwrap();
+        let legacy: rustpy_settings::AppearanceSettings = serde_json::from_str("{}").unwrap();
         assert!(legacy.show_tree_details);
-        let mut app=IdeApp::new(Settings {reopen_last_project:false,..Default::default()},None);
-        let ctx=egui::Context::default();
-        app.handle_action(Action::ToggleTreeDetails,&ctx);
+        let mut app = IdeApp::new(
+            Settings {
+                reopen_last_project: false,
+                ..Default::default()
+            },
+            None,
+        );
+        let ctx = egui::Context::default();
+        app.handle_action(Action::ToggleTreeDetails, &ctx);
         assert!(!app.settings.appearance.show_tree_details);
-        let stored=serde_json::to_string(&app.settings.appearance).unwrap();
-        let restored:rustpy_settings::AppearanceSettings=serde_json::from_str(&stored).unwrap();
+        let stored = serde_json::to_string(&app.settings.appearance).unwrap();
+        let restored: rustpy_settings::AppearanceSettings = serde_json::from_str(&stored).unwrap();
         assert!(!restored.show_tree_details);
-        app.handle_action(Action::ToggleTreeDetails,&ctx);assert!(app.settings.appearance.show_tree_details);
+        app.handle_action(Action::ToggleTreeDetails, &ctx);
+        assert!(app.settings.appearance.show_tree_details);
     }
     #[test]
     fn structure_details_hide_visual_signature_but_preserve_selected_accessible_identity() {
-        let row=Row { item:StructureItem { name:"convert".into(),detail:"(value: int) -> str".into(),
-            kind:K::Function,range:TextRange::new(0.into(),50.into()),name_range:TextRange::new(4.into(),11.into()),depth:0,line:0 },
-            path:PathBuf::from("/cached/main.py"),inherited:false,parent:None };
-        let full=format!("{} convert(value: int) -> str",structure_badge(K::Function).0);
-        let plain=format!("{} convert",structure_badge(K::Function).0);
-        for details in [true,false] {
-            let ctx=egui::Context::default();ctx.enable_accesskit();
-            let output=ctx.run_ui(egui::RawInput::default(),|ui|{structure_row_label(ui,&row,true,false,details);});
+        let row = Row {
+            item: StructureItem {
+                name: "convert".into(),
+                detail: "(value: int) -> str".into(),
+                kind: K::Function,
+                range: TextRange::new(0.into(), 50.into()),
+                name_range: TextRange::new(4.into(), 11.into()),
+                depth: 0,
+                line: 0,
+            },
+            path: PathBuf::from("/cached/main.py"),
+            inherited: false,
+            parent: None,
+        };
+        let full = format!(
+            "{} convert(value: int) -> str",
+            structure_badge(K::Function).0
+        );
+        let plain = format!("{} convert", structure_badge(K::Function).0);
+        for details in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                structure_row_label(ui, &row, true, false, details);
+            });
             assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text()==if details {&full}else{&plain})));
-            assert!(output.platform_output.accesskit_update.as_ref().unwrap().nodes.iter().any(|(_,node)|
-                node.label()==Some(full.as_str())&&node.is_selected()==Some(true)));
+            assert!(output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(full.as_str())
+                    && node.is_selected() == Some(true)));
             output.drop_without_applying_deltas();
         }
-        assert_eq!(row.key(),(row.path.clone(),row.item.name_range,None));
+        assert_eq!(row.key(), (row.path.clone(), row.item.name_range, None));
     }
 
     #[test]

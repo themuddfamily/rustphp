@@ -83,10 +83,10 @@ mod fixtures {
     use super::*;
     #[test]
     fn project_file_cannot_smuggle_permission_or_install_instructions() {
-        assert!(
-            serde_json::from_str::<Requirements>(r#"{"required":[],"execute":"python setup.py"}"#)
-                .is_err()
-        );
+        assert!(serde_json::from_str::<Requirements>(
+            r#"{"required":[],"execute":"python setup.py"}"#
+        )
+        .is_err());
         let directory = tempfile::tempdir().unwrap();
         std::fs::create_dir(directory.path().join(".rustpy")).unwrap();
         std::fs::write(directory.path().join(".rustpy/plugins.json"),r#"{"required":[{"id":"com.example.plugin","minimum_version":"1.0.0"}],"suggested":{"abc":["com.example.plugin"]}}"#).unwrap();

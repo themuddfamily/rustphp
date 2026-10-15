@@ -130,9 +130,7 @@ pub fn file_edit_options(
 ) -> (EditOptions, IndentSource) {
     let mut opts = EditOptions::from_settings(settings);
     let ec = match &state.path {
-        Some(path) if !path.starts_with("<typeshed>") => {
-            settings.editorconfig_for(path)
-        }
+        Some(path) if !path.starts_with("<typeshed>") => settings.editorconfig_for(path),
         _ => EditorConfigProps::default(),
     };
     let source = apply_file_indent(

@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use rustpy_syntax::SyntaxToken;
 use rustpy_syntax::ast::{self, AstNode, Expr, Stmt};
+use rustpy_syntax::SyntaxToken;
 use serde::{Deserialize, Serialize};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

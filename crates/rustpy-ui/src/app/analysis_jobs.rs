@@ -10,8 +10,8 @@
 //! holds at most [`CACHE_CAPACITY`] results and [`CACHE_BYTES`] retained bytes
 //! (least recently used first out).
 
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Weak;
 use std::time::Instant;
@@ -467,7 +467,10 @@ impl AnalysisScheduler {
     /// Stops the run in flight.
     pub fn cancel(&mut self) {
         if let Some(job) = self.job.take() {
-            crate::performance_trace::event("analysis_cancel", serde_json::json!({"id":job.measurement}));
+            crate::performance_trace::event(
+                "analysis_cancel",
+                serde_json::json!({"id":job.measurement}),
+            );
             job.handle.cancel();
         }
     }
@@ -510,11 +513,18 @@ impl AnalysisScheduler {
                 .map(SharedId::of),
             dictionary: inputs.dictionary.as_ref().map(SharedId::of),
             revision: analysis.revision_excluding(&file.path),
-            editorconfig: if inputs.inspections.editorconfig_enabled { rustpy_settings::editorconfig::resolve_cached(&file.path) } else { Default::default() },
+            editorconfig: if inputs.inspections.editorconfig_enabled {
+                rustpy_settings::editorconfig::resolve_cached(&file.path)
+            } else {
+                Default::default()
+            },
         };
         if let Some(hit) = self.cache.get(&key) {
             self.cache_hits += 1;
-            crate::performance_trace::event("analysis_cache_hit", serde_json::json!({"hits":self.cache_hits}));
+            crate::performance_trace::event(
+                "analysis_cache_hit",
+                serde_json::json!({"hits":self.cache_hits}),
+            );
             self.cancel_obsolete(&file.path, version);
             return Request::Cached(hit);
         }
@@ -610,7 +620,8 @@ impl IdeApp {
     pub(super) fn analysis_inputs_for(&self, path: &Path) -> AnalysisInputs {
         let mut inputs = self.analysis_inputs();
         if let Some(project) = &self.project {
-            inputs.inspections.python_version = project.analysis.resolver.for_path(path).python_version;
+            inputs.inspections.python_version =
+                project.analysis.resolver.for_path(path).python_version;
         }
         inputs
     }
@@ -663,11 +674,48 @@ impl IdeApp {
             interpreter,
             installed,
             vulnerabilities,
-            schema_mappings:s.data_files.schemas.iter().filter(|mapping|mapping.enabled).map(|mapping|(mapping.pattern.clone(),mapping.schema.clone())).collect(),
-            template_directories:self.project.as_ref().map(|project|project.tree.template_dirs.iter().cloned().collect()).unwrap_or_default(),
-            static_directories:self.project.as_ref().map(|project|project.tree.model().frameworks.static_directories.iter().map(|path|if path.is_absolute(){path.clone()}else{project.root.join(path)}).collect()).unwrap_or_default(),
-            template_engine:self.project.as_ref().map(|project|project.tree.model().frameworks.template_engine).unwrap_or_default(),
-            template_data_language:self.project.as_ref().map(|project|project.tree.model().frameworks.template_data_language).unwrap_or_default(),
+            schema_mappings: s
+                .data_files
+                .schemas
+                .iter()
+                .filter(|mapping| mapping.enabled)
+                .map(|mapping| (mapping.pattern.clone(), mapping.schema.clone()))
+                .collect(),
+            template_directories: self
+                .project
+                .as_ref()
+                .map(|project| project.tree.template_dirs.iter().cloned().collect())
+                .unwrap_or_default(),
+            static_directories: self
+                .project
+                .as_ref()
+                .map(|project| {
+                    project
+                        .tree
+                        .model()
+                        .frameworks
+                        .static_directories
+                        .iter()
+                        .map(|path| {
+                            if path.is_absolute() {
+                                path.clone()
+                            } else {
+                                project.root.join(path)
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            template_engine: self
+                .project
+                .as_ref()
+                .map(|project| project.tree.model().frameworks.template_engine)
+                .unwrap_or_default(),
+            template_data_language: self
+                .project
+                .as_ref()
+                .map(|project| project.tree.model().frameworks.template_data_language)
+                .unwrap_or_default(),
             schemas: rustpy_analysis::inspections::framework_tools::SchemaSnapshot {
                 generation: schema_generation,
                 values: schema_values,
@@ -768,11 +816,17 @@ impl IdeApp {
             code_smells: s.inspections.code_smells,
             naming: s.inspections.naming,
             missing_docstrings: s.inspections.missing_docstrings,
-            python_version: self.project.as_ref().map(|project| {
-                self.active.and_then(|index| self.tabs.get(index)).and_then(|tab| tab.state.path.as_deref())
-                    .map(|path| project.analysis.resolver.for_path(path).python_version)
-                    .unwrap_or(project.analysis.resolver.python_version)
-            }).unwrap_or((3, 12)),
+            python_version: self
+                .project
+                .as_ref()
+                .map(|project| {
+                    self.active
+                        .and_then(|index| self.tabs.get(index))
+                        .and_then(|tab| tab.state.path.as_deref())
+                        .map(|path| project.analysis.resolver.for_path(path).python_version)
+                        .unwrap_or(project.analysis.resolver.python_version)
+                })
+                .unwrap_or((3, 12)),
             project_symbols: self.bg.project_symbols.clone(),
             probable_bugs: s.inspections.probable_bugs,
             ..InspectionOptions::default()
@@ -783,7 +837,9 @@ impl IdeApp {
             grammar: s.inspections.grammar
                 && super::grammar_policy::configured(&s.inspections).is_ok(),
             grammar_policy: super::grammar_policy::configured(&s.inspections).ok(),
-            dictionary: s.inspections.spelling.then(|| spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path()))),
+            dictionary: s.inspections.spelling.then(|| {
+                spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path()))
+            }),
             parameter_hints: s.editor.inlay_parameter_hints,
             type_hints: s.editor.inlay_type_hints,
             index: self.everywhere.index.clone(),
@@ -1256,12 +1312,10 @@ mod tests {
             "{:?}",
             direct.diagnostics
         );
-        assert!(
-            direct
-                .diagnostics
-                .iter()
-                .any(|d| d.message.contains("missing_name"))
-        );
+        assert!(direct
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("missing_name")));
         assert!(
             direct
                 .quick_fixes

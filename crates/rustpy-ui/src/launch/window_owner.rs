@@ -253,8 +253,10 @@ mod tests {
         let b = config.path().join("project-b");
         std::fs::create_dir(&a).unwrap();
         std::fs::create_dir(&b).unwrap();
-        let mut owner_a = WindowOwnerLifetime::accept(config.path(), &first, Some(&a), &admission).unwrap();
-        let mut owner_b = WindowOwnerLifetime::accept(config.path(), &second, Some(&b), &admission).unwrap();
+        let mut owner_a =
+            WindowOwnerLifetime::accept(config.path(), &first, Some(&a), &admission).unwrap();
+        let mut owner_b =
+            WindowOwnerLifetime::accept(config.path(), &second, Some(&b), &admission).unwrap();
         owner_a.sync(&first, Some(&a), &admission).unwrap();
         owner_b.sync(&second, Some(&b), &admission).unwrap();
         assert_ne!(first.window_id(), second.window_id());

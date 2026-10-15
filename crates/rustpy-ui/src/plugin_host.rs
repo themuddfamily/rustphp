@@ -137,17 +137,27 @@ pub fn reload() {
 
 /// Publish styles already validated by the capability host. No executable code
 /// runs under this global lock; disabling/updating plugins clears their styles.
-pub fn set_runtime_styles(id: &str, response: &rustpy_plugins::runtime::Response) -> Result<(), String> {
+pub fn set_runtime_styles(
+    id: &str,
+    response: &rustpy_plugins::runtime::Response,
+) -> Result<(), String> {
     let contributions = rustpy_plugins::runtime_styles(id, response)?;
     with_host(|_| ());
     let mut guard = HOST.write().map_err(|_| "Plugin host is unavailable")?;
     let host = guard.as_mut().ok_or("Plugin host is unavailable")?;
-    if !host.registry.plugins().iter().any(|plugin| plugin.id == id && plugin.is_active()) {
+    if !host
+        .registry
+        .plugins()
+        .iter()
+        .any(|plugin| plugin.id == id && plugin.is_active())
+    {
         return Err("Plugin is disabled or no longer valid".into());
     }
     host.runtime_styles.insert(id.into(), contributions);
     let mut merged = host.registry.contributions();
-    for contributions in host.runtime_styles.values() { merged.append(contributions); }
+    for contributions in host.runtime_styles.values() {
+        merged.append(contributions);
+    }
     host.contributions = Arc::new(merged);
     host.generation += 1;
     Ok(())
@@ -391,20 +401,46 @@ pub fn tool_command_line(tool: &ExternalTool) -> String {
 /// plugin tools in a submenu per group. Returns the clicked tool. Shows
 /// nothing when there are no tools.
 pub fn external_tools_menu(ui: &mut egui::Ui, user: &[ExternalTool]) -> Option<ExternalTool> {
-    let entries:Vec<_> = merge_external_tools(user,&contributions(),plugin_name).into_iter().filter(|entry|entry.tool.options.main_menu).collect();
-    if entries.is_empty(){return None;}
-    let mut picked=None;
-    ui.menu_button("External Tools",|ui|{
-        let mut groups:BTreeMap<String,Vec<&ToolEntry>>=BTreeMap::new();
-        for entry in &entries{groups.entry(entry.tool.group.trim().to_string()).or_default().push(entry);}
-        for(group,entries)in groups{
-            let mut draw=|ui:&mut egui::Ui|{for entry in &entries{
-                let hover=match &entry.plugin{Some(plugin)=>format!("{}\nFrom the plugin {plugin}",tool_command_line(&entry.tool)),None=>tool_command_line(&entry.tool)};
-                if ui.button(&entry.tool.name).on_hover_text(hover).clicked(){picked=Some(entry.tool.clone());ui.close();}
-            }};
-            if group.is_empty(){draw(ui);}else{ui.menu_button(group,draw);}
+    let entries: Vec<_> = merge_external_tools(user, &contributions(), plugin_name)
+        .into_iter()
+        .filter(|entry| entry.tool.options.main_menu)
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    let mut picked = None;
+    ui.menu_button("External Tools", |ui| {
+        let mut groups: BTreeMap<String, Vec<&ToolEntry>> = BTreeMap::new();
+        for entry in &entries {
+            groups
+                .entry(entry.tool.group.trim().to_string())
+                .or_default()
+                .push(entry);
         }
-    });picked
+        for (group, entries) in groups {
+            let mut draw = |ui: &mut egui::Ui| {
+                for entry in &entries {
+                    let hover = match &entry.plugin {
+                        Some(plugin) => format!(
+                            "{}\nFrom the plugin {plugin}",
+                            tool_command_line(&entry.tool)
+                        ),
+                        None => tool_command_line(&entry.tool),
+                    };
+                    if ui.button(&entry.tool.name).on_hover_text(hover).clicked() {
+                        picked = Some(entry.tool.clone());
+                        ui.close();
+                    }
+                }
+            };
+            if group.is_empty() {
+                draw(ui);
+            } else {
+                ui.menu_button(group, draw);
+            }
+        }
+    });
+    picked
 }
 
 // ----- file templates ----------------------------------------------------------

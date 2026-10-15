@@ -133,14 +133,23 @@ impl IdeApp {
     }
 
     pub(super) fn toggle_tool_window_floating_keyboard(&mut self, ctx: &egui::Context) {
-        if self.tool_window_action(Action::ToggleToolWindowFloating,ctx){return;}
+        if self.tool_window_action(Action::ToggleToolWindowFloating, ctx) {
+            return;
+        }
         if self.bottom.is_none() {
             self.set_status("Open a bottom tool window before changing its mode");
             return;
         }
         self.floating_bottom = !self.floating_bottom;
-        if let Some(tool)=self.bottom {
-            self.tool_mode(layout::ToolRef::Bottom(tool),if self.floating_bottom {rustpy_settings::tool_windows::Mode::Float}else{rustpy_settings::tool_windows::Mode::DockPinned});
+        if let Some(tool) = self.bottom {
+            self.tool_mode(
+                layout::ToolRef::Bottom(tool),
+                if self.floating_bottom {
+                    rustpy_settings::tool_windows::Mode::Float
+                } else {
+                    rustpy_settings::tool_windows::Mode::DockPinned
+                },
+            );
         }
         self.bottom_maximized = false;
         self.set_status(if self.floating_bottom {
@@ -152,7 +161,9 @@ impl IdeApp {
     }
 
     pub(super) fn toggle_tool_window_maximized_keyboard(&mut self, ctx: &egui::Context) {
-        if self.tool_window_action(Action::ToggleToolWindowMaximized,ctx){return;}
+        if self.tool_window_action(Action::ToggleToolWindowMaximized, ctx) {
+            return;
+        }
         if self.bottom.is_none() {
             self.set_status("Open a bottom tool window before changing its mode");
             return;

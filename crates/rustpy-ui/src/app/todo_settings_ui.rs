@@ -5,7 +5,10 @@ impl IdeApp {
         let before = self.settings.todo.clone();
         ui.heading("TODO patterns");
         ui.label("Regex patterns apply to selected lexical contexts; case and color belong to each pattern.");
-        ui.checkbox(&mut self.settings.todo.comments, "Show TODO in comments / prose");
+        ui.checkbox(
+            &mut self.settings.todo.comments,
+            "Show TODO in comments / prose",
+        );
         ui.checkbox(&mut self.settings.todo.strings, "Show TODO in strings");
         ui.checkbox(
             &mut self.settings.todo.multiline,

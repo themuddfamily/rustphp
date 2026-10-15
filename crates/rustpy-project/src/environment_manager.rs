@@ -220,14 +220,12 @@ pub fn plan(request: &Request) -> Result<Plan, String> {
             if request.install {
                 let mut install = command(
                     exe,
-                    vec![
-                        if request.root.join("Pipfile.lock").is_file() {
-                            "sync"
-                        } else {
-                            "install"
-                        }
-                        .into(),
-                    ],
+                    vec![if request.root.join("Pipfile.lock").is_file() {
+                        "sync"
+                    } else {
+                        "install"
+                    }
+                    .into()],
                 );
                 install
                     .env
@@ -567,11 +565,9 @@ mod tests {
             p.commands[0].args.last().unwrap(),
             "/project space/custom env"
         );
-        assert!(
-            p.commands[0]
-                .args
-                .contains(&"--system-site-packages".into())
-        );
+        assert!(p.commands[0]
+            .args
+            .contains(&"--system-site-packages".into()));
     }
     #[test]
     fn existing_and_system_never_install_or_create() {

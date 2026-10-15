@@ -101,7 +101,8 @@ impl IdeApp {
             return;
         };
         let text = self.tabs[i].state.doc.text();
-        let diff = SideBySide::new(&head.replace("\r\n", "\n"), &text).with_edit_target(path.clone(),text.clone());
+        let diff = SideBySide::new(&head.replace("\r\n", "\n"), &text)
+            .with_edit_target(path.clone(), text.clone());
         let title = self.tabs[i].state.title();
         self.dialog = Dialog::Diff(Box::new(DiffDialog {
             title: format!("Show Diff: {title}"),
@@ -215,12 +216,31 @@ impl IdeApp {
                         {
                             act = Some(Act::Rollback);
                         }
-                        if ui.small_button("Include hunk").clicked() {act=Some(Act::Include(true,false));}
-                        if ui.small_button("Exclude hunk").clicked() {act=Some(Act::Include(false,false));}
-                        if ui.small_button("Include line").clicked() {act=Some(Act::Include(true,true));}
-                        if ui.small_button("Exclude line").clicked() {act=Some(Act::Include(false,true));}
-                        if ui.small_button("Move to active changelist").clicked() {act=Some(Act::MoveToList(None));}
-                        ui.menu_button("Move to changelist",|ui|{for(index,list)in self.git_panel.commit_workspace.lists.iter().enumerate(){if ui.button(&list.name).clicked(){act=Some(Act::MoveToList(Some(index)));ui.close();}}});
+                        if ui.small_button("Include hunk").clicked() {
+                            act = Some(Act::Include(true, false));
+                        }
+                        if ui.small_button("Exclude hunk").clicked() {
+                            act = Some(Act::Include(false, false));
+                        }
+                        if ui.small_button("Include line").clicked() {
+                            act = Some(Act::Include(true, true));
+                        }
+                        if ui.small_button("Exclude line").clicked() {
+                            act = Some(Act::Include(false, true));
+                        }
+                        if ui.small_button("Move to active changelist").clicked() {
+                            act = Some(Act::MoveToList(None));
+                        }
+                        ui.menu_button("Move to changelist", |ui| {
+                            for (index, list) in
+                                self.git_panel.commit_workspace.lists.iter().enumerate()
+                            {
+                                if ui.button(&list.name).clicked() {
+                                    act = Some(Act::MoveToList(Some(index)));
+                                    ui.close();
+                                }
+                            }
+                        });
                         if ui.small_button("Show Diff").clicked() {
                             act = Some(Act::ShowDiff);
                         }
@@ -304,8 +324,17 @@ impl IdeApp {
                 self.move_to_change(i, changes[k].marker_line(line_count))
             }
             Some(Act::Rollback) => self.rollback_change(i, &change),
-            Some(Act::Include(include,single)) => self.commit_workspace_gutter(i,line,include,single),
-            Some(Act::MoveToList(target)) => {if let Some(target)=target.filter(|index|*index<self.git_panel.commit_workspace.lists.len()){self.git_panel.commit_workspace.active=target;}self.commit_workspace_move_gutter(i);},
+            Some(Act::Include(include, single)) => {
+                self.commit_workspace_gutter(i, line, include, single)
+            }
+            Some(Act::MoveToList(target)) => {
+                if let Some(target) =
+                    target.filter(|index| *index < self.git_panel.commit_workspace.lists.len())
+                {
+                    self.git_panel.commit_workspace.active = target;
+                }
+                self.commit_workspace_move_gutter(i);
+            }
             Some(Act::ShowDiff) => {
                 self.tabs[i].view.change_popup = None;
                 self.show_diff_with_head();

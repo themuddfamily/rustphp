@@ -115,18 +115,24 @@ impl ModuleResolver {
     /// interpreter paths, language levels and import caches.
     pub fn with_module(mut self, root: PathBuf, resolver: ModuleResolver) -> Self {
         self.scoped.push((root, Box::new(resolver)));
-        self.scoped.sort_by_key(|(root, _)| std::cmp::Reverse(root.components().count()));
+        self.scoped
+            .sort_by_key(|(root, _)| std::cmp::Reverse(root.components().count()));
         self
     }
 
     pub fn module_root_for(&self, path: &Path) -> Option<&Path> {
-        self.scoped.iter().find(|(root, _)| path.starts_with(root))
+        self.scoped
+            .iter()
+            .find(|(root, _)| path.starts_with(root))
             .map(|(root, resolver)| resolver.module_root_for(path).unwrap_or(root.as_path()))
     }
 
     pub fn for_path(&self, path: &Path) -> &ModuleResolver {
-        self.scoped.iter().find(|(root, _)| path.starts_with(root))
-            .map(|(_, resolver)| resolver.for_path(path)).unwrap_or(self)
+        self.scoped
+            .iter()
+            .find(|(root, _)| path.starts_with(root))
+            .map(|(_, resolver)| resolver.for_path(path))
+            .unwrap_or(self)
     }
 
     /// Captures resolution answers for the owned source catalogue. Frozen
@@ -148,7 +154,10 @@ impl ModuleResolver {
         let mut answers = self.cache.read().clone();
         let catalogue: Vec<_> = catalogue.collect();
         for (root, resolver) in &self.scoped {
-            frozen.scoped.push((root.clone(), Box::new(resolver.frozen_catalogue(catalogue.iter().cloned(), token)?)));
+            frozen.scoped.push((
+                root.clone(),
+                Box::new(resolver.frozen_catalogue(catalogue.iter().cloned(), token)?),
+            ));
         }
         let paths: std::collections::HashSet<_> =
             catalogue.iter().map(|(_, path)| path.clone()).collect();
@@ -184,9 +193,12 @@ impl ModuleResolver {
     }
 
     pub(crate) fn snapshot_complete(&self) -> bool {
-        self.scoped.iter().all(|(_, resolver)| resolver.snapshot_complete()) && !self
-            .missing_dependency
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.scoped
+            .iter()
+            .all(|(_, resolver)| resolver.snapshot_complete())
+            && !self
+                .missing_dependency
+                .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Attach user-provided Python Stubs libraries. Roots contain normal module
@@ -268,7 +280,9 @@ impl ModuleResolver {
         }
         self.cache.write().clear();
         self.binaries.write().clear();
-        for (_, resolver) in &self.scoped { resolver.invalidate(); }
+        for (_, resolver) in &self.scoped {
+            resolver.invalidate();
+        }
     }
 
     /// Captured provider answer, without treating a known absence as a missing

@@ -770,23 +770,60 @@ mod tests {
 
     #[test]
     fn dialog_exposes_hierarchy_scope_and_related_name_choices_without_editing_source() {
-        let root=tempfile::tempdir().unwrap();let path=root.path().join("main.py");
-        let source="class Base:\n    def run(self): pass\nclass Child(Base):\n    def run(self): pass\n";
-        std::fs::write(&path,source).unwrap();let mut settings=Settings::default();settings.trust_project(root.path());
-        let mut app=IdeApp::new(settings,Some(root.path().to_owned()));app.open_file(&path);
-        let index=app.active.unwrap();app.tabs[index].state.set_carets(vec![crate::editor::Caret::at(TextSize::new(source.find("run(self)").unwrap() as u32))]);
-        app.open_rename(true,None);
-        let Dialog::Rename(state)=std::mem::replace(&mut app.dialog,Dialog::None) else {panic!("missing Rename dialog")};
-        assert!(state.hierarchy_count>0);assert!(state.family.search_references);assert!(!state.family.text_files);
-        assert_eq!(state.scope,ScopeSelection::Predefined(PredefinedScope::AllPlaces));
-        let mut state=Some(state);let context=egui::Context::default();crate::theme::install_fonts(&context);
-        let output=context.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1400.0,1200.0))),..Default::default()},|context|{if let Some(state)=state.take(){app.rename_dialog(context,state);}});
-        for label in ["Search for references","Base and overriding declarations","Rename related test names and test files","Rename similarly named variables of this class"] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("main.py");
+        let source =
+            "class Base:\n    def run(self): pass\nclass Child(Base):\n    def run(self): pass\n";
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                source.find("run(self)").unwrap() as u32,
+            ))]);
+        app.open_rename(true, None);
+        let Dialog::Rename(state) = std::mem::replace(&mut app.dialog, Dialog::None) else {
+            panic!("missing Rename dialog")
+        };
+        assert!(state.hierarchy_count > 0);
+        assert!(state.family.search_references);
+        assert!(!state.family.text_files);
+        assert_eq!(
+            state.scope,
+            ScopeSelection::Predefined(PredefinedScope::AllPlaces)
+        );
+        let mut state = Some(state);
+        let context = egui::Context::default();
+        crate::theme::install_fonts(&context);
+        let output = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |context| {
+                if let Some(state) = state.take() {
+                    app.rename_dialog(context, state);
+                }
+            },
+        );
+        for label in [
+            "Search for references",
+            "Base and overriding declarations",
+            "Rename related test names and test files",
+            "Rename similarly named variables of this class",
+        ] {
             assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains(label))),"{label}");
         }
-        output.drop_without_applying_deltas();assert_eq!(app.tabs[index].state.doc.text(),source);
+        output.drop_without_applying_deltas();
+        assert_eq!(app.tabs[index].state.doc.text(), source);
     }
-
 
     #[test]
     fn edits_are_grouped_and_checked_before_anything_changes() {
@@ -872,11 +909,9 @@ mod tests {
         let edits = vec![(r(17), "go".to_string()), (r(21), "go".to_string())];
         assert_eq!(check_closed_file(&path, &edits, "run"), Ok(()));
         // Changed since the usages were found, or gone: nothing is renamed.
-        assert!(
-            check_closed_file(&path, &edits, "jog")
-                .unwrap_err()
-                .contains("changed since the usages were found: nothing was renamed")
-        );
+        assert!(check_closed_file(&path, &edits, "jog")
+            .unwrap_err()
+            .contains("changed since the usages were found: nothing was renamed"));
         assert!(
             check_closed_file(&dir.path().join("gone.py"), &edits, "run")
                 .unwrap_err()

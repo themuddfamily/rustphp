@@ -366,7 +366,11 @@ impl IdeApp {
             .as_ref()
             .is_some_and(|p| p.root == service.root)
         {
-            if let Err(error)=rustpy_settings::dialogs::load_project(&service.root,&mut self.settings){self.set_status(format!("Project preferences: {error}"));}
+            if let Err(error) =
+                rustpy_settings::dialogs::load_project(&service.root, &mut self.settings)
+            {
+                self.set_status(format!("Project preferences: {error}"));
+            }
             if let Some(p) = &mut self.project {
                 p.tree.invalidate_all();
             }

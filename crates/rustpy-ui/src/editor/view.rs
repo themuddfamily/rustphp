@@ -30,7 +30,7 @@ type ColorCache = (
 
 /// Per-tab view state that is not part of the document model.
 pub struct EditorView {
-    ime:super::ime::Composition,
+    ime: super::ime::Composition,
     pub review_comments: Vec<super::review_comments::Marker>,
     pub scientific_cell_separators: bool,
     pub clipboard_payload: Option<super::commands::clipboard_payload::ClipboardPayload>,
@@ -116,7 +116,9 @@ struct DocAnchor {
 }
 
 impl EditorView {
-    pub fn ime_composing(&self)->bool{self.ime.composing()}
+    pub fn ime_composing(&self) -> bool {
+        self.ime.composing()
+    }
 
     /// Keyboard equivalent of the painted color tooltip, using only the current
     /// View cache. Eight colors per page keeps long declaration lines bounded.
@@ -173,7 +175,7 @@ impl EditorView {
             smooth_scrolling: None,
             wheel_gesture: Default::default(),
             clipboard_payload: None,
-            ime:Default::default(),
+            ime: Default::default(),
             blink: super::caret::BlinkState::default(),
             method_cache: None,
             color_cache: None,
@@ -254,9 +256,9 @@ impl EditorView {
     }
 
     pub fn request_scroll_line(&mut self, state: &EditorState, line: u32) {
-        self.pending_scroll_line=Some(line);
-        self.session_restore_guard=Some((state.doc.version(),state.primary_position()));
-        self.doc_anchor=None;
+        self.pending_scroll_line = Some(line);
+        self.session_restore_guard = Some((state.doc.version(), state.primary_position()));
+        self.doc_anchor = None;
     }
 
     /// Preserve the viewport when the same editor moves to another ScrollArea.
@@ -324,7 +326,7 @@ pub struct GutterMarker {
     pub has_implementations: bool,
 }
 
-#[derive(Clone,Copy)]
+#[derive(Clone, Copy)]
 pub struct ViewConfig<'a> {
     pub gutter_markers: &'a [GutterMarker],
     pub gutter_quick_fixes: &'a [TextSize],
@@ -544,7 +546,7 @@ fn paint_breakpoint(painter: &egui::Painter, c: Pos2, glyph: BpGlyph, gutter_bg:
 }
 
 struct LineLayout {
-    visual:Option<super::unicode_view::VisualMap>,
+    visual: Option<super::unicode_view::VisualMap>,
     line: usize,
     galley: Arc<Galley>,
     origin: Pos2,
@@ -561,15 +563,27 @@ pub fn show(
     view: &mut EditorView,
     cfg: &ViewConfig,
 ) -> Vec<ViewEvent> {
-    let mut reader_settings=std::borrow::Cow::Borrowed(cfg.settings);
-    if super::doc_render::reader_mode(state){let settings=reader_settings.to_mut();settings.show_line_numbers &= settings.reader_mode.show_line_numbers;settings.show_inlay_hints &= settings.reader_mode.show_inlay_hints;}
-    let mut configured=*cfg;
-    configured.settings=&reader_settings;
-    if !super::preferences::gutter_visible(cfg.settings,"run"){configured.run_lines=&[];}
-    if !super::preferences::gutter_visible(cfg.settings,"breakpoints"){configured.breakpoints=&[];}
-    if !super::preferences::gutter_visible(cfg.settings,"vcs"){configured.line_changes=&[];}
-    if !super::preferences::gutter_visible(cfg.settings,"bookmarks"){configured.bookmarks=&[];}
-    let cfg=&configured;
+    let mut reader_settings = std::borrow::Cow::Borrowed(cfg.settings);
+    if super::doc_render::reader_mode(state) {
+        let settings = reader_settings.to_mut();
+        settings.show_line_numbers &= settings.reader_mode.show_line_numbers;
+        settings.show_inlay_hints &= settings.reader_mode.show_inlay_hints;
+    }
+    let mut configured = *cfg;
+    configured.settings = &reader_settings;
+    if !super::preferences::gutter_visible(cfg.settings, "run") {
+        configured.run_lines = &[];
+    }
+    if !super::preferences::gutter_visible(cfg.settings, "breakpoints") {
+        configured.breakpoints = &[];
+    }
+    if !super::preferences::gutter_visible(cfg.settings, "vcs") {
+        configured.line_changes = &[];
+    }
+    if !super::preferences::gutter_visible(cfg.settings, "bookmarks") {
+        configured.bookmarks = &[];
+    }
+    let cfg = &configured;
     let virtual_enabled = cfg.settings.allow_caret_after_end_of_line
         || (cfg
             .settings
@@ -598,8 +612,15 @@ pub fn show(
         view.gutter_press_owned = false;
     }
     let font_size = cfg.font_size;
-    let reader_ligatures=super::doc_render::reader_mode(state)&&cfg.settings.reader_mode.ligatures;
-    let mono_family=|bold,italic| if reader_ligatures {crate::fonts::reader_family(bold,italic)}else{crate::theme::mono_family(bold,italic)};
+    let reader_ligatures =
+        super::doc_render::reader_mode(state) && cfg.settings.reader_mode.ligatures;
+    let mono_family = |bold, italic| {
+        if reader_ligatures {
+            crate::fonts::reader_family(bold, italic)
+        } else {
+            crate::theme::mono_family(bold, italic)
+        }
+    };
     let font_id = FontId::new(font_size, mono_family(false, false));
     let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font_id, 'M'), f.row_height(&font_id)));
     // Rendered documentation comments and reader mode follow the settings.
@@ -624,7 +645,9 @@ pub fn show(
     } else {
         Vec::new()
     };
-    let colors = if cfg.settings.show_css_color_preview && super::preferences::gutter_visible(cfg.settings,"colors") {
+    let colors = if cfg.settings.show_css_color_preview
+        && super::preferences::gutter_visible(cfg.settings, "colors")
+    {
         let identity = state.doc.identity();
         let version = state.doc.version();
         let language = state.language;
@@ -721,7 +744,14 @@ pub fn show(
         super::doc_render::hidden_comment_lines(state).into_iter(),
     );
     let avail_pre = ui.available_rect_before_wrap();
-    let soft_wrap = cfg.settings.soft_wrap && rustpy_settings::editor_pages::matches(&cfg.settings.preferences.soft_wrap_masks,state.path.as_deref().unwrap_or(std::path::Path::new("untitled")));
+    let soft_wrap = cfg.settings.soft_wrap
+        && rustpy_settings::editor_pages::matches(
+            &cfg.settings.preferences.soft_wrap_masks,
+            state
+                .path
+                .as_deref()
+                .unwrap_or(std::path::Path::new("untitled")),
+        );
     let wrap_cols = if soft_wrap {
         (((avail_pre.width() - gutter_w - 12.0) / char_w).floor() as usize).max(20)
     } else {
@@ -737,8 +767,10 @@ pub fn show(
         .code_vision
         .map(|display| display.merged_hints(state))
         .unwrap_or_else(|| state.inlay_hints.clone());
-    if !cfg.settings.show_inlay_hints {all_hints.clear();}
-    super::preferences::filter_hints(state,&mut all_hints);
+    if !cfg.settings.show_inlay_hints {
+        all_hints.clear();
+    }
+    super::preferences::filter_hints(state, &mut all_hints);
     if view.wrap_hints != all_hints {
         view.wrap_cache = None;
         view.wrap_hints.clone_from(&all_hints);
@@ -798,7 +830,15 @@ pub fn show(
     };
     let (mut rows, mut row_sub, mut line_to_row) =
         build_rows(line_count, &hidden, rows_per_line.as_deref());
-    let inheritor_lines:Vec<_>=if cfg.settings.preferences.code_vision_inheritors{cfg.gutter_markers.iter().filter(|marker|marker.has_implementations&&marker.offset<=state.doc.len()).map(|marker|state.doc.line_of(marker.offset)).collect()}else{Vec::new()};
+    let inheritor_lines: Vec<_> = if cfg.settings.preferences.code_vision_inheritors {
+        cfg.gutter_markers
+            .iter()
+            .filter(|marker| marker.has_implementations && marker.offset <= state.doc.len())
+            .map(|marker| state.doc.line_of(marker.offset))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let vision_rows = super::code_vision_view::reserve_rows_with_extra(
         state,
         cfg.code_vision,
@@ -917,7 +957,7 @@ pub fn show(
     let bg = rgb(cfg.scheme.editor.background);
     let avail = ui.available_rect_before_wrap();
     ui.painter().rect_filled(avail, 0.0, bg);
-    crate::appearance_assets::paint(ui.ctx(),ui.painter(),avail,true);
+    crate::appearance_assets::paint(ui.ctx(), ui.painter(), avail, true);
 
     // Approximate content width from the longest *visible-ish* line later; use
     // a generous estimate so horizontal scrolling works.
@@ -972,7 +1012,7 @@ pub fn show(
         });
     // A changed preference cancels any previous scroll-to animation while
     // retaining this view's actual offset. Other views have independent state.
-    let smooth_scrolling=cfg.settings.smooth_scrolling&&!crate::a11y::reduced_motion();
+    let smooth_scrolling = cfg.settings.smooth_scrolling && !crate::a11y::reduced_motion();
     if view.smooth_scrolling != Some(smooth_scrolling) {
         let id = ui.make_persistent_id(egui::IdSalt::new(view.id.with("scroll")));
         if let Some(previous) = egui::scroll_area::State::load(ui.ctx(), id) {
@@ -988,20 +1028,37 @@ pub fn show(
     let options = ui.ctx().options(|options| options.input_options);
     // A configured wheel shortcut owns the vertical gesture before ScrollArea
     // consumes it; another editor or a tool under the pointer keeps its input.
-    let keymap_wheel_actions = if cfg.keyboard && ui.memory(|m| m.has_focus(view.id)) && ui.rect_contains_pointer(avail) {
-        ui.input(|input| input.events.iter().find_map(|event| match event {
-            egui::Event::MouseWheel {delta,modifiers,..} if delta.y != 0.0 => {
-                let actions = cfg.keymap.mouse_candidates(if delta.y > 0.0 { "WheelUp" } else { "WheelDown" },*modifiers);
-                (!actions.is_empty()).then_some(actions)
-            }
-            _ => None,
-        })).unwrap_or_default()
-    } else { Vec::new() };
+    let keymap_wheel_actions =
+        if cfg.keyboard && ui.memory(|m| m.has_focus(view.id)) && ui.rect_contains_pointer(avail) {
+            ui.input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::MouseWheel {
+                        delta, modifiers, ..
+                    } if delta.y != 0.0 => {
+                        let actions = cfg.keymap.mouse_candidates(
+                            if delta.y > 0.0 {
+                                "WheelUp"
+                            } else {
+                                "WheelDown"
+                            },
+                            *modifiers,
+                        );
+                        (!actions.is_empty()).then_some(actions)
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
     if !keymap_wheel_actions.is_empty() {
         ui.input_mut(|input| {
             input.raw_scroll_delta.y = 0.0;
             input.smooth_scroll_delta.y = 0.0;
-            input.events.retain(|event| !matches!(event,egui::Event::MouseWheel {delta,..} if delta.y != 0.0));
+            input.events.retain(
+                |event| !matches!(event,egui::Event::MouseWheel {delta,..} if delta.y != 0.0),
+            );
         });
     }
     let immediate = ui.input(|input| {
@@ -3244,8 +3301,14 @@ fn compute_rows_per_line(
             hj += 1;
         }
         let width = super::soft_wrap::line_width(&text, hint_chars, tab_size);
-        let indent=if state.preferences.soft_wrap_indent {super::soft_wrap::continuation_indent(&text,cols,tab_size)}else{0};
-        out.push(super::soft_wrap::rows_for_width(width, cols.saturating_sub(indent).max(1)) as u32);
+        let indent = if state.preferences.soft_wrap_indent {
+            super::soft_wrap::continuation_indent(&text, cols, tab_size)
+        } else {
+            0
+        };
+        out.push(
+            super::soft_wrap::rows_for_width(width, cols.saturating_sub(indent).max(1)) as u32,
+        );
     }
     out
 }
@@ -3277,7 +3340,22 @@ fn paint_text_range(
             continue;
         };
         let text = state.doc.line_text(line);
-        if ll.visual.is_some(){let begin=if line==start.line as usize{start.column as usize}else{0};let finish=if line==end.line as usize{end.column as usize}else{text.chars().count()};for rect in visual_source_rects(ll,&text,begin,finish,tab_size){painter.rect_filled(rect.translate(ll.origin.to_vec2()),2.0,color);}continue;}
+        if ll.visual.is_some() {
+            let begin = if line == start.line as usize {
+                start.column as usize
+            } else {
+                0
+            };
+            let finish = if line == end.line as usize {
+                end.column as usize
+            } else {
+                text.chars().count()
+            };
+            for rect in visual_source_rects(ll, &text, begin, finish, tab_size) {
+                painter.rect_filled(rect.translate(ll.origin.to_vec2()), 2.0, color);
+            }
+            continue;
+        }
         let p0 = if line == start.line as usize {
             pos_of_col(ll, &text, start.column as usize, tab_size)
         } else {
@@ -3508,7 +3586,11 @@ fn caret_pos_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) ->
 
 /// Galley character index of source column `col` (tabs expanded, inlay hints before it).
 fn logical_display_col_of(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> usize {
-    if let Some(map)=&ll.map{return map.partition_point(|source|*source<col).min(map.len().saturating_sub(1));}
+    if let Some(map) = &ll.map {
+        return map
+            .partition_point(|source| *source < col)
+            .min(map.len().saturating_sub(1));
+    }
     let mut display_col = 0usize;
     let mut vis = 0usize;
     for c in text.chars().take(col) {

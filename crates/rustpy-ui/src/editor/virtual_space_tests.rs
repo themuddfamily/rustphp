@@ -175,7 +175,7 @@ fn sticky_horizontal_navigation_without_virtual_space_never_collapses_existing_s
 fn wrapped_vertical_navigation_preserves_last_row_virtual_column_and_sticky_anchor() {
     let mut state = editor("abcdef\nx");
     state.soft_wrap = Some(crate::editor::soft_wrap::SoftWrap {
-            original_indent: false,
+        original_indent: false,
         cols: 4,
         tab_size: 4,
     });

@@ -10,11 +10,16 @@ impl IdeApp {
     pub(super) fn python_console_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             for (index, name) in self.py_console.names().iter().enumerate() {
-                if ui.selectable_label(index == self.py_console.active(), name).clicked() {
+                if ui
+                    .selectable_label(index == self.py_console.active(), name)
+                    .clicked()
+                {
                     self.py_console.select(index);
                 }
             }
-            if ui.button("+ Console").clicked() { self.py_console.add("Console"); }
+            if ui.button("+ Console").clicked() {
+                self.py_console.add("Console");
+            }
             if ui.button("Django shell").clicked() {
                 self.framework_shell(true);
             }
@@ -24,14 +29,25 @@ impl IdeApp {
             if ui.button("Run above").clicked() {
                 if let Some(index) = self.active.filter(|&i| i < self.tabs.len()) {
                     let text = self.tabs[index].state.doc.text();
-                    let line = self.tabs[index].state.doc.line_of(self.tabs[index].state.primary().head());
-                    if let Some(cell) = console_code::cell_at(&text,line) {
-                        let code = text.lines().take(cell.marker.unwrap_or(0)).collect::<Vec<_>>().join("\n");
-                        if !code.trim().is_empty() && self.console_for_editor_code() { self.py_console.execute_fragment(&code); }
+                    let line = self.tabs[index]
+                        .state
+                        .doc
+                        .line_of(self.tabs[index].state.primary().head());
+                    if let Some(cell) = console_code::cell_at(&text, line) {
+                        let code = text
+                            .lines()
+                            .take(cell.marker.unwrap_or(0))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if !code.trim().is_empty() && self.console_for_editor_code() {
+                            self.py_console.execute_fragment(&code);
+                        }
                     }
                 }
             }
-            if ui.button("Close console").clicked() { self.py_console.close_active(); }
+            if ui.button("Close console").clicked() {
+                self.py_console.close_active();
+            }
         });
     }
     pub(super) fn consume_python_console_requests(&mut self) {
@@ -85,7 +101,10 @@ impl IdeApp {
                     self.debug = Some(session);
                     self.bottom = Some(BottomTool::Debug);
                 }
-                Err(error) => {self.py_console.scientific_debug_code=None;self.set_status(format!("Console debugger: {error}"));},
+                Err(error) => {
+                    self.py_console.scientific_debug_code = None;
+                    self.set_status(format!("Console debugger: {error}"));
+                }
             }
         }
     }
@@ -95,8 +114,12 @@ impl IdeApp {
     /// source roots. Returns whether the console runs; never starts in safe mode.
     pub(super) fn ensure_py_console(&mut self) -> bool {
         let project_safe_mode = self.project_safe_mode();
-        if project_safe_mode { return false; }
-        if self.py_console.is_running() { return true; }
+        if project_safe_mode {
+            return false;
+        }
+        if self.py_console.is_running() {
+            return true;
+        }
         let project_root = self
             .project
             .as_ref()
@@ -112,7 +135,12 @@ impl IdeApp {
             .map(|i| i.path.clone())
             .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
         let mut env = crate::terminal_panel::venv_env(interpreter);
-        if let Some(project)=&self.project{let facet=project.tree.model().frameworks;if facet.enabled(&project.root){env.extend(facet.environment(&project.root));}}
+        if let Some(project) = &self.project {
+            let facet = project.tree.model().frameworks;
+            if facet.enabled(&project.root) {
+                env.extend(facet.environment(&project.root));
+            }
+        }
         let pythonpath = self
             .pythonpath_for(&RunConfig {
                 add_content_roots: prefs.add_content_roots,
@@ -129,7 +157,10 @@ impl IdeApp {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
-        self.py_console.configure_scientific_capture(self.settings.scientific.show_plots,self.settings.scientific.capture_interactive);
+        self.py_console.configure_scientific_capture(
+            self.settings.scientific.show_plots,
+            self.settings.scientific.capture_interactive,
+        );
         self.py_console.configure(&prefs);
         self.py_console.start(&python, &cwd, &env, &project_root);
         self.py_console.is_running()
@@ -315,7 +346,10 @@ impl IdeApp {
             let mut preferences = self.settings.python_console.clone();
             preferences.add_content_roots = cfg.add_content_roots;
             preferences.add_source_roots = cfg.add_source_roots;
-            self.py_console.configure_scientific_capture(self.settings.scientific.show_plots,self.settings.scientific.capture_interactive);
+            self.py_console.configure_scientific_capture(
+                self.settings.scientific.show_plots,
+                self.settings.scientific.capture_interactive,
+            );
             self.py_console.configure(&preferences);
             let environment = cfg
                 .env

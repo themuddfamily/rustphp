@@ -479,7 +479,9 @@ impl IdeApp {
         self.other_vcs_workspace.queue.push_back(request);
     }
     fn start_provider_request(&mut self, request: Request) {
-        if self.project_safe_mode() { return; }
+        if self.project_safe_mode() {
+            return;
+        }
         let mut history = None;
         if self.vcs_workspace.mappings.providers.get(&request.root) != Some(&request.provider) {
             self.set_status("The queued provider root is no longer mapped");

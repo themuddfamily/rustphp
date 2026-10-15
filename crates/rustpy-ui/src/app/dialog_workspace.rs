@@ -347,7 +347,8 @@ impl IdeApp {
     }
     pub(super) fn validate_dialog_settings(&mut self) -> Result<(), String> {
         if let Some(path) = &self.settings.default_project_directory {
-            self.settings.default_project_directory = Some(rustpy_settings::project_directory::validate(path)?);
+            self.settings.default_project_directory =
+                Some(rustpy_settings::project_directory::validate(path)?);
         }
         for (label, value) in [
             ("Editor font size", self.settings.editor.font_size),

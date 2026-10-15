@@ -340,7 +340,9 @@ impl IdeApp {
                 ""
             }
         );
-        if let Some(project)=&self.project{self.diagram_panel.project_context(&project.root);}
+        if let Some(project) = &self.project {
+            self.diagram_panel.project_context(&project.root);
+        }
         self.diagram_panel.set(title, classes);
         self.diagram_panel.capture_sources(&analysis);
         self.diagram_panel.dependencies = dependencies;

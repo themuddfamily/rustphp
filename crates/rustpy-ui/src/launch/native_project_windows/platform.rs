@@ -2,7 +2,7 @@
 //! Tool windows, detached editors and windows from other processes are excluded.
 #[cfg(target_os = "macos")]
 pub(super) fn merge(ctx: &egui::Context, projects: &[egui::ViewportId]) -> Result<(), String> {
-    use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject, sel};
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject, sel, MainThreadMarker};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     if MainThreadMarker::new().is_none() {
         return Err("Project window tab groups require the native main thread".into());
@@ -72,7 +72,7 @@ pub(super) fn merge(ctx: &egui::Context, projects: &[egui::ViewportId]) -> Resul
 /// automatic tabs of an unrelated editor/tool window in this process.
 #[cfg(target_os = "macos")]
 pub(super) fn prepare(ctx: &egui::Context, viewport: egui::ViewportId) -> Result<(), String> {
-    use objc2::{MainThreadMarker, msg_send, runtime::AnyObject};
+    use objc2::{msg_send, runtime::AnyObject, MainThreadMarker};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     if MainThreadMarker::new().is_none() {
         return Err("Project window preparation requires the native main thread".into());

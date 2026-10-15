@@ -234,7 +234,11 @@ impl PackagesPanel {
 
     /// Installs `spec` (`name` or `name==version`) in the background; the
     /// error message when pip cannot be started.
-    pub fn upgrade_from_editor(&mut self,name:&str)->Option<String>{self.project_operation(rustpy_packages::project::Operation::Upgrade(vec![name.into()]))}
+    pub fn upgrade_from_editor(&mut self, name: &str) -> Option<String> {
+        self.project_operation(rustpy_packages::project::Operation::Upgrade(vec![
+            name.into()
+        ]))
+    }
     pub fn install(&mut self, spec: &str) -> Option<String> {
         if self.project_root.is_some() {
             return self.project_operation(rustpy_packages::project::Operation::Install(vec![

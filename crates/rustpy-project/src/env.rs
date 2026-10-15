@@ -19,20 +19,40 @@ pub fn pythonpath_for(
     inherited_pythonpath: Option<&str>,
 ) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    let included = |path: &Path| !model.excluded.iter().any(|excluded| path.starts_with(excluded));
+    let included = |path: &Path| {
+        !model
+            .excluded
+            .iter()
+            .any(|excluded| path.starts_with(excluded))
+    };
     if add_content_roots {
-        if included(root) { parts.push(root.display().to_string()); }
-        parts.extend(model.content_roots.iter().filter(|path| included(path)).map(|r| r.display().to_string()));
+        if included(root) {
+            parts.push(root.display().to_string());
+        }
+        parts.extend(
+            model
+                .content_roots
+                .iter()
+                .filter(|path| included(path))
+                .map(|r| r.display().to_string()),
+        );
     }
     if add_source_roots {
         let mut roots: Vec<&PathBuf> = model.source_roots.iter().chain(&model.test_roots).collect();
         roots.sort();
-        parts.extend(roots.into_iter().filter(|path| included(path)).map(|r| r.display().to_string()));
+        parts.extend(
+            roots
+                .into_iter()
+                .filter(|path| included(path))
+                .map(|r| r.display().to_string()),
+        );
         for namespace in &model.namespace_packages {
             if included(namespace) {
                 if let Some(parent) = namespace.parent() {
                     let value = parent.display().to_string();
-                    if !parts.contains(&value) { parts.push(value); }
+                    if !parts.contains(&value) {
+                        parts.push(value);
+                    }
                 }
             }
         }
@@ -131,16 +151,12 @@ mod manager_environment_tests {
             kind: "Conda".into(),
         };
         let environment = terminal_env(true, Some(&interpreter), "/existing/bin");
-        assert!(
-            environment
-                .iter()
-                .any(|(key, value)| key == "CONDA_PREFIX" && value == "/envs/base")
-        );
-        assert!(
-            environment
-                .iter()
-                .any(|(key, value)| key == "PATH" && value.ends_with("/existing/bin"))
-        );
+        assert!(environment
+            .iter()
+            .any(|(key, value)| key == "CONDA_PREFIX" && value == "/envs/base"));
+        assert!(environment
+            .iter()
+            .any(|(key, value)| key == "PATH" && value.ends_with("/existing/bin")));
         assert!(!environment.iter().any(|(key, _)| key == "VIRTUAL_ENV"));
         assert!(terminal_env(false, Some(&interpreter), "/existing/bin").is_empty());
     }

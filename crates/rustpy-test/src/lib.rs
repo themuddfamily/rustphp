@@ -28,29 +28,28 @@
 mod behave;
 mod discover;
 pub mod integration;
-pub use integration::{PytestConfiguration, is_test_file_in, tox_environment_plans};
+pub use integration::{is_test_file_in, tox_environment_plans, PytestConfiguration};
 pub mod related;
 mod runner;
 mod trial;
 
 pub use behave::{
-    BehaveIndex, behave_args, behave_feature_id, behave_targets, discover_feature_file_in,
-    discover_features, is_feature_file, parse_behave_json, parse_behave_report,
-    project_uses_behave,
+    behave_args, behave_feature_id, behave_targets, discover_feature_file_in, discover_features,
+    is_feature_file, parse_behave_json, parse_behave_report, project_uses_behave, BehaveIndex,
 };
 pub use discover::{
-    TestItem, TestKind, discover_file, discover_file_in, discover_parsed_in, discover_project,
-    is_test_file, node_id_to_unittest_name,
+    discover_file, discover_file_in, discover_parsed_in, discover_project, is_test_file,
+    node_id_to_unittest_name, TestItem, TestKind,
 };
 pub use runner::{
-    Framework, Outcome, Summary, TestEvent, TestMetadata, TestResult, TestRun, TestRunOptions,
     behave_available, configured_framework, detect_framework, detect_framework_for,
     parse_failure_location, project_uses_pytest, project_uses_trial, provision_reporter,
-    pytest_available, trial_available,
+    pytest_available, trial_available, Framework, Outcome, Summary, TestEvent, TestMetadata,
+    TestResult, TestRun, TestRunOptions,
 };
 pub use trial::{
-    TRIAL_REPORTER, TrialIds, TrialParser, file_uses_trial, parse_trial_output, trial_args,
-    trial_module_name,
+    file_uses_trial, parse_trial_output, trial_args, trial_module_name, TrialIds, TrialParser,
+    TRIAL_REPORTER,
 };
 
 mod debug_events;

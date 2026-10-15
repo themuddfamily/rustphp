@@ -27,16 +27,16 @@ pub struct PythonConsole {
     semantic_key: Option<(String, u64, usize)>,
     semantic_diagnostics: Vec<rustpy_core::Diagnostic>,
     pub plots_requested: bool,
-    scientific_plot_events:Vec<(String,String)>,
-    scientific_capture:bool,
-    scientific_interactive:bool,
+    scientific_plot_events: Vec<(String, String)>,
+    scientific_capture: bool,
+    scientific_interactive: bool,
     preferences: rustpy_settings::python_console::PythonConsoleSettings,
-    output_preferences:rustpy_settings::run_console::Settings,
+    output_preferences: rustpy_settings::run_console::Settings,
     pub settings_requested: bool,
     pub print_requested: Option<String>,
     pub navigate_request: Option<(PathBuf, usize)>,
     pub debugger_endpoint: Option<(String, u16)>,
-    pub scientific_debug_code:Option<String>,
+    pub scientific_debug_code: Option<String>,
     history_popup: bool,
     show_queue: bool,
     scroll_end: bool,
@@ -86,20 +86,20 @@ impl Default for PythonConsole {
         Self {
             session: None,
             preferences: Default::default(),
-            output_preferences:Default::default(),
+            output_preferences: Default::default(),
             successful_code: VecDeque::new(),
             pending_source: HashMap::new(),
             semantic_key: None,
             semantic_diagnostics: Vec::new(),
             plots_requested: false,
-            scientific_plot_events:Vec::new(),
-            scientific_capture:true,
-            scientific_interactive:true,
+            scientific_plot_events: Vec::new(),
+            scientific_capture: true,
+            scientific_interactive: true,
             settings_requested: false,
             print_requested: None,
             navigate_request: None,
             debugger_endpoint: None,
-            scientific_debug_code:None,
+            scientific_debug_code: None,
             history_popup: false,
             show_queue: false,
             scroll_end: true,
@@ -151,8 +151,56 @@ impl PythonConsole {
         self.show_variables = preferences.show_variables;
     }
 
-    pub(crate) fn configure_output(&mut self,preferences:&rustpy_settings::run_console::Settings){if self.output_preferences!=*preferences{self.output_preferences=preferences.clone();self.trim_output_preferences();}}
-    fn trim_output_preferences(&mut self){let maximum=self.output_preferences.buffer_kib.clamp(1,262144)*1024;let mut bytes=0usize;let mut keep=self.lines.len();for(index,line)in self.lines.iter().enumerate().rev(){let text=match line{Line::Input(t)|Line::Stdout(t)|Line::Stderr(t)|Line::Result(t)|Line::System(t)=>t};if bytes.saturating_add(text.len())>maximum{if keep==self.lines.len(){keep=index;}break;}bytes+=text.len();keep=index;}if keep>0{self.lines.drain(..keep);}if let Some(line)=self.lines.first_mut(){let text=match line{Line::Input(t)|Line::Stdout(t)|Line::Stderr(t)|Line::Result(t)|Line::System(t)=>t};if text.len()>maximum{let mut start=text.len()-maximum;while !text.is_char_boundary(start){start+=1;}text.drain(..start);}}}
+    pub(crate) fn configure_output(
+        &mut self,
+        preferences: &rustpy_settings::run_console::Settings,
+    ) {
+        if self.output_preferences != *preferences {
+            self.output_preferences = preferences.clone();
+            self.trim_output_preferences();
+        }
+    }
+    fn trim_output_preferences(&mut self) {
+        let maximum = self.output_preferences.buffer_kib.clamp(1, 262144) * 1024;
+        let mut bytes = 0usize;
+        let mut keep = self.lines.len();
+        for (index, line) in self.lines.iter().enumerate().rev() {
+            let text = match line {
+                Line::Input(t)
+                | Line::Stdout(t)
+                | Line::Stderr(t)
+                | Line::Result(t)
+                | Line::System(t) => t,
+            };
+            if bytes.saturating_add(text.len()) > maximum {
+                if keep == self.lines.len() {
+                    keep = index;
+                }
+                break;
+            }
+            bytes += text.len();
+            keep = index;
+        }
+        if keep > 0 {
+            self.lines.drain(..keep);
+        }
+        if let Some(line) = self.lines.first_mut() {
+            let text = match line {
+                Line::Input(t)
+                | Line::Stdout(t)
+                | Line::Stderr(t)
+                | Line::Result(t)
+                | Line::System(t) => t,
+            };
+            if text.len() > maximum {
+                let mut start = text.len() - maximum;
+                while !text.is_char_boundary(start) {
+                    start += 1;
+                }
+                text.drain(..start);
+            }
+        }
+    }
 
     pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
         self.accessibility_owner = available;
@@ -286,9 +334,20 @@ impl PythonConsole {
         self.history = History::load(&hist_dir);
         self.history.set_limit(self.preferences.history_limit);
         self.history_dir = Some(hist_dir);
-        let mut scientific_environment=env.to_vec();
-        scientific_environment.push(("RUSTPY_SCIENTIFIC_CAPTURE".into(),(if self.scientific_capture{"1"}else{"0"}).into()));
-        scientific_environment.push(("RUSTPY_SCIENTIFIC_INTERACTIVE".into(),(if self.scientific_interactive{"1"}else{"0"}).into()));
+        let mut scientific_environment = env.to_vec();
+        scientific_environment.push((
+            "RUSTPY_SCIENTIFIC_CAPTURE".into(),
+            (if self.scientific_capture { "1" } else { "0" }).into(),
+        ));
+        scientific_environment.push((
+            "RUSTPY_SCIENTIFIC_INTERACTIVE".into(),
+            (if self.scientific_interactive {
+                "1"
+            } else {
+                "0"
+            })
+            .into(),
+        ));
         match ConsoleSession::start_with_launch_options(
             interpreter,
             cwd,
@@ -299,7 +358,7 @@ impl PythonConsole {
         ) {
             Ok(mut s) => {
                 s.use_ipython(self.preferences.use_ipython);
-                s.set_scientific_capture(self.scientific_capture,self.scientific_interactive);
+                s.set_scientific_capture(self.scientific_capture, self.scientific_interactive);
                 self.lines.push(Line::System(format!(
                     "Python console: {}",
                     interpreter.display()
@@ -434,20 +493,43 @@ impl PythonConsole {
     }
 
     /// Asks the interpreter for a JSON table of `expr` (DataFrame, ndarray, list of rows/dicts, dict).
-    pub fn scientific_debug(&mut self,code:String)->bool {
-        if !self.pending_source.is_empty()||self.scientific_debug_code.is_some(){return false;}
-        if let Some(session)=&mut self.session {self.scientific_debug_code=Some(code);session.request_debugger();true}else{false}
+    pub fn scientific_debug(&mut self, code: String) -> bool {
+        if !self.pending_source.is_empty() || self.scientific_debug_code.is_some() {
+            return false;
+        }
+        if let Some(session) = &mut self.session {
+            self.scientific_debug_code = Some(code);
+            session.request_debugger();
+            true
+        } else {
+            false
+        }
     }
-    pub fn configure_scientific_capture(&mut self, enabled:bool, interactive:bool) {
-        if self.scientific_capture != enabled || self.scientific_interactive != interactive { self.scientific_capture=enabled; self.scientific_interactive=interactive; if let Some(session)=&mut self.session {session.set_scientific_capture(enabled,interactive);} }
+    pub fn configure_scientific_capture(&mut self, enabled: bool, interactive: bool) {
+        if self.scientific_capture != enabled || self.scientific_interactive != interactive {
+            self.scientific_capture = enabled;
+            self.scientific_interactive = interactive;
+            if let Some(session) = &mut self.session {
+                session.set_scientific_capture(enabled, interactive);
+            }
+        }
     }
-    pub fn take_scientific_plots(&mut self)->Vec<(String,String)> {std::mem::take(&mut self.scientific_plot_events)}
-    pub fn scientific_refresh(&mut self,name:&str,options:serde_json::Value)->bool {
-        if !self.pending_source.is_empty() {return false;}
-        if let Some(session)=&mut self.session {session.request_scientific_data(name,options);true}else{false}
+    pub fn take_scientific_plots(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.scientific_plot_events)
+    }
+    pub fn scientific_refresh(&mut self, name: &str, options: serde_json::Value) -> bool {
+        if !self.pending_source.is_empty() {
+            return false;
+        }
+        if let Some(session) = &mut self.session {
+            session.request_scientific_data(name, options);
+            true
+        } else {
+            false
+        }
     }
     pub fn request_table(&mut self, expr: &str) {
-        self.plots_requested=true;
+        self.plots_requested = true;
         if let Some(session) = &mut self.session {
             session.request_data(expr, 0, 1000, 0, 100);
         }
@@ -469,7 +551,7 @@ impl PythonConsole {
                     host, port, error, ..
                 } => {
                     if let Some(error) = error {
-                        self.scientific_debug_code=None;
+                        self.scientific_debug_code = None;
                         self.error = Some(error);
                     } else {
                         self.debugger_endpoint = Some((host, port));
@@ -484,10 +566,26 @@ impl PythonConsole {
                 ConsoleEvent::Plot {
                     mime, data_base64, ..
                 } => {
-                    self.scientific_plot_events.push((mime.clone(),data_base64.clone()));
-                    while self.scientific_plot_events.len()>64 || self.scientific_plot_events.iter().map(|(_,data)|data.len()).sum::<usize>()>32*1024*1024 {self.scientific_plot_events.remove(0);}
+                    self.scientific_plot_events
+                        .push((mime.clone(), data_base64.clone()));
+                    while self.scientific_plot_events.len() > 64
+                        || self
+                            .scientific_plot_events
+                            .iter()
+                            .map(|(_, data)| data.len())
+                            .sum::<usize>()
+                            > 32 * 1024 * 1024
+                    {
+                        self.scientific_plot_events.remove(0);
+                    }
                     self.plots.push((mime, data_base64));
-                    while self.plots.len()>8 || self.plots.iter().map(|(_,data)|data.len()).sum::<usize>()>32*1024*1024 {self.plots.remove(0);self.plot_textures.clear();}
+                    while self.plots.len() > 8
+                        || self.plots.iter().map(|(_, data)| data.len()).sum::<usize>()
+                            > 32 * 1024 * 1024
+                    {
+                        self.plots.remove(0);
+                        self.plot_textures.clear();
+                    }
                     self.plots_requested = true;
                 }
                 ConsoleEvent::Page {
@@ -504,7 +602,10 @@ impl PythonConsole {
                         self.lines.push(Line::Stderr(error));
                     }
                     if let Some(table) = table {
-                        self.table_json = Some((table.expression.clone(),serde_json::to_string(&table).unwrap_or_default()));
+                        self.table_json = Some((
+                            table.expression.clone(),
+                            serde_json::to_string(&table).unwrap_or_default(),
+                        ));
                     }
                 }
                 ConsoleEvent::Stdout(t) if t.contains("##rustpy-table##") => {
@@ -580,8 +681,8 @@ impl PythonConsole {
                     executable,
                 } => self.ready = Some(format!("Python {version} ({executable})")),
                 ConsoleEvent::Exited(code) => {
-                    self.scientific_debug_code=None;
-                    self.debugger_endpoint=None;
+                    self.scientific_debug_code = None;
+                    self.debugger_endpoint = None;
                     self.lines.push(Line::System(format!(
                         "Process finished with exit code {code}"
                     )));
@@ -590,8 +691,8 @@ impl PythonConsole {
                     self.typed.clear();
                 }
                 ConsoleEvent::Failed(e) => {
-                    self.scientific_debug_code=None;
-                    self.debugger_endpoint=None;
+                    self.scientific_debug_code = None;
+                    self.debugger_endpoint = None;
                     self.error = Some(e);
                     self.pending_exec = None;
                     self.typed.clear();
@@ -616,8 +717,8 @@ impl PythonConsole {
 
     /// No answers will come (new or dead process).
     fn forget_requests(&mut self) {
-        self.scientific_debug_code=None;
-        self.debugger_endpoint=None;
+        self.scientific_debug_code = None;
+        self.debugger_endpoint = None;
         self.scientific_plot_events.clear();
         self.pending_exec = None;
         self.pending_source.clear();
@@ -776,8 +877,8 @@ impl PythonConsole {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mut mono: egui::FontId) {
-        mono.family=crate::fonts::console_family(false,false);
-        mono.size=self.output_preferences.font_size.clamp(8.0,40.0);
+        mono.family = crate::fonts::console_family(false, false);
+        mono.size = self.output_preferences.font_size.clamp(8.0, 40.0);
         let running = self.is_running();
         ui.horizontal(|ui| {
             if ui
@@ -1881,8 +1982,15 @@ fn traceback_location(text: &str) -> Option<(PathBuf, usize)> {
         .ok()?;
     Some((PathBuf::from(path), line))
 }
-fn ansi_layout(text: &str, font: egui::FontId, default: Color32) -> egui::text::LayoutJob {ansi_layout_with_palette(text,font,default,&[])}
-fn ansi_layout_with_palette(text:&str,font:egui::FontId,default:Color32,palette:&[[u8;3]])->egui::text::LayoutJob {
+fn ansi_layout(text: &str, font: egui::FontId, default: Color32) -> egui::text::LayoutJob {
+    ansi_layout_with_palette(text, font, default, &[])
+}
+fn ansi_layout_with_palette(
+    text: &str,
+    font: egui::FontId,
+    default: Color32,
+    palette: &[[u8; 3]],
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let mut color = default;
     let mut rest = text;
@@ -1899,8 +2007,15 @@ fn ansi_layout_with_palette(text:&str,font:egui::FontId,default:Color32,palette:
         rest = &rest[at + 2..];
         let Some(end) = rest.find('m') else { break };
         for code in rest[..end].split(';').filter_map(|c| c.parse::<u8>().ok()) {
-            let index=match code{30..=37=>Some(code-30),90..=97=>Some(code-90+8),_=>None};
-            if let Some(rgb)=index.and_then(|index|palette.get(index as usize)){color=Color32::from_rgb(rgb[0],rgb[1],rgb[2]);continue;}
+            let index = match code {
+                30..=37 => Some(code - 30),
+                90..=97 => Some(code - 90 + 8),
+                _ => None,
+            };
+            if let Some(rgb) = index.and_then(|index| palette.get(index as usize)) {
+                color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                continue;
+            }
             color = match code {
                 0 | 39 => default,
                 30 => Color32::BLACK,
@@ -2079,7 +2194,31 @@ mod scientific_console_tests {
     }
 }
 
-#[cfg(test)]mod editor_console_preferences_fixture{
+#[cfg(test)]
+mod editor_console_preferences_fixture {
     use super::*;
-    #[test]fn real_output_cycle_and_ansi_palette_follow_editor_console_preferences(){let mut panel=PythonConsole::default();panel.lines=vec![Line::Stdout("old".repeat(500)),Line::Stdout("retained".into())];let mut prefs=rustpy_settings::run_console::Settings::default();prefs.buffer_kib=1;panel.configure_output(&prefs);assert_eq!(panel.lines.len(),1);let mut palette=vec![[0,0,0];16];palette[1]=[1,2,3];let job=ansi_layout_with_palette("\x1b[31mred",egui::FontId::monospace(13.0),Color32::WHITE,&palette);assert_eq!(job.sections.last().unwrap().format.color,Color32::from_rgb(1,2,3));}
+    #[test]
+    fn real_output_cycle_and_ansi_palette_follow_editor_console_preferences() {
+        let mut panel = PythonConsole::default();
+        panel.lines = vec![
+            Line::Stdout("old".repeat(500)),
+            Line::Stdout("retained".into()),
+        ];
+        let mut prefs = rustpy_settings::run_console::Settings::default();
+        prefs.buffer_kib = 1;
+        panel.configure_output(&prefs);
+        assert_eq!(panel.lines.len(), 1);
+        let mut palette = vec![[0, 0, 0]; 16];
+        palette[1] = [1, 2, 3];
+        let job = ansi_layout_with_palette(
+            "\x1b[31mred",
+            egui::FontId::monospace(13.0),
+            Color32::WHITE,
+            &palette,
+        );
+        assert_eq!(
+            job.sections.last().unwrap().format.color,
+            Color32::from_rgb(1, 2, 3)
+        );
+    }
 }

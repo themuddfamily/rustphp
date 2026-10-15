@@ -835,7 +835,10 @@ impl IdeApp {
     /// lock files (`index.lock`, "cannot lock ref"), and a pull rewrites the
     /// working tree other operations read.
     pub(super) fn git_in_background(&mut self, op: GitOp) {
-        if !self.builtin_plugin_enabled("git"){self.set_status("Git bundled capability is disabled in Plugins");return;}
+        if !self.builtin_plugin_enabled("git") {
+            self.set_status("Git bundled capability is disabled in Plugins");
+            return;
+        }
         if self.project_safe_mode() {
             self.notify_safe_mode("Version control commands and hooks");
             return;
@@ -999,7 +1002,7 @@ impl IdeApp {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| match loading {
                     Some(fraction) => {
-                        crate::a11y::spinner_sized(ui,14.0);
+                        crate::a11y::spinner_sized(ui, 14.0);
                         let pct = fraction
                             .map(|f| format!(" {:.0}%", f * 100.0))
                             .unwrap_or_default();

@@ -218,7 +218,7 @@ impl IdeApp {
 
     /// Shared configured browser routing for documentation and source hyperlinks.
     pub(super) fn open_url(&mut self, url: &str) {
-        self.open_web_url(url,None,false);
+        self.open_web_url(url, None, false);
     }
 
     /// Settings › Tools › Python External Documentation: URL patterns per module.
@@ -253,8 +253,10 @@ impl IdeApp {
                     remove = Some(i);
                 }
             });
-            if let Some(message) = rustpy_semantic::external_docs::pattern_error(u.module.trim(),u.url.trim()) {
-                ui.colored_label(self.theme.error,message);
+            if let Some(message) =
+                rustpy_semantic::external_docs::pattern_error(u.module.trim(), u.url.trim())
+            {
+                ui.colored_label(self.theme.error, message);
             }
         }
         if let Some(i) = remove {
@@ -502,12 +504,34 @@ mod documentation_interpreter_selection_tests {
     use super::*;
     #[test]
     fn changing_or_removing_interpreter_clears_prior_docs_before_any_new_worker_result() {
-        let (_root,mut app,_)=super::super::quick_documentation_ui::tests::fixture();
-        let old=Arc::new(rustpy_semantic::runtime_docs::RuntimeDocs::from_json(r#"{"format":1,"docs":{"builtins.len":"Wrong interpreter docs"}}"#));
-        app.docs.docs=Some(old.clone());app.docs.for_interpreter=Some(("previous".into(),true));
+        let (_root, mut app, _) = super::super::quick_documentation_ui::tests::fixture();
+        let old = Arc::new(rustpy_semantic::runtime_docs::RuntimeDocs::from_json(
+            r#"{"format":1,"docs":{"builtins.len":"Wrong interpreter docs"}}"#,
+        ));
+        app.docs.docs = Some(old.clone());
+        app.docs.for_interpreter = Some(("previous".into(), true));
         app.project.as_ref().unwrap().analysis.set_runtime_docs(old);
-        app.project.as_mut().unwrap().interpreter=Some(Interpreter{path:PathBuf::from("/missing/remote-python"),version:"3.13.0".into(),prefix:PathBuf::from("/remote"),sys_path:vec![],is_venv:false,platform:"linux".into(),kind:"ssh".into()});
-        app.poll_runtime_docs();assert!(app.docs.docs.is_none());assert!(app.docs.pending.is_none());assert!(app.project.as_ref().unwrap().analysis.runtime_docs().is_empty());
-        app.project.as_mut().unwrap().interpreter=None;app.poll_runtime_docs();assert!(app.docs.for_interpreter.is_none());
+        app.project.as_mut().unwrap().interpreter = Some(Interpreter {
+            path: PathBuf::from("/missing/remote-python"),
+            version: "3.13.0".into(),
+            prefix: PathBuf::from("/remote"),
+            sys_path: vec![],
+            is_venv: false,
+            platform: "linux".into(),
+            kind: "ssh".into(),
+        });
+        app.poll_runtime_docs();
+        assert!(app.docs.docs.is_none());
+        assert!(app.docs.pending.is_none());
+        assert!(app
+            .project
+            .as_ref()
+            .unwrap()
+            .analysis
+            .runtime_docs()
+            .is_empty());
+        app.project.as_mut().unwrap().interpreter = None;
+        app.poll_runtime_docs();
+        assert!(app.docs.for_interpreter.is_none());
     }
 }

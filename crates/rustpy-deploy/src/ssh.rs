@@ -183,14 +183,23 @@ fn ssh_options(target: &SshTarget, port_flag: &str) -> Vec<String> {
     // Command-line policy overrides permissive user/project SSH config. Only
     // an IDE-owned askpass channel can ask about an unknown key; headless plans
     // fail closed. OpenSSH's `ask` refuses changed keys without offering trust.
-    let can_prompt = crate::transfer::current().environment.iter()
+    let can_prompt = crate::transfer::current()
+        .environment
+        .iter()
         .any(|(key, value)| key == "RUSTPY_ASKPASS_ADDR" && !value.is_empty());
-    a.extend(["-o".into(), if can_prompt {
-        "StrictHostKeyChecking=ask".into()
-    } else { "StrictHostKeyChecking=yes".into() }]);
+    a.extend([
+        "-o".into(),
+        if can_prompt {
+            "StrictHostKeyChecking=ask".into()
+        } else {
+            "StrictHostKeyChecking=yes".into()
+        },
+    ]);
     // BatchMode suppresses host-key questions as well as password prompts.
     // Keep authentication inside the same owned askpass bridge when enabled.
-    if can_prompt { a[1] = "BatchMode=no".into(); }
+    if can_prompt {
+        a[1] = "BatchMode=no".into();
+    }
     a.push(port_flag.to_string());
     a.push(target.port.to_string());
     if let Some(key) = &target.key_file {
@@ -1127,12 +1136,21 @@ mod tests {
         let mut context = crate::transfer::Context::default();
         context.options.accept_new_host_keys = true;
         let target = target().with_accept_new_host_keys(true);
-        let headless = crate::transfer::with_context(context.clone(), || ssh_command(&target, "true"));
-        assert!(headless.args.iter().any(|arg| arg == "StrictHostKeyChecking=yes"));
+        let headless =
+            crate::transfer::with_context(context.clone(), || ssh_command(&target, "true"));
+        assert!(headless
+            .args
+            .iter()
+            .any(|arg| arg == "StrictHostKeyChecking=yes"));
         assert!(!headless.args.iter().any(|arg| arg.contains("accept-new")));
-        context.environment.push(("RUSTPY_ASKPASS_ADDR".into(), "127.0.0.1:1234".into()));
+        context
+            .environment
+            .push(("RUSTPY_ASKPASS_ADDR".into(), "127.0.0.1:1234".into()));
         let interactive = crate::transfer::with_context(context, || ssh_command(&target, "true"));
-        assert!(interactive.args.iter().any(|arg| arg == "StrictHostKeyChecking=ask"));
+        assert!(interactive
+            .args
+            .iter()
+            .any(|arg| arg == "StrictHostKeyChecking=ask"));
         assert!(interactive.args.iter().any(|arg| arg == "BatchMode=no"));
     }
 
@@ -1157,13 +1175,7 @@ mod tests {
         let spec = ssh_command(&t, "true");
         assert_eq!(
             spec.args[OPTS.len()..],
-            [
-                "-p",
-                "22",
-                "--",
-                "2001:db8::1",
-                "true"
-            ]
+            ["-p", "22", "--", "2001:db8::1", "true"]
         );
         assert_eq!(t.remote_prefix(), "[2001:db8::1]");
         assert_eq!(t.label(), "[2001:db8::1]:22");

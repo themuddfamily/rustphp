@@ -280,8 +280,13 @@ pub(crate) fn plan_with_ssh_confirmation(
     ctx: &MacroContext,
     environment: &[(String, String)],
 ) -> Result<Plan, PlanError> {
-    if !environment.iter().any(|(key, value)| key == "RUSTPY_ASKPASS_ADDR" && !value.is_empty()) {
-        return Err(PlanError::Invalid("Cannot start SSH host confirmation; credential bridge is unavailable".into()));
+    if !environment
+        .iter()
+        .any(|(key, value)| key == "RUSTPY_ASKPASS_ADDR" && !value.is_empty())
+    {
+        return Err(PlanError::Invalid(
+            "Cannot start SSH host confirmation; credential bridge is unavailable".into(),
+        ));
     }
     let mut context = rustpy_deploy::transfer::current();
     context.environment = environment.to_vec();

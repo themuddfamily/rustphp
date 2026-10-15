@@ -42,7 +42,10 @@ impl IdeApp {
             &options,
         ) {
             Ok(run) => {
-                self.begin_measurement(super::run_configuration_sessions::Kind::Concurrency, &cfg.name);
+                self.begin_measurement(
+                    super::run_configuration_sessions::Kind::Concurrency,
+                    &cfg.name,
+                );
                 self.concurrency_panel.minimum_duration_ms =
                     self.settings.concurrency.minimum_duration_ms;
                 self.concurrency_panel.follow_live = self.settings.concurrency.follow_live;

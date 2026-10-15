@@ -155,7 +155,9 @@ impl RunConfig {
 
     /// Icon-ish short kind label.
     pub fn kind_label(&self) -> &'static str {
-        if let Some(spec) = &self.type_options { return spec.label(); }
+        if let Some(spec) = &self.type_options {
+            return spec.label();
+        }
         match self.kind {
             RunConfigKind::Python { .. } => "Python",
             RunConfigKind::PythonModule { .. } => "Python",
@@ -254,9 +256,30 @@ impl RunConfig {
     /// project root.
     pub fn same_target(&self, other: &RunConfig, project_root: &Path) -> bool {
         if self.type_options.is_some() || other.type_options.is_some() {
-            if self.type_options.as_ref().is_some_and(|spec|spec.kind.special()) || other.type_options.as_ref().is_some_and(|spec|spec.kind.special()) {return self.type_options==other.type_options;}
-            let lowered=|cfg:&RunConfig| {let mut cfg=if let Some(spec)=&cfg.type_options {spec.materialize(cfg).ok()?}else{cfg.clone()};cfg.type_options=None;Some(cfg)};
-            return match (lowered(self),lowered(other)) {(Some(a),Some(b))=>a.same_target(&b,project_root),_=>false};
+            if self
+                .type_options
+                .as_ref()
+                .is_some_and(|spec| spec.kind.special())
+                || other
+                    .type_options
+                    .as_ref()
+                    .is_some_and(|spec| spec.kind.special())
+            {
+                return self.type_options == other.type_options;
+            }
+            let lowered = |cfg: &RunConfig| {
+                let mut cfg = if let Some(spec) = &cfg.type_options {
+                    spec.materialize(cfg).ok()?
+                } else {
+                    cfg.clone()
+                };
+                cfg.type_options = None;
+                Some(cfg)
+            };
+            return match (lowered(self), lowered(other)) {
+                (Some(a), Some(b)) => a.same_target(&b, project_root),
+                _ => false,
+            };
         }
         let script = |cfg: &RunConfig, p: &Path| {
             if p.is_absolute() {

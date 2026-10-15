@@ -191,7 +191,10 @@ pub(crate) fn defined_names(class: &ast::ClassDef) -> HashSet<String> {
 }
 
 /// The statements defining `names` in the class body, in body order.
-pub(crate) fn member_statements(class: &ast::ClassDef, names: &[String]) -> Result<Vec<ast::Stmt>, String> {
+pub(crate) fn member_statements(
+    class: &ast::ClassDef,
+    names: &[String],
+) -> Result<Vec<ast::Stmt>, String> {
     let body = body_statements(class);
     let mut out = Vec::new();
     for name in names {
@@ -524,7 +527,12 @@ pub(crate) fn module_name_for(db: &Analysis, root: &Path, path: &Path) -> Option
 
 /// Absolute module name of a relative import written in module `from_module`
 /// (`is_package`: the importing file is an `__init__.py`).
-pub(crate) fn absolute_module(from_module: &str, is_package: bool, level: usize, module: &str) -> String {
+pub(crate) fn absolute_module(
+    from_module: &str,
+    is_package: bool,
+    level: usize,
+    module: &str,
+) -> String {
     let mut parts: Vec<&str> = from_module.split('.').collect();
     if !is_package {
         parts.pop();
@@ -991,7 +999,11 @@ pub fn convert_to_module(package_dir: &Path) -> Result<Vec<FileOp>, String> {
     ])
 }
 
-pub(crate) fn import_statement_for(info: &ImportInfo, from_module: &str, is_package: bool) -> String {
+pub(crate) fn import_statement_for(
+    info: &ImportInfo,
+    from_module: &str,
+    is_package: bool,
+) -> String {
     let module = if info.level > 0 {
         absolute_module(from_module, is_package, info.level, &info.module)
     } else {
@@ -1008,11 +1020,28 @@ pub(crate) fn import_statement_for(info: &ImportInfo, from_module: &str, is_pack
     }
 }
 
-pub(crate) fn top_level_def_at(file: &FileInfo, offset: TextSize) -> Result<(SyntaxNode, String), String> {
+pub(crate) fn top_level_def_at(
+    file: &FileInfo,
+    offset: TextSize,
+) -> Result<(SyntaxNode, String), String> {
     let root = file.parse.syntax_node();
     let tok = token_at(&root, offset).ok_or("Nothing here")?;
-    let def = tok.parent_ancestors().filter(|node|matches!(node.kind(),SyntaxKind::FUNC_DEF|SyntaxKind::CLASS_DEF|SyntaxKind::ASSIGN_STMT|SyntaxKind::ANN_ASSIGN_STMT)).last().ok_or("Place the caret on a top-level function, class or variable")?;
-    if def.parent().map(|parent|parent.kind())!=Some(SyntaxKind::MODULE){return Err("Only top-level declarations can move to another module".into());}
+    let def = tok
+        .parent_ancestors()
+        .filter(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::FUNC_DEF
+                    | SyntaxKind::CLASS_DEF
+                    | SyntaxKind::ASSIGN_STMT
+                    | SyntaxKind::ANN_ASSIGN_STMT
+            )
+        })
+        .last()
+        .ok_or("Place the caret on a top-level function, class or variable")?;
+    if def.parent().map(|parent| parent.kind()) != Some(SyntaxKind::MODULE) {
+        return Err("Only top-level declarations can move to another module".into());
+    }
     let name=match def.kind() {
         SyntaxKind::FUNC_DEF=>ast::FuncDef::cast(def.clone()).map(|function|function.name_text()),
         SyntaxKind::CLASS_DEF=>ast::ClassDef::cast(def.clone()).map(|class|class.name_text()),
@@ -1545,7 +1574,11 @@ pub fn move_module(
     };
     let old = module_name_for(db, root, &old_file).ok_or("Source is not importable")?;
     let new = module_name_for(db, root, &new_file).ok_or("Destination is not importable")?;
-    if !new.split('.').all(is_identifier)||!rustpy_syntax::parse(&format!("import {new}\n")).errors().is_empty() {
+    if !new.split('.').all(is_identifier)
+        || !rustpy_syntax::parse(&format!("import {new}\n"))
+            .errors()
+            .is_empty()
+    {
         return Err("Destination package components must be Python identifiers".into());
     }
     let new_leaf = new.rsplit('.').next().unwrap_or(&new);

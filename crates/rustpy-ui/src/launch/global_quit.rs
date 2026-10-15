@@ -422,9 +422,9 @@ fn reject(message: String) -> ipc::ControlStatus {
 }
 fn map_progress(progress: AppProgress) -> ipc::ControlStatus {
     match progress {
-        AppProgress::PendingPersistence { .. } | AppProgress::PendingProcesses { .. } | AppProgress::PendingDocument { .. } => {
-            ipc::ControlStatus::Pending
-        }
+        AppProgress::PendingPersistence { .. }
+        | AppProgress::PendingProcesses { .. }
+        | AppProgress::PendingDocument { .. } => ipc::ControlStatus::Pending,
         AppProgress::Rejected { message } => reject(message),
         AppProgress::Aborted => ipc::ControlStatus::Aborted,
         AppProgress::Prepared { guard } => ipc::ControlStatus::Prepared {

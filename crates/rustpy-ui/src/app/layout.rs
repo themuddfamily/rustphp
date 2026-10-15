@@ -179,7 +179,10 @@ pub(super) const LEFT_TOOLS: [(LeftTool, &str); 3] = [
 ];
 
 pub(super) fn bottom_tool_by_title(title: &str) -> Option<BottomTool> {
-    BOTTOM_TOOLS.iter().copied().find(|t| t.title() == title || t.stable_name()==title)
+    BOTTOM_TOOLS
+        .iter()
+        .copied()
+        .find(|t| t.title() == title || t.stable_name() == title)
 }
 
 pub(super) fn left_tool_name(tool: LeftTool) -> &'static str {
@@ -196,14 +199,19 @@ fn left_tool_by_name(name: &str) -> Option<LeftTool> {
 
 pub(super) fn tool_ref_id(t: ToolRef) -> String {
     match t {
-        ToolRef::Ai=>"right:AI Assistant".into(),ToolRef::Learn=>"right:Learn".into(),
+        ToolRef::Ai => "right:AI Assistant".into(),
+        ToolRef::Learn => "right:Learn".into(),
         ToolRef::Left(l) => format!("left:{}", left_tool_name(l)),
         ToolRef::Bottom(b) => format!("bottom:{}", b.stable_name()),
     }
 }
 
 pub(super) fn tool_ref_by_id(id: &str) -> Option<ToolRef> {
-    match id {"right:AI Assistant"=>return Some(ToolRef::Ai),"right:Learn"=>return Some(ToolRef::Learn),_=>{}}
+    match id {
+        "right:AI Assistant" => return Some(ToolRef::Ai),
+        "right:Learn" => return Some(ToolRef::Learn),
+        _ => {}
+    }
     if let Some(name) = id.strip_prefix("left:") {
         return left_tool_by_name(name).map(ToolRef::Left);
     }
@@ -362,10 +370,16 @@ impl IdeApp {
     fn shown_tool_windows(&self) -> Shown {
         Shown {
             extra: {
-                let mut extra=self.layout.tools.saved.open.clone();
-                if self.ai_panel.visible{extra.push(tool_ref_id(ToolRef::Ai));}
-                if self.learn.visible{extra.push(tool_ref_id(ToolRef::Learn));}
-                extra.sort();extra.dedup();extra
+                let mut extra = self.layout.tools.saved.open.clone();
+                if self.ai_panel.visible {
+                    extra.push(tool_ref_id(ToolRef::Ai));
+                }
+                if self.learn.visible {
+                    extra.push(tool_ref_id(ToolRef::Learn));
+                }
+                extra.sort();
+                extra.dedup();
+                extra
             },
             left: self.layout.left_visible,
             bottom: self.bottom,
@@ -396,15 +410,22 @@ impl IdeApp {
     /// The layout to save: what Hide All Tool Windows or a view mode hid counts as shown.
     pub(super) fn tool_window_layout(&self) -> ToolWindowLayout {
         let zen_snapshot = self.layout.zen.as_ref().map(|state| &state.snapshot);
-        let shown = zen_snapshot.map(|snapshot| {
-            snapshot.mode_stash.as_ref().map(|stash| stash.shown.clone())
-                .or_else(|| snapshot.hidden_all.clone()).unwrap_or_else(|| snapshot.shown.clone())
-        }).or_else(|| self
-            .layout
-            .mode_stash
-            .as_ref()
-            .map(|m| m.shown.clone())
-            .or_else(|| self.layout.hidden_all.clone()))
+        let shown = zen_snapshot
+            .map(|snapshot| {
+                snapshot
+                    .mode_stash
+                    .as_ref()
+                    .map(|stash| stash.shown.clone())
+                    .or_else(|| snapshot.hidden_all.clone())
+                    .unwrap_or_else(|| snapshot.shown.clone())
+            })
+            .or_else(|| {
+                self.layout
+                    .mode_stash
+                    .as_ref()
+                    .map(|m| m.shown.clone())
+                    .or_else(|| self.layout.hidden_all.clone())
+            })
             .unwrap_or_else(|| self.shown_tool_windows());
         let left_tool = zen_snapshot.map_or(self.left_tool, |snapshot| snapshot.left_tool);
         let last_tool = zen_snapshot.map_or(self.layout.last_tool, |snapshot| snapshot.last_tool);
@@ -414,22 +435,29 @@ impl IdeApp {
         });
         ToolWindowLayout {
             framework: {
-                let mut framework = zen_snapshot.map_or_else(|| self.layout.tools.saved.clone(), |snapshot| snapshot.framework.clone());
+                let mut framework = zen_snapshot.map_or_else(
+                    || self.layout.tools.saved.clone(),
+                    |snapshot| snapshot.framework.clone(),
+                );
                 framework.open = shown.extra.clone();
                 framework
             },
             project_visible: shown.left,
-            project_width: zen_snapshot.map_or(self.layout.left_width, |snapshot| snapshot.left_width),
+            project_width: zen_snapshot
+                .map_or(self.layout.left_width, |snapshot| snapshot.left_width),
             structure_visible: left_tool == LeftTool::Structure,
             bottom_visible: shown.bottom.is_some(),
-            bottom_height: zen_snapshot.map_or(self.layout.bottom_height, |snapshot| snapshot.bottom_height),
+            bottom_height: zen_snapshot
+                .map_or(self.layout.bottom_height, |snapshot| snapshot.bottom_height),
             bottom_tab: bottom_tab
                 .unwrap_or(BottomTool::Terminal)
                 .stable_name()
                 .to_string(),
             left_tool: left_tool_name(left_tool).to_string(),
-            bottom_floating: zen_snapshot.map_or(self.floating_bottom, |snapshot| snapshot.floating_bottom),
-            bottom_maximized: zen_snapshot.map_or(self.bottom_maximized, |snapshot| snapshot.bottom_maximized),
+            bottom_floating: zen_snapshot
+                .map_or(self.floating_bottom, |snapshot| snapshot.floating_bottom),
+            bottom_maximized: zen_snapshot
+                .map_or(self.bottom_maximized, |snapshot| snapshot.bottom_maximized),
             last_tool: last_tool.map(tool_ref_id).unwrap_or_default(),
         }
     }
@@ -454,12 +482,24 @@ impl IdeApp {
         if let Some(zen) = self.layout.zen.take() {
             self.layout.zen_native_restore = Some(zen.fullscreen);
         }
-        let debug_tabs=std::mem::take(&mut self.layout.tools.debug_tabs);
+        let debug_tabs = std::mem::take(&mut self.layout.tools.debug_tabs);
         self.layout.tools = super::tool_windows::State::restore(l.framework.clone());
-        self.layout.tools.debug_tabs=debug_tabs;
-        if l.bottom_maximized || l.framework.maximized.is_some(){self.focus_editor=false;}
-        self.ai_panel.visible=self.layout.tools.saved.open.contains(&tool_ref_id(ToolRef::Ai));
-        self.learn.visible=self.layout.tools.saved.open.contains(&tool_ref_id(ToolRef::Learn));
+        self.layout.tools.debug_tabs = debug_tabs;
+        if l.bottom_maximized || l.framework.maximized.is_some() {
+            self.focus_editor = false;
+        }
+        self.ai_panel.visible = self
+            .layout
+            .tools
+            .saved
+            .open
+            .contains(&tool_ref_id(ToolRef::Ai));
+        self.learn.visible = self
+            .layout
+            .tools
+            .saved
+            .open
+            .contains(&tool_ref_id(ToolRef::Learn));
         self.layout.view_mode = ViewMode::Normal;
         self.layout.mode_stash = None;
         self.layout.hidden_all = None;
@@ -478,12 +518,15 @@ impl IdeApp {
             bottom_tool_by_title(&l.bottom_tab) == Some(BottomTool::Documentation);
         self.floating_bottom = l.bottom_floating && self.bottom.is_some();
         if self.floating_bottom {
-            if let Some(tool)=self.bottom {
-                let id=tool_ref_id(ToolRef::Bottom(tool));
+            if let Some(tool) = self.bottom {
+                let id = tool_ref_id(ToolRef::Bottom(tool));
                 if self.layout.tools.saved.placement(&id).mode.docked() {
-                    self.layout.tools.saved.placement_mut(&id).mode=rustpy_settings::tool_windows::Mode::Float;
+                    self.layout.tools.saved.placement_mut(&id).mode =
+                        rustpy_settings::tool_windows::Mode::Float;
                 }
-                if l.bottom_maximized {self.layout.tools.saved.window_maximized.insert(id);}
+                if l.bottom_maximized {
+                    self.layout.tools.saved.window_maximized.insert(id);
+                }
             }
         }
         self.bottom_maximized = l.bottom_maximized;
@@ -507,7 +550,8 @@ impl IdeApp {
         if self.safe_mode {
             self.terminal_panel.hold_shell(SAFE_MODE_TERMINAL_NOTE);
         } else {
-            self.terminal_panel.set_auto_shell(!self.project_safe_mode());
+            self.terminal_panel
+                .set_auto_shell(!self.project_safe_mode());
         }
     }
 
@@ -536,16 +580,21 @@ impl IdeApp {
 
     /// F12: opens and focuses the tool window used last (Project when none was).
     pub(super) fn jump_to_last_tool_window(&mut self) {
-        let last=self.layout.last_tool.unwrap_or(ToolRef::Left(LeftTool::Project));
-        let id=tool_ref_id(last);let slot=self.layout.tools.saved.placement(&id).slot;
-        self.layout.tools.saved.selected.insert(slot,id.clone());self.layout.tools.focused=Some(id);
+        let last = self
+            .layout
+            .last_tool
+            .unwrap_or(ToolRef::Left(LeftTool::Project));
+        let id = tool_ref_id(last);
+        let slot = self.layout.tools.saved.placement(&id).slot;
+        self.layout.tools.saved.selected.insert(slot, id.clone());
+        self.layout.tools.focused = Some(id);
         match self
             .layout
             .last_tool
             .unwrap_or(ToolRef::Left(LeftTool::Project))
         {
-            ToolRef::Ai=>self.ai_panel.visible=true,
-            ToolRef::Learn=>self.learn.visible=true,
+            ToolRef::Ai => self.ai_panel.visible = true,
+            ToolRef::Learn => self.learn.visible = true,
             ToolRef::Left(t) => {
                 self.left_tool = t;
                 self.layout.left_visible = true;
@@ -555,7 +604,8 @@ impl IdeApp {
                 match t {
                     BottomTool::Terminal => {
                         // Asked for explicitly: a shell may start even in safe mode.
-                        self.terminal_panel.set_auto_shell(!self.project_safe_mode());
+                        self.terminal_panel
+                            .set_auto_shell(!self.project_safe_mode());
                         self.terminal_panel.request_focus();
                     }
                     BottomTool::PythonConsole => self.py_console.request_focus(),
@@ -586,12 +636,20 @@ impl IdeApp {
     }
 
     pub(super) fn capture_zen_layout(&self) -> ViewSnapshot {
-        ViewSnapshot { mode: self.layout.view_mode, mode_stash: self.layout.mode_stash.clone(),
-            hidden_all: self.layout.hidden_all.clone(), shown: self.shown_tool_windows(),
-            left_tool: self.left_tool, last_tool: self.layout.last_tool,
-            framework: self.layout.tools.saved.clone(), left_width: self.layout.left_width,
-            bottom_height: self.layout.bottom_height, floating_bottom: self.floating_bottom,
-            bottom_maximized: self.bottom_maximized, zoom: self.zoom }
+        ViewSnapshot {
+            mode: self.layout.view_mode,
+            mode_stash: self.layout.mode_stash.clone(),
+            hidden_all: self.layout.hidden_all.clone(),
+            shown: self.shown_tool_windows(),
+            left_tool: self.left_tool,
+            last_tool: self.layout.last_tool,
+            framework: self.layout.tools.saved.clone(),
+            left_width: self.layout.left_width,
+            bottom_height: self.layout.bottom_height,
+            floating_bottom: self.floating_bottom,
+            bottom_maximized: self.bottom_maximized,
+            zoom: self.zoom,
+        }
     }
     pub(super) fn hide_for_zen(&mut self) {
         self.hide_tool_windows();
@@ -618,7 +676,9 @@ impl IdeApp {
     pub(super) fn toggle_view_mode(&mut self, mode: ViewMode, ctx: &egui::Context) {
         if self.layout.view_mode == ViewMode::Zen {
             self.exit_zen_mode(ctx);
-            if self.layout.view_mode == mode { return; }
+            if self.layout.view_mode == mode {
+                return;
+            }
         }
         if self.layout.view_mode == mode {
             self.exit_view_mode(ctx);
@@ -627,7 +687,10 @@ impl IdeApp {
         if self.layout.view_mode != ViewMode::Normal {
             self.exit_view_mode(ctx);
         }
-        let fullscreen = self.layout.zen_native_restore.take()
+        let fullscreen = self
+            .layout
+            .zen_native_restore
+            .take()
             .unwrap_or_else(|| ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)));
         self.layout.mode_stash = Some(ModeStash {
             shown: self.shown_tool_windows(),
@@ -640,8 +703,12 @@ impl IdeApp {
             if !fullscreen {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
             }
-            let target=self.settings.menus.appearance.presentation_font_size;
-            self.zoom=if target.is_finite(){(target.clamp(16.0,60.0)-self.settings.editor.font_size).max(self.zoom+4.0)}else{presentation_zoom(self.settings.editor.font_size,self.zoom)};
+            let target = self.settings.menus.appearance.presentation_font_size;
+            self.zoom = if target.is_finite() {
+                (target.clamp(16.0, 60.0) - self.settings.editor.font_size).max(self.zoom + 4.0)
+            } else {
+                presentation_zoom(self.settings.editor.font_size, self.zoom)
+            };
         }
         self.layout.view_mode = mode;
         let name = if mode == ViewMode::Presentation {
@@ -688,7 +755,11 @@ impl IdeApp {
 
     /// The menu bar is hidden in Presentation mode; toolbars, status bar and tool-window bars in both modes.
     pub(super) fn shows_menu_bar(&self) -> bool {
-        self.settings.chrome.show_main_menu && !matches!(self.layout.view_mode, ViewMode::Presentation | ViewMode::Zen)
+        self.settings.chrome.show_main_menu
+            && !matches!(
+                self.layout.view_mode,
+                ViewMode::Presentation | ViewMode::Zen
+            )
     }
 
     pub(super) fn shows_chrome(&self) -> bool {
@@ -838,18 +909,39 @@ impl IdeApp {
         if let Some((_, label, _)) = self.update_transfer_state() {
             out.push(label);
         }
-        out.extend(self.deploy.pending_transfers().into_iter().map(|(_, label, _)| label));
+        out.extend(
+            self.deploy
+                .pending_transfers()
+                .into_iter()
+                .map(|(_, label, _)| label),
+        );
         out.extend(self.notebook_process_labels());
         out.extend(self.database_process_labels());
         let ai = self.ai_worker_ids();
-        if !ai.is_empty() { out.push(format!("{} AI request readers",ai.len())); }
+        if !ai.is_empty() {
+            out.push(format!("{} AI request readers", ai.len()));
+        }
         out.extend(self.web_languages.stamps());
-        if self.collaboration_running() { out.push("Code With Me session".into()); }
-        out.extend(self.settings_sync_pending().into_iter().map(|(_, name, _)|name));
-        if self.diagram_panel.capture_owner().is_some() { out.push("Diagram model capture".into()); }
-        if let Some((_, title)) = self.ide_capture_owner() { out.push(title); }
-        if self.diagnostic_export.stamp().is_some() { out.push("Collecting diagnostic data (must finish before exit)".into()); }
-        if self.network_security_pending() { out.push("Password-store operations (must finish before exit)".into()); }
+        if self.collaboration_running() {
+            out.push("Code With Me session".into());
+        }
+        out.extend(
+            self.settings_sync_pending()
+                .into_iter()
+                .map(|(_, name, _)| name),
+        );
+        if self.diagram_panel.capture_owner().is_some() {
+            out.push("Diagram model capture".into());
+        }
+        if let Some((_, title)) = self.ide_capture_owner() {
+            out.push(title);
+        }
+        if self.diagnostic_export.stamp().is_some() {
+            out.push("Collecting diagnostic data (must finish before exit)".into());
+        }
+        if self.network_security_pending() {
+            out.push("Password-store operations (must finish before exit)".into());
+        }
         if self.data_files.busy() {
             out.push("Data-file operation".into());
         }
@@ -1013,7 +1105,10 @@ impl IdeApp {
                 }
             }
             CloseAnswer::Cancel => {
-                if then_exit { self.cancel_pending_update_restart(); self.cancel_dialog_restart(); }
+                if then_exit {
+                    self.cancel_pending_update_restart();
+                    self.cancel_dialog_restart();
+                }
             }
         }
     }
@@ -1021,7 +1116,8 @@ impl IdeApp {
     /// Answers the exit question (`exit`: Exit / Terminate and Exit, else Cancel).
     fn answer_exit_prompt(&mut self, prompt: ExitPrompt, exit: bool) {
         if !exit {
-            self.cancel_pending_update_restart(); self.cancel_dialog_restart();
+            self.cancel_pending_update_restart();
+            self.cancel_dialog_restart();
             self.focus_editor = true;
             return;
         }
@@ -1210,21 +1306,24 @@ impl IdeApp {
         } else {
             "🔔".to_string()
         };
-        if self.settings.chrome.status_visible("notifications") && ui
-            .add(egui::Label::new(egui::RichText::new(text).color(color)).sense(Sense::click()))
-            .on_hover_text(if unread > 0 {
-                format!("{unread} unread notification(s): click to show them")
-            } else {
-                "Notifications".to_string()
-            })
-            .clicked()
+        if self.settings.chrome.status_visible("notifications")
+            && ui
+                .add(egui::Label::new(egui::RichText::new(text).color(color)).sense(Sense::click()))
+                .on_hover_text(if unread > 0 {
+                    format!("{unread} unread notification(s): click to show them")
+                } else {
+                    "Notifications".to_string()
+                })
+                .clicked()
         {
             self.toggle_bottom(BottomTool::Notifications);
         }
     }
     pub(super) fn status_memory_widget(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
-        if !self.settings.appearance.show_memory_indicator || !self.settings.chrome.status_visible("memory") {
+        if !self.settings.appearance.show_memory_indicator
+            || !self.settings.chrome.status_visible("memory")
+        {
             self.layout.memory = None;
             return;
         }

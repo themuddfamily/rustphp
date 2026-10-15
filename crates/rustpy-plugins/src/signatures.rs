@@ -1,6 +1,6 @@
 //! Optional Ed25519 publisher authentication, independent of archive checksums.
 //! Authority is owned by IDE settings, never by plugin or project files.
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io::Read, path::Path};
@@ -237,26 +237,22 @@ mod fixtures {
         assert!(
             verify_loaded_runtime(directory.path(), "module.wasm", wasm, manifest, &policy).is_ok()
         );
-        assert!(
-            verify_loaded_runtime(
-                directory.path(),
-                "module.wasm",
-                b"previous bytes",
-                manifest,
-                &policy
-            )
-            .is_err()
-        );
-        assert!(
-            verify_loaded_runtime(
-                directory.path(),
-                "module.wasm",
-                wasm,
-                b"previous manifest",
-                &policy
-            )
-            .is_err()
-        );
+        assert!(verify_loaded_runtime(
+            directory.path(),
+            "module.wasm",
+            b"previous bytes",
+            manifest,
+            &policy
+        )
+        .is_err());
+        assert!(verify_loaded_runtime(
+            directory.path(),
+            "module.wasm",
+            wasm,
+            b"previous manifest",
+            &policy
+        )
+        .is_err());
     }
     #[test]
     fn signatures_require_user_publisher_authority_and_cover_payload_changes() {

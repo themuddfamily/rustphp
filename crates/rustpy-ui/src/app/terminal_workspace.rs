@@ -125,9 +125,11 @@ impl IdeApp {
     }
     pub(super) fn poll_terminal_workspace(&mut self, ctx: &egui::Context) {
         if !self.builtin_plugin_enabled("terminal") {
-            self.terminal_workspace.builtin_disabled=true;
+            self.terminal_workspace.builtin_disabled = true;
             self.terminal_panel.set_auto_shell(false);
-            for index in (0..self.terminal_panel.tab_count()).rev(){self.terminal_panel.close(index);}
+            for index in (0..self.terminal_panel.tab_count()).rev() {
+                self.terminal_panel.close(index);
+            }
             return;
         }
         let project_safe_mode = self.project_safe_mode();
@@ -208,7 +210,10 @@ impl IdeApp {
         cwd: &Path,
         env: &[(String, String)],
     ) {
-        if !self.builtin_plugin_enabled("terminal"){ui.label("Terminal bundled capability is disabled in Plugins");return;}
+        if !self.builtin_plugin_enabled("terminal") {
+            ui.label("Terminal bundled capability is disabled in Plugins");
+            return;
+        }
 
         if self.project_safe_mode() {
             ui.label("Trust the project before opening or using a terminal.");
@@ -238,8 +243,12 @@ impl IdeApp {
         self.consume_terminal_events();
     }
     pub(super) fn detached_terminal_window(&mut self, ctx: &egui::Context) {
-        if !self.builtin_plugin_enabled("terminal"){return;}
-        if self.project_safe_mode() { return; }
+        if !self.builtin_plugin_enabled("terminal") {
+            return;
+        }
+        if self.project_safe_mode() {
+            return;
+        }
         if !self.terminal_panel.detached {
             return;
         }
@@ -297,7 +306,9 @@ impl IdeApp {
         }
     }
     fn terminal_smart_command(&mut self, line: &str, cwd: &Path) {
-        if !self.builtin_plugin_enabled("terminal"){return;}
+        if !self.builtin_plugin_enabled("terminal") {
+            return;
+        }
         let project_safe_mode = self.project_safe_mode();
         if project_safe_mode {
             return;
@@ -374,7 +385,9 @@ impl IdeApp {
         }
     }
     pub(super) fn open_editor_terminal(&mut self, send_selection: bool) {
-        if !self.builtin_plugin_enabled("terminal"){return;}
+        if !self.builtin_plugin_enabled("terminal") {
+            return;
+        }
         let path = self
             .active
             .and_then(|i| self.tabs.get(i))

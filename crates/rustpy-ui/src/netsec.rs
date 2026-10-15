@@ -105,9 +105,12 @@ pub fn install_certificate_prompts(ctx: &egui::Context) {
 /// Password-safe writes must be drained first; this does not discard queued writes.
 pub fn shutdown_prompts() {
     rustpy_net::clear_prompt_handler();
-    let mut requests=unlock_requests();
-    requests.notify=None; requests.waiting=0; requests.answers+=1;
-    drop(requests); UNLOCK_ANSWERED.notify_all();
+    let mut requests = unlock_requests();
+    requests.notify = None;
+    requests.waiting = 0;
+    requests.answers += 1;
+    drop(requests);
+    UNLOCK_ANSWERED.notify_all();
 }
 
 // ----- background work waiting for the master password ----------------------
@@ -224,7 +227,10 @@ pub fn startup_load(settings: &Settings) -> SafeJob {
 /// A manual/PAC proxy needs a remembered authentication password not loaded yet.
 pub fn needs_proxy_password(settings: &Settings) -> bool {
     let p = &settings.http_proxy;
-    matches!(p.mode, ProxyMode::Manual | ProxyMode::Pac) && p.authenticate && p.remember_password && p.password.is_empty()
+    matches!(p.mode, ProxyMode::Manual | ProxyMode::Pac)
+        && p.authenticate
+        && p.remember_password
+        && p.password.is_empty()
 }
 
 /// A change to a stored secret, made when settings are applied.
@@ -271,9 +277,12 @@ pub fn secret_ops(old: &Settings, new: &Settings) -> Vec<SecretOp> {
         (old_key, old.ai.remember_api_key),
         (new_key, new.ai.remember_api_key),
     );
-    push_op(&mut ops, rustpy_secrets::OPENAI_API_KEY,
+    push_op(
+        &mut ops,
+        rustpy_secrets::OPENAI_API_KEY,
         (old.ai.openai_api_key.trim(), old.ai.remember_openai_api_key),
-        (new.ai.openai_api_key.trim(), new.ai.remember_openai_api_key));
+        (new.ai.openai_api_key.trim(), new.ai.remember_openai_api_key),
+    );
     push_op(
         &mut ops,
         PROXY_PASSWORD,
@@ -391,14 +400,25 @@ pub enum SafeOutcome {
 
 /// Persistence failures must retire privately during a prepared quit and be
 /// published only after quit preparation is aborted and ordinary UI resumes.
-pub fn retirement_failure(outcome:&SafeOutcome)->Option<String> {
+pub fn retirement_failure(outcome: &SafeOutcome) -> Option<String> {
     match outcome {
-        SafeOutcome::Applied(results)=>results.iter().find_map(|(operation,result)|result.as_ref().err().map(|error|format!("Cannot save {}: {error}",secret_label(operation.key())))),
-        SafeOutcome::Switched {result:Err(error),..}=>Some(format!("Password storage switch failed: {error}")),
-        SafeOutcome::MasterPasswordSet {result:Err(error),..}=>Some(format!("Master password change failed: {error}")),
-        SafeOutcome::Deleted(key,Err(error))=>Some(format!("Cannot forget {}: {error}",secret_label(key))),
-        SafeOutcome::WorkerFailed(error)=>Some(error.clone()),
-        _=>None,
+        SafeOutcome::Applied(results) => results.iter().find_map(|(operation, result)| {
+            result
+                .as_ref()
+                .err()
+                .map(|error| format!("Cannot save {}: {error}", secret_label(operation.key())))
+        }),
+        SafeOutcome::Switched {
+            result: Err(error), ..
+        } => Some(format!("Password storage switch failed: {error}")),
+        SafeOutcome::MasterPasswordSet {
+            result: Err(error), ..
+        } => Some(format!("Master password change failed: {error}")),
+        SafeOutcome::Deleted(key, Err(error)) => {
+            Some(format!("Cannot forget {}: {error}", secret_label(key)))
+        }
+        SafeOutcome::WorkerFailed(error) => Some(error.clone()),
+        _ => None,
     }
 }
 
@@ -494,25 +514,38 @@ impl SafeWorker {
         if let Err(e) = spawned {
             log::error!("cannot start the password safe thread: {e}");
         }
-        SafeWorker { tx, rx, pending: 0, failed:Vec::new() }
+        SafeWorker {
+            tx,
+            rx,
+            pending: 0,
+            failed: Vec::new(),
+        }
     }
 
     pub fn send(&mut self, job: SafeJob) {
         match self.tx.send(job) {
             Ok(()) => self.pending += 1,
-            Err(_)=>self.failed.push(SafeOutcome::WorkerFailed("Password-safe worker is unavailable; the requested operation was not saved".into())),
+            Err(_) => self.failed.push(SafeOutcome::WorkerFailed(
+                "Password-safe worker is unavailable; the requested operation was not saved".into(),
+            )),
         }
     }
 
     /// Finished jobs, oldest first.
     pub fn poll(&mut self) -> Vec<SafeOutcome> {
-        let mut done=std::mem::take(&mut self.failed);
+        let mut done = std::mem::take(&mut self.failed);
         loop {
             match self.rx.try_recv() {
-                Ok(outcome)=> { self.pending=self.pending.saturating_sub(1); done.push(outcome); }
-                Err(crossbeam_channel::TryRecvError::Empty)=>break,
-                Err(crossbeam_channel::TryRecvError::Disconnected)=> {
-                    if self.pending>0 { self.pending=0; done.push(SafeOutcome::WorkerFailed("Password-safe worker stopped before returning write results; saved changes could not be confirmed".into())); }
+                Ok(outcome) => {
+                    self.pending = self.pending.saturating_sub(1);
+                    done.push(outcome);
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    if self.pending > 0 {
+                        self.pending = 0;
+                        done.push(SafeOutcome::WorkerFailed("Password-safe worker stopped before returning write results; saved changes could not be confirmed".into()));
+                    }
                     break;
                 }
             }
@@ -1008,26 +1041,49 @@ mod retirement_fixtures {
     use super::*;
     #[test]
     fn worker_loss_retires_to_an_error_instead_of_hanging_or_claiming_a_save() {
-        let (tx,jobs)=crossbeam_channel::unbounded();
-        let (done,rx)=crossbeam_channel::unbounded();
-        let mut worker=SafeWorker {tx,rx,pending:1,failed:Vec::new()};
+        let (tx, jobs) = crossbeam_channel::unbounded();
+        let (done, rx) = crossbeam_channel::unbounded();
+        let mut worker = SafeWorker {
+            tx,
+            rx,
+            pending: 1,
+            failed: Vec::new(),
+        };
         drop(done);
-        let outcomes=worker.poll();
+        let outcomes = worker.poll();
         assert!(!worker.is_busy());
-        assert_eq!(outcomes.len(),1); assert!(retirement_failure(&outcomes[0]).is_some());
+        assert_eq!(outcomes.len(), 1);
+        assert!(retirement_failure(&outcomes[0]).is_some());
         drop(jobs);
-        worker.send(SafeJob::Apply(vec![SecretOp::Store {key:AI_API_KEY.into(),secret:"must-not-be-in-diagnostics".into()}]));
+        worker.send(SafeJob::Apply(vec![SecretOp::Store {
+            key: AI_API_KEY.into(),
+            secret: "must-not-be-in-diagnostics".into(),
+        }]));
         assert!(worker.is_busy());
-        let outcomes=worker.poll(); assert!(!worker.is_busy());
-        let error=retirement_failure(&outcomes[0]).unwrap();
+        let outcomes = worker.poll();
+        assert!(!worker.is_busy());
+        let error = retirement_failure(&outcomes[0]).unwrap();
         assert!(!error.contains("must-not-be-in-diagnostics"));
     }
     #[test]
     fn retirement_inspects_write_results_without_publishing_or_retrying_operations() {
-        let outcome=SafeOutcome::Applied(vec![(SecretOp::Store {key:PROXY_PASSWORD.into(),secret:"private".into()},Err(SafeError::Locked))]);
-        let message=retirement_failure(&outcome).unwrap();
-        assert!(message.contains("locked")); assert!(!message.contains("private"));
-        assert!(retirement_failure(&SafeOutcome::MasterPasswordSet {set:true,result:Ok(())}).is_none());
-        assert!(retirement_failure(&SafeOutcome::Unlocked(Err(SafeError::WrongPassword))).is_none());
+        let outcome = SafeOutcome::Applied(vec![(
+            SecretOp::Store {
+                key: PROXY_PASSWORD.into(),
+                secret: "private".into(),
+            },
+            Err(SafeError::Locked),
+        )]);
+        let message = retirement_failure(&outcome).unwrap();
+        assert!(message.contains("locked"));
+        assert!(!message.contains("private"));
+        assert!(retirement_failure(&SafeOutcome::MasterPasswordSet {
+            set: true,
+            result: Ok(())
+        })
+        .is_none());
+        assert!(
+            retirement_failure(&SafeOutcome::Unlocked(Err(SafeError::WrongPassword))).is_none()
+        );
     }
 }

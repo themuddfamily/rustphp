@@ -474,7 +474,13 @@ fn update_submodules(
             module.path().display()
         )));
         let mut fetch = FetchOptions::new();
-        fetch.remote_callbacks(callbacks(Some(repo), crate::known_hosts::endpoint(module.url()), env, cancel, tx));
+        fetch.remote_callbacks(callbacks(
+            Some(repo),
+            crate::known_hosts::endpoint(module.url()),
+            env,
+            cancel,
+            tx,
+        ));
         if let Some(header) = module.url().and_then(crate::policy::github_header) {
             fetch.custom_headers(&[header.as_str()]);
         }
@@ -537,7 +543,13 @@ fn execute(
     {
         let mut options = FetchOptions::new();
         options
-            .remote_callbacks(callbacks(None, crate::known_hosts::endpoint(Some(&url)), env, cancel, tx))
+            .remote_callbacks(callbacks(
+                None,
+                crate::known_hosts::endpoint(Some(&url)),
+                env,
+                cancel,
+                tx,
+            ))
             .depth(depth);
         let mut builder = git2::build::RepoBuilder::new();
         builder.fetch_options(options);

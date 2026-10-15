@@ -170,13 +170,21 @@ impl PluginManifest {
     /// field (`id: …`, `contributes.keymaps[0]: …`). Empty when valid.
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if self.screenshots.len()>8 {out.push("At most 8 plugin screenshots are supported".into());}
+        if self.screenshots.len() > 8 {
+            out.push("At most 8 plugin screenshots are supported".into());
+        }
         for screenshot in &self.screenshots {
-            if safe_relative_path(screenshot).is_err() || ![".png",".jpg",".jpeg",".webp"].iter().any(|extension|screenshot.to_ascii_lowercase().ends_with(extension)) {
+            if safe_relative_path(screenshot).is_err()
+                || ![".png", ".jpg", ".jpeg", ".webp"]
+                    .iter()
+                    .any(|extension| screenshot.to_ascii_lowercase().ends_with(extension))
+            {
                 out.push("Plugin screenshots must be relative PNG/JPEG/WebP files".into());
             }
         }
-        if let Some(runtime) = &self.runtime { out.extend(runtime.problems()); }
+        if let Some(runtime) = &self.runtime {
+            out.extend(runtime.problems());
+        }
         if let Err(e) = validate_plugin_id(&self.id) {
             out.push(format!("id: {e}"));
         }

@@ -230,7 +230,10 @@ impl EditorState {
                 && !k.has_selection()
                 && self.doc.char_at(k.head()).is_some_and(|c| c != '\n')
             {
-                TextRange::new(super::unicode_edit::floor_offset(self,k.head()),super::unicode_edit::next(self,k.head()))
+                TextRange::new(
+                    super::unicode_edit::floor_offset(self, k.head()),
+                    super::unicode_edit::next(self, k.head()),
+                )
             } else {
                 k.range()
             };
@@ -570,7 +573,7 @@ impl EditorState {
                 edits.push(Edit::delete(TextRange::new(lr.start() + ts(keep), head)));
                 continue;
             }
-            let prev = super::unicode_edit::previous(self,head);
+            let prev = super::unicode_edit::previous(self, head);
             let prev_c = self.doc.char_before(head);
             let next_c = self.doc.char_at(head);
             // Delete auto-inserted pairs together.
@@ -585,7 +588,7 @@ impl EditorState {
             let end = if pair && (opts.auto_close_brackets || opts.auto_close_quotes) {
                 self.doc.next_boundary(head)
             } else {
-                super::unicode_edit::ceil_offset(self,head)
+                super::unicode_edit::ceil_offset(self, head)
             };
             edits.push(Edit::delete(TextRange::new(prev, end)));
         }
@@ -628,7 +631,10 @@ impl EditorState {
                 .enumerate()
                 .filter(|(i, k)| excess[*i] == 0 && k.head() < self.doc.len())
                 .map(|(_, k)| {
-                    Edit::delete(TextRange::new(super::unicode_edit::floor_offset(self,k.head()), super::unicode_edit::next(self,k.head())))
+                    Edit::delete(TextRange::new(
+                        super::unicode_edit::floor_offset(self, k.head()),
+                        super::unicode_edit::next(self, k.head()),
+                    ))
                 })
                 .collect(),
         );
@@ -715,7 +721,7 @@ impl EditorState {
             self.carets
                 .iter()
                 .zip(targets)
-                .map(|(k, t)| TextRange::new(t,super::unicode_edit::ceil_offset(self,k.head())))
+                .map(|(k, t)| TextRange::new(t, super::unicode_edit::ceil_offset(self, k.head())))
                 .collect(),
             true,
         );
@@ -738,7 +744,7 @@ impl EditorState {
             self.carets
                 .iter()
                 .zip(targets)
-                .map(|(k, t)| TextRange::new(super::unicode_edit::floor_offset(self,k.head()),t))
+                .map(|(k, t)| TextRange::new(super::unicode_edit::floor_offset(self, k.head()), t))
                 .collect(),
         );
     }
@@ -1540,7 +1546,7 @@ impl EditorState {
             if !select && k.has_selection() {
                 k.range().start()
             } else {
-                super::unicode_edit::previous(s,k.head())
+                super::unicode_edit::previous(s, k.head())
             }
         });
     }
@@ -1554,7 +1560,7 @@ impl EditorState {
             if !select && k.has_selection() {
                 k.range().end()
             } else {
-                super::unicode_edit::next(s,k.head())
+                super::unicode_edit::next(s, k.head())
             }
         });
     }
@@ -1603,7 +1609,7 @@ impl EditorState {
                         self.doc.len()
                     }
                 });
-                let head=super::unicode_edit::floor_offset(self,head);
+                let head = super::unicode_edit::floor_offset(self, head);
                 Caret {
                     sel: if select {
                         rustpy_text::Selection::new(k.sel.anchor, head)
@@ -1780,7 +1786,9 @@ impl EditorState {
         self.move_vertical(if down { n } else { -n }, select);
     }
 
-    pub fn word_left(&self,from:TextSize,opts:&EditOptions)->TextSize{super::unicode_edit::floor_offset(self,self.word_left_scalar(from,opts))}
+    pub fn word_left(&self, from: TextSize, opts: &EditOptions) -> TextSize {
+        super::unicode_edit::floor_offset(self, self.word_left_scalar(from, opts))
+    }
 
     fn word_left_scalar(&self, from: TextSize, opts: &EditOptions) -> TextSize {
         let mut pos = from;
@@ -1821,7 +1829,9 @@ impl EditorState {
         pos
     }
 
-    pub fn word_right(&self,from:TextSize,opts:&EditOptions)->TextSize{super::unicode_edit::ceil_offset(self,self.word_right_scalar(from,opts))}
+    pub fn word_right(&self, from: TextSize, opts: &EditOptions) -> TextSize {
+        super::unicode_edit::ceil_offset(self, self.word_right_scalar(from, opts))
+    }
 
     fn word_right_scalar(&self, from: TextSize, opts: &EditOptions) -> TextSize {
         let mut pos = from;
@@ -1874,7 +1884,10 @@ impl EditorState {
             .carets
             .iter()
             .map(|k| match self.doc.word_range_at(k.head()) {
-                Some(r) if !k.has_selection() => Caret::new(super::unicode_edit::floor_offset(self,r.start()),super::unicode_edit::ceil_offset(self,r.end())),
+                Some(r) if !k.has_selection() => Caret::new(
+                    super::unicode_edit::floor_offset(self, r.start()),
+                    super::unicode_edit::ceil_offset(self, r.end()),
+                ),
                 _ => *k,
             })
             .collect();

@@ -279,12 +279,11 @@ mod tests {
             .state
             .set_carets(vec![crate::editor::Caret::at(TextSize::new(6))]);
         assert!(app.open_rst_completion(true));
-        assert!(
-            app.completion
-                .items
-                .iter()
-                .any(|item| item.label == "note" && item.insert == "note:: ")
-        );
+        assert!(app
+            .completion
+            .items
+            .iter()
+            .any(|item| item.label == "note" && item.insert == "note:: "));
     }
     #[test]
     fn rst_preview_paints_heading_instead_of_source_adornment() {

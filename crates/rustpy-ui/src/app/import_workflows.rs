@@ -324,7 +324,13 @@ impl IdeApp {
         let mut exact: Vec<_> = result
             .into_iter()
             .filter(|c| {
-                !self.settings.editor.preferences.excluded_import(&format!("{}.{}",c.module,c.name)) && c.item.label == word && (c.name == word || (c.name.is_empty() && c.module == word))
+                !self
+                    .settings
+                    .editor
+                    .preferences
+                    .excluded_import(&format!("{}.{}", c.module, c.name))
+                    && c.item.label == word
+                    && (c.name == word || (c.name.is_empty() && c.module == word))
             })
             .collect();
         exact.sort_by(|a, b| (&a.module, &a.name).cmp(&(&b.module, &b.name)));
@@ -333,17 +339,26 @@ impl IdeApp {
             return;
         }
         let candidate = exact.pop().unwrap();
-        let qualified=!self.settings.editor.preferences.prefer_from_imports&&!candidate.name.is_empty();
+        let qualified =
+            !self.settings.editor.preferences.prefer_from_imports && !candidate.name.is_empty();
         let edit = rustpy_semantic::completion2::import_edit_for(
             &file,
             &candidate.module,
-            if qualified {""}else{&candidate.name},
+            if qualified { "" } else { &candidate.name },
         );
         if edit.1.is_empty() {
             return;
         }
-        let mut edits=vec![edit];
-        if qualified {edits.push((TextRange::new(TextSize::new(start as u32),TextSize::new((start+word.len())as u32)),format!("{}.{word}",candidate.module)));}
+        let mut edits = vec![edit];
+        if qualified {
+            edits.push((
+                TextRange::new(
+                    TextSize::new(start as u32),
+                    TextSize::new((start + word.len()) as u32),
+                ),
+                format!("{}.{word}", candidate.module),
+            ));
+        }
         self.tabs[i]
             .state
             .apply_text_edits(edits, "Add unambiguous import");

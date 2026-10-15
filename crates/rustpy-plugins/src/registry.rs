@@ -413,7 +413,11 @@ impl PluginRegistry {
             }
         }
         match &self.signature_policy {
-            Ok(policy) => if let Err(error) = crate::signatures::verify_directory(&dir, policy) { errors.push(error); },
+            Ok(policy) => {
+                if let Err(error) = crate::signatures::verify_directory(&dir, policy) {
+                    errors.push(error);
+                }
+            }
             Err(error) => errors.push(format!("Cannot load publisher trust policy: {error}")),
         }
         let contributions = if errors.is_empty() {
@@ -559,7 +563,8 @@ impl PluginRegistry {
     ) -> Result<InstallOutcome, PluginError> {
         let validated = validate_plugin_dir(&staging.path)?;
         let policy = crate::signatures::policy(&self.config_dir).map_err(PluginError::invalid)?;
-        crate::signatures::verify_directory(&staging.path, &policy).map_err(PluginError::invalid)?;
+        crate::signatures::verify_directory(&staging.path, &policy)
+            .map_err(PluginError::invalid)?;
         let manifest = validated.manifest;
         for decl in &manifest.contributes.external_tools {
             if let Some(rel) = plugin_program(decl) {

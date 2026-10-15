@@ -78,9 +78,12 @@ pub struct DataPage {
     pub total_rows: usize,
     pub total_cols: usize,
     pub truncated: bool,
-    #[serde(default)] pub dtype: String,
-    #[serde(default)] pub shape: Vec<usize>,
-    #[serde(default)] pub stats: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub dtype: String,
+    #[serde(default)]
+    pub shape: Vec<usize>,
+    #[serde(default)]
+    pub stats: Vec<serde_json::Value>,
 }
 
 /// Events produced by [`ConsoleSession::poll`].
@@ -230,8 +233,14 @@ impl ConsoleSession {
         let helper_path = dir.join("rustpy_console_helper.py");
         std::fs::write(&helper_path, HELPER_SOURCE)?;
         std::fs::write(dir.join("console_values.py"), VALUE_ENGINE_SOURCE)?;
-        std::fs::write(dir.join("rustpy_scientific_table.py"), rustpy_debug::scientific::TABLE_SOURCE)?;
-        std::fs::write(dir.join("rustpy_scientific_plots.py"), rustpy_debug::scientific::PLOT_SOURCE)?;
+        std::fs::write(
+            dir.join("rustpy_scientific_table.py"),
+            rustpy_debug::scientific::TABLE_SOURCE,
+        )?;
+        std::fs::write(
+            dir.join("rustpy_scientific_plots.py"),
+            rustpy_debug::scientific::PLOT_SOURCE,
+        )?;
 
         let mut cmd = Command::new(&params.interpreter);
         if !params.inherit_environment {
@@ -405,7 +414,11 @@ impl ConsoleSession {
     pub fn use_ipython(&mut self, enabled: bool) -> u64 {
         self.request(serde_json::json!({"op":"configure","ipython":enabled}))
     }
-    pub fn set_scientific_capture(&mut self, enabled:bool,interactive:bool)->u64 {self.request(serde_json::json!({"op":"configure","plots":enabled,"interactive_plots":interactive}))}
+    pub fn set_scientific_capture(&mut self, enabled: bool, interactive: bool) -> u64 {
+        self.request(
+            serde_json::json!({"op":"configure","plots":enabled,"interactive_plots":interactive}),
+        )
+    }
     pub fn set_plot_capture(&mut self, enabled: bool) -> u64 {
         self.request(serde_json::json!({"op":"configure","plots":enabled}))
     }

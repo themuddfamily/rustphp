@@ -70,8 +70,21 @@ pub fn progress_bar(
     theme: &UiTheme,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 12.0), Sense::click());
-    resp.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator,true,"Background task progress"));
-    resp.ctx.accesskit_node_builder(resp.id,|node|{node.set_role(egui::accesskit::Role::ProgressIndicator);if let Some(fraction)=fraction{node.set_numeric_value(f64::from(fraction.clamp(0.0,1.0)));node.set_min_numeric_value(0.0);node.set_max_numeric_value(1.0);}});
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::ProgressIndicator,
+            true,
+            "Background task progress",
+        )
+    });
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        node.set_role(egui::accesskit::Role::ProgressIndicator);
+        if let Some(fraction) = fraction {
+            node.set_numeric_value(f64::from(fraction.clamp(0.0, 1.0)));
+            node.set_min_numeric_value(0.0);
+            node.set_max_numeric_value(1.0);
+        }
+    });
     let bar = Rect::from_center_size(rect.center(), Vec2::new(width, 5.0));
     let painter = ui.painter();
     painter.rect_filled(
@@ -93,7 +106,11 @@ pub fn progress_bar(
             );
         }
         None if crate::a11y::reduced_motion() => {
-            painter.rect_filled(Rect::from_center_size(bar.center(),Vec2::new(bar.width()*0.3,bar.height())),2.5,theme.accent);
+            painter.rect_filled(
+                Rect::from_center_size(bar.center(), Vec2::new(bar.width() * 0.3, bar.height())),
+                2.5,
+                theme.accent,
+            );
         }
         None => {
             // A segment sliding across the bar.

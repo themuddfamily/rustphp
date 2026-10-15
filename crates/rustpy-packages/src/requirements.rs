@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::InstalledPackage;
 use crate::version::{parse_version, specifier_matches};
+use crate::InstalledPackage;
 
 /// One requirement line of a `requirements.txt`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,9 +151,7 @@ mod tests {
         let names: Vec<&str> = reqs.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
             names,
-            vec![
-                "requests", "Django", "numpy", "flask", "black", "urllib3", "coverage"
-            ]
+            vec!["requests", "Django", "numpy", "flask", "black", "urllib3", "coverage"]
         );
         assert_eq!(reqs[0].specifier.as_deref(), Some(">=2.0,<3"));
         assert_eq!(reqs[0].line, 2);

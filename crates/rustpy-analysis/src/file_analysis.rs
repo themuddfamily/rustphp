@@ -607,19 +607,15 @@ mod tests {
             .unwrap()
         };
         let enabled = run(&inspections);
-        assert!(
-            enabled
-                .iter()
-                .any(|p| p.diagnostic.code == "PyIncorrectDocstring")
-        );
+        assert!(enabled
+            .iter()
+            .any(|p| p.diagnostic.code == "PyIncorrectDocstring"));
         assert!(enabled.iter().any(|p| p.diagnostic.code == "PyDocstring"));
         inspections.incorrect_docstrings = false;
         let disabled = run(&inspections);
-        assert!(
-            !disabled
-                .iter()
-                .any(|p| p.diagnostic.code == "PyIncorrectDocstring")
-        );
+        assert!(!disabled
+            .iter()
+            .any(|p| p.diagnostic.code == "PyIncorrectDocstring"));
         assert!(disabled.iter().any(|p| p.diagnostic.code == "PyDocstring"));
     }
 
@@ -694,12 +690,10 @@ mod tests {
             })
             .collect();
         assert_eq!(slices, vec![r"\1", "x"]);
-        assert!(
-            regex[0]
-                .diagnostic
-                .message
-                .contains("invalid group reference")
-        );
+        assert!(regex[0]
+            .diagnostic
+            .message
+            .contains("invalid group reference"));
         assert!(regex[1].diagnostic.message.contains("open group"));
     }
 }

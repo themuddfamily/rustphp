@@ -553,7 +553,9 @@ pub fn discover_interpreters_with_preferred(
         candidates,
         trusted.then_some(project_sdk.or(preferred)).flatten(),
         |path, kind| {
-            if project_root.is_some_and(|root| !rustpy_settings::trust::root_unchanged(root)) { return None; }
+            if project_root.is_some_and(|root| !rustpy_settings::trust::root_unchanged(root)) {
+                return None;
+            }
             probe(path, kind)
         },
     )

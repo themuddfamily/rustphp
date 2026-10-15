@@ -1,12 +1,12 @@
 //! Portable bounded pipe drains; exact owned child is killed and reaped on failure.
-use anyhow::{Result, ensure};
+use anyhow::{ensure, Result};
 use rustpy_core::CancellationToken;
 use std::{
     io::{self, Read},
     process::{Child, ChildStderr, ChildStdout, Command, Stdio},
     sync::{
-        Arc,
         atomic::{AtomicBool, Ordering},
+        Arc,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},

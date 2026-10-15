@@ -451,7 +451,14 @@ impl Analysis {
         }
         // Contextual library views keep real navigation paths but have separate
         // virtual cache keys; retain those aliases as well as the source keys.
-        aliases.extend(self.files.read().by_path.iter().filter(|(_, id)| captured.contains_key(id)).map(|(path, id)| (path.clone(), *id)));
+        aliases.extend(
+            self.files
+                .read()
+                .by_path
+                .iter()
+                .filter(|(_, id)| captured.contains_key(id))
+                .map(|(path, id)| (path.clone(), *id)),
+        );
         if captured.values().map(|f| f.text.len()).sum::<usize>() > 64 * 1024 * 1024 {
             return Err(SnapshotError::BudgetExceeded);
         }
@@ -1210,17 +1217,38 @@ impl Analysis {
     /// Resolve from a module's SDK without allowing another module's cached
     /// dotted-name provider to substitute a different interpreter package.
     pub fn module_from(&self, from: &FileInfo, name: &str) -> Option<Arc<FileInfo>> {
-        let origin = from.module_origin.as_deref().or_else(|| self.resolver.module_root_for(&from.path)).unwrap_or(&from.path);
+        let origin = from
+            .module_origin
+            .as_deref()
+            .or_else(|| self.resolver.module_root_for(&from.path))
+            .unwrap_or(&from.path);
         let resolver = self.resolver.for_path(origin);
-        if std::ptr::eq(resolver, &self.resolver) { return self.module(name); }
+        if std::ptr::eq(resolver, &self.resolver) {
+            return self.module(name);
+        }
         match resolver.resolve(name)? {
             ModuleSource::File { path, .. } => {
                 let original = self.file_for_path(&path)?;
-                if resolver.search_paths.iter().any(|root| path.starts_with(root)) || resolver.stub_roots.iter().any(|root| path.starts_with(root)) {
+                if resolver
+                    .search_paths
+                    .iter()
+                    .any(|root| path.starts_with(root))
+                    || resolver
+                        .stub_roots
+                        .iter()
+                        .any(|root| path.starts_with(root))
+                {
                     self.contextual_module(&original, origin, resolver, Some(name.into()))
-                } else { Some(original) }
-            },
-            ModuleSource::Namespace(path) => self.insert_virtual(path.join("__init__.py"), Some(name.into()), String::new(), false),
+                } else {
+                    Some(original)
+                }
+            }
+            ModuleSource::Namespace(path) => self.insert_virtual(
+                path.join("__init__.py"),
+                Some(name.into()),
+                String::new(),
+                false,
+            ),
             ModuleSource::Binary(path) => self.binary_module(&path, Some(name.into())),
             ModuleSource::Stub(module) => {
                 let original = self.module(&module)?;
@@ -1229,7 +1257,13 @@ impl Analysis {
         }
     }
 
-    fn contextual_module(&self, original: &FileInfo, origin: &Path, resolver: &ModuleResolver, module_name: Option<String>) -> Option<Arc<FileInfo>> {
+    fn contextual_module(
+        &self,
+        original: &FileInfo,
+        origin: &Path,
+        resolver: &ModuleResolver,
+        module_name: Option<String>,
+    ) -> Option<Arc<FileInfo>> {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         origin.hash(&mut hash);
@@ -1238,13 +1272,23 @@ impl Analysis {
         resolver.python_version.hash(&mut hash);
         resolver.platform.hash(&mut hash);
         let key = PathBuf::from(format!("<module-context>/{:x}.pyi", hash.finish()));
-        self.insert_virtual_context(key, module_name, original.text.to_string(), original.is_stub,
-            resolver.static_env(), Some((original.path.clone(), origin.to_path_buf())))
+        self.insert_virtual_context(
+            key,
+            module_name,
+            original.text.to_string(),
+            original.is_stub,
+            resolver.static_env(),
+            Some((original.path.clone(), origin.to_path_buf())),
+        )
     }
 
     pub fn import_module_from(&self, from: &FileInfo, name: &str) -> Option<Arc<FileInfo>> {
         self.module_from(from, name).filter(|module| {
-            !module.path.starts_with("<typeshed>") || self.resolver.for_path(from.module_origin.as_deref().unwrap_or(&from.path)).import_available(name)
+            !module.path.starts_with("<typeshed>")
+                || self
+                    .resolver
+                    .for_path(from.module_origin.as_deref().unwrap_or(&from.path))
+                    .import_available(name)
         })
     }
 
@@ -1341,7 +1385,10 @@ impl Analysis {
         };
         let mut info = FileInfo::new(
             id,
-            origin.as_ref().map(|(source, _)| source.clone()).unwrap_or_else(|| path.clone()),
+            origin
+                .as_ref()
+                .map(|(source, _)| source.clone())
+                .unwrap_or_else(|| path.clone()),
             module_name,
             text,
             is_stub,
@@ -1356,7 +1403,16 @@ impl Analysis {
             return Some(existing.clone());
         }
         if info.module_origin.is_some() {
-            let stale: Vec<_> = files.by_id.iter().filter(|(_, old)| old.path == info.path && old.module_origin == info.module_origin && old.text != info.text).map(|(id, _)| *id).collect();
+            let stale: Vec<_> = files
+                .by_id
+                .iter()
+                .filter(|(_, old)| {
+                    old.path == info.path
+                        && old.module_origin == info.module_origin
+                        && old.text != info.text
+                })
+                .map(|(id, _)| *id)
+                .collect();
             for stale_id in stale {
                 files.by_path.retain(|_, id| *id != stale_id);
                 files.take(&stale_id);
@@ -1396,7 +1452,11 @@ impl Analysis {
             }
             return self.module_from(from_file, &name);
         }
-        let origin = from_file.module_origin.as_deref().or_else(|| self.resolver.module_root_for(&from_file.path)).unwrap_or(&from_file.path);
+        let origin = from_file
+            .module_origin
+            .as_deref()
+            .or_else(|| self.resolver.module_root_for(&from_file.path))
+            .unwrap_or(&from_file.path);
         let resolver = self.resolver.for_path(origin);
         let source = resolver.resolve_relative(&from_file.path, level, module);
         if self.frozen && source.is_none() {
@@ -1408,10 +1468,26 @@ impl Analysis {
                     Some(file) => self.fresh(file, false),
                     None => self.load(&path, None),
                 }?;
-                if !std::ptr::eq(resolver, &self.resolver) && (resolver.search_paths.iter().any(|root| path.starts_with(root)) || resolver.stub_roots.iter().any(|root| path.starts_with(root))) {
-                    self.contextual_module(&original, origin, resolver, resolver.module_name_of(&path))
-                } else { Some(original) }
-            },
+                if !std::ptr::eq(resolver, &self.resolver)
+                    && (resolver
+                        .search_paths
+                        .iter()
+                        .any(|root| path.starts_with(root))
+                        || resolver
+                            .stub_roots
+                            .iter()
+                            .any(|root| path.starts_with(root)))
+                {
+                    self.contextual_module(
+                        &original,
+                        origin,
+                        resolver,
+                        resolver.module_name_of(&path),
+                    )
+                } else {
+                    Some(original)
+                }
+            }
             ModuleSource::Namespace(dir) => {
                 self.insert_virtual(dir.join("__init__.py"), None, String::new(), false)
             }
@@ -1628,31 +1704,87 @@ mod tests {
     fn scoped_sdk_imports_keep_distinct_providers_and_snapshot_environments() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        for name in ["one", "two", "sdk-one", "sdk-two"] { std::fs::create_dir_all(root.join(name)).unwrap(); }
+        for name in ["one", "two", "sdk-one", "sdk-two"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
         let one = root.join("one/main.py");
         let two = root.join("two/main.py");
         let first_library = root.join("sdk-one/library.pyi");
         let second_library = root.join("sdk-two/library.pyi");
-        for (path, text) in [(&one, "import library\n"), (&two, "import library\n"), (&first_library, "first = 1\n"), (&second_library, "second = 2\n")] { std::fs::write(path, text).unwrap(); }
+        for (path, text) in [
+            (&one, "import library\n"),
+            (&two, "import library\n"),
+            (&first_library, "first = 1\n"),
+            (&second_library, "second = 2\n"),
+        ] {
+            std::fs::write(path, text).unwrap();
+        }
         let resolver = ModuleResolver::new(vec![root.to_path_buf()], Vec::new(), (3, 12))
-            .with_module(root.join("one"), ModuleResolver::new(vec![root.join("one")], vec![root.join("sdk-one")], (3, 10)))
-            .with_module(root.join("two"), ModuleResolver::new(vec![root.join("two")], vec![root.join("sdk-two")], (3, 13)));
+            .with_module(
+                root.join("one"),
+                ModuleResolver::new(vec![root.join("one")], vec![root.join("sdk-one")], (3, 10)),
+            )
+            .with_module(
+                root.join("two"),
+                ModuleResolver::new(vec![root.join("two")], vec![root.join("sdk-two")], (3, 13)),
+            );
         let database = Analysis::new(resolver);
         let first = database.file_for_path(&one).unwrap();
         let second = database.file_for_path(&two).unwrap();
-        assert_eq!(database.module_relative(&first, 0, "library").unwrap().path, first_library);
-        assert_eq!(database.module_relative(&second, 0, "library").unwrap().path, second_library);
+        assert_eq!(
+            database.module_relative(&first, 0, "library").unwrap().path,
+            first_library
+        );
+        assert_eq!(
+            database
+                .module_relative(&second, 0, "library")
+                .unwrap()
+                .path,
+            second_library
+        );
         let first_context = database.module_from(&first, "library").unwrap();
         let second_context = database.module_from(&second, "library").unwrap();
-        assert_eq!(first_context.static_env.as_ref().unwrap().python_version, (3, 10));
-        assert_eq!(second_context.static_env.as_ref().unwrap().python_version, (3, 13));
+        assert_eq!(
+            first_context.static_env.as_ref().unwrap().python_version,
+            (3, 10)
+        );
+        assert_eq!(
+            second_context.static_env.as_ref().unwrap().python_version,
+            (3, 13)
+        );
         assert_eq!(first_context.module_name.as_deref(), Some("library"));
-        assert_eq!(first_context.module_origin.as_deref(), Some(root.join("one").as_path()));
-        let snapshot = database.snapshot(&[one.clone(), two.clone(), first_library.clone(), second_library.clone()], &rustpy_core::CancellationToken::new()).unwrap();
-        assert_eq!(snapshot.analysis().resolver.for_path(&one).python_version, (3, 10));
-        assert_eq!(snapshot.analysis().resolver.for_path(&two).python_version, (3, 13));
+        assert_eq!(
+            first_context.module_origin.as_deref(),
+            Some(root.join("one").as_path())
+        );
+        let snapshot = database
+            .snapshot(
+                &[
+                    one.clone(),
+                    two.clone(),
+                    first_library.clone(),
+                    second_library.clone(),
+                ],
+                &rustpy_core::CancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(
+            snapshot.analysis().resolver.for_path(&one).python_version,
+            (3, 10)
+        );
+        assert_eq!(
+            snapshot.analysis().resolver.for_path(&two).python_version,
+            (3, 13)
+        );
         std::fs::remove_file(&first_library).unwrap();
-        assert_eq!(snapshot.analysis().module_from(&first, "library").unwrap().path, first_library);
+        assert_eq!(
+            snapshot
+                .analysis()
+                .module_from(&first, "library")
+                .unwrap()
+                .path,
+            first_library
+        );
     }
 
     #[test]

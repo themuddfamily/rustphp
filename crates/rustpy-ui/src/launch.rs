@@ -17,9 +17,9 @@ use rustpy_cli::window_admission::{AdmissionLease, WindowAdmission};
 use crate::app::IdeApp;
 
 mod global_quit;
+pub(crate) mod native_project_windows;
 mod startup;
 mod window_owner;
-pub(crate) mod native_project_windows;
 use global_quit::GlobalQuit;
 use window_owner::WindowOwnerLifetime;
 
@@ -172,7 +172,10 @@ impl IdeShell {
         }
     }
     fn accept_request(&mut self, request: rustpy_cli::ipc::Incoming) -> bool {
-        if request.native_window.is_some(){request.reject("Native NEW must target the process host");return false;}
+        if request.native_window.is_some() {
+            request.reject("Native NEW must target the process host");
+            return false;
+        }
         if self.frozen() {
             request.reject("Busy: this window is preparing a coordinated Quit or startup");
             return false;
@@ -202,8 +205,10 @@ impl IdeShell {
         }
         true
     }
-    fn serve(&mut self, ctx: &egui::Context) {self.serve_on(ctx,egui::ViewportId::ROOT);}
-    fn serve_on(&mut self,ctx:&egui::Context,viewport:egui::ViewportId){
+    fn serve(&mut self, ctx: &egui::Context) {
+        self.serve_on(ctx, egui::ViewportId::ROOT);
+    }
+    fn serve_on(&mut self, ctx: &egui::Context, viewport: egui::ViewportId) {
         // Controls continue outside shared admission, including our own worker's
         // Prepare/Commit while it holds the exclusive configuration-wide lease.
         self.drive_quit();
@@ -213,8 +218,8 @@ impl IdeShell {
             raise |= self.accept_request(request);
         }
         if raise {
-            ctx.send_viewport_cmd_to(viewport,egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd_to(viewport,egui::ViewportCommand::Focus);
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
             ctx.request_repaint();
         }
         // Waiting launchers survive Prepare and Abort. Only actual tab closure
@@ -249,15 +254,27 @@ impl IdeShell {
     /// Actual local native viewport retirement. Never drop an accepted owner
     /// while admission or its durable close is uncertain; the host retries.
     #[cfg(target_os = "macos")]
-    fn retire_native_window(&mut self)->Result<bool,String>{
-        if self.quit.active()&&!self.quit.ready_to_close(){return Ok(false);}
-        if !self.quit.committed(){
-            let Ok(lease)=self.admission.acquire_shared(Instant::now()+Duration::from_millis(5)) else{return Ok(false);};
-            if let (Some(server),Some(owner))=(&self.server,&mut self.owner){owner.retire(server,&lease).map_err(|e|e.to_string())?;}
+    fn retire_native_window(&mut self) -> Result<bool, String> {
+        if self.quit.active() && !self.quit.ready_to_close() {
+            return Ok(false);
         }
-        eframe::App::on_exit(&mut self.app,None);
-        for (_,handle) in self.waits.drain(..){handle.finish();}
-        self.owner=None;self.server.take();
+        if !self.quit.committed() {
+            let Ok(lease) = self
+                .admission
+                .acquire_shared(Instant::now() + Duration::from_millis(5))
+            else {
+                return Ok(false);
+            };
+            if let (Some(server), Some(owner)) = (&self.server, &mut self.owner) {
+                owner.retire(server, &lease).map_err(|e| e.to_string())?;
+            }
+        }
+        eframe::App::on_exit(&mut self.app, None);
+        for (_, handle) in self.waits.drain(..) {
+            handle.finish();
+        }
+        self.owner = None;
+        self.server.take();
         Ok(true)
     }
     fn waiting_ui(&mut self, ui: &mut egui::Ui) {
@@ -404,8 +421,8 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
     let mut settings = rustpy_settings::Settings::load();
     // Proxy, trusted certificates and the password safe, before anything connects.
     crate::netsec::configure(&mut settings, &config_dir);
-    #[cfg(target_os="macos")]
-    let native_host_enabled=native_project_windows::Host::enabled(&args);
+    #[cfg(target_os = "macos")]
+    let native_host_enabled = native_project_windows::Host::enabled(&args);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustPy")
@@ -417,8 +434,20 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
         persistence_path: Some(config_dir.join("ui_state")),
         ..Default::default()
     };
-    #[cfg(target_os="macos")]
-    let options=if native_host_enabled {eframe::NativeOptions{viewport:options.viewport.with_visible(false).with_decorations(false).with_inner_size([1.,1.]).with_min_inner_size([1.,1.]),..options}}else{options};
+    #[cfg(target_os = "macos")]
+    let options = if native_host_enabled {
+        eframe::NativeOptions {
+            viewport: options
+                .viewport
+                .with_visible(false)
+                .with_decorations(false)
+                .with_inner_size([1., 1.])
+                .with_min_inner_size([1., 1.]),
+            ..options
+        }
+    } else {
+        options
+    };
     let project_dir = startup_project(&args.targets);
     // Finder's "open documents" events (Open With RustPy); does nothing outside macOS.
     crate::macos_open::install();
@@ -438,12 +467,27 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
             // through its own Increase/Decrease Font Size actions instead.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             crate::netsec::install_certificate_prompts(&cc.egui_ctx);
-            #[cfg(target_os="macos")]
-            let mut initial_endpoint=Some(server);
-            #[cfg(target_os="macos")]
-            let mut native_host=if native_host_enabled {Some(native_project_windows::Host::new(&cc.egui_ctx,initial_endpoint.take().unwrap(),config_dir.clone(),global.clone()).map_err(std::io::Error::other)?)}else{None};
-            #[cfg(target_os="macos")]
-            let server=match initial_endpoint {Some(server)=>server,None=>Server::start_secondary(&config_dir)?};
+            #[cfg(target_os = "macos")]
+            let mut initial_endpoint = Some(server);
+            #[cfg(target_os = "macos")]
+            let mut native_host = if native_host_enabled {
+                Some(
+                    native_project_windows::Host::new(
+                        &cc.egui_ctx,
+                        initial_endpoint.take().unwrap(),
+                        config_dir.clone(),
+                        global.clone(),
+                    )
+                    .map_err(std::io::Error::other)?,
+                )
+            } else {
+                None
+            };
+            #[cfg(target_os = "macos")]
+            let server = match initial_endpoint {
+                Some(server) => server,
+                None => Server::start_secondary(&config_dir)?,
+            };
             let startup::StartupWindow {
                 mut app,
                 owner,
@@ -458,7 +502,7 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
                 &global,
             )
             .map_err(std::io::Error::other)?;
-            configure_startup_app(&mut app,&args);
+            configure_startup_app(&mut app, &args);
             let ctx = cc.egui_ctx.clone();
             server.set_waker(move || ctx.request_repaint());
             let mut shell = IdeShell {
@@ -477,8 +521,11 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
             };
             shell.sync_project_registration_with_lease(&startup_lease);
             drop(startup_lease);
-            #[cfg(target_os="macos")]
-            if let Some(mut host)=native_host.take(){host.insert_initial(shell,&cc.egui_ctx);return Ok(Box::new(host) as Box<dyn eframe::App>);}
+            #[cfg(target_os = "macos")]
+            if let Some(mut host) = native_host.take() {
+                host.insert_initial(shell, &cc.egui_ctx);
+                return Ok(Box::new(host) as Box<dyn eframe::App>);
+            }
             Ok(Box::new(shell))
         }),
     )
@@ -488,25 +535,23 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
 
 /// Explicit CLI/startup actions belong to each independent app, including
 /// a same-process native project window. No UI/process owner is shared.
-fn configure_startup_app(app:&mut IdeApp,args:&OpenArgs){
-app.manage_shell_lifecycle();
-app.screenshot_path = args.screenshot.clone();
-app.run_on_start = args.run;
-app.terminal_on_start = args.terminal.clone();
-app.tool_on_start = args.tool.clone();
-app.goto_on_start = args.goto;
-app.actions_on_start = args.actions.clone();
-if let Some(path) = &args.input_script {
-    match std::fs::read_to_string(path)
-        .map_err(|e| e.to_string())
-        .and_then(|src| crate::input_script::parse(&src))
-    {
-        Ok(steps) => {
-            app.input_player = Some(crate::input_script::InputPlayer::new(steps))
+fn configure_startup_app(app: &mut IdeApp, args: &OpenArgs) {
+    app.manage_shell_lifecycle();
+    app.screenshot_path = args.screenshot.clone();
+    app.run_on_start = args.run;
+    app.terminal_on_start = args.terminal.clone();
+    app.tool_on_start = args.tool.clone();
+    app.goto_on_start = args.goto;
+    app.actions_on_start = args.actions.clone();
+    if let Some(path) = &args.input_script {
+        match std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|src| crate::input_script::parse(&src))
+        {
+            Ok(steps) => app.input_player = Some(crate::input_script::InputPlayer::new(steps)),
+            Err(e) => log::error!("input script {}: {e}", path.display()),
         }
-        Err(e) => log::error!("input script {}: {e}", path.display()),
     }
-}
 }
 
 /// Whether `path` is a project root for the IDE.

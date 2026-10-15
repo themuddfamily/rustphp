@@ -558,12 +558,15 @@ impl IdeApp {
         }
     }
     pub(super) fn native_project_window_merge_available(&self) -> bool {
-        crate::launch::native_project_windows::available()&&self.native_project_binding.is_some()
+        crate::launch::native_project_windows::available() && self.native_project_binding.is_some()
     }
     pub(super) fn merge_all_project_windows_native(&mut self) {
-        if let Err(error)=crate::launch::native_project_windows::merge(self.native_project_binding.as_ref()){self.set_status(error);}
+        if let Err(error) =
+            crate::launch::native_project_windows::merge(self.native_project_binding.as_ref())
+        {
+            self.set_status(error);
+        }
     }
-
 }
 fn valid_filename(name: &str) -> bool {
     !name.is_empty()

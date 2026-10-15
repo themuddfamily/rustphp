@@ -6,7 +6,7 @@ use crate::{
 use rustpy_core::{TextRange, TextSize};
 use rustpy_semantic::{
     db::{Analysis, FileInfo},
-    edit_helpers::{Edit, ancestor_at, rng},
+    edit_helpers::{ancestor_at, rng, Edit},
     infer::Inferer,
     scope::{BindingId, BindingKind},
     types::Type,
@@ -1058,9 +1058,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(
-            output(&operations, "main.py", source).contains("class Child(Base):\n    def run(")
-        );
+        assert!(output(&operations, "main.py", source).contains("class Child(Base):\n    def run("));
     }
     #[test]
     fn hierarchy_parameter_names_and_keyword_clients_have_their_own_replacements() {
@@ -1127,11 +1125,9 @@ mod tests {
             result.contains("def execute():") && result.ends_with("run()\n"),
             "{result}"
         );
-        assert!(
-            !operations
-                .iter()
-                .any(|op| matches!(op,FileOp::Edit(path,_) if path.ends_with("client.py")))
-        );
+        assert!(!operations
+            .iter()
+            .any(|op| matches!(op,FileOp::Edit(path,_) if path.ends_with("client.py"))));
         let mut scope = BTreeSet::new();
         scope.insert(PathBuf::from("/proj/main.py"));
         let (plan, _) = planned(
@@ -1146,12 +1142,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(
-            plan.primary
-                .code
-                .iter()
-                .all(|usage| usage.is_definition || usage.path.ends_with("main.py"))
-        );
+        assert!(plan
+            .primary
+            .code
+            .iter()
+            .all(|usage| usage.is_definition || usage.path.ends_with("main.py")));
     }
     #[test]
     fn text_occurrences_are_opt_in_whole_words_and_never_binary_files() {
@@ -1163,11 +1158,9 @@ mod tests {
             "amount",
             FamilyOptions::default(),
         );
-        assert!(
-            !plain
-                .iter()
-                .any(|op| matches!(op,FileOp::Edit(path,_) if path.ends_with("README.md")))
-        );
+        assert!(!plain
+            .iter()
+            .any(|op| matches!(op,FileOp::Edit(path,_) if path.ends_with("README.md"))));
         let (_, operations) = planned(
             &[
                 ("main.py", source),
@@ -1185,11 +1178,9 @@ mod tests {
             output(&operations, "README.md", documentation),
             "amount values value_1 (amount)\n"
         );
-        assert!(
-            !operations
-                .iter()
-                .any(|op| matches!(op,FileOp::Edit(path,_) if path.ends_with("data.bin")))
-        );
+        assert!(!operations
+            .iter()
+            .any(|op| matches!(op,FileOp::Edit(path,_) if path.ends_with("data.bin"))));
     }
     #[test]
     fn related_class_names_require_real_type_and_test_references() {
@@ -1218,11 +1209,9 @@ mod tests {
         );
         assert!(output(&operations, "test_user.py", test).contains("def test_account():"));
         assert!(plan.extra.iter().any(|op|matches!(op,FileOp::Move(from,to) if from.ends_with("test_user.py")&&to.ends_with("test_account.py"))));
-        assert!(
-            !operations
-                .iter()
-                .any(|op| matches!(op,FileOp::Edit(path,_) if path.ends_with("unrelated.py")))
-        );
+        assert!(!operations
+            .iter()
+            .any(|op| matches!(op,FileOp::Edit(path,_) if path.ends_with("unrelated.py"))));
     }
     #[test]
     fn matching_module_and_stub_moves_share_original_coordinate_import_edits() {
@@ -1252,26 +1241,22 @@ mod tests {
         let source = "class Box:\n    def __len__(self): return 1\n    def size(self): return 1\n";
         let (db, paths) = setup(&[("main.py", source)]);
         let file = db.file_for_path(&paths[0]).unwrap();
-        assert!(
-            rename::rename_plan(
-                &db,
-                &file,
-                TextSize::new(source.find("__len__").unwrap() as u32),
-                "length",
-                &paths,
-                Default::default()
-            )
-            .is_err()
-        );
-        assert!(
-            rename::rename_check(
-                &db,
-                &file,
-                TextSize::new(source.find("size(self)").unwrap() as u32)
-            )
-            .unwrap()
-            .check("__len__")
-            .is_err()
-        );
+        assert!(rename::rename_plan(
+            &db,
+            &file,
+            TextSize::new(source.find("__len__").unwrap() as u32),
+            "length",
+            &paths,
+            Default::default()
+        )
+        .is_err());
+        assert!(rename::rename_check(
+            &db,
+            &file,
+            TextSize::new(source.find("size(self)").unwrap() as u32)
+        )
+        .unwrap()
+        .check("__len__")
+        .is_err());
     }
 }

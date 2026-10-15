@@ -22,7 +22,9 @@ impl IdeApp {
     /// Returns true for the Python page; other pages edit their own indentation.
     pub(super) fn code_style_header(&mut self, ui: &mut egui::Ui) -> bool {
         if ui.button("EditorConfig preview…").clicked() {
-            self.pending_dialog = Some(Dialog::EditorConfig(Box::new(self.editorconfig_preview_state())));
+            self.pending_dialog = Some(Dialog::EditorConfig(Box::new(
+                self.editorconfig_preview_state(),
+            )));
         }
         let mut selected = self.settings.code_style_schemes.selected.clone();
         ui.horizontal(|ui| {

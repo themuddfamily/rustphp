@@ -286,7 +286,11 @@ impl IdeApp {
         let Some(p) = &mut self.project else { return };
         p.tree.set_model(&model);
         if let Some(sdk) = model.sdk.as_deref() {
-            p.interpreter = p.interpreters.iter().find(|interpreter| interpreter.path == sdk).cloned();
+            p.interpreter = p
+                .interpreters
+                .iter()
+                .find(|interpreter| interpreter.path == sdk)
+                .cloned();
         }
         p.tree.invalidate_all();
         self.apply_interpreter_paths();
@@ -363,7 +367,9 @@ impl IdeApp {
         ui.label(egui::RichText::new("Project structure is shared with this project. IDE appearance, trusted locations and interpreter discovery preferences are IDE settings. Workspace layout, open files and the display name stay local.").color(theme.text_dim));
         ui.horizontal(|ui| {
             ui.label("Project name:");
-            let name = st.name.get_or_insert_with(|| ProjectModel::display_name(&root));
+            let name = st
+                .name
+                .get_or_insert_with(|| ProjectModel::display_name(&root));
             ui.text_edit_singleline(name);
             if ui.button("Save Name").clicked() {
                 match ProjectModel::save_display_name(&root, name) {
@@ -378,19 +384,52 @@ impl IdeApp {
             }
         });
 
-        let interpreters = self.project.as_ref().map(|project| project.interpreters.iter()
-            .map(|interpreter| (interpreter.label(), interpreter.path.clone())).collect::<Vec<_>>()).unwrap_or_default();
+        let interpreters = self
+            .project
+            .as_ref()
+            .map(|project| {
+                project
+                    .interpreters
+                    .iter()
+                    .map(|interpreter| (interpreter.label(), interpreter.path.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Project SDK and language level").strong());
-        changed |= sdk_language_controls(ui, "project-sdk", &interpreters, &mut model.sdk, &mut model.language_level);
+        changed |= sdk_language_controls(
+            ui,
+            "project-sdk",
+            &interpreters,
+            &mut model.sdk,
+            &mut model.language_level,
+        );
         ui.label(egui::RichText::new("Attached modules inherit these values unless overridden. SDKs must be configured in Python Interpreter settings; safe mode does not execute them.").color(theme.text_dim));
         for content_root in model.content_roots.clone() {
-            let mut module = model.modules.iter().find(|module| module.content_root == content_root).cloned()
-                .unwrap_or_else(|| rustpy_project::project::ProjectModule { content_root: content_root.clone(), ..Default::default() });
+            let mut module = model
+                .modules
+                .iter()
+                .find(|module| module.content_root == content_root)
+                .cloned()
+                .unwrap_or_else(|| rustpy_project::project::ProjectModule {
+                    content_root: content_root.clone(),
+                    ..Default::default()
+                });
             ui.push_id(&content_root, |ui| {
-                ui.label(format!("Module: {}", ProjectModel::display_name(&content_root)));
-                if sdk_language_controls(ui, "module-sdk", &interpreters, &mut module.sdk, &mut module.language_level) {
-                    model.modules.retain(|entry| entry.content_root != content_root);
+                ui.label(format!(
+                    "Module: {}",
+                    ProjectModel::display_name(&content_root)
+                ));
+                if sdk_language_controls(
+                    ui,
+                    "module-sdk",
+                    &interpreters,
+                    &mut module.sdk,
+                    &mut module.language_level,
+                ) {
+                    model
+                        .modules
+                        .retain(|entry| entry.content_root != content_root);
                     model.modules.push(module);
                     changed = true;
                 }
@@ -575,18 +614,32 @@ fn sdk_language_controls(
     let before = (sdk.clone(), *level);
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt((id, "sdk"))
-            .selected_text(sdk.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| "Inherit SDK".into()))
+            .selected_text(
+                sdk.as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "Inherit SDK".into()),
+            )
             .show_ui(ui, |ui| {
                 ui.selectable_value(sdk, None, "Inherit SDK");
                 for (label, path) in interpreters {
-                    ui.selectable_value(sdk, Some(path.clone()), format!("{label} — {}", path.display()));
+                    ui.selectable_value(
+                        sdk,
+                        Some(path.clone()),
+                        format!("{label} — {}", path.display()),
+                    );
                 }
             });
         egui::ComboBox::from_id_salt((id, "language"))
-            .selected_text(level.map(|(major, minor)| format!("Python {major}.{minor}")).unwrap_or_else(|| "SDK language level".into()))
+            .selected_text(
+                level
+                    .map(|(major, minor)| format!("Python {major}.{minor}"))
+                    .unwrap_or_else(|| "SDK language level".into()),
+            )
             .show_ui(ui, |ui| {
                 ui.selectable_value(level, None, "SDK language level");
-                for minor in 7..=15 { ui.selectable_value(level, Some((3, minor)), format!("Python 3.{minor}")); }
+                for minor in 7..=15 {
+                    ui.selectable_value(level, Some((3, minor)), format!("Python 3.{minor}"));
+                }
             });
     });
     before != (sdk.clone(), *level)

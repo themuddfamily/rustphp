@@ -98,8 +98,17 @@ impl Cache {
                     "Syntax checking skipped: document exceeds 2 MiB",
                 )];
             }
-            if matches!(language,Language::Json|Language::Yaml|Language::Toml) {
-                if let Some(resource)=path.and_then(|path|rustpy_project::data_schemas::resource(&source,path,&inputs.schema_mappings,inputs.root.as_deref())){rustpy_project::schema_store::request_resource(&resource,inputs.trusted);}
+            if matches!(language, Language::Json | Language::Yaml | Language::Toml) {
+                if let Some(resource) = path.and_then(|path| {
+                    rustpy_project::data_schemas::resource(
+                        &source,
+                        path,
+                        &inputs.schema_mappings,
+                        inputs.root.as_deref(),
+                    )
+                }) {
+                    rustpy_project::schema_store::request_resource(&resource, inputs.trusted);
+                }
                 if let Some(url) =
                     path.and_then(|path| rustpy_project::schema_store::schema_url(&source, path))
                 {
@@ -202,13 +211,14 @@ fn parse(
     django_project: bool,
 ) -> Vec<Diagnostic> {
     let mut result = match language {
-        Language::Json => match rustpy_project::data_formats::parse_json(source,path.map(rustpy_project::data_formats::mode).unwrap_or(rustpy_project::data_formats::JsonMode::Strict)) {
+        Language::Json => match rustpy_project::data_formats::parse_json(
+            source,
+            path.map(rustpy_project::data_formats::mode)
+                .unwrap_or(rustpy_project::data_formats::JsonMode::Strict),
+        ) {
             Ok(_) => vec![],
             Err(error) => vec![Diagnostic::error(
-                at(
-                    source,
-                    error.offset,
-                ),
+                at(source, error.offset),
                 "json-syntax",
                 error.message,
             )],

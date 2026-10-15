@@ -4,8 +4,8 @@ use super::Sink;
 use rustpy_core::Severity;
 use rustpy_semantic::{db::FileInfo, scope::BindingKind};
 use rustpy_syntax::{
-    SyntaxKind as K, SyntaxNode,
     ast::{self, AstNode},
+    SyntaxKind as K, SyntaxNode,
 };
 use std::collections::HashSet;
 

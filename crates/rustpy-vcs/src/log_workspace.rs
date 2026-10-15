@@ -3,9 +3,9 @@ use crate::{GitEnv, GitJob, GitRepo, GraphCommit};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver},
+        Arc,
     },
 };
 
@@ -730,10 +730,9 @@ mod tests {
         assert_eq!(rows[0].id, first.to_string());
         assert!(progress.load(Ordering::Relaxed) >= 2);
         cancel.store(true, Ordering::Release);
-        assert!(
-            repo.query_log(&Query::default(), 10, &cancel, &progress)
-                .is_err()
-        );
+        assert!(repo
+            .query_log(&Query::default(), 10, &cancel, &progress)
+            .is_err());
     }
     #[test]
     fn rebase_plan_rejects_omitted_commits_before_starting_git() {

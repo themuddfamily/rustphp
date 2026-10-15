@@ -2,11 +2,11 @@
 
 pub mod change_signature;
 pub mod conversions;
-pub mod movement;
 pub mod extraction;
 pub mod generation;
 pub mod inline;
 pub mod members;
+pub mod movement;
 pub mod refactor;
 pub mod refactor2;
 pub mod rename;

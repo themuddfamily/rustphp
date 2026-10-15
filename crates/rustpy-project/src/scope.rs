@@ -43,7 +43,14 @@ impl ProjectScope {
 
     /// Whether `path` is an excluded directory or inside one (component-wise).
     pub fn is_excluded(&self, path: &Path) -> bool {
-        self.excluded.iter().any(|e| path.starts_with(e)) || path.components().any(|part|rustpy_settings::editor_pages::matches(&self.ignored_patterns,Path::new(part.as_os_str()))) || rustpy_settings::editor_pages::matches(&self.ignored_patterns,path)
+        self.excluded.iter().any(|e| path.starts_with(e))
+            || path.components().any(|part| {
+                rustpy_settings::editor_pages::matches(
+                    &self.ignored_patterns,
+                    Path::new(part.as_os_str()),
+                )
+            })
+            || rustpy_settings::editor_pages::matches(&self.ignored_patterns, path)
     }
 
     /// Whether `path` is under a walked root and not excluded.

@@ -99,7 +99,10 @@ impl Symbol {
 pub fn symbol_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<Symbol> {
     let offset = crate::clamp_offset(file, offset);
     if let Some(definition) = crate::pytest_fixtures::resolve(db, file, offset) {
-        return Some(Symbol::Name { name: definition.binding().name.to_string(), def: definition });
+        return Some(Symbol::Name {
+            name: definition.binding().name.to_string(),
+            def: definition,
+        });
     }
     let inf = Inferer::new(db);
     let tok = ident_at(file, offset)?;
@@ -322,7 +325,11 @@ fn member_decl(
 
 /// The physical declaration selected by ordinary member lookup. Refactoring
 /// string references must use this identity rather than a matching member type.
-pub fn member_declaration(db: &Analysis, owner: &Type, name: &str) -> Option<(Arc<FileInfo>, TextRange)> {
+pub fn member_declaration(
+    db: &Analysis,
+    owner: &Type,
+    name: &str,
+) -> Option<(Arc<FileInfo>, TextRange)> {
     member_decl(db, &Inferer::new(db), owner, name)
 }
 
@@ -1094,10 +1101,27 @@ impl UsageQuery {
                 }
             }
         }
-        let fixture_names = origin.as_ref().filter(|definition| definition.binding().kind == BindingKind::Function && definition.file.text.contains("fixture"))
-            .map(|definition| crate::pytest_fixtures::available(db, &definition.file, Some(definition.binding().range.start())).into_iter()
-                .filter(|fixture| fixture.definition.file.path == definition.file.path && fixture.definition.binding == definition.binding)
-                .map(|fixture| fixture.name).collect()).unwrap_or_default();
+        let fixture_names = origin
+            .as_ref()
+            .filter(|definition| {
+                definition.binding().kind == BindingKind::Function
+                    && definition.file.text.contains("fixture")
+            })
+            .map(|definition| {
+                crate::pytest_fixtures::available(
+                    db,
+                    &definition.file,
+                    Some(definition.binding().range.start()),
+                )
+                .into_iter()
+                .filter(|fixture| {
+                    fixture.definition.file.path == definition.file.path
+                        && fixture.definition.binding == definition.binding
+                })
+                .map(|fixture| fixture.name)
+                .collect()
+            })
+            .unwrap_or_default();
         Some(Self {
             fixture_names,
             symbol: sym,
@@ -1113,7 +1137,8 @@ impl UsageQuery {
         self.symbol.name()
     }
     pub fn candidate_text_may_match(&self, text: &str) -> bool {
-        text.contains(self.symbol.name()) || self.fixture_names.iter().any(|name| text.contains(name))
+        text.contains(self.symbol.name())
+            || self.fixture_names.iter().any(|name| text.contains(name))
     }
     pub fn seed_files(&self) -> &[Arc<FileInfo>] {
         &self.seed_files

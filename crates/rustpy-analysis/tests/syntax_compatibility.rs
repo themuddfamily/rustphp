@@ -253,11 +253,9 @@ fn patterns_validate_irrefutability_stars_and_equal_mapping_keys() {
         assert!(has(&problems, part), "{problems:?}");
     }
     let valid = "match value:\n case name if condition: pass\n case {'x': a, 'y': b, **rest}: pass\n case [first,*tail]: pass\n case _: pass\n";
-    assert!(
-        !inspect(valid, (3, 12))
-            .iter()
-            .any(|p| p.diagnostic.code == "PySyntaxError")
-    );
+    assert!(!inspect(valid, (3, 12))
+        .iter()
+        .any(|p| p.diagnostic.code == "PySyntaxError"));
 }
 #[test]
 fn strings_and_future_imports_respect_encoding_and_module_prelude() {

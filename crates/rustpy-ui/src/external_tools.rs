@@ -549,7 +549,9 @@ pub fn take_shortcut(
                 modifiers,
                 ..
             } => {
-                if !Keymap::primary_modifiers(*modifiers) || keymap.lookup_key(*key, *physical_key, *modifiers).is_some() {
+                if !Keymap::primary_modifiers(*modifiers)
+                    || keymap.lookup_key(*key, *physical_key, *modifiers).is_some()
+                {
                     return None;
                 }
                 let chord = KeyChord::new(*key, *modifiers);

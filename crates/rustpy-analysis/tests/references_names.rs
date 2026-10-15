@@ -115,13 +115,11 @@ fn super_arguments_use_nominal_relationship_and_allow_one_argument_proxy() {
     assert!(has(&problems, "PySuperArguments", "first argument"));
     assert!(has(&problems, "PySuperArguments", "second argument"));
     assert!(has(&problems, "PySuperArguments", "zero, one or two"));
-    assert!(
-        code(
-            &run("def super(a,b): return a\nsuper(1,2)\n"),
-            "PySuperArguments"
-        )
-        .is_empty()
-    );
+    assert!(code(
+        &run("def super(a,b): return a\nsuper(1,2)\n"),
+        "PySuperArguments"
+    )
+    .is_empty());
 }
 #[test]
 fn all_entries_are_validated_without_treating_unrelated_descendant_strings_as_exports() {
@@ -179,11 +177,9 @@ fn trailing_semicolon_and_implicit_join_fixes_preserve_source_and_required_conti
     );
     assert!(no_semicolon.contains(") # comment ;"));
     let separator = run("x=1; y=2\n");
-    assert!(
-        code(&separator, "PyUnnecessarySemicolon")[0]
-            .primary_fix()
-            .is_none()
-    );
+    assert!(code(&separator, "PyUnnecessarySemicolon")[0]
+        .primary_fix()
+        .is_none());
 }
 #[test]
 fn source_import_identity_cycles_wildcards_and_duplicates_are_connected() {

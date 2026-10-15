@@ -55,11 +55,11 @@
 //! for the locale's glyph variant, with the face index inside `.ttc`
 //! collections; nothing is bundled.
 
-pub mod regional;
 mod catalog;
 mod fonts;
 mod locale;
 mod plural;
+pub mod regional;
 mod sfnt;
 
 pub use catalog::{

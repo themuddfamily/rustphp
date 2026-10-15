@@ -7,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{unbounded, Receiver, Sender};
 use once_cell::sync::Lazy;
 use regex::Regex;
 
@@ -551,7 +551,16 @@ impl RunSession {
         env: &BTreeMap<String, String>,
         inherit_environment: bool,
     ) -> RunSession {
-        Self::spawn_pty_command_with_input(id, name, program, args, cwd, env, inherit_environment, None)
+        Self::spawn_pty_command_with_input(
+            id,
+            name,
+            program,
+            args,
+            cwd,
+            env,
+            inherit_environment,
+            None,
+        )
     }
     pub fn spawn_pty_command_with_input(
         id: u64,
@@ -603,8 +612,12 @@ impl RunSession {
         };
         session.redirected_input = input.is_some();
         let result = (|| -> anyhow::Result<PtySession> {
-            let redirected = input.map(|input| crate::redirect_input::command(program, args, input)).transpose()?;
-            let (program, args) = redirected.as_ref().map(|(program, args)| (program.as_path(), args.as_slice()))
+            let redirected = input
+                .map(|input| crate::redirect_input::command(program, args, input))
+                .transpose()?;
+            let (program, args) = redirected
+                .as_ref()
+                .map(|(program, args)| (program.as_path(), args.as_slice()))
                 .unwrap_or((program, args));
             #[cfg(windows)]
             let parts = crate::windows_pty::spawn(program, args, cwd, env, inherit_environment)?;
@@ -670,28 +683,23 @@ impl RunSession {
                 session.capture_cancel.clone(),
                 session.readers.clone(),
             );
-            std::thread::spawn(move || {
-                loop {
-                    let result = worker
-                        .lock()
-                        .map_err(|_| "Owned PTY child lock was poisoned".to_string())
-                        .and_then(|mut child| {
-                            tree.poll_pty(child.as_mut()).map_err(|e| e.to_string())
-                        });
-                    match result {
-                        Ok(Some(status)) => {
-                            let _ =
-                                status_tx.send(SessionStatus::Exited(status.exit_code() as i32));
-                            break;
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            let _ = status_tx.send(SessionStatus::Failed(error));
-                            break;
-                        }
+            std::thread::spawn(move || loop {
+                let result = worker
+                    .lock()
+                    .map_err(|_| "Owned PTY child lock was poisoned".to_string())
+                    .and_then(|mut child| tree.poll_pty(child.as_mut()).map_err(|e| e.to_string()));
+                match result {
+                    Ok(Some(status)) => {
+                        let _ = status_tx.send(SessionStatus::Exited(status.exit_code() as i32));
+                        break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    Ok(None) => {}
+                    Err(error) => {
+                        let _ = status_tx.send(SessionStatus::Failed(error));
+                        break;
+                    }
                 }
+                std::thread::sleep(std::time::Duration::from_millis(30));
             });
             Ok(PtySession {
                 child,
@@ -832,7 +840,9 @@ impl RunSession {
 
     /// Writes to the process's stdin.
     pub fn write_stdin(&mut self, text: &str) {
-        if self.redirected_input { return; }
+        if self.redirected_input {
+            return;
+        }
         if let Some(stdin) = &self.stdin {
             if let Ok(mut s) = stdin.lock() {
                 let _ = s.write_all(&self.input_encoding.encode(text));
@@ -1100,11 +1110,10 @@ mod tests {
         assert_eq!(s.status, SessionStatus::Exited(3));
         let text = s.text();
         assert!(text.contains("hello\n"), "{text}");
-        assert!(
-            s.output
-                .iter()
-                .any(|c| c.kind == OutputKind::Stderr && c.text.contains("err"))
-        );
+        assert!(s
+            .output
+            .iter()
+            .any(|c| c.kind == OutputKind::Stderr && c.text.contains("err")));
         assert!(text.contains("exit code 3"));
     }
 
@@ -1199,10 +1208,9 @@ mod tests {
         // A missing file is reported before launching; if it disappears in
         // between, the process reads an empty input instead of waiting forever.
         cfg.redirect_input = Some(PathBuf::from("missing.txt"));
-        assert!(
-            cfg.input_problem(dir.path())
-                .is_some_and(|p| p.contains("missing.txt"))
-        );
+        assert!(cfg
+            .input_problem(dir.path())
+            .is_some_and(|p| p.contains("missing.txt")));
         let mut s = RunSession::spawn(4, &cfg, None, dir.path());
         wait_for_exit(&mut s);
         assert_eq!(s.status, SessionStatus::Exited(0), "{}", s.text());
@@ -1561,12 +1569,10 @@ mod tests {
         }
         assert_eq!(session.status, SessionStatus::Exited(0));
         assert_not_live(child);
-        assert!(
-            session
-                .console
-                .text()
-                .contains("Process finished with exit code 0")
-        );
+        assert!(session
+            .console
+            .text()
+            .contains("Process finished with exit code 0"));
     }
     #[cfg(unix)]
     #[test]

@@ -42,7 +42,14 @@ impl History {
         History::default()
     }
 
-    pub fn set_limit(&mut self,limit:usize) { let limit=limit.clamp(1,100_000);self.limit=Some(limit);if self.entries.len()>limit {self.entries.drain(..self.entries.len()-limit);self.cursor=None;} }
+    pub fn set_limit(&mut self, limit: usize) {
+        let limit = limit.clamp(1, 100_000);
+        self.limit = Some(limit);
+        if self.entries.len() > limit {
+            self.entries.drain(..self.entries.len() - limit);
+            self.cursor = None;
+        }
+    }
 
     pub fn entries(&self) -> &[String] {
         &self.entries
@@ -67,7 +74,7 @@ impl History {
             return;
         }
         self.entries.push(entry.to_string());
-        let limit=self.limit.unwrap_or(MAX_ENTRIES);
+        let limit = self.limit.unwrap_or(MAX_ENTRIES);
         if self.entries.len() > limit {
             let excess = self.entries.len() - limit;
             self.entries.drain(0..excess);
@@ -165,7 +172,20 @@ mod tests {
     }
 }
 
-#[cfg(test)]mod configured_limit_fixture{
+#[cfg(test)]
+mod configured_limit_fixture {
     use super::*;
-    #[test]fn configured_history_limit_bounds_real_push_and_navigation(){let mut history=History::in_memory();history.set_limit(2);history.push("first");history.push("second");history.push("third");assert_eq!(history.entries(),&["second","third"]);assert_eq!(history.prev(),Some("third"));history.set_limit(1);assert_eq!(history.entries(),&["third"]);assert_eq!(history.prev(),Some("third"));}
+    #[test]
+    fn configured_history_limit_bounds_real_push_and_navigation() {
+        let mut history = History::in_memory();
+        history.set_limit(2);
+        history.push("first");
+        history.push("second");
+        history.push("third");
+        assert_eq!(history.entries(), &["second", "third"]);
+        assert_eq!(history.prev(), Some("third"));
+        history.set_limit(1);
+        assert_eq!(history.entries(), &["third"]);
+        assert_eq!(history.prev(), Some("third"));
+    }
 }

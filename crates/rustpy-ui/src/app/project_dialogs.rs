@@ -275,7 +275,7 @@ pub(super) struct CloneState {
 impl CloneState {
     pub fn new(dir: PathBuf) -> CloneState {
         CloneState {
-            recurse_submodules:true,
+            recurse_submodules: true,
             url: String::new(),
             dir: dir.display().to_string(),
             job: None,
@@ -396,7 +396,7 @@ impl IdeApp {
         let rect = ui.available_rect_before_wrap();
         ui.painter()
             .rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
-        crate::appearance_assets::paint(ui.ctx(),ui.painter(),rect,false);
+        crate::appearance_assets::paint(ui.ctx(), ui.painter(), rect, false);
         let mut open_recent: Option<PathBuf> = None;
         let mut remove_recent: Option<PathBuf> = None;
         egui::Area::new(ui.id().with("welcome"))
@@ -419,8 +419,9 @@ impl IdeApp {
                             .add(egui::Button::new("New Project").min_size(Vec2::new(150.0, 34.0)))
                             .clicked()
                         {
-                            self.dialog =
-                                Dialog::NewProject(Box::new(NewProjectState::new(self.project_creation_directory())));
+                            self.dialog = Dialog::NewProject(Box::new(NewProjectState::new(
+                                self.project_creation_directory(),
+                            )));
                         }
                         if ui
                             .add(egui::Button::new("Open").min_size(Vec2::new(150.0, 34.0)))
@@ -432,13 +433,21 @@ impl IdeApp {
                             .add(egui::Button::new("Get from VCS").min_size(Vec2::new(150.0, 34.0)))
                             .clicked()
                         {
-                            self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(self.project_creation_directory())));
+                            self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(
+                                self.project_creation_directory(),
+                            )));
                         }
                     });
                     ui.add_space(18.0);
                     ui.horizontal_wrapped(|ui| {
-                        for (title, action) in [("Welcome Guide", Action::WelcomeGuide), ("Learn IDE Features", Action::LearnIdeFeatures), ("Accessibility Guide", Action::AccessibilityGuide)] {
-                            if ui.link(title).clicked() { self.pending_action = Some(action); }
+                        for (title, action) in [
+                            ("Welcome Guide", Action::WelcomeGuide),
+                            ("Learn IDE Features", Action::LearnIdeFeatures),
+                            ("Accessibility Guide", Action::AccessibilityGuide),
+                        ] {
+                            if ui.link(title).clicked() {
+                                self.pending_action = Some(action);
+                            }
                         }
                     });
                 });
@@ -524,7 +533,9 @@ impl IdeApp {
     }
 
     pub(super) fn open_path_dialog(&mut self, ctx: &egui::Context, mut browser: Box<FileBrowser>) {
-        if self.native_open_path_dialog(ctx,&browser){return;}
+        if self.native_open_path_dialog(ctx, &browser) {
+            return;
+        }
         let theme = self.theme.clone();
         let mut open = true;
         let mut chosen: Option<PathBuf> = None;
@@ -677,7 +688,7 @@ impl IdeApp {
         let mut open = true;
         let mut create = false;
         let mut cancel = false;
-        let size=self.dialog_workspace.size("new-project",[680.,520.]);
+        let size = self.dialog_workspace.size("new-project", [680., 520.]);
         let response=egui::Window::new("New Project")
             .collapsible(false)
             .resizable(true)
@@ -852,11 +863,22 @@ impl IdeApp {
                     cancel = true;
                 }
             });
-        if create||cancel||!open{if let Some(response)=response{self.dialog_workspace.remember_size("new-project",response.response.rect.size().into());}}
+        if create || cancel || !open {
+            if let Some(response) = response {
+                self.dialog_workspace
+                    .remember_size("new-project", response.response.rect.size().into());
+            }
+        }
         if create {
-            let parent = match rustpy_settings::project_directory::validate(Path::new(st.browser.path_input.trim())) {
+            let parent = match rustpy_settings::project_directory::validate(Path::new(
+                st.browser.path_input.trim(),
+            )) {
                 Ok(parent) => parent,
-                Err(error) => { st.error = Some(error); self.dialog = Dialog::NewProject(st); return; }
+                Err(error) => {
+                    st.error = Some(error);
+                    self.dialog = Dialog::NewProject(st);
+                    return;
+                }
             };
             let root = parent.join(st.name.trim());
             match self.create_project(&root, &st) {
@@ -1222,7 +1244,7 @@ impl IdeApp {
             return;
         }
         let mut start = false;
-        let mut github_picker=false;
+        let mut github_picker = false;
         egui::Window::new("Get from Version Control").collapsible(false).resizable(false).default_width(560.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             let running = st.job.is_some();
             if ui.add_enabled(!running,egui::Button::new("GitHub repositories…")).clicked(){github_picker=true;}
@@ -1263,13 +1285,22 @@ impl IdeApp {
                 cancel = true;
             }
         });
-        if github_picker {self.github.clone_directory=Some(PathBuf::from(&st.dir));self.open_github_repositories(true);return;}
+        if github_picker {
+            self.github.clone_directory = Some(PathBuf::from(&st.dir));
+            self.open_github_repositories(true);
+            return;
+        }
         if start {
             let url = st.url.trim().to_string();
-            let parent = match rustpy_settings::project_directory::validate(Path::new(st.dir.trim())) {
-                Ok(parent) => parent,
-                Err(error) => { st.log = error; self.dialog = Dialog::CloneRepo(st); return; }
-            };
+            let parent =
+                match rustpy_settings::project_directory::validate(Path::new(st.dir.trim())) {
+                    Ok(parent) => parent,
+                    Err(error) => {
+                        st.log = error;
+                        self.dialog = Dialog::CloneRepo(st);
+                        return;
+                    }
+                };
             if let Err(error) = std::fs::create_dir_all(&parent) {
                 st.log = format!("Cannot create clone parent: {error}");
                 self.dialog = Dialog::CloneRepo(st);
@@ -1284,9 +1315,16 @@ impl IdeApp {
                 url,
                 target.display().to_string(),
             ];
-            if st.recurse_submodules {args.insert(1,"--recurse-submodules".into());}
+            if st.recurse_submodules {
+                args.insert(1, "--recurse-submodules".into());
+            }
             let prior = clone_prior(&target);
-            if self.settings.vcs.preferences.shallow_depth>0 {args.insert(1,format!("--depth={}",self.settings.vcs.preferences.shallow_depth));}
+            if self.settings.vcs.preferences.shallow_depth > 0 {
+                args.insert(
+                    1,
+                    format!("--depth={}", self.settings.vcs.preferences.shallow_depth),
+                );
+            }
             match rustpy_vcs::GitJob::spawn(&cwd, &args, &env) {
                 Ok(job) => {
                     self.git_panel.git_jobs.log(

@@ -28,7 +28,13 @@ pub fn terminal(server: &Server) -> anyhow::Result<CommandSpec> {
     } else {
         &server.options.ssh_executable
     })
-    .args(["-o".into(), "StrictHostKeyChecking=ask".into(), "-tt".into(), "-p".into(), t.port.to_string()]);
+    .args([
+        "-o".into(),
+        "StrictHostKeyChecking=ask".into(),
+        "-tt".into(),
+        "-p".into(),
+        t.port.to_string(),
+    ]);
     if let Some(ref key) = t.key_file {
         command = command.args(["-i".into(), key.to_string_lossy().into_owned()]);
     }

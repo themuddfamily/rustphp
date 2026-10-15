@@ -6,8 +6,8 @@
 //! `json` or `subprocess`, and the runtime package of a PEP 561 stub package).
 
 use rustpy_core::TextRange;
-use rustpy_syntax::SyntaxKind;
 use rustpy_syntax::ast::{self, AstNode};
+use rustpy_syntax::SyntaxKind;
 
 use crate::db::Analysis;
 use crate::types::Type;
@@ -219,11 +219,9 @@ mod documentation_source_tests {
             source_docstring(&db, "library", &["call".into()]).as_deref(),
             Some("Unsaved function.")
         );
-        assert!(
-            std::fs::read_to_string(&source)
-                .unwrap()
-                .contains("Disk function.")
-        );
+        assert!(std::fs::read_to_string(&source)
+            .unwrap()
+            .contains("Disk function."));
     }
     #[test]
     fn project_shadow_stub_does_not_borrow_interpreter_standard_library_docs() {

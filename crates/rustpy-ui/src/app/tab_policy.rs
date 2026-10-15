@@ -166,8 +166,12 @@ impl IdeApp {
     pub(super) fn tab_scope_color(&self, index: usize) -> Option<Color32> {
         let path = self.tabs.get(index)?.state.path.as_ref()?;
         if self.settings.scopes.file_colors_enabled {
-            if let Some(rgb)=self.settings.scopes.color(path,&self.capture_scope_context()) {
-                return Some(Color32::from_rgb(rgb[0],rgb[1],rgb[2]));
+            if let Some(rgb) = self
+                .settings
+                .scopes
+                .color(path, &self.capture_scope_context())
+            {
+                return Some(Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
             }
         }
         scope_color(

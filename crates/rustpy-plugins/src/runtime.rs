@@ -603,18 +603,16 @@ mod fixtures {
             action: None,
             document: None,
         };
-        assert!(
-            invoke(
-                directory.path(),
-                &manifest,
-                &grant,
-                request,
-                &Default::default()
-            )
-            .unwrap_err()
-            .to_lowercase()
-            .contains("fuel")
-        );
+        assert!(invoke(
+            directory.path(),
+            &manifest,
+            &grant,
+            request,
+            &Default::default()
+        )
+        .unwrap_err()
+        .to_lowercase()
+        .contains("fuel"));
     }
     #[test]
     fn undeclared_capabilities_and_non_utf8_or_overlapping_ranges_are_rejected() {

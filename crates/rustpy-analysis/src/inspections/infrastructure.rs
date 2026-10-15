@@ -1667,9 +1667,14 @@ pub static REGISTRY: &[Inspection] = &[
 ];
 pub fn inspection(id: &str) -> Option<&'static Inspection> {
     REGISTRY.iter().find(|entry| entry.id == id).or_else(|| {
-        let suffix=id.strip_prefix("PEP8:")?;
-        if suffix.len()!=4 || !matches!(suffix.as_bytes()[0],b'E'|b'W') || !suffix.as_bytes()[1..].iter().all(u8::is_ascii_digit) {return None;}
-        REGISTRY.iter().find(|entry|entry.id=="PyPep8")
+        let suffix = id.strip_prefix("PEP8:")?;
+        if suffix.len() != 4
+            || !matches!(suffix.as_bytes()[0], b'E' | b'W')
+            || !suffix.as_bytes()[1..].iter().all(u8::is_ascii_digit)
+        {
+            return None;
+        }
+        REGISTRY.iter().find(|entry| entry.id == "PyPep8")
     })
 }
 pub fn canonical_id(code: &str) -> &str {
@@ -1808,9 +1813,16 @@ pub fn batch_edits(
         // A single provider fix must itself be coherent before it joins a batch.
         // Insertion order at the same offset and overlapping replacements would
         // otherwise make the result depend on the downstream editor's sort order.
-        if candidate.iter().enumerate().any(|(index,(range,_))| {
-            candidate[..index].iter().any(|(prior,_)| prior.start()==range.start() || prior.intersect(*range).is_some_and(|overlap|!overlap.is_empty()))
-        }) {continue;}
+        if candidate.iter().enumerate().any(|(index, (range, _))| {
+            candidate[..index].iter().any(|(prior, _)| {
+                prior.start() == range.start()
+                    || prior
+                        .intersect(*range)
+                        .is_some_and(|overlap| !overlap.is_empty())
+            })
+        }) {
+            continue;
+        }
         if candidate.iter().any(|(range, _)| {
             edits.iter().any(|(prior, _)| {
                 prior.start() == range.start()

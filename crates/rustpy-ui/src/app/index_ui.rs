@@ -289,7 +289,13 @@ impl IdeApp {
             self.accept_unambiguous_import(result);
             return;
         }
-        for ic in result.into_iter().filter(|ic|!self.settings.editor.preferences.excluded_import(&format!("{}.{}",ic.module,ic.name))) {
+        for ic in result.into_iter().filter(|ic| {
+            !self
+                .settings
+                .editor
+                .preferences
+                .excluded_import(&format!("{}.{}", ic.module, ic.name))
+        }) {
             self.completion.items.push(ic.item);
             self.completion.imports.push(Some((ic.module, ic.name)));
         }
@@ -328,7 +334,14 @@ impl IdeApp {
         self.symbol_indexes.poll();
         // Cheap: the snapshot only shares what the index jobs computed.
         let snapshot = self.symbol_indexes.snapshot();
-        crate::performance_trace::index(self.symbol_indexes.busy(), snapshot.project_files.as_ref().map_or(0, |files| files.len()), snapshot.generation);
+        crate::performance_trace::index(
+            self.symbol_indexes.busy(),
+            snapshot
+                .project_files
+                .as_ref()
+                .map_or(0, |files| files.len()),
+            snapshot.generation,
+        );
         let current = &self.everywhere.index;
         if snapshot.generation != current.generation
             || snapshot.library_pending != current.library_pending

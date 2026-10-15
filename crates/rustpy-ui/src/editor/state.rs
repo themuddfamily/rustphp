@@ -74,9 +74,15 @@ impl Language {
         if matches!(name, "Makefile" | "makefile" | "GNUmakefile") {
             return Language::Makefile;
         }
-        if matches!(name,"Pipfile"|"poetry.lock"|"uv.lock"){return Language::Toml;}
-        if name=="Pipfile.lock"{return Language::Json;}
-        if name==".flake8"{return Language::Ini;}
+        if matches!(name, "Pipfile" | "poetry.lock" | "uv.lock") {
+            return Language::Toml;
+        }
+        if name == "Pipfile.lock" {
+            return Language::Json;
+        }
+        if name == ".flake8" {
+            return Language::Ini;
+        }
         if name == ".editorconfig" {
             return Language::Ini;
         }
@@ -97,7 +103,10 @@ impl Language {
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
-        if matches!(ext.as_str(), "jinja" | "jinja2" | "j2" | "djhtml" | "mako" | "pt" | "cpt" | "zpt") {
+        if matches!(
+            ext.as_str(),
+            "jinja" | "jinja2" | "j2" | "djhtml" | "mako" | "pt" | "cpt" | "zpt"
+        ) {
             return Language::Template;
         }
         if ext == "feature" {
@@ -127,7 +136,9 @@ impl Language {
             Some("sh" | "bash" | "zsh") => Language::Shell,
             Some("html" | "htm" | "xml" | "vue" | "svelte") => Language::Html,
             Some("css" | "scss" | "less") => Language::Css,
-            Some("js" | "ts" | "jsx" | "tsx" | "mjs" | "cjs" | "mts" | "cts") => Language::JavaScript,
+            Some("js" | "ts" | "jsx" | "tsx" | "mjs" | "cjs" | "mts" | "cts") => {
+                Language::JavaScript
+            }
             Some("http" | "rest") => Language::Http,
             Some("sql") => Language::Sql,
             Some("gitignore") => Language::GitIgnore,
@@ -390,7 +401,7 @@ pub struct EditorState {
     pub pending_refactoring_undo: Option<(rustpy_text::HistoryId, u64)>,
     /// Highlight cache: (document version, spans).
     highlight: Option<(u64, Vec<Span>)>,
-    template_policy:Option<(String,String)>,
+    template_policy: Option<(String, String)>,
     todo_highlights: todo_highlights::Cache,
     temporary_injection: Option<super::language_injections::Temporary>,
     injection_cache: Option<(DocumentId, u64, Option<PathBuf>, Vec<Span>)>,
@@ -482,7 +493,7 @@ impl EditorState {
             last_op: LastOp::None,
             pending_refactoring_undo: None,
             highlight: None,
-            template_policy:None,
+            template_policy: None,
             todo_highlights: Default::default(),
             temporary_injection: None,
             injection_cache: None,
@@ -992,8 +1003,14 @@ impl EditorState {
     /// caret (the view tokenizes the rest lazily, see
     /// [`Self::view_highlight_spans`]).
     pub fn highlight_spans(&mut self) -> &[Span] {
-        let policy=(self.framework_inputs.template_engine.clone(),self.framework_inputs.template_data_language.clone());
-        if self.language==Language::Template&&self.template_policy.as_ref()!=Some(&policy){self.highlight=None;self.template_policy=Some(policy);}
+        let policy = (
+            self.framework_inputs.template_engine.clone(),
+            self.framework_inputs.template_data_language.clone(),
+        );
+        if self.language == Language::Template && self.template_policy.as_ref() != Some(&policy) {
+            self.highlight = None;
+            self.template_policy = Some(policy);
+        }
         let version = self.doc.version();
         let stale = self.textmate.is_some()
             || self
@@ -1095,9 +1112,20 @@ impl EditorState {
                 Language::Shell => rustpy_highlight::highlight_for("shell", &self.doc.text()),
                 Language::Html => rustpy_highlight::highlight_for("html", &self.doc.text()),
                 Language::Css => rustpy_highlight::highlight_for("css", &self.doc.text()),
-                Language::JavaScript => {
-                    rustpy_highlight::highlight_for(if self.path.as_ref().and_then(|path| path.extension()).and_then(|extension| extension.to_str()).is_some_and(|extension| matches!(extension, "jsx" | "tsx")) { "jsx" } else { "javascript" }, &self.doc.text())
-                }
+                Language::JavaScript => rustpy_highlight::highlight_for(
+                    if self
+                        .path
+                        .as_ref()
+                        .and_then(|path| path.extension())
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| matches!(extension, "jsx" | "tsx"))
+                    {
+                        "jsx"
+                    } else {
+                        "javascript"
+                    },
+                    &self.doc.text(),
+                ),
                 Language::Sql => rustpy_highlight::highlight_for("sql", &self.doc.text()),
                 Language::Rst => rustpy_highlight::highlight_for("rst", &self.doc.text()),
                 Language::Dockerfile => {
@@ -1106,7 +1134,16 @@ impl EditorState {
                 Language::Requirements => {
                     rustpy_highlight::highlight_for("requirements", &self.doc.text())
                 }
-                Language::Template => rustpy_highlight::template_engines::highlight(&self.doc.text(),self.path.as_ref().and_then(|path|path.extension()).and_then(|extension|extension.to_str()).unwrap_or_default(),&self.framework_inputs.template_engine,&self.framework_inputs.template_data_language),
+                Language::Template => rustpy_highlight::template_engines::highlight(
+                    &self.doc.text(),
+                    self.path
+                        .as_ref()
+                        .and_then(|path| path.extension())
+                        .and_then(|extension| extension.to_str())
+                        .unwrap_or_default(),
+                    &self.framework_inputs.template_engine,
+                    &self.framework_inputs.template_data_language,
+                ),
                 Language::Gherkin => {
                     let text = self.doc.text();
                     rustpy_gherkin::highlight(&text)
@@ -1251,7 +1288,8 @@ impl EditorState {
     pub const LARGE_FILE_BYTES: usize = 4 * 1024 * 1024;
 
     pub fn is_large_file(&self) -> bool {
-        usize::from(self.doc.len()) > Self::LARGE_FILE_BYTES || self.doc.line_count() > self.preferences.max_editor_lines.clamp(1000,1_000_000)
+        usize::from(self.doc.len()) > Self::LARGE_FILE_BYTES
+            || self.doc.line_count() > self.preferences.max_editor_lines.clamp(1000, 1_000_000)
     }
 
     pub fn invalidate_highlight(&mut self) {
@@ -1513,9 +1551,13 @@ impl EditorState {
     pub fn diagnostics(&mut self) -> Vec<Diagnostic> {
         let mut diagnostics = self.built_in_diagnostics();
         use rustpy_settings::inspection_profiles::HighlightingLevel;
-        if self.inspection_level != HighlightingLevel::None && self.inspection_level != HighlightingLevel::Syntax {
+        if self.inspection_level != HighlightingLevel::None
+            && self.inspection_level != HighlightingLevel::Syntax
+        {
             if let Some((version, plugin)) = &self.plugin_diagnostics {
-                if *version == self.doc.version() { diagnostics.extend(plugin.iter().cloned()); }
+                if *version == self.doc.version() {
+                    diagnostics.extend(plugin.iter().cloned());
+                }
             }
         }
         diagnostics
@@ -1526,7 +1568,9 @@ impl EditorState {
         if self.inspection_level == HighlightingLevel::None {
             return Vec::new();
         }
-        if self.language==Language::Cython{return rustpy_semantic::cython::diagnostics(&self.doc.text());}
+        if self.language == Language::Cython {
+            return rustpy_semantic::cython::diagnostics(&self.doc.text());
+        }
         if self.inspection_level == HighlightingLevel::Syntax
             && !data_syntax::supports(self.language)
         {
@@ -1556,7 +1600,11 @@ impl EditorState {
             } else {
                 self.quick_fixes = self.data_syntax.fixes.clone();
             }
-            if let Some((version,external))=&self.external_diagnostics {if *version==self.doc.version(){diagnostics.extend(external.iter().cloned());}}
+            if let Some((version, external)) = &self.external_diagnostics {
+                if *version == self.doc.version() {
+                    diagnostics.extend(external.iter().cloned());
+                }
+            }
             return diagnostics;
         }
         let mut diagnostics = if self.semantic_version == Some(self.doc.version()) {
@@ -1573,7 +1621,14 @@ impl EditorState {
     }
 
     pub fn structure(&mut self) -> Vec<StructureItem> {
-        if self.language!=Language::Python&&self.language!=Language::Cython {if usize::from(self.doc.len())>2*1024*1024||self.is_large_file(){return Vec::new();}if let Some(path)=&self.path{return super::data_documents::outline(&self.doc.text(),path);}}
+        if self.language != Language::Python && self.language != Language::Cython {
+            if usize::from(self.doc.len()) > 2 * 1024 * 1024 || self.is_large_file() {
+                return Vec::new();
+            }
+            if let Some(path) = &self.path {
+                return super::data_documents::outline(&self.doc.text(), path);
+            }
+        }
         self.ensure_syntax();
         let (_, parse, _) = self.syntax.as_ref().unwrap();
         let doc = &self.doc;

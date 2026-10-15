@@ -151,7 +151,9 @@ impl IdeApp {
             self.data_files.archive_job = None;
             match result {
                 Ok(archive) if !self.data_files.retired => self.data_files.archive = Some(archive),
-                Err(error) if !self.data_files.retired => self.data_files.message = error.to_string(),
+                Err(error) if !self.data_files.retired => {
+                    self.data_files.message = error.to_string()
+                }
                 _ => {}
             }
         }
@@ -172,7 +174,9 @@ impl IdeApp {
                     }
                     self.refresh_project_files();
                 }
-                Err(error) if !self.data_files.retired => self.data_files.message = error.to_string(),
+                Err(error) if !self.data_files.retired => {
+                    self.data_files.message = error.to_string()
+                }
                 _ => {}
             }
         }

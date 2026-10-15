@@ -5,16 +5,16 @@ use rustpy_core::{TextRange, TextSize};
 use rustpy_semantic::{
     db::{Analysis, FileInfo},
     edit_helpers::{
-        Edit, after_last_line, ancestor_at, apply_edits, deletion_range, indent_at, is_identifier,
-        line_start, next_line_start, reindent, rng, slice, stmt_lines,
+        after_last_line, ancestor_at, apply_edits, deletion_range, indent_at, is_identifier,
+        line_start, next_line_start, reindent, rng, slice, stmt_lines, Edit,
     },
     infer::Inferer,
     scope::BindingKind,
     types::Type,
 };
 use rustpy_syntax::{
-    SyntaxKind, SyntaxNode,
     ast::{self, AstNode},
+    SyntaxKind, SyntaxNode,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1654,36 +1654,30 @@ mod tests {
             &Default::default(),
         )
         .unwrap();
-        assert!(
-            project
-                .result(&operations, "source.py")
-                .contains("from new import run")
-        );
-        assert!(
-            project
-                .result(&operations, "source.py")
-                .contains("__all__=['run']")
-        );
+        assert!(project
+            .result(&operations, "source.py")
+            .contains("from new import run"));
+        assert!(project
+            .result(&operations, "source.py")
+            .contains("__all__=['run']"));
         assert_eq!(
             project.result(&operations, "client.py"),
             "from source import *\nrun()\n"
         );
-        assert!(
-            move_symbols(
-                &project.db,
-                &file,
-                at(source, "def run"),
-                Path::new("/project/new.py"),
-                Path::new("/project"),
-                &project.paths,
-                &MoveOptions {
-                    keep_reexports: false,
-                    ..Default::default()
-                }
-            )
-            .unwrap_err()
-            .contains("star import")
-        );
+        assert!(move_symbols(
+            &project.db,
+            &file,
+            at(source, "def run"),
+            Path::new("/project/new.py"),
+            Path::new("/project"),
+            &project.paths,
+            &MoveOptions {
+                keep_reexports: false,
+                ..Default::default()
+            }
+        )
+        .unwrap_err()
+        .contains("star import"));
     }
     #[test]
     fn relative_multi_imports_keep_nonmoved_names_relative_and_move_aliases_absolutely() {
@@ -1727,10 +1721,8 @@ mod tests {
         .unwrap();
         let result = project.result(&operations, "main.py");
         assert!(result.contains("return run_function(self, value, flag=flag)"));
-        assert!(
-            result
-                .contains("def run_function(self, value, *, flag=C.run.__kwdefaults__[\"flag\"]):")
-        );
+        assert!(result
+            .contains("def run_function(self, value, *, flag=C.run.__kwdefaults__[\"flag\"]):"));
         assert!(result.contains("run_function(c, 1)"));
         assert!(result.contains("run_function(c,2)"));
         assert!(result.contains("x.run(3)"));
@@ -1810,18 +1802,16 @@ mod tests {
         let source = "class C:\n    def run(self):\n        return super().run()\n";
         let project = Project::new(&[("main.py", source)]);
         let file = project.file("main.py");
-        assert!(
-            method_to_function(
-                &project.db,
-                &file,
-                at(source, "def run"),
-                "run_function",
-                &project.paths,
-                Path::new("/project"),
-                true
-            )
-            .unwrap_err()
-            .contains("super")
-        );
+        assert!(method_to_function(
+            &project.db,
+            &file,
+            at(source, "def run"),
+            "run_function",
+            &project.paths,
+            Path::new("/project"),
+            true
+        )
+        .unwrap_err()
+        .contains("super"));
     }
 }

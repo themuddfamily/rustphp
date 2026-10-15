@@ -117,9 +117,14 @@ impl GitRepo {
     /// Blame an actual editor buffer, including unsaved/uncommitted lines. The
     /// repository's committed history supplies authors; buffer bytes supply rows.
     pub fn blame_contents(&self, path: &Path, content: &[u8]) -> anyhow::Result<Vec<BlameLine>> {
-        self.blame_contents_with_options(path,content,false)
+        self.blame_contents_with_options(path, content, false)
     }
-    pub fn blame_contents_with_options(&self,path:&Path,content:&[u8],ignore_whitespace:bool)->anyhow::Result<Vec<BlameLine>> {
+    pub fn blame_contents_with_options(
+        &self,
+        path: &Path,
+        content: &[u8],
+        ignore_whitespace: bool,
+    ) -> anyhow::Result<Vec<BlameLine>> {
         let rel = self
             .rel(path)
             .ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;

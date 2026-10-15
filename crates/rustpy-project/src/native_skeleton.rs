@@ -1,5 +1,5 @@
 //! Explicit trusted-library native skeleton producer; run only in a managed task.
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use rustpy_core::CancellationToken;
 use serde::{Deserialize, Serialize};
 use std::{

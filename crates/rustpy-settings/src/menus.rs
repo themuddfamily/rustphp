@@ -194,7 +194,8 @@ mod tests {
         assert!(!legacy.animate_scrolling(true));
         let mut disabled = legacy;
         disabled.smooth_scrolling = false;
-        let loaded: Appearance = serde_json::from_str(&serde_json::to_string(&disabled).unwrap()).unwrap();
+        let loaded: Appearance =
+            serde_json::from_str(&serde_json::to_string(&disabled).unwrap()).unwrap();
         assert!(!loaded.animate_scrolling(false));
         assert!(!loaded.animate_scrolling(true));
         // This IDE policy does not mutate the separate editor preference.

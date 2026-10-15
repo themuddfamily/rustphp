@@ -2,7 +2,6 @@
 //! index, typeshed stubs and type inference (roadmap §2.2).
 
 pub mod basic_completion;
-pub mod pytest_fixtures;
 pub mod call_help;
 pub mod calls;
 pub mod classes;
@@ -27,6 +26,7 @@ pub mod module;
 pub mod narrow;
 pub mod native_skeletons;
 pub mod native_state;
+pub mod pytest_fixtures;
 pub mod return_hints;
 pub mod runtime_docs;
 pub mod runtime_types;

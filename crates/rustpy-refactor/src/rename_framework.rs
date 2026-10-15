@@ -2,7 +2,7 @@
 use rustpy_core::{TextRange, TextSize};
 use rustpy_semantic::{
     db::{Analysis, FileInfo},
-    edit_helpers::{Edit, rng},
+    edit_helpers::{rng, Edit},
     infer::Inferer,
     usages::{self, Symbol},
 };
@@ -1146,11 +1146,9 @@ mod tests {
             TextSize::new(ambiguous.find("user =").unwrap() as u32),
         )
         .unwrap();
-        assert!(
-            related_edits(&db, &symbol, "account", &paths)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(related_edits(&db, &symbol, "account", &paths)
+            .unwrap()
+            .is_empty());
     }
     #[test]
     fn template_root_rename_changes_context_declaration_without_renaming_value_symbol() {
@@ -1188,10 +1186,8 @@ mod tests {
             TextSize::new(source.find("user =").unwrap() as u32),
         )
         .unwrap();
-        assert!(
-            related_edits(&db, &symbol, "account", &paths)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(related_edits(&db, &symbol, "account", &paths)
+            .unwrap()
+            .is_empty());
     }
 }

@@ -309,12 +309,24 @@ fn resolve(
 ) -> Contributions {
     let mut out = Contributions::default();
     for screenshot in &manifest.screenshots {
-        if let Err(error)=existing_file_inside(dir,screenshot).and_then(|path|{
-            std::fs::metadata(path).map_err(|error|error.to_string()).and_then(|metadata|if metadata.len()>8*1024*1024{Err("Screenshot exceeds 8 MiB".into())}else{Ok(())})
-        }){errors.push(format!("screenshots: {error}"));}
+        if let Err(error) = existing_file_inside(dir, screenshot).and_then(|path| {
+            std::fs::metadata(path)
+                .map_err(|error| error.to_string())
+                .and_then(|metadata| {
+                    if metadata.len() > 8 * 1024 * 1024 {
+                        Err("Screenshot exceeds 8 MiB".into())
+                    } else {
+                        Ok(())
+                    }
+                })
+        }) {
+            errors.push(format!("screenshots: {error}"));
+        }
     }
     if let Some(runtime) = &manifest.runtime {
-        if let Err(error) = crate::runtime::module_bytes(dir, runtime) { errors.push(format!("runtime.module: {error}")); }
+        if let Err(error) = crate::runtime::module_bytes(dir, runtime) {
+            errors.push(format!("runtime.module: {error}"));
+        }
     }
     let plugin_id = &manifest.id;
     let c = &manifest.contributes;
@@ -1118,7 +1130,7 @@ fn resolve_tool(
         show_console: decl.show_console,
         // Plugin tools have no shortcut of their own (the keymap can bind one).
         shortcut: String::new(),
-        options:Default::default(),
+        options: Default::default(),
     };
     Ok((tool, program_file))
 }
@@ -1399,19 +1411,33 @@ mod tests {
 }
 
 /// Runtime styles use the same validators and representations as disk plugins.
-pub fn runtime_styles(plugin_id: &str, response: &crate::runtime::Response) -> Result<Contributions, String> {
+pub fn runtime_styles(
+    plugin_id: &str,
+    response: &crate::runtime::Response,
+) -> Result<Contributions, String> {
     let mut out = Contributions::default();
     let mut notes = Notes::default();
     for value in &response.themes {
         if let Some(scheme) = parse_color_scheme(value, &mut notes) {
-            out.color_schemes.push(ColorSchemeContribution { plugin_id: plugin_id.into(), path: PathBuf::new(), scheme });
+            out.color_schemes.push(ColorSchemeContribution {
+                plugin_id: plugin_id.into(),
+                path: PathBuf::new(),
+                scheme,
+            });
         }
     }
     for value in &response.keymaps {
         if let Some((name, bindings)) = parse_keymap(value, &mut notes) {
-            out.keymaps.push(KeymapContribution { plugin_id: plugin_id.into(), path: PathBuf::new(), name, bindings });
+            out.keymaps.push(KeymapContribution {
+                plugin_id: plugin_id.into(),
+                path: PathBuf::new(),
+                name,
+                bindings,
+            });
         }
     }
-    if !notes.errors.is_empty() { return Err(notes.errors.join("; ")); }
+    if !notes.errors.is_empty() {
+        return Err(notes.errors.join("; "));
+    }
     Ok(out)
 }

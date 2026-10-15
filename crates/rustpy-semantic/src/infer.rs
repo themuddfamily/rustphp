@@ -1299,7 +1299,9 @@ impl<'a> Inferer<'a> {
                     .unwrap_or(Type::Unknown)
             }
             ast::Expr::Call(c) => {
-                if let Some(result)=crate::frameworks::call_result(self,file,c){return result;}
+                if let Some(result) = crate::frameworks::call_result(self, file, c) {
+                    return result;
+                }
                 let Some(callee) = c.callee() else {
                     return Type::Unknown;
                 };
@@ -2631,9 +2633,13 @@ impl<'a> Inferer<'a> {
         result
     }
     fn lookup_member_inner(&self, ty: &Type, name: &str) -> Option<Type> {
-        if let Type::Instance(class,_)|Type::Class(class,_)|Type::SelfType(class)=ty {
-            if let Some(file)=self.db.file(class.file) {
-                if !file.is_stub {if let Some(field)=crate::frameworks::field_type(self,&file,class,name){return Some(field);}}
+        if let Type::Instance(class, _) | Type::Class(class, _) | Type::SelfType(class) = ty {
+            if let Some(file) = self.db.file(class.file) {
+                if !file.is_stub {
+                    if let Some(field) = crate::frameworks::field_type(self, &file, class, name) {
+                        return Some(field);
+                    }
+                }
             }
         }
         if let Some(member) = self.functools_member(ty, name) {

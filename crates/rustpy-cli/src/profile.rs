@@ -574,11 +574,9 @@ mod tests {
                 .groups
                 .security
         );
-        assert!(
-            resolve("Nope", project, &ide)
-                .unwrap_err()
-                .contains("not found")
-        );
+        assert!(resolve("Nope", project, &ide)
+            .unwrap_err()
+            .contains("not found"));
         std::fs::write(&json, "[1, 2]").unwrap();
         assert!(resolve(json.to_str().unwrap(), project, &ide).is_err());
     }

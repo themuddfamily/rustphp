@@ -118,7 +118,7 @@ fn language(state: &EditorState) -> Option<&str> {
             _ => "css",
         }),
         Language::Template => Some("jinja"),
-        Language::JavaScript if matches!(extension,Some("jsx"|"tsx"))=>Some("jsx"),
+        Language::JavaScript if matches!(extension, Some("jsx" | "tsx")) => Some("jsx"),
         _ => None,
     }
 }

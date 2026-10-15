@@ -432,8 +432,12 @@ impl Settings {
                 .named
                 .insert("Default".into(), fallback);
         }
-        let canonical = root.join(crate::PROJECT_DIR_NAME).join("codeStyles/Project.json");
-        let path = if canonical.exists() { canonical } else {
+        let canonical = root
+            .join(crate::PROJECT_DIR_NAME)
+            .join("codeStyles/Project.json");
+        let path = if canonical.exists() {
+            canonical
+        } else {
             root.join(crate::PROJECT_DIR_NAME).join("code-style.json")
         };
         let scheme = match std::fs::metadata(&path) {

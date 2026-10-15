@@ -4,8 +4,8 @@ use super::{InspectionOptions, QuickFix, Sink};
 use rustpy_core::{Severity, TextRange, TextSize};
 use rustpy_semantic::{db::FileInfo, infer::Inferer};
 use rustpy_syntax::{
-    SyntaxNode,
     ast::{self, AstNode},
+    SyntaxNode,
 };
 use std::{
     path::{Path, PathBuf},
@@ -37,16 +37,16 @@ pub struct Inputs {
     pub warn_non_ascii_paths: bool,
     pub check_unused_ignore_patterns: bool,
     pub schemas: SchemaSnapshot,
-    pub schema_mappings:Vec<(String,String)>,
+    pub schema_mappings: Vec<(String, String)>,
     pub document_tools_generation: u64,
     pub project_revision: u64,
     pub sql_dialect: Option<String>,
     pub django_complete: bool,
     pub django_template_engine: bool,
-    pub template_engine:String,
-    pub template_data_language:String,
-    pub template_directories:Vec<PathBuf>,
-    pub static_directories:Vec<PathBuf>,
+    pub template_engine: String,
+    pub template_data_language: String,
+    pub template_directories: Vec<PathBuf>,
+    pub static_directories: Vec<PathBuf>,
     pub template_tags: Vec<String>,
     pub template_libraries: Vec<(String, Vec<String>, Vec<String>)>,
     pub template_filters: Vec<String>,
@@ -212,7 +212,7 @@ fn position(source: &str, line: usize) -> TextRange {
 
 pub(super) fn copyright(source: &str, path: &Path, inputs: &Inputs) -> Option<super::Problem> {
     use rustpy_settings::copyright::{
-        CopyrightProfile, CopyrightProfilesSettings, Variables, plan_update,
+        plan_update, CopyrightProfile, CopyrightProfilesSettings, Variables,
     };
     let configured = inputs
         .copyright_profiles

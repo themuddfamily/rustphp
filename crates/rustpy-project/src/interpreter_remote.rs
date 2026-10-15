@@ -423,13 +423,11 @@ mod tests {
         assert!(results[0].as_ref().unwrap_err().reason.contains("trust"));
         let mut bad = candidate;
         bad.target = "-oProxyCommand=unexpected".into();
-        assert!(
-            discover_configured(&[bad], true, |_| {
-                calls.set(1);
-                Err("should not execute".into())
-            })[0]
-                .is_err()
-        );
+        assert!(discover_configured(&[bad], true, |_| {
+            calls.set(1);
+            Err("should not execute".into())
+        })[0]
+            .is_err());
         assert_eq!(calls.get(), 0);
     }
     #[test]
@@ -448,11 +446,9 @@ mod tests {
             Err("tool unavailable".into())
         });
         assert_eq!(received, kinds);
-        assert!(
-            results
-                .iter()
-                .all(|r| r.as_ref().unwrap_err().reason == "tool unavailable")
-        );
+        assert!(results
+            .iter()
+            .all(|r| r.as_ref().unwrap_err().reason == "tool unavailable"));
     }
     #[test]
     fn configuration_listing_is_project_scoped_and_does_not_execute() {

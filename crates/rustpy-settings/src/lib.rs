@@ -4,44 +4,40 @@
 //! lives in `<project>/.rustpy/workspace.json` (the `.idea` equivalent), and
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
-pub mod project_directory;
 pub mod accessibility;
-pub mod native_ui;
-pub mod menus;
 pub mod branches;
-pub mod dialogs;
-pub mod help;
-pub mod tool_windows;
-pub mod web_browsers;
 pub mod bundle;
-pub mod settings_sync;
+pub mod chrome;
 pub mod code_style_schemes;
 pub mod concurrency;
 pub mod copyright;
 pub mod coverage;
-pub mod jupyter;
 pub mod debugger_workspace;
 pub mod diagnostics;
-pub mod chrome;
+pub mod dialogs;
 pub mod diff_merge;
 pub mod documentation;
-pub mod editorconfig;
 pub mod editor_pages;
+pub mod editorconfig;
 pub mod external_tools;
 pub mod file_watchers;
 pub mod github;
+pub mod help;
 pub mod inspection_profiles;
+pub mod jupyter;
 pub mod local_history;
 pub mod macro_shortcuts;
 pub mod markdown;
+pub mod menus;
+pub mod native_ui;
 pub mod navigation_history;
 pub mod navigation_search;
 pub mod network;
-pub mod trust;
-pub mod plugins;
 pub mod other_vcs;
 pub mod persist;
+pub mod plugins;
 pub mod profiler;
+pub mod project_directory;
 pub mod python_console;
 pub mod python_style;
 pub mod python_testing;
@@ -49,6 +45,7 @@ pub mod run_console;
 pub mod save_actions;
 pub mod save_synchronization;
 pub mod scopes;
+pub mod settings_sync;
 pub mod sphinx;
 pub mod style_inspections;
 pub mod tab_policy;
@@ -57,8 +54,11 @@ pub mod tasks_workspace;
 pub mod terminal;
 pub mod testing;
 pub mod todo;
+pub mod tool_windows;
+pub mod trust;
 pub mod ui_themes;
 pub mod vcs_operations;
+pub mod web_browsers;
 pub mod window_session_store;
 pub mod workspace_store;
 pub use workspace_store::{
@@ -166,9 +166,11 @@ pub struct AiSettings {
 impl Default for AiSettings {
     fn default() -> Self {
         Self {
-            provider: "anthropic".into(), openai_model: String::new(),
+            provider: "anthropic".into(),
+            openai_model: String::new(),
             openai_base_url: "https://api.openai.com/v1".into(),
-            openai_api_key: String::new(), remember_openai_api_key: true,
+            openai_api_key: String::new(),
+            remember_openai_api_key: true,
             api_key: String::new(),
             legacy_api_key: String::new(),
             remember_api_key: true,
@@ -1005,16 +1007,16 @@ impl Default for UpdateSettings {
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub native_ui:native_ui::Settings,
-    pub menus:menus::Settings,
-    pub accessibility:accessibility::AccessibilitySettings,
-    pub web_development:web_development::WebDevelopment,
+    pub native_ui: native_ui::Settings,
+    pub menus: menus::Settings,
+    pub accessibility: accessibility::AccessibilitySettings,
+    pub web_development: web_development::WebDevelopment,
     pub diagnostics: diagnostics::Settings,
     pub chrome: chrome::Settings,
     pub tool_window_layouts: tool_windows::Layouts,
     pub scientific: scientific::ScientificSettings,
     pub shared_indexes: shared_indexes::SharedIndexesSettings,
-    pub data_files:data_files::DataFileSettings,
+    pub data_files: data_files::DataFileSettings,
     pub vcs_operations: vcs_operations::Settings,
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
@@ -1032,8 +1034,8 @@ pub struct Settings {
     pub inspections: InspectionSettings,
     pub terminal: TerminalSettings,
     pub python_console: python_console::PythonConsoleSettings,
-    pub jupyter:jupyter::Settings,
-    pub coverage:coverage::CoverageSettings,
+    pub jupyter: jupyter::Settings,
+    pub coverage: coverage::CoverageSettings,
     pub run_console: run_console::Settings,
     pub python_testing: python_testing::PythonTestingSettings,
     pub profiler: profiler::ProfilerSettings,
@@ -1200,7 +1202,9 @@ impl Settings {
             ..Default::default()
         }
     }
-    pub fn shipped_defaults()->Settings{Self::default_with_flags()}
+    pub fn shipped_defaults() -> Settings {
+        Self::default_with_flags()
+    }
 
     /// Writes `settings.json` atomically. When another RustPy process changed the
     /// file since this one loaded or saved it, the two are merged: values this
@@ -1226,8 +1230,12 @@ impl Settings {
 
     /// Records only an existing, canonical directory selected by the user.
     pub fn trust_project(&mut self, root: &Path) -> bool {
-        let Ok(root) = trust::canonical_directory(root) else { return false };
-        if self.trusted_projects.contains(&root) { return false; }
+        let Ok(root) = trust::canonical_directory(root) else {
+            return false;
+        };
+        if self.trusted_projects.contains(&root) {
+            return false;
+        }
         self.trusted_projects.push(root);
         true
     }
@@ -2345,8 +2353,8 @@ mod tests {
         assert_eq!(restored.ai.provider, "openai-compatible");
         assert!(restored.ai.openai_api_key.is_empty());
         let legacy: Settings = serde_json::from_str(r#"{"ai":{"model":"legacy-model"}}"#).unwrap();
-        assert_eq!(legacy.ai.provider,"anthropic");
-        assert_eq!(legacy.ai.model,"legacy-model");
+        assert_eq!(legacy.ai.provider, "anthropic");
+        assert_eq!(legacy.ai.model, "legacy-model");
     }
 
     #[test]
@@ -2615,11 +2623,11 @@ mod external_formatter_settings_tests {
     }
 }
 
-pub mod scientific;
-pub mod shared_indexes;
+pub mod data_files;
 #[cfg(test)]
 #[path = "keymap_workspace_fixtures.rs"]
 mod keymap_workspace_fixtures;
-pub mod data_files;
+pub mod scientific;
+pub mod shared_indexes;
 
 pub mod web_development;

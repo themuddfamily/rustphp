@@ -21,7 +21,9 @@ impl IdeApp {
         remote: String,
         root: PathBuf,
     ) {
-        if !self.builtin_plugin_enabled("docker"){return;}
+        if !self.builtin_plugin_enabled("docker") {
+            return;
+        }
 
         let project_safe_mode = self.project_safe_mode();
         if project_safe_mode || port == 0 || !self.save_all() {

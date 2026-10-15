@@ -132,7 +132,10 @@ impl IdeApp {
         self.gutter_actions.request = Some(request);
     }
     pub(super) fn gutter_actions_intent(&mut self, index: usize, intent: Intent) {
-        if let Kind::ReviewComment(id)=intent.kind { self.open_github_review_comment(index,id); return; }
+        if let Kind::ReviewComment(id) = intent.kind {
+            self.open_github_review_comment(index, id);
+            return;
+        }
         let Some(tab) = self.tabs.get(index) else {
             return;
         };

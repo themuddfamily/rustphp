@@ -101,7 +101,8 @@ impl IdeApp {
         }
         if let Some((suggested, _)) = manager::suggested_manager(&project.root) {
             state.manager = suggested;
-            state.executable = super::testing_ui::manager_executable(&self.settings.testing, suggested);
+            state.executable =
+                super::testing_ui::manager_executable(&self.settings.testing, suggested);
         }
     }
     /// Selection also maintains the reusable, named SDK catalogue. Module SDK

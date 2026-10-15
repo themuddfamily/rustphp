@@ -25,9 +25,7 @@ pub(super) struct ProjectViewUi {
 }
 impl ProjectViewUi {
     pub(super) fn modal_active(&self) -> bool {
-        self.transfer.is_some()
-            || self.delete.is_some()
-            || self.error.is_some()
+        self.transfer.is_some() || self.delete.is_some() || self.error.is_some()
     }
 }
 impl Drop for ProjectViewUi {
@@ -449,8 +447,22 @@ impl IdeApp {
         action: Action,
         ctx: &egui::Context,
     ) {
-        if action==Action::ShowFileHistory {self.show_operation_history(path);return;}
-        if action==Action::VcsPopup {self.open_git_operations();if let Some(root)=self.vcs_workspace.mappings.root_for(&path).cloned(){self.git_panel.open_operations(root,Some(path),None,self.settings.vcs_operations.clone());}return;}
+        if action == Action::ShowFileHistory {
+            self.show_operation_history(path);
+            return;
+        }
+        if action == Action::VcsPopup {
+            self.open_git_operations();
+            if let Some(root) = self.vcs_workspace.mappings.root_for(&path).cloned() {
+                self.git_panel.open_operations(
+                    root,
+                    Some(path),
+                    None,
+                    self.settings.vcs_operations.clone(),
+                );
+            }
+            return;
+        }
         if let Some(project) = &mut self.project {
             project.tree.selected = Some(path.clone());
         }
@@ -535,8 +547,8 @@ impl IdeApp {
             }
             return;
         }
-        if matches!(action,Action::OpenInBrowser|Action::OpenWebPreview) {
-            self.open_web_file(&path,None,action==Action::OpenWebPreview);
+        if matches!(action, Action::OpenInBrowser | Action::OpenWebPreview) {
+            self.open_web_file(&path, None, action == Action::OpenWebPreview);
             return;
         }
         if action == Action::MoveRefactoring {
@@ -578,9 +590,19 @@ impl IdeApp {
             );
             return;
         }
-        if matches!(action, Action::EditRunConfigurations | Action::ModifyContextConfiguration | Action::CreateContextConfiguration) {
-            let configuration = crate::run_context::config_for_path(&self.project_root_for_view(), &path);
-            let context_action = if action == Action::ModifyContextConfiguration { crate::run_context::ContextAction::Modify } else { crate::run_context::ContextAction::Create };
+        if matches!(
+            action,
+            Action::EditRunConfigurations
+                | Action::ModifyContextConfiguration
+                | Action::CreateContextConfiguration
+        ) {
+            let configuration =
+                crate::run_context::config_for_path(&self.project_root_for_view(), &path);
+            let context_action = if action == Action::ModifyContextConfiguration {
+                crate::run_context::ContextAction::Modify
+            } else {
+                crate::run_context::ContextAction::Create
+            };
             self.dispatch_context_configuration(configuration, context_action);
             return;
         }
@@ -691,15 +713,23 @@ impl IdeApp {
             self.set_status(error.to_string());
         }
     }
-    pub(super) fn project_create_gist(&mut self,path:PathBuf,_ctx:&egui::Context){
+    pub(super) fn project_create_gist(&mut self, path: PathBuf, _ctx: &egui::Context) {
         self.github_gist(Some(path));
     }
 
     /// Reuse the authenticated Gist preview for retained console output.
-    pub(super) fn console_create_gist(&mut self,text:String){
-        if text.len()>1024*1024{self.set_status("Gist input exceeds 1 MiB; export the console instead");return;}
-        self.project_view.gist_dialog=Some((PathBuf::from("console-output.log"),text,"Run console output".into(),false));
-        self.focus_editor=false;
+    pub(super) fn console_create_gist(&mut self, text: String) {
+        if text.len() > 1024 * 1024 {
+            self.set_status("Gist input exceeds 1 MiB; export the console instead");
+            return;
+        }
+        self.project_view.gist_dialog = Some((
+            PathBuf::from("console-output.log"),
+            text,
+            "Run console output".into(),
+            false,
+        ));
+        self.focus_editor = false;
     }
 
     pub(super) fn project_many_actions(&mut self, paths: Vec<PathBuf>, action: Action) {
@@ -765,7 +795,7 @@ impl IdeApp {
         }
         self.project_view.analysis_owner = Some((Arc::downgrade(&analysis), revision));
         self.project_view.analysis_title = kind.into();
-        let duplicate_policy=self.settings.editor.preferences.clone();
+        let duplicate_policy = self.settings.editor.preferences.clone();
         self.project_view.analysis_job =
             Some(TaskManager::global().task(kind).spawn(move |progress| {
                 let mut loaded = Vec::new();
@@ -867,11 +897,15 @@ impl IdeApp {
                                 )
                             })?;
                             let length = usize::from(statement.syntax().text_range().len());
-                            if !(duplicate_policy.duplicate_min_size.clamp(8,8192)..=8192).contains(&length) {
+                            if !(duplicate_policy.duplicate_min_size.clamp(8, 8192)..=8192)
+                                .contains(&length)
+                            {
                                 continue;
                             }
                             let text = statement.syntax().text().to_string();
-                            if !(duplicate_policy.duplicate_min_size.clamp(8,8192)..=8192).contains(&text.len()) {
+                            if !(duplicate_policy.duplicate_min_size.clamp(8, 8192)..=8192)
+                                .contains(&text.len())
+                            {
                                 continue;
                             }
                             let key = duplicate_policy.duplicate_key(&text);
@@ -1073,7 +1107,10 @@ impl IdeApp {
         if self.project_view.analysis_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        if self.bg.external_formatter.is_none() && self.bg.reformat.is_none() && matches!(self.dialog, Dialog::None) {
+        if self.bg.external_formatter.is_none()
+            && self.bg.reformat.is_none()
+            && matches!(self.dialog, Dialog::None)
+        {
             if let Some(path) = self.project_view.queued_delete.pop_front() {
                 self.open_tree_delete(path);
             } else if let Some((path, action)) = self.project_view.queued_format.pop_front() {
@@ -1352,8 +1389,14 @@ impl IdeApp {
                 operations.push(rustpy_refactor::refactor2::FileOp::Edit(path, changes));
             }
             operations.extend(moves);
-            if self.settings.refactoring.preview_refactoring {self.preview_file_ops(operations,"Move Project Paths");}
-            else {let failures=self.apply_file_ops_failures(operations,"Move Project Paths");if !failures.is_empty(){return Err(failures.join("\n"));}}
+            if self.settings.refactoring.preview_refactoring {
+                self.preview_file_ops(operations, "Move Project Paths");
+            } else {
+                let failures = self.apply_file_ops_failures(operations, "Move Project Paths");
+                if !failures.is_empty() {
+                    return Err(failures.join("\n"));
+                }
+            }
         }
         if let Some(project) = &mut self.project {
             project.tree.invalidate_all();

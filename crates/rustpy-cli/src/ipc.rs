@@ -38,15 +38,17 @@ const MAX_REQUEST: u64 = 1 << 20;
 /// How long the server waits for the IDE to handle a request.
 const UI_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn is_false(value:&bool)->bool{!*value}
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 /// What `instance.json` holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceInfo {
     /// Explicit capability advertised only after the native project host owns
     /// this primary endpoint. Legacy/ordinary endpoints never receive NEW.
-    #[serde(default,skip_serializing_if="is_false")]
-    pub native_project_host:bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub native_project_host: bool,
     pub pid: u32,
     pub port: u16,
     pub token: String,
@@ -57,8 +59,8 @@ pub struct InstanceInfo {
 /// One request line from a launcher to the running IDE.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
-    #[serde(default,skip_serializing_if="Option::is_none")]
-    pub native_window:Option<crate::args::OpenArgs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_window: Option<crate::args::OpenArgs>,
     pub protocol: u32,
     pub token: String,
     /// Absolute paths (the IDE's working directory is not the launcher's).
@@ -707,7 +709,7 @@ pub fn read_info(config_dir: &Path) -> io::Result<InstanceInfo> {
 /// or [`Incoming::reject`] (dropping it also refuses it).
 #[derive(Debug)]
 pub struct Incoming {
-    pub native_window:Option<crate::args::OpenArgs>,
+    pub native_window: Option<crate::args::OpenArgs>,
     pub targets: Vec<OpenTarget>,
     pub wait: bool,
     pub cwd: Option<PathBuf>,
@@ -849,12 +851,26 @@ impl Server {
     /// Separate the process host from logical project windows. The router owns
     /// the primary instance lease but is not a Quit/save participant. Called
     /// under startup admission before creating any logical window owner.
-    pub fn become_native_project_router(&self)->io::Result<()> {
-        let mut registration=self.registration.lock().map_err(|_|io::Error::other("window registry poisoned"))?;
-        if self.quit_state.lock().map_err(|_|io::Error::other("owner state poisoned"))?.is_some(){return Err(io::Error::other("A logical window owner cannot become a process router"));}
-        registration.info.endpoint.native_project_host=true;
+    pub fn become_native_project_router(&self) -> io::Result<()> {
+        let mut registration = self
+            .registration
+            .lock()
+            .map_err(|_| io::Error::other("window registry poisoned"))?;
+        if self
+            .quit_state
+            .lock()
+            .map_err(|_| io::Error::other("owner state poisoned"))?
+            .is_some()
+        {
+            return Err(io::Error::other(
+                "A logical window owner cannot become a process router",
+            ));
+        }
+        registration.info.endpoint.native_project_host = true;
         registration.detach_from_discovery()?;
-        if self._lock.is_some(){write_info(&self.config_dir,&registration.info.endpoint)?;}
+        if self._lock.is_some() {
+            write_info(&self.config_dir, &registration.info.endpoint)?;
+        }
         Ok(())
     }
     /// Publishes only the actual accepted logical owner. No persistence or approval.
@@ -1234,8 +1250,19 @@ fn serve(
             },
         );
     }
-    if request.native_window.as_ref().is_some_and(|args|!args.new_window||args.targets!=request.targets||args.wait!=request.wait||request.expected_window.is_some()||args.targets.len()>256) {
-        return write_line(&mut stream,&Response::Error{message:"Invalid native project window request".into()});
+    if request.native_window.as_ref().is_some_and(|args| {
+        !args.new_window
+            || args.targets != request.targets
+            || args.wait != request.wait
+            || request.expected_window.is_some()
+            || args.targets.len() > 256
+    }) {
+        return write_line(
+            &mut stream,
+            &Response::Error {
+                message: "Invalid native project window request".into(),
+            },
+        );
     }
     if let Some(expected) = &request.expected_window {
         let registration = registration
@@ -1253,7 +1280,7 @@ fn serve(
     let (reply_tx, reply_rx) = mpsc::channel();
     let (closed_tx, closed_rx) = mpsc::channel();
     let incoming = Incoming {
-        native_window:request.native_window,
+        native_window: request.native_window,
         targets: request.targets,
         wait: request.wait,
         expected_project: request.expected_window.and_then(|window| window.project),
@@ -1396,13 +1423,37 @@ fn send(info: &InstanceInfo, request: &Request) -> Result<Forwarded, SendError> 
 
 /// Create an independent native project window through the advertised primary
 /// host. Do not fall back to opening targets in a different existing project.
-pub fn forward_native_window(config:&Path,args:&crate::args::OpenArgs,cwd:&Path)->Result<Forwarded,ForwardError>{
-    let info=read_info(config).map_err(|error|ForwardError::Unreachable(error.to_string()))?;
-    if !info.native_project_host{return Err(ForwardError::Rejected("The running IDE does not advertise a native project host".into()));}
-    let mut args=args.clone();args.targets=absolute_targets(&args.targets,cwd);
-    if let Some(path)=&args.open_file {if path.is_relative(){args.open_file=Some(cwd.join(path));}}
-    let request=Request{protocol:PROTOCOL,token:info.token.clone(),targets:args.targets.clone(),wait:args.wait,cwd:Some(cwd.into()),expected_window:None,native_window:Some(args)};
-    send(&info,&request).map_err(|error|match error{SendError::Io(error)=>ForwardError::Unreachable(error.to_string()),SendError::Rejected(message)=>ForwardError::Rejected(message)})
+pub fn forward_native_window(
+    config: &Path,
+    args: &crate::args::OpenArgs,
+    cwd: &Path,
+) -> Result<Forwarded, ForwardError> {
+    let info = read_info(config).map_err(|error| ForwardError::Unreachable(error.to_string()))?;
+    if !info.native_project_host {
+        return Err(ForwardError::Rejected(
+            "The running IDE does not advertise a native project host".into(),
+        ));
+    }
+    let mut args = args.clone();
+    args.targets = absolute_targets(&args.targets, cwd);
+    if let Some(path) = &args.open_file {
+        if path.is_relative() {
+            args.open_file = Some(cwd.join(path));
+        }
+    }
+    let request = Request {
+        protocol: PROTOCOL,
+        token: info.token.clone(),
+        targets: args.targets.clone(),
+        wait: args.wait,
+        cwd: Some(cwd.into()),
+        expected_window: None,
+        native_window: Some(args),
+    };
+    send(&info, &request).map_err(|error| match error {
+        SendError::Io(error) => ForwardError::Unreachable(error.to_string()),
+        SendError::Rejected(message) => ForwardError::Rejected(message),
+    })
 }
 
 /// Forwards only to a previously authenticated window, retaining normal ACK,
@@ -2257,7 +2308,7 @@ mod tests {
         let (reply, receiver) = mpsc::channel();
         let (closed, _closed_receiver) = mpsc::channel();
         let incoming = Incoming {
-            native_window:None,
+            native_window: None,
             targets: vec![target("/p/a.py", None)],
             wait: true,
             cwd: None,
@@ -2746,45 +2797,92 @@ mod owner_probe_tests {
 mod native_project_host_fixtures {
     use super::*;
     #[test]
-    fn router_transport_is_never_a_logical_window_or_uncertain_quit_member(){
-        let directory=tempfile::tempdir().unwrap();
-        let router=match probe(directory.path()).unwrap(){Probe::Free(lock)=>Server::start(lock).unwrap(),_=>panic!("Fresh router lease")};
+    fn router_transport_is_never_a_logical_window_or_uncertain_quit_member() {
+        let directory = tempfile::tempdir().unwrap();
+        let router = match probe(directory.path()).unwrap() {
+            Probe::Free(lock) => Server::start(lock).unwrap(),
+            _ => panic!("Fresh router lease"),
+        };
         router.become_native_project_router().unwrap();
         assert!(read_info(directory.path()).unwrap().native_project_host);
-        let presence=crate::window_registry::presence_until(directory.path(),Instant::now()+Duration::from_secs(2)).unwrap();
-        assert!(presence.live.is_empty()&&presence.uncertain.is_empty());
-        let first=Server::start_secondary(directory.path()).unwrap();
-        let second=Server::start_secondary(directory.path()).unwrap();
-        let live=crate::window_registry::live_windows(directory.path()).unwrap();
-        assert_eq!(live.len(),2);
-        assert_ne!(first.window_id(),second.window_id());
-        assert_eq!(live[0].endpoint.pid,live[1].endpoint.pid);
-        assert!(!live.iter().any(|window|window.id==router.window_id()));
-        drop(first);assert_eq!(crate::window_registry::live_windows(directory.path()).unwrap().len(),1);
+        let presence = crate::window_registry::presence_until(
+            directory.path(),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(presence.live.is_empty() && presence.uncertain.is_empty());
+        let first = Server::start_secondary(directory.path()).unwrap();
+        let second = Server::start_secondary(directory.path()).unwrap();
+        let live = crate::window_registry::live_windows(directory.path()).unwrap();
+        assert_eq!(live.len(), 2);
+        assert_ne!(first.window_id(), second.window_id());
+        assert_eq!(live[0].endpoint.pid, live[1].endpoint.pid);
+        assert!(!live.iter().any(|window| window.id == router.window_id()));
+        drop(first);
+        assert_eq!(
+            crate::window_registry::live_windows(directory.path())
+                .unwrap()
+                .len(),
+            1
+        );
         drop(second);
-        let presence=crate::window_registry::presence_until(directory.path(),Instant::now()+Duration::from_secs(2)).unwrap();
-        assert!(presence.live.is_empty()&&presence.uncertain.is_empty());
+        let presence = crate::window_registry::presence_until(
+            directory.path(),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(presence.live.is_empty() && presence.uncertain.is_empty());
     }
     #[test]
-    fn native_new_keeps_startup_options_and_waits_for_its_actual_window_paths(){
-        let directory=tempfile::tempdir().unwrap();
-        let router=match probe(directory.path()).unwrap(){Probe::Free(lock)=>Server::start(lock).unwrap(),_=>panic!("Fresh router lease")};
+    fn native_new_keeps_startup_options_and_waits_for_its_actual_window_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let router = match probe(directory.path()).unwrap() {
+            Probe::Free(lock) => Server::start(lock).unwrap(),
+            _ => panic!("Fresh router lease"),
+        };
         router.become_native_project_router().unwrap();
-        let config=directory.path().canonicalize().unwrap();
-        let args=crate::args::OpenArgs{new_window:true,wait:true,run:true,terminal:Some("literal command".into()),actions:vec!["MergeAllProjectWindows".into()],targets:vec![crate::args::OpenTarget::new(&config)],..Default::default()};
-        let expected=args.clone();
-        let client=std::thread::spawn(move||{let reply=forward_native_window(&config,&args,&config).unwrap();reply.wait_closed().unwrap();});
-        let request=router.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(request.native_window.as_ref(),Some(&expected));
+        let config = directory.path().canonicalize().unwrap();
+        let args = crate::args::OpenArgs {
+            new_window: true,
+            wait: true,
+            run: true,
+            terminal: Some("literal command".into()),
+            actions: vec!["MergeAllProjectWindows".into()],
+            targets: vec![crate::args::OpenTarget::new(&config)],
+            ..Default::default()
+        };
+        let expected = args.clone();
+        let client = std::thread::spawn(move || {
+            let reply = forward_native_window(&config, &args, &config).unwrap();
+            reply.wait_closed().unwrap();
+        });
+        let request = router.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(request.native_window.as_ref(), Some(&expected));
         assert!(request.wait);
-        let handle=request.accept(expected.targets.iter().map(|target|target.path.clone()).collect()).unwrap();
-        assert!(!client.is_finished(),"NEW acknowledgement cannot finish --wait");
-        handle.finish();client.join().unwrap();
+        let handle = request
+            .accept(
+                expected
+                    .targets
+                    .iter()
+                    .map(|target| target.path.clone())
+                    .collect(),
+            )
+            .unwrap();
+        assert!(
+            !client.is_finished(),
+            "NEW acknowledgement cannot finish --wait"
+        );
+        handle.finish();
+        client.join().unwrap();
     }
     #[test]
-    fn ordinary_legacy_endpoint_is_not_advertised_as_a_native_project_host(){
-        let old:InstanceInfo=serde_json::from_str(r#"{"pid":1,"port":42,"token":"x","version":"old"}"#).unwrap();
+    fn ordinary_legacy_endpoint_is_not_advertised_as_a_native_project_host() {
+        let old: InstanceInfo =
+            serde_json::from_str(r#"{"pid":1,"port":42,"token":"x","version":"old"}"#).unwrap();
         assert!(!old.native_project_host);
-        assert!(serde_json::to_value(&old).unwrap().get("native_project_host").is_none());
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("native_project_host")
+            .is_none());
     }
 }

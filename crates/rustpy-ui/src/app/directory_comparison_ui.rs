@@ -50,9 +50,11 @@ impl IdeApp {
     }
 
     pub(super) fn directory_comparisons_pending(&self) -> bool {
-        self.diff_workspace_jobs_pending() || self.directory_comparison
-            .as_ref()
-            .is_some_and(|state| state.pending())
+        self.diff_workspace_jobs_pending()
+            || self
+                .directory_comparison
+                .as_ref()
+                .is_some_and(|state| state.pending())
             || self.directory_diff_draining.iter().any(|job| job.pending())
     }
 
@@ -79,7 +81,12 @@ impl IdeApp {
     }
 
     pub(super) fn start_directory_comparison(&mut self, left: PathBuf, right: PathBuf) {
-        if self.settings.diff_merge.external_folders{if let Err(error)=self.external_diff_paths(&left,&right,true){self.set_status(error);}return;}
+        if self.settings.diff_merge.external_folders {
+            if let Err(error) = self.external_diff_paths(&left, &right, true) {
+                self.set_status(error);
+            }
+            return;
+        }
         self.transfer_directory_comparison();
         self.directory_comparison = Some(Box::new(directory_diff::DirectoryDiff::with_domain(
             rustpy_core::TaskManager::global(),
@@ -144,7 +151,13 @@ impl IdeApp {
         let Some(mut state) = self.directory_comparison.take() else {
             return;
         };
-        state.set_unsaved(self.tabs.iter().filter(|tab|tab.has_unsaved_changes()).filter_map(|tab|tab.state.path.clone()).collect());
+        state.set_unsaved(
+            self.tabs
+                .iter()
+                .filter(|tab| tab.has_unsaved_changes())
+                .filter_map(|tab| tab.state.path.clone())
+                .collect(),
+        );
         let mut open = true;
         let mut pair = None;
         egui::Window::new("Compare directories")
@@ -152,16 +165,16 @@ impl IdeApp {
             .show(ctx, |ui| {
                 pair = state.show(ui);
             });
-        if let Some(current)=&pair{self.set_diff_file_sequence(state.file_pairs(),current);}
+        if let Some(current) = &pair {
+            self.set_diff_file_sequence(state.file_pairs(), current);
+        }
         self.directory_comparison = Some(state);
         self.dialog = Dialog::DirectoryComparison;
         if !open || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.dialog = Dialog::None;
             self.focus_editor = true;
         } else if let Some((left, right)) = pair {
-            match self
-                .compare_paths_workspace(&left,&right)
-            {
+            match self.compare_paths_workspace(&left, &right) {
                 Ok(()) => {}
                 Err(error) => self.set_status(error),
             }

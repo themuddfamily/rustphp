@@ -64,11 +64,19 @@ impl Registration {
     }
     /// Remove this endpoint from the logical-window cohort while retaining its
     /// transport. The process host has no documents or durable window token.
-    pub(crate) fn detach_from_discovery(&mut self)->io::Result<()> {
+    pub(crate) fn detach_from_discovery(&mut self) -> io::Result<()> {
         self.unregister();
         self.lease.take();
-        match std::fs::remove_file(self.directory.join("lease")){Ok(())=>{},Err(error) if error.kind()==io::ErrorKind::NotFound=>{},Err(error)=>return Err(error)}
-        match std::fs::remove_dir(&self.directory){Ok(())=>Ok(()),Err(error) if error.kind()==io::ErrorKind::NotFound=>Ok(()),Err(error)=>Err(error)}
+        match std::fs::remove_file(self.directory.join("lease")) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        match std::fs::remove_dir(&self.directory) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
     }
     fn publish(&self) -> io::Result<()> {
         let temporary = self.directory.join(format!("{}.tmp", ipc::new_token()?));

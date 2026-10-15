@@ -403,7 +403,10 @@ impl IdeApp {
     /// saved the commit is cancelled rather than committing a version the user
     /// did not choose.
     pub(super) fn commit_from_git_panel(&mut self, push: bool, _now: f64) {
-        if !self.builtin_plugin_enabled("git"){self.set_status("Git bundled capability is disabled in Plugins");return;}
+        if !self.builtin_plugin_enabled("git") {
+            self.set_status("Git bundled capability is disabled in Plugins");
+            return;
+        }
         if self.project_safe_mode() {
             self.notify_safe_mode("Committing changes and running commit hooks");
             return;
@@ -545,7 +548,9 @@ impl IdeApp {
     /// amended commit that was already pushed; refused by the remote when
     /// someone else pushed to the branch since the last fetch.
     pub(super) fn force_push_in_background(&mut self) {
-        if !self.builtin_plugin_enabled("git"){return;}
+        if !self.builtin_plugin_enabled("git") {
+            return;
+        }
         if self.project_safe_mode() {
             self.notify_safe_mode("Version control commands and hooks");
             return;

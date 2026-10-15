@@ -106,9 +106,9 @@ pub use catalog::{
     HTTP_TIMEOUT,
 };
 pub use contrib::{
-    runtime_styles, validate_plugin_dir, ColorSchemeContribution, Contributions, ExternalToolContribution,
-    FileTemplateContribution, GrammarContribution, KeymapContribution, LiveTemplateContribution,
-    TableEditorContribution, ValidatedPlugin,
+    runtime_styles, validate_plugin_dir, ColorSchemeContribution, Contributions,
+    ExternalToolContribution, FileTemplateContribution, GrammarContribution, KeymapContribution,
+    LiveTemplateContribution, TableEditorContribution, ValidatedPlugin,
 };
 pub use error::PluginError;
 pub use manifest::{

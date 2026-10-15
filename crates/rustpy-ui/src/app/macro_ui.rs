@@ -68,10 +68,19 @@ fn persist(settings: &Settings) -> Result<(), String> {
 }
 
 impl IdeApp {
-    pub(super) fn macro_chord(&self, name: &str, shortcut: &str) -> Result<Option<KeyChord>, String> {
+    pub(super) fn macro_chord(
+        &self,
+        name: &str,
+        shortcut: &str,
+    ) -> Result<Option<KeyChord>, String> {
         let chord = crate::external_tools::tool_chord(shortcut, &self.keymap)?;
         if let Some(chord) = chord {
-            if self.settings.keymap_quick_lists.iter().any(|(_,_,shortcut)| KeyChord::parse(shortcut) == Some(chord)) {
+            if self
+                .settings
+                .keymap_quick_lists
+                .iter()
+                .any(|(_, _, shortcut)| KeyChord::parse(shortcut) == Some(chord))
+            {
                 return Err(format!("{chord} is assigned to a Quick List"));
             }
             if self
@@ -320,10 +329,11 @@ impl IdeApp {
                             repeat: false,
                             modifiers,
                             ..
-                        } if Keymap::primary_modifiers(*modifiers) && self
-                            .keymap
-                            .lookup_key(*key, *physical_key, *modifiers)
-                            .is_none() =>
+                        } if Keymap::primary_modifiers(*modifiers)
+                            && self
+                                .keymap
+                                .lookup_key(*key, *physical_key, *modifiers)
+                                .is_none() =>
                         {
                             let chord = KeyChord::new(*key, *modifiers);
                             shortcuts

@@ -1,8 +1,9 @@
 //! Framework/tool consumers through public analysis and document APIs.
 //! Test execution is intentionally deferred to the central final feature gate.
 use rustpy_analysis::inspections::{
-    self, InspectionOptions, Problem,
-    framework_tools::{Inputs, documents},
+    self,
+    framework_tools::{documents, Inputs},
+    InspectionOptions, Problem,
 };
 use rustpy_semantic::db::Analysis;
 use std::{path::Path, sync::Arc};
@@ -127,11 +128,10 @@ fn requirement_versions_packages_and_install_fix_use_shared_pep508_parser() {
     );
     assert_eq!(count(&p, "PyPackageRequirements"), 2, "{p:?}");
     assert!(count(&p, "PyRequirementSpecifier") > 0, "{p:?}");
-    assert!(
-        p.iter()
-            .flat_map(|p| &p.fixes)
-            .any(|f| inspections::install_package_target(&f.title) == Some("requests>=2"))
-    );
+    assert!(p
+        .iter()
+        .flat_map(|p| &p.fixes)
+        .any(|f| inspections::install_package_target(&f.title) == Some("requests>=2")));
     let p = documents::inspect_with_inputs(
         "requests>=2\n",
         Path::new("requirements.txt"),
@@ -271,14 +271,12 @@ fn django_template_catalog_respects_load_scopes_filters_and_url_names() {
         &inputs,
     );
     assert_eq!(count(&p, "DjangoTemplate"), 0, "{p:?}");
-    assert!(
-        documents::inspect_with_inputs(
-            "{% unknown_tag %}",
-            Path::new("templates/page.html"),
-            &Inputs::default()
-        )
-        .is_empty()
-    );
+    assert!(documents::inspect_with_inputs(
+        "{% unknown_tag %}",
+        Path::new("templates/page.html"),
+        &Inputs::default()
+    )
+    .is_empty());
 }
 #[test]
 fn copyright_uses_the_existing_header_planner_and_supplies_a_real_edit() {
@@ -291,15 +289,14 @@ fn copyright_uses_the_existing_header_planner_and_supplies_a_real_edit() {
         },
     );
     assert_eq!(count(&p, "Copyright"), 1, "{p:?}");
-    assert!(
-        p.iter()
-            .filter(|p| p.diagnostic.code == "Copyright")
-            .flat_map(|p| &p.fixes)
-            .any(|f| f
-                .edits
-                .iter()
-                .any(|(_, text)| text.contains("2026 Example")))
-    );
+    assert!(p
+        .iter()
+        .filter(|p| p.diagnostic.code == "Copyright")
+        .flat_map(|p| &p.fixes)
+        .any(|f| f
+            .edits
+            .iter()
+            .any(|(_, text)| text.contains("2026 Example"))));
 }
 #[test]
 fn embedded_html_css_http_and_rst_have_real_source_contracts() {
@@ -387,11 +384,9 @@ fn explicit_namespace_roles_and_unicode_path_policy_do_not_reject_ordinary_packa
 }
 #[test]
 fn regex_variable_width_and_redundant_escapes_are_distinct_from_valid_assertions() {
-    assert!(
-        rustpy_regex::check("(?<=a+)x", false)
-            .iter()
-            .any(|issue| issue.message.contains("fixed-width"))
-    );
+    assert!(rustpy_regex::check("(?<=a+)x", false)
+        .iter()
+        .any(|issue| issue.message.contains("fixed-width")));
     assert!(rustpy_regex::check("(?<=ab|cd)x", false).is_empty());
     assert!(rustpy_regex::check("(?<=(?=a+)b)x", false).is_empty());
     assert_eq!(
@@ -525,8 +520,7 @@ fn captured_registered_web_diagnostics_are_file_and_kind_scoped() {
     assert_eq!(count(&p, "PySqlAlchemyModel"), 1, "{p:?}");
     let route = p.iter().find(|p| p.diagnostic.code == "PyRoute").unwrap();
     assert_eq!(usize::from(route.diagnostic.range.start()), 16);
-    assert!(
-        p.iter()
-            .all(|p| p.diagnostic.message != "Unadmitted tool code")
-    );
+    assert!(p
+        .iter()
+        .all(|p| p.diagnostic.message != "Unadmitted tool code"));
 }

@@ -2,7 +2,10 @@
 use super::*;
 impl IdeApp {
     pub(super) fn run_database_sql(&mut self) {
-        if !self.builtin_plugin_enabled("database") {self.set_status("The bundled Database plugin is disabled");return;}
+        if !self.builtin_plugin_enabled("database") {
+            self.set_status("The bundled Database plugin is disabled");
+            return;
+        }
         if self.project_safe_mode() {
             self.notify_safe_mode("Database execution");
             return;
@@ -48,7 +51,9 @@ impl IdeApp {
         }
     }
     pub(super) fn database_resolution_scope(&mut self) {
-        if !self.builtin_plugin_enabled("database") {return;}
+        if !self.builtin_plugin_enabled("database") {
+            return;
+        }
         let Some(index) = self.active else {
             return;
         };
@@ -66,7 +71,9 @@ impl IdeApp {
 
 impl IdeApp {
     pub(super) fn open_database_completion(&mut self, explicit: bool) -> bool {
-        if !self.builtin_plugin_enabled("database") {return false;}
+        if !self.builtin_plugin_enabled("database") {
+            return false;
+        }
         let Some(index) = self.active else {
             return false;
         };
@@ -130,13 +137,33 @@ impl IdeApp {
 
 impl IdeApp {
     pub(super) fn database_process_labels(&self) -> Vec<String> {
-        let mut labels: Vec<_> = self.db_panel.database_owners().into_iter()
-            .map(|(_, name, _, stopping)| format!("Database {name}{}", if stopping { " (stopping)" } else { "" })).collect();
+        let mut labels: Vec<_> = self
+            .db_panel
+            .database_owners()
+            .into_iter()
+            .map(|(_, name, _, stopping)| {
+                format!(
+                    "Database {name}{}",
+                    if stopping { " (stopping)" } else { "" }
+                )
+            })
+            .collect();
         let changes = self.db_panel.database_pending_changes();
-        if changes > 0 { labels.push(format!("Database: {changes} pending change batches will be discarded")); }
+        if changes > 0 {
+            labels.push(format!(
+                "Database: {changes} pending change batches will be discarded"
+            ));
+        }
         labels
     }
     pub(super) fn database_process_stamp(&self) -> (Vec<u64>, usize) {
-        (self.db_panel.database_owners().into_iter().map(|owner|owner.0).collect(), self.db_panel.database_pending_changes())
+        (
+            self.db_panel
+                .database_owners()
+                .into_iter()
+                .map(|owner| owner.0)
+                .collect(),
+            self.db_panel.database_pending_changes(),
+        )
     }
 }

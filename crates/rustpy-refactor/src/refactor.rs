@@ -2233,7 +2233,7 @@ pub fn move_to_top_level(file: &Arc<FileInfo>, offset: TextSize) -> Result<Refac
         .filter(|n| n.parent().is_some_and(|p| p.kind() == SyntaxKind::MODULE))
         .last()
         .ok_or("Cannot find the top-level statement")?;
-    use rustpy_syntax::printer::{Rewrite, TriviaAttachment, attached_range};
+    use rustpy_syntax::printer::{attached_range, Rewrite, TriviaAttachment};
     let root = func
         .syntax()
         .ancestors()

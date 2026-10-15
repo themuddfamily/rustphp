@@ -120,20 +120,42 @@ fn launch_inner(
     config_dir: &Path,
     admission: &mut Option<crate::window_admission::AdmissionLease>,
 ) -> Launch {
-    #[cfg(target_os="macos")]
-    if args.new_window && !args.is_smoke_test() && std::env::var_os("RUSTPY_NO_SINGLE_INSTANCE").is_none() {
-        let cwd=std::env::current_dir().unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    if args.new_window
+        && !args.is_smoke_test()
+        && std::env::var_os("RUSTPY_NO_SINGLE_INSTANCE").is_none()
+    {
+        let cwd = std::env::current_dir().unwrap_or_default();
         return match ipc::probe(config_dir) {
-            Ok(Probe::Running)=>match ipc::forward_native_window(config_dir,args,&cwd){
-                Ok(forwarded)=>Launch::Done(finish_admitted(forwarded,args.wait,admission)),
-                Err(error)=>{eprintln!("rustpy: {error}");Launch::Done(1)}
+            Ok(Probe::Running) => match ipc::forward_native_window(config_dir, args, &cwd) {
+                Ok(forwarded) => Launch::Done(finish_admitted(forwarded, args.wait, admission)),
+                Err(error) => {
+                    eprintln!("rustpy: {error}");
+                    Launch::Done(1)
+                }
             },
-            Ok(Probe::Free(lock)) if args.wait=>{
-                drop(lock);admission.take();
-                Launch::Done(spawn_and_wait(global,args,&ipc::absolute_targets(&args.targets,&cwd),&cwd,config_dir))
+            Ok(Probe::Free(lock)) if args.wait => {
+                drop(lock);
+                admission.take();
+                Launch::Done(spawn_and_wait(
+                    global,
+                    args,
+                    &ipc::absolute_targets(&args.targets, &cwd),
+                    &cwd,
+                    config_dir,
+                ))
+            }
+            Ok(Probe::Free(lock)) => match Server::start(lock) {
+                Ok(server) => Launch::Start(Some(server)),
+                Err(error) => {
+                    eprintln!("rustpy: {error}");
+                    Launch::Done(1)
+                }
             },
-            Ok(Probe::Free(lock))=>match Server::start(lock){Ok(server)=>Launch::Start(Some(server)),Err(error)=>{eprintln!("rustpy: {error}");Launch::Done(1)}},
-            Err(error)=>{eprintln!("rustpy: {error}");Launch::Done(1)},
+            Err(error) => {
+                eprintln!("rustpy: {error}");
+                Launch::Done(1)
+            }
         };
     }
     if args.new_window {
@@ -214,7 +236,9 @@ pub fn ide_arguments(
     targets: &[OpenTarget],
 ) -> Vec<String> {
     let mut out = Vec::new();
-    if args.new_window {out.push("--new-window".into());}
+    if args.new_window {
+        out.push("--new-window".into());
+    }
     if global.verbose {
         out.push("--verbose".to_string());
     }

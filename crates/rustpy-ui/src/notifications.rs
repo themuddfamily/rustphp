@@ -106,7 +106,7 @@ pub struct Notification {
     /// Wall-clock time for the timeline ("14:03:12").
     pub clock: String,
     /// Captured wall clock; rendered using the current region after locale changes.
-    pub timestamp_millis:i64,
+    pub timestamp_millis: i64,
     pub read: bool,
     /// The balloon stays until closed, whatever the kind.
     pub sticky: bool,
@@ -194,7 +194,7 @@ impl NotificationCenter {
                 n.posted = now;
                 n.read = false;
                 n.clock = clock_now();
-                n.timestamp_millis=chrono::Local::now().timestamp_millis();
+                n.timestamp_millis = chrono::Local::now().timestamp_millis();
                 let id = n.id;
                 if let Some(b) = self.balloons.iter_mut().find(|b| b.id == id) {
                     b.since = now;
@@ -213,7 +213,7 @@ impl NotificationCenter {
             actions,
             posted: now,
             clock: clock_now(),
-            timestamp_millis:chrono::Local::now().timestamp_millis(),
+            timestamp_millis: chrono::Local::now().timestamp_millis(),
             read: false,
             sticky: false,
             count: 1,
@@ -443,17 +443,26 @@ impl NotificationCenter {
         ui.horizontal(|ui| {
             let unread = self.unread();
             ui.label(
-                egui::RichText::new(crate::i18n::tr_fmt("{n} notification(s), {unread} unread", &[("n",&self.items.len()),("unread",&unread)]))
+                egui::RichText::new(crate::i18n::tr_fmt(
+                    "{n} notification(s), {unread} unread",
+                    &[("n", &self.items.len()), ("unread", &unread)],
+                ))
                 .color(theme.text_dim),
             );
             if ui
-                .add_enabled(unread > 0, egui::Button::new(crate::i18n::tr_static("Mark All as Read")))
+                .add_enabled(
+                    unread > 0,
+                    egui::Button::new(crate::i18n::tr_static("Mark All as Read")),
+                )
                 .clicked()
             {
                 self.mark_all_read();
             }
             if ui
-                .add_enabled(!self.items.is_empty(), egui::Button::new(crate::i18n::tr_static("Clear All")))
+                .add_enabled(
+                    !self.items.is_empty(),
+                    egui::Button::new(crate::i18n::tr_static("Clear All")),
+                )
                 .clicked()
             {
                 self.clear();
@@ -464,7 +473,10 @@ impl NotificationCenter {
                 .selected_text(crate::i18n::tr(&current))
                 .show_ui(ui, |ui| {
                     if ui
-                        .selectable_label(self.filter.is_none(), crate::i18n::tr_static("All groups"))
+                        .selectable_label(
+                            self.filter.is_none(),
+                            crate::i18n::tr_static("All groups"),
+                        )
                         .clicked()
                     {
                         self.filter = None;
@@ -481,12 +493,20 @@ impl NotificationCenter {
             if !self.disabled_groups.is_empty() {
                 ui.menu_button(crate::i18n::tr_static("Balloons Off"), |ui| {
                     ui.label(
-                        egui::RichText::new(crate::i18n::tr_static("These groups only log to this window:"))
-                            .color(theme.text_dim)
-                            .small(),
+                        egui::RichText::new(crate::i18n::tr_static(
+                            "These groups only log to this window:",
+                        ))
+                        .color(theme.text_dim)
+                        .small(),
                     );
                     for g in self.disabled_groups.clone() {
-                        if ui.button(crate::i18n::tr_fmt("Show balloons for {group}",&[("group",&g)])).clicked() {
+                        if ui
+                            .button(crate::i18n::tr_fmt(
+                                "Show balloons for {group}",
+                                &[("group", &g)],
+                            ))
+                            .clicked()
+                        {
                             self.enable_group(&g);
                             events.push(NotificationEvent::EnableGroup(g));
                             ui.close();

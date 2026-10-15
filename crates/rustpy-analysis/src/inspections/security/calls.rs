@@ -1,10 +1,10 @@
-use super::{InspectionOptions, Sink, authority};
+use super::{authority, InspectionOptions, Sink};
 use crate::inspections::QuickFix;
 use rustpy_core::Severity;
 use rustpy_semantic::{db::FileInfo, infer::Inferer};
 use rustpy_syntax::{
-    SyntaxKind as K,
     ast::{self, AstNode},
+    SyntaxKind as K,
 };
 use std::sync::Arc;
 

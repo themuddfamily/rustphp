@@ -1,7 +1,7 @@
 //! Captured, serial watcher dispatch. All child ownership remains in RunPanel.
 use super::*;
 use crate::external_tools::{self, Invocation};
-use rustpy_settings::{FileWatcher, file_watchers::Level};
+use rustpy_settings::{file_watchers::Level, FileWatcher};
 use std::{
     collections::BTreeMap,
     hash::Hasher,

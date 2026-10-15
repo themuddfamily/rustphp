@@ -1,6 +1,6 @@
 use rustpy_format::{
-    FormatOptions, FormatterTags, QuoteStyle, comments_preserved, format_source,
-    semantic_fingerprint,
+    comments_preserved, format_source, semantic_fingerprint, FormatOptions, FormatterTags,
+    QuoteStyle,
 };
 
 fn stable(source: &str, options: &FormatOptions) -> String {

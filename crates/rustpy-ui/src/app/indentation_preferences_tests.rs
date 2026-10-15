@@ -1,6 +1,6 @@
 use super::*;
-use crate::editor::indent_options::{IndentSource, file_edit_options};
-use rustpy_text::{Document, util::IndentStyle};
+use crate::editor::indent_options::{file_edit_options, IndentSource};
+use rustpy_text::{util::IndentStyle, Document};
 
 fn fixture() -> (tempfile::TempDir, IdeApp, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
@@ -40,13 +40,12 @@ fn editorconfig_toggle_controls_edit_and_actual_format_options_without_a_restart
     app.settings.editor.editorconfig_enabled = false;
     let (options, source) = file_edit_options(&app.settings.editor, &app.tabs[0].state);
     assert_eq!((options.indent_size, source), (6, IndentSource::Settings));
-    assert!(
-        app.settings
-            .editor
-            .editorconfig_for(&path)
-            .trim_trailing_whitespace
-            .is_none()
-    );
+    assert!(app
+        .settings
+        .editor
+        .editorconfig_for(&path)
+        .trim_trailing_whitespace
+        .is_none());
     let edits = app
         .prepare_format_edits(0, &candidate, &app.tabs[0].state.carets)
         .unwrap();

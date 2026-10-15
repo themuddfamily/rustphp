@@ -342,11 +342,10 @@ fn fixes_and_nonfatal_correctness_suggestions_preserve_owned_source() {
     assert!(has(&p, "PyAugmentedAssignment", "Augmented"));
     assert!(has(&p, "PyDivisionByZero", "zero"));
     assert!(has(&p, "PyTrailingCommaTuple", "one-element"));
-    assert!(
-        p.iter()
-            .filter(|p| p.diagnostic.code == "PyCollectionLiteral")
-            .all(|p| !p.fixes[0].edits.is_empty())
-    );
+    assert!(p
+        .iter()
+        .filter(|p| p.diagnostic.code == "PyCollectionLiteral")
+        .all(|p| !p.fixes[0].edits.is_empty()));
 }
 #[test]
 fn literal_collection_fixes_and_finally_loop_boundaries_preserve_runtime_roles() {

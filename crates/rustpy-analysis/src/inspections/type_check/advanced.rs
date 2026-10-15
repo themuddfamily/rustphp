@@ -9,8 +9,8 @@ use rustpy_semantic::{
     types::{ClassRef, LiteralValue, Type},
 };
 use rustpy_syntax::{
-    SyntaxKind as K, SyntaxNode,
     ast::{self, AstNode},
+    SyntaxKind as K, SyntaxNode,
 };
 use std::sync::Arc;
 mod correctness;

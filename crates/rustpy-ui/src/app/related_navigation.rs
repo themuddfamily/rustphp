@@ -164,7 +164,9 @@ impl IdeApp {
         }
     }
     pub(super) fn go_to_related_symbol(&mut self) {
-        if self.framework_template_related(){return;}
+        if self.framework_template_related() {
+            return;
+        }
         self.sync_analysis_now();
         let Some(index) = self.active else {
             return;

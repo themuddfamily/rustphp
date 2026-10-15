@@ -1,5 +1,5 @@
 //! Extraction choices built on the existing lexical input/output planner.
-use crate::refactor::{Edits, Refactoring, has_descendant, selected_statements};
+use crate::refactor::{has_descendant, selected_statements, Edits, Refactoring};
 use crate::refactor2::{FileOp, MultiFileRefactoring};
 use rustpy_core::{TextRange, TextSize};
 use rustpy_semantic::edit_helpers::is_identifier;
@@ -11,8 +11,8 @@ use rustpy_semantic::{
     scope::ScopeKind,
 };
 use rustpy_syntax::{
-    SyntaxKind,
     ast::{self, AstNode},
+    SyntaxKind,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -706,9 +706,7 @@ mod tests {
         .unwrap();
         let result = apply_edits(source, &plan.edits);
         assert!(result.contains("return calculate(value)"));
-        assert!(
-            result.contains("def calculate(value):\n    result = value + 1\n    return result")
-        );
+        assert!(result.contains("def calculate(value):\n    result = value + 1\n    return result"));
         for (source, selection, reason) in [
             (
                 "def run(value):\n    if value:\n        return 1\n    print(value)\n",
@@ -732,17 +730,15 @@ mod tests {
             ),
         ] {
             let (database, file) = project(source);
-            assert!(
-                extract_callable(
-                    &database,
-                    &file,
-                    selected(source, selection),
-                    "helper",
-                    &Default::default()
-                )
-                .unwrap_err()
-                .contains(reason)
-            );
+            assert!(extract_callable(
+                &database,
+                &file,
+                selected(source, selection),
+                "helper",
+                &Default::default()
+            )
+            .unwrap_err()
+            .contains(reason));
         }
     }
     #[test]
@@ -884,10 +880,8 @@ mod tests {
         .unwrap();
         let result = apply_edits(source, &plan.edits);
         assert!(result.contains("received = (yield from delegate(value))"));
-        assert!(
-            result
-                .contains("def delegate(value):\n    received = yield value\n    return received")
-        );
+        assert!(result
+            .contains("def delegate(value):\n    received = yield value\n    return received"));
         assert!(rustpy_syntax::parse(&result).errors().is_empty());
     }
     #[test]

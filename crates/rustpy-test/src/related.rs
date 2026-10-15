@@ -6,8 +6,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use rustpy_syntax::SyntaxToken;
 use rustpy_syntax::ast::{self, AstNode, Stmt};
+use rustpy_syntax::SyntaxToken;
 
 use crate::discover::SKIP_DIRS;
 

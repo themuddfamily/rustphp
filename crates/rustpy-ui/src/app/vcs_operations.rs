@@ -130,7 +130,9 @@ impl IdeApp {
         self.handle_action(action, ctx);
     }
     pub(super) fn queue_update_project(&mut self, rebase: bool, autostash: bool) {
-        let roots = if self.settings.vcs_operations.update_all_roots || self.vcs_workspace.mappings.all_roots {
+        let roots = if self.settings.vcs_operations.update_all_roots
+            || self.vcs_workspace.mappings.all_roots
+        {
             self.vcs_workspace
                 .mappings
                 .roots
@@ -278,7 +280,10 @@ impl IdeApp {
         }
         if let Some(repo) = GitRepo::discover(root) {
             if args.first().is_some_and(|arg| arg == "pull") {
-                self.git_panel.operations_workspace.update_before.insert(root.to_path_buf(), repo.code_vision_head().ok().flatten());
+                self.git_panel
+                    .operations_workspace
+                    .update_before
+                    .insert(root.to_path_buf(), repo.code_vision_head().ok().flatten());
             }
             crate::git_panel::snapshot_working_tree(
                 &repo,
@@ -358,13 +363,33 @@ impl IdeApp {
         let GitOp::BranchNetwork { root, args, .. } = &done.op else {
             return;
         };
-        if let Some(before) = self.git_panel.operations_workspace.update_before.remove(root) {
+        if let Some(before) = self
+            .git_panel
+            .operations_workspace
+            .update_before
+            .remove(root)
+        {
             if done.success {
                 if let Some(repo) = GitRepo::discover(root) {
-                    let info = super::git_workflows::update_information(&repo, before.as_deref(),
-                        &self.settings.vcs.preferences.update_paths, &done.summary);
-                    self.notify(NotificationKind::Info, "Git", "Update Project", info,
-                        vec![("View updated commits".into(), NotificationAction::GitLog { root: root.clone(), revision: "HEAD".into() })]);
+                    let info = super::git_workflows::update_information(
+                        &repo,
+                        before.as_deref(),
+                        &self.settings.vcs.preferences.update_paths,
+                        &done.summary,
+                    );
+                    self.notify(
+                        NotificationKind::Info,
+                        "Git",
+                        "Update Project",
+                        info,
+                        vec![(
+                            "View updated commits".into(),
+                            NotificationAction::GitLog {
+                                root: root.clone(),
+                                revision: "HEAD".into(),
+                            },
+                        )],
+                    );
                 }
             }
         }

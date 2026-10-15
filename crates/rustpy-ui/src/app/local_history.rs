@@ -40,7 +40,9 @@ pub(super) struct FolderHistoryState {
     pub events: Vec<history_store::HistoryEvent>,
 }
 
-fn format_time(ms:i64)->String { rustpy_i18n::regional::timestamp_millis(ms) }
+fn format_time(ms: i64) -> String {
+    rustpy_i18n::regional::timestamp_millis(ms)
+}
 
 impl IdeApp {
     fn history_root(&self) -> Option<PathBuf> {
@@ -626,7 +628,7 @@ impl IdeApp {
 
     /// Markdown preview panel for the active tab; returns true when the editor should be hidden.
     pub(super) fn markdown_preview(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
-        self.markdown_editor_workspace(ui,i)
+        self.markdown_editor_workspace(ui, i)
     }
 }
 

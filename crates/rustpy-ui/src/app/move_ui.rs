@@ -339,11 +339,10 @@ mod tests {
             vec![(TextRange::empty(TextSize::new(0)), "# changed\n".into())],
             "Change source",
         );
-        assert!(
-            app.plan_move(&state)
-                .unwrap_err()
-                .contains("Source changed")
-        );
+        assert!(app
+            .plan_move(&state)
+            .unwrap_err()
+            .contains("Source changed"));
         assert_eq!(
             std::fs::read_to_string(path).unwrap(),
             "def run():\n    return 1\n"

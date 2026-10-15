@@ -92,7 +92,9 @@ impl IdeApp {
     /// roots, without excluded folders (None without a project).
     pub(super) fn project_scope(&self) -> Option<ProjectScope> {
         let p = self.project.as_ref()?;
-        let mut scope=ProjectScope::from_model(&p.root,&p.tree.model());scope.ignored_patterns=self.settings.editor.preferences.ignored_patterns.clone();Some(scope)
+        let mut scope = ProjectScope::from_model(&p.root, &p.tree.model());
+        scope.ignored_patterns = self.settings.editor.preferences.ignored_patterns.clone();
+        Some(scope)
     }
 
     /// Whether the cached list can stand in for a walk of `scope`: it was built
@@ -226,7 +228,10 @@ impl IdeApp {
     /// system without change events): changes there go unnoticed, so the cached
     /// list is not trusted for project-wide features. Reported once.
     pub(super) fn note_unwatched(&mut self, dir: &Path, error: &str) {
-        crate::performance_trace::event("watcher_unavailable", serde_json::json!({"path":dir,"error":error}));
+        crate::performance_trace::event(
+            "watcher_unavailable",
+            serde_json::json!({"path":dir,"error":error}),
+        );
         log::warn!("cannot watch {}: {error}", dir.display());
         if self.project_index.unwatched.iter().any(|d| d == dir) {
             return;
@@ -327,7 +332,7 @@ impl IdeApp {
             })
             .collect();
         std::thread::spawn(move || {
-            let mut paths = files.map(|files|files()).unwrap_or_default();
+            let mut paths = files.map(|files| files()).unwrap_or_default();
             paths.extend(overrides.keys().cloned());
             if let Some(scope) = &scope {
                 for path in overrides.keys() {
@@ -354,7 +359,11 @@ impl IdeApp {
             }
             paths.sort();
             paths.dedup();
-            paths.retain(|path| overrides.contains_key(path) || scope.as_ref().is_some_and(|scope|scope.contains(path)) || compiled_scope.matches(path, &scope_context));
+            paths.retain(|path| {
+                overrides.contains_key(path)
+                    || scope.as_ref().is_some_and(|scope| scope.contains(path))
+                    || compiled_scope.matches(path, &scope_context)
+            });
             let items = scan_todos_with_overrides(&paths, &settings, &overrides);
             let _ = tx.send((items, settings, scope, scope_settings));
         });
@@ -479,7 +488,15 @@ fn scan_todos_with_overrides(
                 | "yml"
                 | "sh"
                 | "js"
-                | "ts" | "tsx" | "jsx" | "vue" | "svelte" | "scss" | "less" | "json" | "jsonc"
+                | "ts"
+                | "tsx"
+                | "jsx"
+                | "vue"
+                | "svelte"
+                | "scss"
+                | "less"
+                | "json"
+                | "jsonc"
                 | "html"
                 | "css"
         ) {
@@ -698,11 +715,10 @@ mod tests {
         app.start_fs_watcher(root);
         app.load_project_structure(root);
         app.rebuild_file_index();
-        assert!(
-            app.project_index
-                .files
-                .wait_idle(std::time::Duration::from_secs(20))
-        );
+        assert!(app
+            .project_index
+            .files
+            .wait_idle(std::time::Duration::from_secs(20)));
         app
     }
 
@@ -756,10 +772,9 @@ mod tests {
             vec![shared.clone()],
             "the content root is watched"
         );
-        assert!(
-            app.scoped_project_files()
-                .contains(&shared.join("pkg/needle_shared.py"))
-        );
+        assert!(app
+            .scoped_project_files()
+            .contains(&shared.join("pkg/needle_shared.py")));
         // A file added to the content root while the IDE runs: Go to File and
         // refactorings (rename would otherwise miss this importer) see it.
         let late = shared.join("pkg/late_user.py");
@@ -813,11 +828,10 @@ mod tests {
         );
         // Search Everywhere / Go to File rebuild the list when they open.
         app.refresh_unwatched_file_index();
-        assert!(
-            app.project_index
-                .files
-                .wait_idle(std::time::Duration::from_secs(20))
-        );
+        assert!(app
+            .project_index
+            .files
+            .wait_idle(std::time::Duration::from_secs(20)));
         assert!(indexed(&app, &b));
         // Without a running watcher the list is never trusted either.
         app.project_index.forget_watches();
@@ -872,11 +886,10 @@ mod tests {
             let missed = root.join(format!("missed_{i}.py"));
             std::fs::write(&missed, "x = 1\n").unwrap();
             app.handle_action(action, &ctx);
-            assert!(
-                app.project_index
-                    .files
-                    .wait_idle(std::time::Duration::from_secs(20))
-            );
+            assert!(app
+                .project_index
+                .files
+                .wait_idle(std::time::Duration::from_secs(20)));
             assert!(indexed(&app, &missed), "{action:?}");
         }
     }
@@ -900,12 +913,11 @@ mod tests {
             conflicted,
             "both sides of the conflict are kept"
         );
-        assert!(
-            app.notifications
-                .items()
-                .iter()
-                .any(|n| n.title == "The project structure was not changed")
-        );
+        assert!(app
+            .notifications
+            .items()
+            .iter()
+            .any(|n| n.title == "The project structure was not changed"));
         assert!(
             app.project.as_ref().unwrap().tree.test_roots.is_empty(),
             "nothing changed in memory either"
@@ -978,12 +990,12 @@ mod tests {
         let settings = rustpy_settings::todo::TodoSettings::default();
         let first = scan_todos_with_overrides(&files, &settings, &Default::default());
         assert_eq!(first.len(), 1);
-        assert!(first[0].0.2.contains("disk"));
+        assert!(first[0].0 .2.contains("disk"));
         let overrides =
             std::collections::HashMap::from([(path.clone(), "# TODO editor\n".to_owned())]);
         let edited = scan_todos_with_overrides(&files, &settings, &overrides);
         assert_eq!(edited.len(), 1);
-        assert!(edited[0].0.2.contains("editor"));
+        assert!(edited[0].0 .2.contains("editor"));
         let reverted = scan_todos_with_overrides(&files, &settings, &Default::default());
         assert_eq!(reverted, first);
         std::fs::write(&path, "value = 'TODO not a comment'\n").unwrap();
@@ -1016,8 +1028,8 @@ mod tests {
             std::collections::HashMap::from([(source.clone(), "# TODO edited\n".to_owned())]);
         let items = scan_todos_with_overrides(&selected, &Default::default(), &overrides);
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].0.0, source);
-        assert!(items[0].0.2.contains("edited"));
-        assert!(!items.iter().any(|item| item.0.0 == test));
+        assert_eq!(items[0].0 .0, source);
+        assert!(items[0].0 .2.contains("edited"));
+        assert!(!items.iter().any(|item| item.0 .0 == test));
     }
 }

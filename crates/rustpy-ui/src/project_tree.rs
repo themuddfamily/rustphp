@@ -347,7 +347,7 @@ impl ProjectTree {
             v
         };
         ProjectModel {
-            frameworks:self.project_configuration.frameworks.clone(),
+            frameworks: self.project_configuration.frameworks.clone(),
             sdk: self.project_configuration.sdk.clone(),
             language_level: self.project_configuration.language_level,
             modules: self.project_configuration.modules.clone(),
@@ -586,11 +586,12 @@ impl ProjectTree {
         let mut entries: Vec<_> = siblings
             .iter()
             .filter(|entry| {
-                !rustpy_settings::editor_pages::matches(&self.ignored_patterns,&entry.path) && (self.show_hidden
-                    || !(HIDDEN_DIRS.contains(&entry.name.as_str())
-                        || (entry.is_dir
-                            && entry.name.starts_with('.')
-                            && entry.name != ".github")))
+                !rustpy_settings::editor_pages::matches(&self.ignored_patterns, &entry.path)
+                    && (self.show_hidden
+                        || !(HIDDEN_DIRS.contains(&entry.name.as_str())
+                            || (entry.is_dir
+                                && entry.name.starts_with('.')
+                                && entry.name != ".github")))
                     && self.permitted(&entry.path)
                     && (entry.is_dir || self.nested_parent(&entry.name, &siblings).is_none())
             })
@@ -1455,20 +1456,40 @@ impl ProjectTree {
     /// stat files or populate directory caches merely to display a description.
     fn row_detail(&self, entry: &Entry, is_root: bool) -> String {
         if entry.is_dir {
-            if let Some(kind) = self.kind_of(&entry.path) { return kind.label().into(); }
-            if is_root { return "Project root".into(); }
-            if self.project_configuration.modules.iter().any(|module| module.content_root == entry.path) {
+            if let Some(kind) = self.kind_of(&entry.path) {
+                return kind.label().into();
+            }
+            if is_root {
+                return "Project root".into();
+            }
+            if self
+                .project_configuration
+                .modules
+                .iter()
+                .any(|module| module.content_root == entry.path)
+            {
                 return "Module content root".into();
             }
-            if self.is_stub_library_path(&entry.path) || self.library_roots.iter().any(|root|entry.path.starts_with(root)) {
+            if self.is_stub_library_path(&entry.path)
+                || self
+                    .library_roots
+                    .iter()
+                    .any(|root| entry.path.starts_with(root))
+            {
                 return "Library".into();
             }
             return "Directory".into();
         }
         let language = crate::editor::Language::from_path(&entry.path);
-        if language != crate::editor::Language::Other { return language.display_name().into(); }
-        entry.path.extension().and_then(|extension|extension.to_str())
-            .map(|extension|format!(".{extension} file")).unwrap_or_else(||"File".into())
+        if language != crate::editor::Language::Other {
+            return language.display_name().into();
+        }
+        entry
+            .path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| format!(".{extension} file"))
+            .unwrap_or_else(|| "File".into())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1483,7 +1504,7 @@ impl ProjectTree {
         focused: bool,
     ) {
         let row_h = 22.0;
-        let (indent_width,indent_guides)=crate::custom_menus::tree_indent(ui.ctx());
+        let (indent_width, indent_guides) = crate::custom_menus::tree_indent(ui.ctx());
         let indent = indent_width * depth as f32 + 6.0;
         // Rows are not focus targets themselves: the tree as a whole holds the keyboard.
         let (rect, _) = ui.allocate_exact_size(
@@ -1524,7 +1545,18 @@ impl ProjectTree {
         } else if self.scroll_to.as_deref() == Some(entry.path.as_path()) {
             ui.scroll_to_rect(rect, None);
         }
-        if indent_guides{for level in 0..depth{let x=rect.left()+6.0+indent_width*level as f32;ui.painter().line_segment([egui::Pos2::new(x,rect.top()),egui::Pos2::new(x,rect.bottom())],egui::Stroke::new(1.0,theme.border));}}
+        if indent_guides {
+            for level in 0..depth {
+                let x = rect.left() + 6.0 + indent_width * level as f32;
+                ui.painter().line_segment(
+                    [
+                        egui::Pos2::new(x, rect.top()),
+                        egui::Pos2::new(x, rect.bottom()),
+                    ],
+                    egui::Stroke::new(1.0, theme.border),
+                );
+            }
+        }
         let mut x = rect.left() + indent;
         let cy = rect.center().y;
         if expandable {
@@ -1664,8 +1696,13 @@ impl ProjectTree {
                 // context-menu authority and the primary row name remain stable.
                 let clip = Rect::from_min_max(Pos2::new(left, rect.top()), rect.right_bottom())
                     .intersect(ui.clip_rect());
-                ui.painter().with_clip_rect(clip).text(Pos2::new(left,cy),egui::Align2::LEFT_CENTER,
-                    detail,egui::FontId::proportional(12.0),if selected {color}else{theme.text_dim});
+                ui.painter().with_clip_rect(clip).text(
+                    Pos2::new(left, cy),
+                    egui::Align2::LEFT_CENTER,
+                    detail,
+                    egui::FontId::proportional(12.0),
+                    if selected { color } else { theme.text_dim },
+                );
             }
         }
 
@@ -1773,8 +1810,32 @@ impl ProjectTree {
         )
         .show(|ui| {
             self.selected = Some(entry.path.clone());
-            if !self.is_stub_library_path(&entry.path)&&!in_scratches&&crate::custom_menus::render(ui,"project.popup",|ui,value|{if crate::custom_menus::action_button(ui,value).clicked(){let owner=ui.data(|data|data.get_temp::<crate::run_context::ProjectOwner>(crate::run_context::tree_owner_key())).unwrap_or_else(||crate::run_context::ProjectOwner{root:self.root.clone(),session:0});*action=crate::custom_menus::path_action(&owner,&entry.path,value);ui.close();}}){return;}
-            crate::external_tools::context_submenu_at(ui,Some(&entry.path),crate::external_tools::MenuPlace::Project);
+            if !self.is_stub_library_path(&entry.path)
+                && !in_scratches
+                && crate::custom_menus::render(ui, "project.popup", |ui, value| {
+                    if crate::custom_menus::action_button(ui, value).clicked() {
+                        let owner = ui
+                            .data(|data| {
+                                data.get_temp::<crate::run_context::ProjectOwner>(
+                                    crate::run_context::tree_owner_key(),
+                                )
+                            })
+                            .unwrap_or_else(|| crate::run_context::ProjectOwner {
+                                root: self.root.clone(),
+                                session: 0,
+                            });
+                        *action = crate::custom_menus::path_action(&owner, &entry.path, value);
+                        ui.close();
+                    }
+                })
+            {
+                return;
+            }
+            crate::external_tools::context_submenu_at(
+                ui,
+                Some(&entry.path),
+                crate::external_tools::MenuPlace::Project,
+            );
             if !entry.is_dir && ui.button("Open in Right Split").clicked() {
                 *action = Some(TreeAction::OpenInRightSplit(entry.path.clone()));
                 ui.close();
@@ -1966,7 +2027,10 @@ impl ProjectTree {
                     *action = Some(TreeAction::LocalHistory(entry.path.clone()));
                     ui.close();
                 }
-                if ui.button("Put Label…").clicked(){*action=Some(TreeAction::LocalHistoryLabel(entry.path.clone()));ui.close();}
+                if ui.button("Put Label…").clicked() {
+                    *action = Some(TreeAction::LocalHistoryLabel(entry.path.clone()));
+                    ui.close();
+                }
             });
             if entry.is_dir && !is_root {
                 ui.menu_button("Mark Directory as", |ui| {
@@ -2180,39 +2244,74 @@ mod tests {
 
     #[test]
     fn row_details_use_cached_kinds_and_path_spelling_without_populating_children() {
-        let root=PathBuf::from("/cached-details-project");
-        let mut tree=ProjectTree::new(root.clone());
-        let mut entry=Entry { path:root.join("src"),name:"src".into(),is_dir:true };
+        let root = PathBuf::from("/cached-details-project");
+        let mut tree = ProjectTree::new(root.clone());
+        let mut entry = Entry {
+            path: root.join("src"),
+            name: "src".into(),
+            is_dir: true,
+        };
         tree.source_roots.insert(entry.path.clone());
-        assert_eq!(tree.row_detail(&entry,false),"Sources Root");
-        entry.path=root.join("tests");tree.test_roots.insert(entry.path.clone());
-        assert_eq!(tree.row_detail(&entry,false),"Test Sources Root");
-        entry.path=root.join("library");tree.library_roots.push(entry.path.clone());
-        assert_eq!(tree.row_detail(&entry,false),"Library");
-        entry.path=root.join("main.py");entry.is_dir=false;
-        assert_eq!(tree.row_detail(&entry,false),"Python");
-        entry.path=root.join("image.unknown-extension");
-        assert_eq!(tree.row_detail(&entry,false),".unknown-extension file");
-        assert!(tree.cache.is_empty(),"descriptions must not enumerate any directory or file children");
+        assert_eq!(tree.row_detail(&entry, false), "Sources Root");
+        entry.path = root.join("tests");
+        tree.test_roots.insert(entry.path.clone());
+        assert_eq!(tree.row_detail(&entry, false), "Test Sources Root");
+        entry.path = root.join("library");
+        tree.library_roots.push(entry.path.clone());
+        assert_eq!(tree.row_detail(&entry, false), "Library");
+        entry.path = root.join("main.py");
+        entry.is_dir = false;
+        assert_eq!(tree.row_detail(&entry, false), "Python");
+        entry.path = root.join("image.unknown-extension");
+        assert_eq!(tree.row_detail(&entry, false), ".unknown-extension file");
+        assert!(
+            tree.cache.is_empty(),
+            "descriptions must not enumerate any directory or file children"
+        );
     }
     #[test]
     fn cached_project_row_toggle_changes_only_secondary_paint() {
-        let mut tree=ProjectTree::new(PathBuf::from("/cached-details-project"));
-        tree.scratches_dir=None;
-        let entry=Entry {path:tree.root.join("cached.py"),name:"cached.py".into(),is_dir:false};
-        tree.cache.insert(entry.path.clone(),Vec::new());
-        tree.selected=Some(entry.path.clone());tree.selected_paths.insert(entry.path.clone());
-        let ctx=egui::Context::default();let theme=UiTheme::dark();
-        let paint=|tree:&mut ProjectTree|ctx.run_ui(egui::RawInput {
-            screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(700.0,120.0))),..Default::default()
-        },|ui|{let mut action=None;tree.row(ui,&theme,&entry,0,&mut action,false,true);assert!(action.is_none());});
-        let has=|output:&egui::FullOutput,text:&str|output.shapes.iter().any(|shape|
-            matches!(&shape.shape,egui::Shape::Text(text_shape) if text_shape.galley.text()==text));
-        let shown=paint(&mut tree);assert!(has(&shown,"cached.py"));assert!(has(&shown,"Python"));shown.drop_without_applying_deltas();
-        tree.show_details=false;
-        let hidden=paint(&mut tree);assert!(has(&hidden,"cached.py"));assert!(!has(&hidden,"Python"));hidden.drop_without_applying_deltas();
-        assert_eq!(tree.selected,Some(entry.path.clone()));assert!(tree.selected_paths.contains(&entry.path));
-        assert_eq!(tree.cache.len(),1);
+        let mut tree = ProjectTree::new(PathBuf::from("/cached-details-project"));
+        tree.scratches_dir = None;
+        let entry = Entry {
+            path: tree.root.join("cached.py"),
+            name: "cached.py".into(),
+            is_dir: false,
+        };
+        tree.cache.insert(entry.path.clone(), Vec::new());
+        tree.selected = Some(entry.path.clone());
+        tree.selected_paths.insert(entry.path.clone());
+        let ctx = egui::Context::default();
+        let theme = UiTheme::dark();
+        let paint = |tree: &mut ProjectTree| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 120.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut action = None;
+                    tree.row(ui, &theme, &entry, 0, &mut action, false, true);
+                    assert!(action.is_none());
+                },
+            )
+        };
+        let has = |output: &egui::FullOutput, text: &str| {
+            output.shapes.iter().any(|shape|
+            matches!(&shape.shape,egui::Shape::Text(text_shape) if text_shape.galley.text()==text))
+        };
+        let shown = paint(&mut tree);
+        assert!(has(&shown, "cached.py"));
+        assert!(has(&shown, "Python"));
+        shown.drop_without_applying_deltas();
+        tree.show_details = false;
+        let hidden = paint(&mut tree);
+        assert!(has(&hidden, "cached.py"));
+        assert!(!has(&hidden, "Python"));
+        hidden.drop_without_applying_deltas();
+        assert_eq!(tree.selected, Some(entry.path.clone()));
+        assert!(tree.selected_paths.contains(&entry.path));
+        assert_eq!(tree.cache.len(), 1);
     }
 
     #[test]

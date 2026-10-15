@@ -7,7 +7,7 @@ use rustpy_core::{Severity, TextRange};
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
-use super::{QuickFix, Sink, find_inline_comment, line_end_incl};
+use super::{find_inline_comment, line_end_incl, QuickFix, Sink};
 use rustpy_semantic::db::FileInfo;
 
 #[path = "compat_context.rs"]

@@ -263,7 +263,11 @@ pub(crate) fn connect_tunnel(
         .unwrap_or(0);
     if !(200..300).contains(&code) {
         return Err(io::Error::new(
-            if matches!(code,401 | 403 | 407) { io::ErrorKind::PermissionDenied } else { io::ErrorKind::ConnectionRefused },
+            if matches!(code, 401 | 403 | 407) {
+                io::ErrorKind::PermissionDenied
+            } else {
+                io::ErrorKind::ConnectionRefused
+            },
             format!(
                 "the proxy {} refused the tunnel to {target}: {status_line}",
                 proxy.address()

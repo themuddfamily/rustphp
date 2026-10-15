@@ -65,26 +65,47 @@ impl IdeApp {
     fn stripe_caption(&self, name: &str, action: Action) -> String {
         let caption = if self.settings.chrome.new_ui {
             match action {
-                Action::ToggleProjectView => "▧", Action::ToggleStructureView => "≡",
-                Action::ToggleBookmarksView => "⚑", Action::ToggleTerminal => ">_",
-                Action::TogglePythonConsole => "Py", Action::ToggleSciView => "∿",
-                Action::ToggleRunView => "▶", Action::ToggleDebugView => "🐞",
-                Action::ToggleTestsView => "✓", Action::TogglePythonPackages => "◈",
-                Action::ToggleServicesView => "▦", Action::ToggleGitView | Action::ToggleBranchesView => "⑂",
-                Action::ToggleOtherVcsView => "V", Action::GitHubPullRequests => "⇄",
-                Action::ToggleFindView => "⌕", Action::ToggleProblemsView => "!",
-                Action::ToggleTodoView => "☑", Action::ToggleEndpointsView => "⇥",
-                Action::ToggleNotificationsView => "♧", Action::ToggleHierarchyView => "♜",
-                Action::ToggleCoverageView => "%", Action::ToggleProfilerView => "◴",
-                Action::ToggleConcurrencyView => "⋈", Action::ToggleWebPreview => "◎",
-                Action::ToggleHttpClientView => "↔", Action::ToggleDatabaseView => "▤",
-                Action::ToggleDiagramView => "◇", Action::ToggleAiAssistant => "✦",
-                Action::LearnIdeFeatures => "?", _ => "•",
-            }.to_string()
-        } else { crate::i18n::tr(name).into_owned() };
+                Action::ToggleProjectView => "▧",
+                Action::ToggleStructureView => "≡",
+                Action::ToggleBookmarksView => "⚑",
+                Action::ToggleTerminal => ">_",
+                Action::TogglePythonConsole => "Py",
+                Action::ToggleSciView => "∿",
+                Action::ToggleRunView => "▶",
+                Action::ToggleDebugView => "🐞",
+                Action::ToggleTestsView => "✓",
+                Action::TogglePythonPackages => "◈",
+                Action::ToggleServicesView => "▦",
+                Action::ToggleGitView | Action::ToggleBranchesView => "⑂",
+                Action::ToggleOtherVcsView => "V",
+                Action::GitHubPullRequests => "⇄",
+                Action::ToggleFindView => "⌕",
+                Action::ToggleProblemsView => "!",
+                Action::ToggleTodoView => "☑",
+                Action::ToggleEndpointsView => "⇥",
+                Action::ToggleNotificationsView => "♧",
+                Action::ToggleHierarchyView => "♜",
+                Action::ToggleCoverageView => "%",
+                Action::ToggleProfilerView => "◴",
+                Action::ToggleConcurrencyView => "⋈",
+                Action::ToggleWebPreview => "◎",
+                Action::ToggleHttpClientView => "↔",
+                Action::ToggleDatabaseView => "▤",
+                Action::ToggleDiagramView => "◇",
+                Action::ToggleAiAssistant => "✦",
+                Action::LearnIdeFeatures => "?",
+                _ => "•",
+            }
+            .to_string()
+        } else {
+            crate::i18n::tr(name).into_owned()
+        };
         if self.settings.chrome.tool_window_numbers {
             let shortcut = self.keymap.shortcut_text(action);
-            if let Some(digit) = shortcut.strip_prefix("Alt+").filter(|value| value.len()==1 && matches!(value.as_bytes()[0], b'1'..=b'9')) {
+            if let Some(digit) = shortcut
+                .strip_prefix("Alt+")
+                .filter(|value| value.len() == 1 && matches!(value.as_bytes()[0], b'1'..=b'9'))
+            {
                 return format!("{digit} {caption}");
             }
         }
@@ -194,7 +215,11 @@ impl IdeApp {
         let tools = self.placed_stripe_tools(0);
         egui::Panel::left("persistent_left_tool_stripe")
             .resizable(false)
-            .exact_size(if self.settings.chrome.new_ui { 36.0 } else { 24.0 })
+            .exact_size(if self.settings.chrome.new_ui {
+                36.0
+            } else {
+                24.0
+            })
             .frame(egui::Frame::new().fill(theme.panel_bg))
             .show(ui, |ui| self.vertical_tool_stripe(ui, &tools, false));
     }
@@ -208,7 +233,11 @@ impl IdeApp {
         let tools = self.placed_stripe_tools(1);
         egui::Panel::right("persistent_right_tool_stripe")
             .resizable(false)
-            .exact_size(if self.settings.chrome.new_ui { 36.0 } else { 24.0 })
+            .exact_size(if self.settings.chrome.new_ui {
+                36.0
+            } else {
+                24.0
+            })
             .frame(egui::Frame::new().fill(theme.panel_bg))
             .show(ui, |ui| self.vertical_tool_stripe(ui, &tools, true));
     }
@@ -236,7 +265,14 @@ impl IdeApp {
                         theme.text,
                     );
                     let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), if self.settings.chrome.new_ui { 32.0 } else { galley.size().x + 16.0 }),
+                        egui::vec2(
+                            ui.available_width(),
+                            if self.settings.chrome.new_ui {
+                                32.0
+                            } else {
+                                galley.size().x + 16.0
+                            },
+                        ),
                         egui::Sense::click(),
                     );
                     if let Some(id) = Self::stripe_id(tool) {
@@ -245,7 +281,8 @@ impl IdeApp {
                     let response = response.on_hover_text(format!(
                         "{} {} ({})",
                         if selected { "Hide" } else { "Show" },
-                        name, self.keymap.shortcut_text(action)
+                        name,
+                        self.keymap.shortcut_text(action)
                     ));
                     response.widget_info(|| {
                         egui::WidgetInfo::selected(
@@ -292,9 +329,15 @@ impl IdeApp {
                         -std::f32::consts::FRAC_PI_2
                     };
                     if self.settings.chrome.new_ui {
-                        ui.painter().galley(rect.center()-galley.size()*0.5, galley, theme.text);
+                        ui.painter().galley(
+                            rect.center() - galley.size() * 0.5,
+                            galley,
+                            theme.text,
+                        );
                     } else {
-                        ui.painter().add(egui::epaint::TextShape::new(pos, galley, theme.text).with_angle(angle));
+                        ui.painter().add(
+                            egui::epaint::TextShape::new(pos, galley, theme.text).with_angle(angle),
+                        );
                     }
                     #[cfg(test)]
                     remember_hit(ui.ctx(), Some(tool), rect);
@@ -376,7 +419,14 @@ impl IdeApp {
                 if selected { "Hide" } else { "Show" },
                 name
             ));
-        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, crate::i18n::tr_static(name)));
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::SelectableLabel,
+                true,
+                selected,
+                crate::i18n::tr_static(name),
+            )
+        });
         #[cfg(test)]
         remember_hit(ui.ctx(), Some(tool), response.rect);
         if let Some(id) = Self::stripe_id(tool) {

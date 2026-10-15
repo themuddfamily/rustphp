@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::git_jobs::GitOp;
-use rustpy_vcs::{CommitInfo, PushRequest, PushTags, is_protected_branch, is_valid_branch_name};
+use rustpy_vcs::{is_protected_branch, is_valid_branch_name, CommitInfo, PushRequest, PushTags};
 
 /// Commits listed in the dialog (more are counted as "and more").
 const COMMIT_LIMIT: usize = 300;
@@ -211,7 +211,10 @@ impl IdeApp {
         run_hooks: bool,
         use_lease: bool,
     ) {
-        if !self.builtin_plugin_enabled("git"){self.set_status("Git bundled capability is disabled in Plugins");return;}
+        if !self.builtin_plugin_enabled("git") {
+            self.set_status("Git bundled capability is disabled in Plugins");
+            return;
+        }
 
         if self.project_safe_mode() {
             self.notify_safe_mode("Pushing commits and running push hooks");

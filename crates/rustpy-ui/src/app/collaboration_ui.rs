@@ -583,7 +583,9 @@ impl IdeApp {
         };
         if let Some(index) = self.tabs.iter().position(|tab| tab.view.id == view) {
             self.active = Some(index);
-            self.tabs[index].state.go_to_line(p.line.saturating_add(1), None);
+            self.tabs[index]
+                .state
+                .go_to_line(p.line.saturating_add(1), None);
         }
     }
     pub(super) fn collaboration_ui(&mut self, ctx: &egui::Context) {

@@ -179,7 +179,9 @@ impl IdeApp {
         let settings = &mut self.settings.diagnostics;
         ui.heading(crate::i18n::tr_static("IDE diagnostic tools"));
         ui.label(crate::i18n::tr_static("Thread dumps use an installed debugger; CPU recording uses samply. Tools attach only to this RustPy process after an explicit action."));
-        ui.label(crate::i18n::tr_static("Debugger executable (gdb, lldb or cdb)"));
+        ui.label(crate::i18n::tr_static(
+            "Debugger executable (gdb, lldb or cdb)",
+        ));
         ui.text_edit_singleline(&mut settings.debugger_program);
         ui.label(crate::i18n::tr_static("Samply executable"));
         ui.text_edit_singleline(&mut settings.profiler_program);
@@ -198,7 +200,10 @@ impl IdeApp {
         );
         ui.label(crate::i18n::tr_static("Disabled by default. Stores bounded action IDs and counts locally, without code, filenames, typed text or credentials. Disabling stops collection; Productivity Guide can reset saved counts."));
         ui.label(crate::i18n::tr_static("Usage statistics and diagnostic captures are never uploaded automatically. Review locally collected logs and crash backtraces before sharing them."));
-        if ui.button(crate::i18n::tr_static("Open Productivity Guide")).clicked() {
+        if ui
+            .button(crate::i18n::tr_static("Open Productivity Guide"))
+            .clicked()
+        {
             self.help_action(Action::ProductivityGuide, ui.ctx());
         }
     }
@@ -259,19 +264,30 @@ impl IdeApp {
                     if let Some((id, title)) = self.ide_capture_owner() {
                         crate::a11y::spinner(ui);
                         ui.label(title);
-                        if ui.button(crate::i18n::tr_static("Cancel capture")).clicked() {
+                        if ui
+                            .button(crate::i18n::tr_static("Cancel capture"))
+                            .clicked()
+                        {
                             cancel = Some(id);
                         }
                     }
                     if let Some(artifact) = &self.diagnostics_workspace.artifact {
                         ui.monospace(artifact.path.display().to_string());
                         if artifact.text.is_some() {
-                            analyze = ui.button(crate::i18n::tr_static("Analyze captured thread stacks")).clicked();
+                            analyze = ui
+                                .button(crate::i18n::tr_static("Analyze captured thread stacks"))
+                                .clicked();
                         } else {
-                            load = ui.button(crate::i18n::tr_static("View profile in local samply server")).clicked();
+                            load = ui
+                                .button(crate::i18n::tr_static(
+                                    "View profile in local samply server",
+                                ))
+                                .clicked();
                         }
                     }
-                    configure = ui.button(crate::i18n::tr_static("Configure diagnostic tools…")).clicked();
+                    configure = ui
+                        .button(crate::i18n::tr_static("Configure diagnostic tools…"))
+                        .clicked();
                 });
             self.diagnostics_workspace.tools = open;
             if let Some(id) = cancel {

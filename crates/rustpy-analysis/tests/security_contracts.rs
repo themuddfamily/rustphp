@@ -92,11 +92,10 @@ fn transport_template_and_tempfile_configuration_have_safe_controls() {
         .iter()
         .find(|p| p.diagnostic.code == "PySecurityTls" && !p.fixes.is_empty())
         .unwrap();
-    assert!(
-        tls.fixes
-            .iter()
-            .any(|f| f.edits.iter().any(|(_, v)| v == "True"))
-    );
+    assert!(tls
+        .fixes
+        .iter()
+        .any(|f| f.edits.iter().any(|(_, v)| v == "True")));
 }
 #[test]
 fn real_cursor_socket_tar_receivers_have_security_context_not_method_suffixes() {

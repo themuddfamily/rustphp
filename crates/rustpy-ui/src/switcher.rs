@@ -327,10 +327,14 @@ impl RecentFilesPopup {
     }
 
     /// The title, reflecting *Show edited only*.
-    pub fn set_title(&mut self,title:&'static str) { self.title_override=Some(title); }
+    pub fn set_title(&mut self, title: &'static str) {
+        self.title_override = Some(title);
+    }
 
     pub fn title(&self) -> &'static str {
-        if let Some(title)=self.title_override {return title;}
+        if let Some(title) = self.title_override {
+            return title;
+        }
         if self.edited_only {
             "Recently Edited Files"
         } else {
@@ -359,7 +363,7 @@ impl RecentFilesPopup {
     }
 
     pub fn toggle_edited(&mut self) {
-        self.title_override=None;
+        self.title_override = None;
         self.edited_only = !self.edited_only;
         self.refilter();
     }

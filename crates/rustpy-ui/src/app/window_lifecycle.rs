@@ -11,7 +11,9 @@ pub struct QuitGuard {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuitProgress {
-    PendingPersistence { message: String },
+    PendingPersistence {
+        message: String,
+    },
     PendingProcesses {
         processes: Vec<String>,
     },
@@ -145,32 +147,53 @@ impl IdeApp {
                 }
             };
         }
-        if self.coordinated_quit.as_ref().is_some_and(|quit| quit.transaction == transaction) {
+        if self
+            .coordinated_quit
+            .as_ref()
+            .is_some_and(|quit| quit.transaction == transaction)
+        {
             if self.dialog_workspace_pending().is_some() {
-                return QuitProgress::PendingPersistence {message:"Finishing the cancelled settings or maintenance operation…".into()};
+                return QuitProgress::PendingPersistence {
+                    message: "Finishing the cancelled settings or maintenance operation…".into(),
+                };
             }
             if self.settings_sync_busy() {
-                return QuitProgress::PendingPersistence {message:"Finishing the cancelled settings operation…".into()};
+                return QuitProgress::PendingPersistence {
+                    message: "Finishing the cancelled settings operation…".into(),
+                };
             }
             let retirement = self.network_security_retire_poll().and_then(|pending| {
-                if !pending && self.coordinated_quit.as_ref().is_some_and(|quit| quit.guard.is_none()) {
+                if !pending
+                    && self
+                        .coordinated_quit
+                        .as_ref()
+                        .is_some_and(|quit| quit.guard.is_none())
+                {
                     self.finish_network_security_persistence()?;
                 }
                 Ok(pending)
             });
             match retirement {
-                Ok(true) => return QuitProgress::PendingPersistence {
-                    message: "Finishing pending password-store operations…".into(),
-                },
-                Ok(false) => {},
+                Ok(true) => {
+                    return QuitProgress::PendingPersistence {
+                        message: "Finishing pending password-store operations…".into(),
+                    }
+                }
+                Ok(false) => {}
                 Err(error) => {
                     // Managed participants reject readiness so the coordinator can
                     // abort its entire unpublished cohort. Local Quit resumes UI.
-                    if self.coordinated_quit.as_ref().is_some_and(|quit| !quit.managed) {
+                    if self
+                        .coordinated_quit
+                        .as_ref()
+                        .is_some_and(|quit| !quit.managed)
+                    {
                         self.abort_coordinated_quit(transaction);
                         self.set_status(format!("Quit cancelled: {error}"));
                     }
-                    return QuitProgress::Rejected { message: format!("Password storage failed: {error}; cancel Quit and retry") };
+                    return QuitProgress::Rejected {
+                        message: format!("Password storage failed: {error}; cancel Quit and retry"),
+                    };
                 }
             }
         }
@@ -368,7 +391,8 @@ impl IdeApp {
         }
         // The coordinator must privately prove no durable publication before Abort.
         self.coordinated_quit = None;
-        self.cancel_pending_update_restart(); self.cancel_dialog_restart();
+        self.cancel_pending_update_restart();
+        self.cancel_dialog_restart();
         self.restore_directory_comparison();
         QuitProgress::Aborted
     }
@@ -422,9 +446,17 @@ impl IdeApp {
             };
         }
         self.validate_coordinated_quit(transaction, guard)?;
-        if self.network_security_pending() { return Err("Password-store operations must finish before Quit commits".into()); }
-        if self.settings_sync_busy() { return Err("Settings synchronization must finish before Quit commits".into()); }
-        if self.dialog_workspace_pending().is_some() { return Err("Settings and maintenance operations must finish before Quit commits".into()); }
+        if self.network_security_pending() {
+            return Err("Password-store operations must finish before Quit commits".into());
+        }
+        if self.settings_sync_busy() {
+            return Err("Settings synchronization must finish before Quit commits".into());
+        }
+        if self.dialog_workspace_pending().is_some() {
+            return Err(
+                "Settings and maintenance operations must finish before Quit commits".into(),
+            );
+        }
         verify_checkpoint(transaction, guard)?;
         self.validate_coordinated_quit(transaction, guard)?;
         self.coordinated_quit_committed = true;
@@ -469,7 +501,12 @@ impl IdeApp {
             self.stop_all_settings_sync();
             self.poll_settings_sync_retirement(ctx);
         }
-        if !self.coordinated_quit_committed && self.coordinated_quit.as_ref().is_some_and(|quit| quit.guard.is_none()) {
+        if !self.coordinated_quit_committed
+            && self
+                .coordinated_quit
+                .as_ref()
+                .is_some_and(|quit| quit.guard.is_none())
+        {
             self.poll_remote_development_quit_io(ctx);
         }
         if self.coordinated_quit_committed {
@@ -630,7 +667,9 @@ impl IdeApp {
         if !self.git_panel.branch_workspace.pending.is_empty() {
             labels.push("Branch workspace operation".into());
         }
-        if self.data_files.busy(){labels.push("Data-file operation".into());}
+        if self.data_files.busy() {
+            labels.push("Data-file operation".into());
+        }
         if self.github.busy() {
             labels.push("Code hosting request".into());
         }
@@ -663,7 +702,12 @@ impl IdeApp {
         if let Some((_, label, _)) = self.update_transfer_state() {
             labels.push(label);
         }
-        labels.extend(self.deploy.pending_transfers().into_iter().map(|(_, label, _)| label));
+        labels.extend(
+            self.deploy
+                .pending_transfers()
+                .into_iter()
+                .map(|(_, label, _)| label),
+        );
         if let Some((_, host)) = self.shared_index_download_owner() {
             labels.push(format!("Shared index from {host}"));
         }
@@ -719,18 +763,46 @@ impl IdeApp {
         labels.extend(self.notebook_process_labels());
         labels.extend(self.database_process_labels());
         let ai = self.ai_worker_ids();
-        if !ai.is_empty() { labels.push(format!("{} AI request readers",ai.len())); }
+        if !ai.is_empty() {
+            labels.push(format!("{} AI request readers", ai.len()));
+        }
         labels.extend(self.web_languages.stamps());
-        if self.collaboration_running() { labels.push("Code With Me session".into()); }
-        labels.extend(self.settings_sync_pending().into_iter().map(|(_,name,_)|name));
-        labels.extend(self.remote_development_pending().into_iter().map(|(_,name,_)|name));
-        labels.extend(self.plugin_jobs().into_iter().map(|(_,name)|name));
-        labels.extend(self.window_operation_jobs().into_iter().map(|(_,name)|name));
-        labels.extend(self.docker_services_pending().into_iter().map(|(_, name, _)| name));
-        if self.diagram_panel.capture_owner().is_some() { labels.push("Diagram model capture".into()); }
-        if let Some((_, title)) = self.ide_capture_owner() { labels.push(title); }
-        if self.diagnostic_export.stamp().is_some() { labels.push("Collecting diagnostic data (must finish before exit)".into()); }
-        if self.network_security_pending() { labels.push("Password-store operations (must finish before exit)".into()); }
+        if self.collaboration_running() {
+            labels.push("Code With Me session".into());
+        }
+        labels.extend(
+            self.settings_sync_pending()
+                .into_iter()
+                .map(|(_, name, _)| name),
+        );
+        labels.extend(
+            self.remote_development_pending()
+                .into_iter()
+                .map(|(_, name, _)| name),
+        );
+        labels.extend(self.plugin_jobs().into_iter().map(|(_, name)| name));
+        labels.extend(
+            self.window_operation_jobs()
+                .into_iter()
+                .map(|(_, name)| name),
+        );
+        labels.extend(
+            self.docker_services_pending()
+                .into_iter()
+                .map(|(_, name, _)| name),
+        );
+        if self.diagram_panel.capture_owner().is_some() {
+            labels.push("Diagram model capture".into());
+        }
+        if let Some((_, title)) = self.ide_capture_owner() {
+            labels.push(title);
+        }
+        if self.diagnostic_export.stamp().is_some() {
+            labels.push("Collecting diagnostic data (must finish before exit)".into());
+        }
+        if self.network_security_pending() {
+            labels.push("Password-store operations (must finish before exit)".into());
+        }
         labels
     }
     fn quit_process_stamp(&self) -> String {
@@ -786,12 +858,41 @@ impl IdeApp {
                                 self.file_watcher_lifecycle_stamp(),
                                 (
                                     self.other_vcs_lifecycle_stamp(),
-                                    ((self.shared_index_download_stamp(),self.update_transfer_state(),self.update_restart_stamp()), self.web_preview_stamps(), self.deploy.pending_transfers())
+                                    (
+                                        (
+                                            self.shared_index_download_stamp(),
+                                            self.update_transfer_state(),
+                                            self.update_restart_stamp()
+                                        ),
+                                        self.web_preview_stamps(),
+                                        self.deploy.pending_transfers()
+                                    )
                                 )
                             ),
                             (
                                 self.git_panel.branch_workspace.job_stamp(),
-                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner(),self.settings_sync_pending(),(self.web_languages.stamps(),self.collaboration_stamp(),self.ai_worker_ids(),self.remote_development_pending(),self.plugin_jobs(),self.window_operation_jobs(),self.docker_services_pending(),self.dialog_restart_stamp())))
+                                (
+                                    self.github.stamp(),
+                                    self.data_files.stamp(),
+                                    self.network_security_pending(),
+                                    (
+                                        self.database_process_stamp(),
+                                        self.ide_capture_owner(),
+                                        self.diagnostic_export.stamp(),
+                                        self.diagram_panel.capture_owner(),
+                                        self.settings_sync_pending(),
+                                        (
+                                            self.web_languages.stamps(),
+                                            self.collaboration_stamp(),
+                                            self.ai_worker_ids(),
+                                            self.remote_development_pending(),
+                                            self.plugin_jobs(),
+                                            self.window_operation_jobs(),
+                                            self.docker_services_pending(),
+                                            self.dialog_restart_stamp()
+                                        )
+                                    )
+                                )
                             )
                         )
                     )

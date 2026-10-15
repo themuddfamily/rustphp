@@ -9,12 +9,12 @@ mod compat;
 mod core_names;
 mod create_from_usage;
 mod deprecation;
+pub mod framework_tools;
 #[cfg(test)]
 mod install_tests;
 mod naming;
 mod references_names;
 mod security;
-pub mod framework_tools;
 mod smells;
 mod structural_search;
 mod style;
@@ -294,7 +294,9 @@ pub fn inspect_cancellable(
         module_options = opts.clone();
         module_options.python_version = module_resolver.python_version;
         &module_options
-    } else { opts };
+    } else {
+        opts
+    };
     let text: &str = &file.text;
     let mut out: Vec<Problem> = Vec::new();
     token.check()?;

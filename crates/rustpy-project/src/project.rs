@@ -123,7 +123,11 @@ impl ProjectModel {
         use std::io::Write;
         let directory = project.join(PROJECT_DIR_NAME);
         std::fs::create_dir_all(&directory)?;
-        match std::fs::OpenOptions::new().create_new(true).write(true).open(directory.join(".gitignore")) {
+        match std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(directory.join(".gitignore"))
+        {
             Ok(mut file) => file.write_all(DIR_GITIGNORE.as_bytes()),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
             Err(error) => Err(error),
@@ -137,20 +141,27 @@ impl ProjectModel {
             .map(|name| name.trim().to_owned())
             .filter(|name| !name.is_empty() && !name.contains(['\n', '\r', '\0']))
             .unwrap_or_else(|| {
-                project.file_name().unwrap_or(project.as_os_str()).to_string_lossy().into_owned()
+                project
+                    .file_name()
+                    .unwrap_or(project.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
             })
     }
 
     /// Names cannot contain line breaks; an empty name restores the folder name.
     pub fn save_display_name(project: &Path, name: &str) -> anyhow::Result<()> {
         let name = name.trim();
-        anyhow::ensure!(!name.contains(['\n', '\r', '\0']), "Project names must fit on one line");
+        anyhow::ensure!(
+            !name.contains(['\n', '\r', '\0']),
+            "Project names must fit on one line"
+        );
         let directory = project.join(PROJECT_DIR_NAME);
         let path = directory.join(".name");
         if name.is_empty() {
             match std::fs::remove_file(path) {
-                Ok(()) => {},
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
         } else {
@@ -292,7 +303,9 @@ impl ProjectModel {
             Err(error) => return Err(error.into()),
         };
         let fields = serde_json::to_value(&stored)?;
-        let object = document.as_object_mut().ok_or_else(|| anyhow::anyhow!("project.json must be an object"))?;
+        let object = document
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("project.json must be an object"))?;
         for (key, value) in fields.as_object().expect("project model is an object") {
             object.insert(key.clone(), value.clone());
         }
@@ -385,7 +398,8 @@ impl ProjectModel {
     /// Detaches a content root together with the marks inside it.
     pub fn remove_content_root(&mut self, dir: &Path) {
         self.content_roots.retain(|d| d != dir);
-        self.modules.retain(|module| !module.content_root.starts_with(dir));
+        self.modules
+            .retain(|module| !module.content_root.starts_with(dir));
         for k in RootKind::ALL {
             self.dirs_mut(k).retain(|d| !d.starts_with(dir));
         }
@@ -396,48 +410,63 @@ impl ProjectModel {
     pub fn import_roots(&self, project: &Path) -> Vec<PathBuf> {
         let mut roots = Vec::new();
         let project_root = project.to_path_buf();
-        for r in std::iter::once(&project_root)
-            .chain(self
-            .content_roots
-            .iter()
-            .chain(&self.source_roots)
-            .chain(&self.test_roots))
-        {
-            if !self.excluded.iter().any(|excluded| r.starts_with(excluded))
-                && !roots.contains(r)
-            {
+        for r in std::iter::once(&project_root).chain(
+            self.content_roots
+                .iter()
+                .chain(&self.source_roots)
+                .chain(&self.test_roots),
+        ) {
+            if !self.excluded.iter().any(|excluded| r.starts_with(excluded)) && !roots.contains(r) {
                 roots.push(r.clone());
             }
         }
         for package in &self.namespace_packages {
-            if self.excluded.iter().any(|excluded| package.starts_with(excluded)) { continue; }
+            if self
+                .excluded
+                .iter()
+                .any(|excluded| package.starts_with(excluded))
+            {
+                continue;
+            }
             if let Some(parent) = package.parent() {
                 let parent = parent.to_path_buf();
-                if !roots.contains(&parent) { roots.push(parent); }
+                if !roots.contains(&parent) {
+                    roots.push(parent);
+                }
             }
         }
         roots
     }
 
     pub fn module_for(&self, path: &Path) -> Option<&ProjectModule> {
-        self.modules.iter().filter(|module| path.starts_with(&module.content_root))
+        self.modules
+            .iter()
+            .filter(|module| path.starts_with(&module.content_root))
             .max_by_key(|module| module.content_root.components().count())
     }
 
     pub fn sdk_for(&self, path: &Path) -> Option<&Path> {
-        self.module_for(path).and_then(|module| module.sdk.as_deref()).or(self.sdk.as_deref())
+        self.module_for(path)
+            .and_then(|module| module.sdk.as_deref())
+            .or(self.sdk.as_deref())
     }
 
     pub fn language_level_for(&self, path: &Path) -> Option<(u32, u32)> {
-        self.module_for(path).and_then(|module| module.language_level).or(self.language_level)
+        self.module_for(path)
+            .and_then(|module| module.language_level)
+            .or(self.language_level)
     }
 
     /// Absolute paths for a model read from disk.
     fn resolved(mut self, project: &Path) -> ProjectModel {
-        if let Some(sdk) = &mut self.sdk { *sdk = resolve(project, sdk); }
+        if let Some(sdk) = &mut self.sdk {
+            *sdk = resolve(project, sdk);
+        }
         for module in &mut self.modules {
             module.content_root = resolve(project, &module.content_root);
-            if let Some(sdk) = &mut module.sdk { *sdk = resolve(project, sdk); }
+            if let Some(sdk) = &mut module.sdk {
+                *sdk = resolve(project, sdk);
+            }
         }
         for list in self.lists_mut() {
             for p in list.iter_mut() {
@@ -453,10 +482,14 @@ impl ProjectModel {
     /// share a parent directory with it, else absolute; `/` separators.
     fn relative_to(&self, project: &Path) -> ProjectModel {
         let mut m = self.clone();
-        if let Some(sdk) = &mut m.sdk { *sdk = relativize(project, sdk); }
+        if let Some(sdk) = &mut m.sdk {
+            *sdk = relativize(project, sdk);
+        }
         for module in &mut m.modules {
             module.content_root = relativize(project, &module.content_root);
-            if let Some(sdk) = &mut module.sdk { *sdk = relativize(project, sdk); }
+            if let Some(sdk) = &mut module.sdk {
+                *sdk = relativize(project, sdk);
+            }
         }
         for list in m.lists_mut() {
             for p in list.iter_mut() {
@@ -590,10 +623,22 @@ mod tests {
         model.add_content_root(&attached);
         model.save(&project).unwrap();
         let loaded = ProjectModel::try_load(&project).unwrap();
-        assert_eq!(loaded.language_level_for(&attached.join("main.py")), Some((3, 10)));
-        assert_eq!(loaded.sdk_for(&attached.join("main.py")), child.sdk.as_deref());
-        assert_eq!(loaded.language_level_for(&project.join("main.py")), Some((3, 13)));
-        assert_eq!(loaded.sdk_for(&project.join("main.py")), model.sdk.as_deref());
+        assert_eq!(
+            loaded.language_level_for(&attached.join("main.py")),
+            Some((3, 10))
+        );
+        assert_eq!(
+            loaded.sdk_for(&attached.join("main.py")),
+            child.sdk.as_deref()
+        );
+        assert_eq!(
+            loaded.language_level_for(&project.join("main.py")),
+            Some((3, 13))
+        );
+        assert_eq!(
+            loaded.sdk_for(&project.join("main.py")),
+            model.sdk.as_deref()
+        );
         model.remove_content_root(&attached);
         assert!(model.modules.is_empty());
     }
@@ -603,9 +648,15 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let fallback = ProjectModel::display_name(directory.path());
         ProjectModel::save_display_name(directory.path(), " Team workspace ").unwrap();
-        assert_eq!(ProjectModel::display_name(directory.path()), "Team workspace");
+        assert_eq!(
+            ProjectModel::display_name(directory.path()),
+            "Team workspace"
+        );
         assert!(ProjectModel::save_display_name(directory.path(), "first\nsecond").is_err());
-        assert_eq!(ProjectModel::display_name(directory.path()), "Team workspace");
+        assert_eq!(
+            ProjectModel::display_name(directory.path()),
+            "Team workspace"
+        );
         ProjectModel::save_display_name(directory.path(), "").unwrap();
         assert_eq!(ProjectModel::display_name(directory.path()), fallback);
     }
@@ -625,7 +676,8 @@ mod tests {
         let mut model = ProjectModel::try_load(dir.path()).unwrap();
         model.mark(&dir.path().join("src"), Some(RootKind::Sources));
         model.save(dir.path()).unwrap();
-        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         for field in ["modules", "language_level", "future"] {
             assert_eq!(saved[field], metadata[field]);
         }
@@ -643,7 +695,10 @@ mod tests {
             excluded: vec![root.join("vendor"), PathBuf::from("/work/shared")],
             ..Default::default()
         };
-        assert_eq!(model.import_roots(root), vec![root.to_path_buf(), root.join("src")]);
+        assert_eq!(
+            model.import_roots(root),
+            vec![root.to_path_buf(), root.join("src")]
+        );
     }
 
     #[test]

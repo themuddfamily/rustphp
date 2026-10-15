@@ -198,7 +198,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         "Appearance & Behavior",
         &[
             ("Appearance", SettingsPage::Appearance),
-            ("Menus, Toolbars and Window",SettingsPage::WindowChrome),
+            ("Menus, Toolbars and Window", SettingsPage::WindowChrome),
             ("Scopes and File Colors", SettingsPage::Scopes),
             ("System Settings/HTTP Proxy", SettingsPage::HttpProxy),
             ("System Settings/Passwords", SettingsPage::Passwords),
@@ -214,16 +214,24 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         "Editor",
         &[
             ("General", SettingsPage::EditorGeneral),
-            ("Code Editing",SettingsPage::EditorCodeEditing),
-            ("General/Code Folding",SettingsPage::EditorFolding),
-            ("Color Scheme/General",SettingsPage::SchemeGeneral),
-            ("Color Scheme/Language Defaults",SettingsPage::SchemeDefaults),
-            ("Color Scheme/Console Font & Colors",SettingsPage::SchemeConsole),
-            ("Color Scheme/Debugger",SettingsPage::SchemeDebugger),
-            ("Color Scheme/Diff & Merge",SettingsPage::SchemeDiff),
-            ("Color Scheme/User-Defined File Types",SettingsPage::SchemeFileTypes),
-            ("Color Scheme/Version Control",SettingsPage::SchemeVcs),
-
+            ("Code Editing", SettingsPage::EditorCodeEditing),
+            ("General/Code Folding", SettingsPage::EditorFolding),
+            ("Color Scheme/General", SettingsPage::SchemeGeneral),
+            (
+                "Color Scheme/Language Defaults",
+                SettingsPage::SchemeDefaults,
+            ),
+            (
+                "Color Scheme/Console Font & Colors",
+                SettingsPage::SchemeConsole,
+            ),
+            ("Color Scheme/Debugger", SettingsPage::SchemeDebugger),
+            ("Color Scheme/Diff & Merge", SettingsPage::SchemeDiff),
+            (
+                "Color Scheme/User-Defined File Types",
+                SettingsPage::SchemeFileTypes,
+            ),
+            ("Color Scheme/Version Control", SettingsPage::SchemeVcs),
             ("General/Appearance", SettingsPage::EditorAppearance),
             ("General/Auto Import", SettingsPage::AutoImport),
             ("General/Breadcrumbs", SettingsPage::Breadcrumbs),
@@ -231,7 +239,10 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("General/Console", SettingsPage::EditorConsole),
             ("General/Editor Tabs", SettingsPage::EditorTabs),
             ("General/Gutter Icons", SettingsPage::GutterIcons),
-            ("General/Postfix Completion", SettingsPage::PostfixCompletion),
+            (
+                "General/Postfix Completion",
+                SettingsPage::PostfixCompletion,
+            ),
             ("File Encodings", SettingsPage::FileEncodings),
             ("File Types", SettingsPage::FileTypes),
             ("Copyright", SettingsPage::Copyright),
@@ -241,7 +252,6 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Inlay Hints/Code Vision", SettingsPage::CodeVision),
             ("General/Sticky Lines", SettingsPage::StickyLines),
             ("Emmet", SettingsPage::Emmet),
-
             ("Font", SettingsPage::EditorFont),
             ("Color Scheme", SettingsPage::ColorScheme),
             ("Code Style", SettingsPage::CodeStyle),
@@ -294,9 +304,9 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Frameworks", SettingsPage::Frameworks),
             ("Terminal", SettingsPage::Terminal),
             ("Python Scientific", SettingsPage::Scientific),
-            ("Data File Editors",SettingsPage::DataFiles),
+            ("Data File Editors", SettingsPage::DataFiles),
             ("Python Integrated Tools", SettingsPage::PythonTools),
-            ("Jupyter",SettingsPage::Jupyter),
+            ("Jupyter", SettingsPage::Jupyter),
             ("External Tools", SettingsPage::ExternalTools),
             ("File Watchers", SettingsPage::FileWatchers),
             ("Markdown", SettingsPage::Markdown),
@@ -411,7 +421,7 @@ pub(super) struct SettingsUi {
 
 /// What the Settings dialog can change in place: restored on Cancel.
 pub(super) struct SettingsSnapshot {
-    pub tool_bar_options:(bool,bool),
+    pub tool_bar_options: (bool, bool),
     pub settings: Settings,
     pub project_watchers: Vec<rustpy_settings::FileWatcher>,
     pub watcher_root: Option<PathBuf>,
@@ -474,12 +484,7 @@ fn custom_shortcuts_of(keymap: &Keymap) -> Vec<(String, Vec<String>)> {
         .iter()
         .copied()
         .filter(|a| !keymap.is_default(*a))
-        .map(|a| {
-            (
-                a.id().to_string(),
-                keymap.shortcut_definitions(a),
-            )
-        })
+        .map(|a| (a.id().to_string(), keymap.shortcut_definitions(a)))
         .collect()
 }
 
@@ -573,8 +578,40 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 || old.quick_list != new.quick_list
                 || old.external_tools != new.external_tools
         }
-        SettingsPage::EditorAppearance | SettingsPage::AutoImport | SettingsPage::Breadcrumbs | SettingsPage::SmartKeys | SettingsPage::EditorConsole | SettingsPage::EditorTabs | SettingsPage::GutterIcons | SettingsPage::PostfixCompletion | SettingsPage::FileEncodings | SettingsPage::FileTypes | SettingsPage::Copyright | SettingsPage::Duplicates | SettingsPage::Images | SettingsPage::LanguageInjections | SettingsPage::CodeVision | SettingsPage::StickyLines | SettingsPage::Emmet => old.editor.preferences != new.editor.preferences || old.editor != new.editor || old.code_style != new.code_style || old.run_console != new.run_console || old.python_console != new.python_console || old.web_development != new.web_development || old.copyright_profiles != new.copyright_profiles,
-        SettingsPage::EditorCodeEditing | SettingsPage::EditorFolding | SettingsPage::SchemeGeneral | SettingsPage::SchemeDefaults | SettingsPage::SchemeConsole | SettingsPage::SchemeDebugger | SettingsPage::SchemeDiff | SettingsPage::SchemeFileTypes | SettingsPage::SchemeVcs => old.editor != new.editor || old.run_console!=new.run_console,
+        SettingsPage::EditorAppearance
+        | SettingsPage::AutoImport
+        | SettingsPage::Breadcrumbs
+        | SettingsPage::SmartKeys
+        | SettingsPage::EditorConsole
+        | SettingsPage::EditorTabs
+        | SettingsPage::GutterIcons
+        | SettingsPage::PostfixCompletion
+        | SettingsPage::FileEncodings
+        | SettingsPage::FileTypes
+        | SettingsPage::Copyright
+        | SettingsPage::Duplicates
+        | SettingsPage::Images
+        | SettingsPage::LanguageInjections
+        | SettingsPage::CodeVision
+        | SettingsPage::StickyLines
+        | SettingsPage::Emmet => {
+            old.editor.preferences != new.editor.preferences
+                || old.editor != new.editor
+                || old.code_style != new.code_style
+                || old.run_console != new.run_console
+                || old.python_console != new.python_console
+                || old.web_development != new.web_development
+                || old.copyright_profiles != new.copyright_profiles
+        }
+        SettingsPage::EditorCodeEditing
+        | SettingsPage::EditorFolding
+        | SettingsPage::SchemeGeneral
+        | SettingsPage::SchemeDefaults
+        | SettingsPage::SchemeConsole
+        | SettingsPage::SchemeDebugger
+        | SettingsPage::SchemeDiff
+        | SettingsPage::SchemeFileTypes
+        | SettingsPage::SchemeVcs => old.editor != new.editor || old.run_console != new.run_console,
         SettingsPage::EditorGeneral => {
             let strip = |e: &rustpy_settings::EditorSettings| {
                 let mut e = e.clone();
@@ -656,7 +693,13 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 )
         }
         SettingsPage::InlayHints => {
-            if a.preferences.inlay_parameter_blacklist!=b.preferences.inlay_parameter_blacklist || a.preferences.inlay_disabled_languages!=b.preferences.inlay_disabled_languages || a.preferences.code_vision_inheritors!=b.preferences.code_vision_inheritors || a.preferences.code_vision_position!=b.preferences.code_vision_position {return true;}
+            if a.preferences.inlay_parameter_blacklist != b.preferences.inlay_parameter_blacklist
+                || a.preferences.inlay_disabled_languages != b.preferences.inlay_disabled_languages
+                || a.preferences.code_vision_inheritors != b.preferences.code_vision_inheritors
+                || a.preferences.code_vision_position != b.preferences.code_vision_position
+            {
+                return true;
+            }
 
             (
                 a.inlay_parameter_hints,
@@ -673,10 +716,20 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
             )
         }
         SettingsPage::ReaderMode => a.reader_mode != b.reader_mode,
-        SettingsPage::MenusToolbars => old.menus != new.menus || old.chrome.toolbar != new.chrome.toolbar,
-        SettingsPage::Accessibility => old.accessibility != new.accessibility || old.chrome.scale != new.chrome.scale || old.appearance.theme != new.appearance.theme,
+        SettingsPage::MenusToolbars => {
+            old.menus != new.menus || old.chrome.toolbar != new.chrome.toolbar
+        }
+        SettingsPage::Accessibility => {
+            old.accessibility != new.accessibility
+                || old.chrome.scale != new.chrome.scale
+                || old.appearance.theme != new.appearance.theme
+        }
         SettingsPage::Inspections => old.inspections != new.inspections,
-        SettingsPage::NaturalLanguages => old.inspections != new.inspections || a.unicode_bidi != b.unicode_bidi || a.unicode_base_direction != b.unicode_base_direction,
+        SettingsPage::NaturalLanguages => {
+            old.inspections != new.inspections
+                || a.unicode_bidi != b.unicode_bidi
+                || a.unicode_base_direction != b.unicode_base_direction
+        }
         SettingsPage::CodeCompletion => old.completion != new.completion,
         SettingsPage::PythonStubs => old.python_stub_roots != new.python_stub_roots,
         SettingsPage::PythonTools => {
@@ -694,7 +747,9 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::FileWatchers => old.file_watchers != new.file_watchers,
         SettingsPage::Markdown => old.markdown != new.markdown,
         SettingsPage::WebDevelopment => old.web_development != new.web_development,
-        SettingsPage::WebBrowsers => old.browser != new.browser || old.web_browsers != new.web_browsers,
+        SettingsPage::WebBrowsers => {
+            old.browser != new.browser || old.web_browsers != new.web_browsers
+        }
         SettingsPage::ExternalDocumentation => old.external_doc_urls != new.external_doc_urls,
         SettingsPage::AiAssistant => old.ai != new.ai,
         SettingsPage::Terminal => old.terminal != new.terminal,
@@ -709,7 +764,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::PythonConsole => old.python_console != new.python_console,
         SettingsPage::Scientific => old.scientific != new.scientific,
         SettingsPage::SharedIndexes => old.shared_indexes != new.shared_indexes,
-        SettingsPage::Jupyter=>old.jupyter!=new.jupyter,
+        SettingsPage::Jupyter => old.jupyter != new.jupyter,
         SettingsPage::DataFiles => old.data_files != new.data_files,
         SettingsPage::Coverage => old.coverage != new.coverage,
         SettingsPage::Profiler => old.profiler != new.profiler,
@@ -723,9 +778,20 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Passwords => old.passwords != new.passwords,
         SettingsPage::ServerCertificates => old.certificates != new.certificates,
         SettingsPage::Updates => super::updates_ui::page_modified(old, new),
-        SettingsPage::DiagnosticTools => old.diagnostics.profiler_program != new.diagnostics.profiler_program || old.diagnostics.debugger_program != new.diagnostics.debugger_program || old.diagnostics.profile_seconds != new.diagnostics.profile_seconds,
-        SettingsPage::DataSharing => old.diagnostics.collect_usage_statistics != new.diagnostics.collect_usage_statistics,
-        SettingsPage::WindowChrome => old.chrome != new.chrome || old.native_ui != new.native_ui || old.appearance.show_navigation_bar != new.appearance.show_navigation_bar || old.appearance.show_memory_indicator != new.appearance.show_memory_indicator,
+        SettingsPage::DiagnosticTools => {
+            old.diagnostics.profiler_program != new.diagnostics.profiler_program
+                || old.diagnostics.debugger_program != new.diagnostics.debugger_program
+                || old.diagnostics.profile_seconds != new.diagnostics.profile_seconds
+        }
+        SettingsPage::DataSharing => {
+            old.diagnostics.collect_usage_statistics != new.diagnostics.collect_usage_statistics
+        }
+        SettingsPage::WindowChrome => {
+            old.chrome != new.chrome
+                || old.native_ui != new.native_ui
+                || old.appearance.show_navigation_bar != new.appearance.show_navigation_bar
+                || old.appearance.show_memory_indicator != new.appearance.show_memory_indicator
+        }
         SettingsPage::Notifications => old.notifications != new.notifications,
         SettingsPage::StartupTasks
         | SettingsPage::LiveTemplates
@@ -889,7 +955,9 @@ impl IdeApp {
     /// recorded instead of run, and Esc ends only the recording. Returns
     /// whether the recorder was armed.
     pub(super) fn capture_shortcut_keys(&mut self, ctx: &egui::Context) -> bool {
-        if self.capture_extended_shortcut(ctx) { return true; }
+        if self.capture_extended_shortcut(ctx) {
+            return true;
+        }
         if !matches!(self.dialog, Dialog::Settings) || !self.settings_ui.capturing_keys() {
             return false;
         }
@@ -946,7 +1014,10 @@ impl IdeApp {
     fn take_settings_snapshot(&mut self) {
         self.load_file_watchers();
         self.settings_ui.snapshot = Some(Box::new(SettingsSnapshot {
-            tool_bar_options:(self.layout.tools.saved.side_by_side,self.layout.tools.saved.group_tabs),
+            tool_bar_options: (
+                self.layout.tools.saved.side_by_side,
+                self.layout.tools.saved.group_tabs,
+            ),
             settings: self.settings.clone(),
             project_watchers: self.watcher_runtime.project.clone(),
             watcher_root: self.project.as_ref().map(|p| p.root.clone()),
@@ -965,8 +1036,8 @@ impl IdeApp {
         };
         if self.project.as_ref().map(|p| p.root.clone()) == snap.watcher_root {
             self.watcher_runtime.project = snap.project_watchers;
-            self.layout.tools.saved.side_by_side=snap.tool_bar_options.0;
-            self.layout.tools.saved.group_tabs=snap.tool_bar_options.1;
+            self.layout.tools.saved.side_by_side = snap.tool_bar_options.0;
+            self.layout.tools.saved.group_tabs = snap.tool_bar_options.1;
         }
         self.settings = snap.settings;
         self.scheme = snap.scheme;
@@ -1193,8 +1264,8 @@ impl IdeApp {
     ) {
         let mut open = true;
         let mut ok = false;
-        let size=self.dialog_workspace.size("notice",[520.,280.]);
-        let response=egui::Window::new(title.as_str())
+        let size = self.dialog_workspace.size("notice", [520., 280.]);
+        let response = egui::Window::new(title.as_str())
             .collapsible(false)
             .resizable(true)
             .default_size(size)
@@ -1212,7 +1283,10 @@ impl IdeApp {
                 }
             });
         if ok || !open {
-            if let Some(response)=response{self.dialog_workspace.remember_size("notice",response.response.rect.size().into());}
+            if let Some(response) = response {
+                self.dialog_workspace
+                    .remember_size("notice", response.response.rect.size().into());
+            }
             self.dialog = then.map(|d| *d).unwrap_or(Dialog::None);
             self.focus_editor = true;
         } else {
@@ -1246,7 +1320,14 @@ impl IdeApp {
                 .filter(|p| {
                     (*p == SettingsPage::FileWatchers
                         && s.project_watchers != self.watcher_runtime.project)
-                        || (*p == SettingsPage::Appearance && (s.tool_bar_options!=(self.layout.tools.saved.side_by_side,self.layout.tools.saved.group_tabs)||s.settings.tool_window_layouts!=self.settings.tool_window_layouts))
+                        || (*p == SettingsPage::Appearance
+                            && (s.tool_bar_options
+                                != (
+                                    self.layout.tools.saved.side_by_side,
+                                    self.layout.tools.saved.group_tabs,
+                                )
+                                || s.settings.tool_window_layouts
+                                    != self.settings.tool_window_layouts))
                         || page_modified(*p, &s.settings, &self.settings)
                         || (*p == SettingsPage::ColorScheme && s.scheme != self.scheme)
                 })
@@ -1259,7 +1340,7 @@ impl IdeApp {
         let mut open = true;
         let theme = self.theme.clone();
         let (mut ok, mut apply, mut cancel) = (false, false, false);
-        let size=self.dialog_workspace.size("settings",[900.,600.]);
+        let size = self.dialog_workspace.size("settings", [900., 600.]);
         let response=egui::Window::new(tr_static("Settings")).id(egui::Id::new("Settings")).collapsible(false).resizable(true).default_size(size).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let search = ui.add(egui::TextEdit::singleline(&mut self.settings_ui.search).hint_text(format!("🔍 {}", tr_static("Search settings"))).desired_width(220.0));
@@ -1587,10 +1668,23 @@ impl IdeApp {
                 }
             });
         });
-        if ok||apply||cancel||!open{if let Some(response)=response{self.dialog_workspace.remember_size("settings",response.response.rect.size().into());}}
+        if ok || apply || cancel || !open {
+            if let Some(response) = response {
+                self.dialog_workspace
+                    .remember_size("settings", response.response.rect.size().into());
+            }
+        }
         if ok || apply {
-            if let Err(error)=self.validate_dialog_settings(){self.settings_ui.message=Some(error);self.dialog=Dialog::Settings;return;}
-            if let Err(error)=self.sync_dialog_project_preferences(){self.settings_ui.message=Some(error);self.dialog=Dialog::Settings;return;}
+            if let Err(error) = self.validate_dialog_settings() {
+                self.settings_ui.message = Some(error);
+                self.dialog = Dialog::Settings;
+                return;
+            }
+            if let Err(error) = self.sync_dialog_project_preferences() {
+                self.settings_ui.message = Some(error);
+                self.dialog = Dialog::Settings;
+                return;
+            }
             if self
                 .settings_ui
                 .snapshot
@@ -1613,8 +1707,12 @@ impl IdeApp {
                     }
                 }
             }
-            if let Err(error)=self.settings.save(){self.settings_ui.message=Some(format!("Cannot save settings: {error}"));self.dialog=Dialog::Settings;return;}
-            self.settings_ui.message=Some("Settings saved".into());
+            if let Err(error) = self.settings.save() {
+                self.settings_ui.message = Some(format!("Cannot save settings: {error}"));
+                self.dialog = Dialog::Settings;
+                return;
+            }
+            self.settings_ui.message = Some("Settings saved".into());
             // Proxy, certificates and secrets take effect (secrets go to the password safe).
             if let Some(old) = self
                 .settings_ui
@@ -1921,15 +2019,28 @@ impl IdeApp {
         ui.heading(tr_static("System Settings"));
         ui.horizontal(|ui| {
             ui.label("Default project directory:");
-            let mut directory = self.settings.default_project_directory.as_ref()
-                .map(|p| p.display().to_string()).unwrap_or_default();
-            if ui.add(egui::TextEdit::singleline(&mut directory)
-                .hint_text("Unset: active project parent or home")).changed() {
+            let mut directory = self
+                .settings
+                .default_project_directory
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut directory)
+                        .hint_text("Unset: active project parent or home"),
+                )
+                .changed()
+            {
                 self.settings.default_project_directory = if directory.trim().is_empty() {
                     None
-                } else { Some(PathBuf::from(directory)) };
+                } else {
+                    Some(PathBuf::from(directory))
+                };
             }
-            if ui.small_button("Reset").clicked() { self.settings.default_project_directory = None; }
+            if ui.small_button("Reset").clicked() {
+                self.settings.default_project_directory = None;
+            }
         });
         ui.small("Machine-local. Missing directories are created only by Create or Clone.");
         if let Some(path) = &self.settings.default_project_directory {
@@ -1985,7 +2096,12 @@ impl IdeApp {
             egui::ComboBox::from_id_salt("keymap_preset")
                 .selected_text(&current)
                 .show_ui(ui, |ui| {
-                    for n in crate::plugin_host::keymap_names().into_iter().chain(self.settings.custom_keymaps.iter().map(|(name,_)| name.clone())) {
+                    for n in crate::plugin_host::keymap_names().into_iter().chain(
+                        self.settings
+                            .custom_keymaps
+                            .iter()
+                            .map(|(name, _)| name.clone()),
+                    ) {
                         if ui.selectable_label(current == n, &n).clicked() {
                             pick = Some(n);
                         }
@@ -2107,7 +2223,9 @@ impl IdeApp {
             {
                 let json = if self.settings_ui.keymap_file.ends_with(".xml") {
                     Keymap::export_xml(self.keymap_parent(), &self.settings.custom_shortcuts)
-                } else { Keymap::export_json(self.keymap_parent(), &self.settings.custom_shortcuts) };
+                } else {
+                    Keymap::export_json(self.keymap_parent(), &self.settings.custom_shortcuts)
+                };
                 let path = PathBuf::from(self.settings_ui.keymap_file.trim());
                 self.settings_ui.message = Some(match std::fs::write(&path, json) {
                     Ok(()) => format!("Keymap exported to {}", path.display()),
@@ -2164,7 +2282,8 @@ impl IdeApp {
                         && !a.id().to_lowercase().contains(&filter)
                         && !self
                             .keymap
-                            .shortcut_definitions(a).join(" ")
+                            .shortcut_definitions(a)
+                            .join(" ")
                             .to_lowercase()
                             .contains(&filter)
                     {
@@ -2174,11 +2293,8 @@ impl IdeApp {
                     // Changed relative to the selected preset.
                     let custom = !self.keymap.is_default(a);
                     ui.label(
-                        egui::RichText::new(self.keymap.shortcut_definitions(a).join("; ")).color(if custom {
-                            theme.accent
-                        } else {
-                            theme.text
-                        }),
+                        egui::RichText::new(self.keymap.shortcut_definitions(a).join("; "))
+                            .color(if custom { theme.accent } else { theme.text }),
                     );
                     ui.label(egui::RichText::new(a.id()).color(theme.text_dim).small());
                     ui.horizontal(|ui| {
@@ -2448,9 +2564,9 @@ impl IdeApp {
             ui.checkbox(&mut r.render_docs, "Rendered documentation comments");
             ui.checkbox(&mut r.show_warnings, "Warnings (errors are always shown)");
             ui.checkbox(&mut r.increase_line_height, "Increased line height");
-            ui.checkbox(&mut r.show_line_numbers,"Line numbers");
-            ui.checkbox(&mut r.show_inlay_hints,"Inlay hints");
-            ui.checkbox(&mut r.ligatures,"Font ligatures");
+            ui.checkbox(&mut r.show_line_numbers, "Line numbers");
+            ui.checkbox(&mut r.show_inlay_hints, "Inlay hints");
+            ui.checkbox(&mut r.ligatures, "Font ligatures");
         });
     }
 
@@ -2725,7 +2841,11 @@ impl IdeApp {
                 .selected_text(&self.settings.editor.preferences.new_line_separator)
                 .show_ui(ui, |ui| {
                     for value in ["preserve", "LF", "CRLF", "CR"] {
-                        ui.selectable_value(&mut self.settings.editor.preferences.new_line_separator, value.into(), value);
+                        ui.selectable_value(
+                            &mut self.settings.editor.preferences.new_line_separator,
+                            value.into(),
+                            value,
+                        );
                     }
                 });
         });
@@ -3110,8 +3230,10 @@ impl IdeApp {
             );
             if ui.button("Add").clicked() {
                 let path = PathBuf::from(self.settings_ui.interpreter_input.trim());
-                match rustpy_project::interpreter_remote::DiscoveryJob::local(path, !project_safe_mode)
-                {
+                match rustpy_project::interpreter_remote::DiscoveryJob::local(
+                    path,
+                    !project_safe_mode,
+                ) {
                     Ok(job) => {
                         self.pending_dialog = Some(Dialog::InterpreterProbe {
                             root: root.clone(),

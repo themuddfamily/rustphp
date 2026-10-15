@@ -186,8 +186,13 @@ pub(super) fn markdown_edits(
         }
     }
     for (source_range, formatted) in crate::markdown_workspace::format_tables(text) {
-        let host=TextRange::new(TextSize::new(source_range.start as u32),TextSize::new(source_range.end as u32));
-        if selection.is_none_or(|selected| selected.contains_range(host)) {edits.push((host,formatted));}
+        let host = TextRange::new(
+            TextSize::new(source_range.start as u32),
+            TextSize::new(source_range.end as u32),
+        );
+        if selection.is_none_or(|selected| selected.contains_range(host)) {
+            edits.push((host, formatted));
+        }
     }
     Ok(edits)
 }
@@ -555,7 +560,9 @@ impl IdeApp {
         Ok(())
     }
     pub(super) fn request_reformat(&mut self, force_dialog: bool) {
-        if self.web_format(){return;}
+        if self.web_format() {
+            return;
+        }
         if !force_dialog && !self.settings.code_style.show_reformat_dialog {
             if self
                 .active
