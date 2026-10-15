@@ -67,7 +67,7 @@ pub struct Problem {
 impl Problem {
     /// The fix that resolves the problem (never a suppression comment).
     pub fn primary_fix(&self) -> Option<&QuickFix> {
-        self.fixes.first().filter(|f| !f.is_suppression())
+        self.fixes.iter().find(|fix| !fix.is_suppression())
     }
 }
 
