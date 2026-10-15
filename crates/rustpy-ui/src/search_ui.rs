@@ -1881,13 +1881,11 @@ impl SearchEverywhere {
                 }
                 if matches!(self.tab, EverywhereTab::Text | EverywhereTab::Git | EverywhereTab::Endpoints) {
                     ui.label(egui::RichText::new("Text/endpoint snapshot: up to 256 files / 4 MiB; choose a path scope to refine.").small().color(theme.text_dim));
-                    if self.tab == EverywhereTab::Git && self.providers.git_count >= self.git_limit && self.git_limit < 4096 {
-                        if ui.button("Load more Git history").clicked() {
+                    if self.tab == EverywhereTab::Git && self.providers.git_count >= self.git_limit && self.git_limit < 4096 && ui.button("Load more Git history").clicked() {
                             self.git_limit = (self.git_limit * 4).min(4096);
                             let paths = self.providers.sources.iter().map(|(path,_)|path.clone()).collect();
                             self.start_providers(root, paths, self.provider_buffers.clone());
                             self.last_query = "\0".into();
-                        }
                     }
                 }
                 if self.include_non_project && self.index.library_pending && self.tab != EverywhereTab::Actions {

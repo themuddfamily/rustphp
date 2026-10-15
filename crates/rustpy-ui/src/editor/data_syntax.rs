@@ -325,6 +325,14 @@ fn parse(
     result
 }
 
+
+fn inputs_key(inputs: &rustpy_analysis::inspections::framework_tools::Inputs) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    inputs.hash(&mut hasher);
+    hasher.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Caret, EditorState};
@@ -498,11 +506,4 @@ mod tests {
             TextRange::new(TextSize::new(6), TextSize::new(12))
         );
     }
-}
-
-fn inputs_key(inputs: &rustpy_analysis::inspections::framework_tools::Inputs) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    inputs.hash(&mut hasher);
-    hasher.finish()
 }

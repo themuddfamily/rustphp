@@ -549,6 +549,19 @@ pub enum PreviewEvent {
     RunPython(String),
 }
 static IMAGE_WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+// Compare/exchange keeps the two-worker bound on the declared MSRV without
+// deprecated fetch_update or the newer try_update API.
+fn acquire_image_permit() -> bool {
+    use std::sync::atomic::Ordering;
+    let mut count = IMAGE_WORKERS.load(Ordering::Acquire);
+    loop {
+        if count >= 2 { return false; }
+        match IMAGE_WORKERS.compare_exchange_weak(count, count + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(actual) => count = actual,
+        }
+    }
+}
 struct ImagePermit;
 impl Drop for ImagePermit {
     fn drop(&mut self) {
@@ -614,13 +627,7 @@ impl Resources {
                     return;
                 }
             }
-            if IMAGE_WORKERS
-                .try_update(
-                    std::sync::atomic::Ordering::AcqRel,
-                    std::sync::atomic::Ordering::Acquire,
-                    |count| (count < 2).then_some(count + 1),
-                )
-                .is_err()
+            if !acquire_image_permit()
             {
                 crate::a11y::spinner(ui);
                 ui.ctx()

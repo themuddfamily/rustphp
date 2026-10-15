@@ -61,11 +61,7 @@ fn layout(
     } else {
         Color32::from_rgba_unmultiplied(170, 40, 40, 85)
     };
-    if changed
-        && matches!(options.highlight, Highlight::Word | Highlight::Character)
-        && other.is_some()
-    {
-        let other = other.unwrap();
+    if let Some(other) = other.filter(|_| changed && matches!(options.highlight, Highlight::Word | Highlight::Character)) {
         let mut append = |tag: ChangeTag, value: &str| {
             if (right && tag != ChangeTag::Delete) || (!right && tag != ChangeTag::Insert) {
                 segment(
@@ -326,13 +322,13 @@ impl Viewer {
                     let row = &model.rows[*row];
                     if self.options.unified {
                         if row.left.is_some() && row.changed {
-                            paint_row(ui, row, &model, false, &self.options, theme, &mono);
+                            paint_row(ui, row, model, false, &self.options, theme, &mono);
                         }
                         if row.right.is_some() {
-                            paint_row(ui, row, &model, true, &self.options, theme, &mono);
+                            paint_row(ui, row, model, true, &self.options, theme, &mono);
                         }
                     } else if let Some(right) = side {
-                        paint_row(ui, row, &model, right, &self.options, theme, &mono);
+                        paint_row(ui, row, model, right, &self.options, theme, &mono);
                     } else {
                         ui.horizontal(|ui| {
                             if self.editable {
@@ -356,7 +352,7 @@ impl Viewer {
                                 paint_row(
                                     &mut columns[0],
                                     row,
-                                    &model,
+                                    model,
                                     false,
                                     &self.options,
                                     theme,
@@ -365,7 +361,7 @@ impl Viewer {
                                 paint_row(
                                     &mut columns[1],
                                     row,
-                                    &model,
+                                    model,
                                     true,
                                     &self.options,
                                     theme,

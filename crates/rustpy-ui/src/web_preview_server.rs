@@ -138,14 +138,18 @@ impl Server {
         Ok(url.into())
     }
     pub fn override_html(&self, path: &Path, html: String) {
-        self.shared.overrides.write().insert(
+        let mut overrides = self.shared.overrides.write();
+        if self.cancelling() { return; }
+        overrides.insert(
             rustpy_core::vfs::normalize_path(path),
             Override::Html(html.into_bytes()),
         );
         self.bump();
     }
     pub fn override_markdown(&self, path: &Path, source: String) {
-        self.shared.overrides.write().insert(
+        let mut overrides = self.shared.overrides.write();
+        if self.cancelling() { return; }
+        overrides.insert(
             rustpy_core::vfs::normalize_path(path),
             Override::Markdown(source),
         );
@@ -186,6 +190,7 @@ impl Server {
     }
     pub fn cancel(&self) {
         self.shared.cancel.store(true, Ordering::Release);
+        self.clear_overrides();
         if let Some(thread) = &self.thread {
             thread.thread().unpark();
         }
@@ -619,6 +624,27 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancellation_releases_unsaved_overrides_and_rejects_late_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let server = Server {
+            id: 1,
+            root: root.path().into(),
+            address: std::net::SocketAddr::from(([127, 0, 0, 1], 1)),
+            token: "unused-no-listener".into(),
+            shared: Arc::new(state()),
+            thread: None,
+            _capability: root,
+        };
+        let path = server.root.join("private.md");
+        server.override_html(&path, "unsaved html".into());
+        assert_eq!(server.shared.overrides.read().len(), 1);
+        server.cancel();
+        assert!(server.shared.overrides.read().is_empty());
+        server.override_markdown(&path, "late unsaved text".into());
+        server.override_html(&path, "late html".into());
+        assert!(server.shared.overrides.read().is_empty());
+    }
     #[test]
     fn paths_reject_encoded_traversal_and_private_roots() {
         for path in [

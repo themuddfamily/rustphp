@@ -738,6 +738,46 @@ pub fn scanning() -> bool {
     STATE.lock().ok().is_some_and(|st| st.scan.is_some())
 }
 
+
+/// Reader-mode faces retain the installed typeface's ligatures independently of
+/// the ordinary editing font's no-ligature byte variants.
+pub fn reader_family(bold: bool, italic: bool) -> FontFamily {
+    let slot = match (bold, italic) {
+        (false, false) => theme::MONO_REGULAR,
+        (true, false) => theme::MONO_BOLD,
+        (false, true) => theme::MONO_ITALIC,
+        (true, true) => theme::MONO_BOLD_ITALIC,
+    };
+    FontFamily::Name(format!("reader:{slot}").into())
+}
+pub fn install_reader_faces(defs: &mut FontDefinitions) {
+    for (slot, _, _, bytes) in theme::BUNDLED_MONO_FACES {
+        let key = format!("reader:{slot}");
+        defs.font_data
+            .insert(key.clone(), Arc::new(FontData::from_static(bytes)));
+        defs.families
+            .insert(FontFamily::Name(key.clone().into()), vec![key]);
+    }
+}
+
+pub fn console_family(bold: bool, italic: bool) -> FontFamily {
+    let slot = match (bold, italic) {
+        (false, false) => theme::MONO_REGULAR,
+        (true, false) => theme::MONO_BOLD,
+        (false, true) => theme::MONO_ITALIC,
+        (true, true) => theme::MONO_BOLD_ITALIC,
+    };
+    FontFamily::Name(format!("console:{slot}").into())
+}
+pub fn install_console_faces(defs: &mut FontDefinitions) {
+    for (slot, _, _, _) in theme::BUNDLED_MONO_FACES {
+        if let Some(list) = defs.families.get(&FontFamily::Name(slot.into())).cloned() {
+            defs.families
+                .insert(FontFamily::Name(format!("console:{slot}").into()), list);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1210,44 +1250,5 @@ mod tests {
         });
         full.textures_delta.clear();
         let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-/// Reader-mode faces retain the installed typeface's ligatures independently of
-/// the ordinary editing font's no-ligature byte variants.
-pub fn reader_family(bold: bool, italic: bool) -> FontFamily {
-    let slot = match (bold, italic) {
-        (false, false) => theme::MONO_REGULAR,
-        (true, false) => theme::MONO_BOLD,
-        (false, true) => theme::MONO_ITALIC,
-        (true, true) => theme::MONO_BOLD_ITALIC,
-    };
-    FontFamily::Name(format!("reader:{slot}").into())
-}
-pub fn install_reader_faces(defs: &mut FontDefinitions) {
-    for (slot, _, _, bytes) in theme::BUNDLED_MONO_FACES {
-        let key = format!("reader:{slot}");
-        defs.font_data
-            .insert(key.clone(), Arc::new(FontData::from_static(bytes)));
-        defs.families
-            .insert(FontFamily::Name(key.clone().into()), vec![key]);
-    }
-}
-
-pub fn console_family(bold: bool, italic: bool) -> FontFamily {
-    let slot = match (bold, italic) {
-        (false, false) => theme::MONO_REGULAR,
-        (true, false) => theme::MONO_BOLD,
-        (false, true) => theme::MONO_ITALIC,
-        (true, true) => theme::MONO_BOLD_ITALIC,
-    };
-    FontFamily::Name(format!("console:{slot}").into())
-}
-pub fn install_console_faces(defs: &mut FontDefinitions) {
-    for (slot, _, _, _) in theme::BUNDLED_MONO_FACES {
-        if let Some(list) = defs.families.get(&FontFamily::Name(slot.into())).cloned() {
-            defs.families
-                .insert(FontFamily::Name(format!("console:{slot}").into()), list);
-        }
     }
 }

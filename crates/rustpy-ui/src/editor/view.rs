@@ -392,7 +392,7 @@ pub enum ViewEvent {
     },
     /// An entry of a ▶ icon's Run / Debug / Coverage / Profile menu was chosen.
     GutterRunWith(usize, crate::run_context::RunMode),
-    ContextRun(crate::run_context::EditorRequest),
+    ContextRun(Box<crate::run_context::EditorRequest>),
     /// The gutter of a line was clicked (toggle breakpoint).
     GutterClick(usize),
     /// The VCS change marker of a line was clicked (show the change popup).
@@ -1900,10 +1900,10 @@ pub fn show(
                         if let Some(path) = state.path.clone() {
                             let text = state.doc.text();
                             if let Some(target) = crate::run_context::target_at(&owner.root, &path, &text, line) {
-                                events.push(ViewEvent::ContextRun(crate::run_context::EditorRequest {
+                                events.push(ViewEvent::ContextRun(Box::new(crate::run_context::EditorRequest {
                                     configuration: crate::run_context::config_for_target(&owner.root, &path, &target),
                                     owner, document: state.doc.identity(), version: state.doc.version(), path, action,
-                                }));
+                                })));
                             }
                         }
                     }
@@ -2307,7 +2307,7 @@ pub fn show(
                 };
                 if ui.add(egui::Button::new(label).shortcut_text(cfg.keymap.shortcut_text(a))).clicked() {
                     if let (Some(configuration), Some(action), Some(path)) = (configuration, context_action, state.path.clone()) {
-                        events.push(ViewEvent::ContextRun(crate::run_context::EditorRequest { owner:run_owner.clone(), document:state.doc.identity(), version:state.doc.version(), path, configuration, action }));
+                        events.push(ViewEvent::ContextRun(Box::new(crate::run_context::EditorRequest { owner:run_owner.clone(), document:state.doc.identity(), version:state.doc.version(), path, configuration, action })));
                     } else if is_editor_action(a) && handle_editor_action(a, state, &view_opts) {
                         events.push(ViewEvent::Performed(a));
                     } else {
@@ -2430,13 +2430,14 @@ pub fn show(
                         Some(None)
                     } else { candidates.first().copied().map(Some) }
                 }).flatten() {
-                    if action.is_none() { view.click_count = 0; }
-                    else if action == Some(Action::GoToDeclaration) { view.ctrl_click = Some(off); }
-                    else {
-                        state.set_carets(vec![Caret::at(off)]);
-                        let action = action.unwrap();
-                        if handle_editor_action(action,state,cfg.opts) { events.push(ViewEvent::Performed(action)); }
-                        else { events.push(ViewEvent::Action(action)); }
+                    match action {
+                        None => view.click_count = 0,
+                        Some(Action::GoToDeclaration) => view.ctrl_click = Some(off),
+                        Some(action) => {
+                            state.set_carets(vec![Caret::at(off)]);
+                            if handle_editor_action(action,state,cfg.opts) { events.push(ViewEvent::Performed(action)); }
+                            else { events.push(ViewEvent::Action(action)); }
+                        }
                     }
                     view.click_count = 0;
                 } else if resp.clicked() {
@@ -3502,7 +3503,7 @@ fn visual_source_rects(
             .copied()
             .unwrap_or_else(|| source_glyph_len(text, col, tab_size));
         for rect in glyph_span_rects(ll, index, len) {
-            if !output.iter().any(|r| *r == rect) {
+            if !output.contains(&rect) {
                 output.push(rect);
             }
         }

@@ -1,5 +1,5 @@
 //! Presentation-only UAX#9 ordering. Neither normalization nor reshaping reaches the document.
-use egui::text::{LayoutJob, TextFormat};
+use egui::text::LayoutJob;
 use unicode_bidi::BidiInfo;
 use unicode_segmentation::UnicodeSegmentation;
 #[derive(Clone, Debug)]
@@ -197,7 +197,7 @@ pub fn reorder(
                 .sections
                 .last()
                 .map(|s| s.format.clone())
-                .unwrap_or_else(TextFormat::default);
+                .unwrap_or_default();
             output.append("\n", 0.0, format);
             visual += 1;
             visual_to_logical.resize(visual + 1, end);

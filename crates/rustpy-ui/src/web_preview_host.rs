@@ -11,8 +11,11 @@
 use crossbeam_channel::Sender;
 #[derive(Clone, Debug)]
 pub enum Event {
+    #[cfg(feature = "native-web-preview")]
     Title(String),
+    #[cfg(feature = "native-web-preview")]
     Navigated(String),
+    #[cfg(feature = "native-web-preview")]
     External(String),
 }
 #[derive(Default)]
@@ -64,7 +67,7 @@ impl Host {
         #[cfg(not(feature = "native-web-preview"))]
         {
             let _ = (frame, url, rect, scale, javascript, events);
-            return Err("This build has no native browser engine. Build with native-web-preview (WebView2 / WKWebView / WebKitGTK). External browsers remain separate actions.".into());
+            Err("This build has no native browser engine. Build with native-web-preview (WebView2 / WKWebView / WebKitGTK). External browsers remain separate actions.".into())
         }
         #[cfg(feature = "native-web-preview")]
         {
