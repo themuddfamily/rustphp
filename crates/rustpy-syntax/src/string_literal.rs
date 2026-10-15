@@ -88,7 +88,7 @@ pub fn string(raw: &str) -> Result<Decoded> {
         bytes => bytes,
     })
 }
-#[cfg(test)]
+/// Decode source text shared by literal handling and editor doctest mapping.
 pub fn decode_text(text: &str, raw_mode: bool) -> Result<String> {
     match decode_inner(text, false, raw_mode)? {
         Decoded::Text(text, _) => Ok(text),
