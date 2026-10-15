@@ -185,6 +185,7 @@ mod signature_ui;
 mod smart_completion_rendered_keyboard_tests;
 #[cfg(test)]
 mod smartkeys_tests;
+mod statement_completion;
 mod string_paste_prompt;
 mod structure_ui;
 #[cfg(test)]
@@ -4623,91 +4624,6 @@ impl IdeApp {
 
     fn bookmarks_view(&mut self, ui: &mut egui::Ui) {
         self.bookmark_lists_view(ui);
-    }
-
-    /// Ctrl+Shift+Enter: close brackets, add the missing `:` and start the body line.
-    fn complete_statement(&mut self) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
-            return;
-        };
-        let caret = tab.state.primary().head();
-        let line = tab.state.doc.line_of(caret);
-        let lr = tab.state.doc.line_range(line);
-        let text = tab.state.doc.slice(lr);
-        let trimmed = text.trim_end();
-        let indent: String = text
-            .chars()
-            .take_while(|c| *c == ' ' || *c == '\t')
-            .collect();
-        let mut suffix = String::new();
-        let mut stack: Vec<char> = Vec::new();
-        let mut in_str: Option<char> = None;
-        for c in trimmed.chars() {
-            match in_str {
-                Some(q) => {
-                    if c == q {
-                        in_str = None;
-                    }
-                }
-                None => match c {
-                    '\'' | '"' => in_str = Some(c),
-                    '(' => stack.push(')'),
-                    '[' => stack.push(']'),
-                    '{' => stack.push('}'),
-                    ')' | ']' | '}' => {
-                        stack.pop();
-                    }
-                    '#' => break,
-                    _ => {}
-                },
-            }
-        }
-        while let Some(c) = stack.pop() {
-            suffix.push(c);
-        }
-        let first = trimmed
-            .trim_start()
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .next()
-            .unwrap_or("");
-        let compound = matches!(
-            first,
-            "if" | "elif"
-                | "else"
-                | "for"
-                | "while"
-                | "def"
-                | "class"
-                | "with"
-                | "try"
-                | "except"
-                | "finally"
-                | "match"
-                | "case"
-                | "async"
-        );
-        let needs_colon = compound && !trimmed.ends_with(':');
-        if needs_colon {
-            suffix.push(':');
-        }
-        let body_indent = if compound {
-            format!("{indent}    ")
-        } else {
-            indent.clone()
-        };
-        let insert = format!("{suffix}\n{body_indent}");
-        let end = lr.start() + TextSize::new(trimmed.len() as u32);
-        let new_caret = end + TextSize::new(insert.len() as u32);
-        tab.state.apply(
-            vec![rustpy_text::Edit::replace(
-                TextRange::new(end, lr.end()),
-                insert,
-            )],
-            vec![crate::editor::Caret::at(new_caret)],
-            rustpy_text::EditGroup::Separate,
-            Some("Complete statement"),
-        );
-        tab.state.last_op = crate::editor::state::LastOp::Other;
     }
 
     /// Ctrl+Shift+Delete: replace the enclosing compound statement with its body.
