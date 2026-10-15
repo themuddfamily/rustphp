@@ -1275,7 +1275,7 @@ mod authority_tests {
         }
         assert!(output.find("def required").unwrap() < output.find("def public").unwrap());
         let source=source.replace("from abc import abstractmethod as marker","import abc\nabc.abstractmethod = replacement\nfrom abc import abstractmethod as marker");
-        let id = db.set_file_text(std::path::Path::new("/project/main.py"), source);
+        let id = db.set_file_text(std::path::Path::new("/project/main.py"), &source);
         assert!(arrange_with_db(&db, &db.file(id).unwrap(), &options).is_empty());
     }
     #[test]
