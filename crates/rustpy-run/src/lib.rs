@@ -11,6 +11,7 @@ pub use rustpy_project::interpreter;
 pub mod process;
 pub mod output_encoding;
 pub mod profile;
+pub mod profile_tools;
 mod streamed;
 pub mod typecollect;
 

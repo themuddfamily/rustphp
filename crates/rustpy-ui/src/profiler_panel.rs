@@ -6,6 +6,21 @@ use egui::Sense;
 use rustpy_run::{ProfileReport, ProfileRun};
 
 use crate::theme::UiTheme;
+mod views;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProfileView {
+    #[default]
+    Statistics,
+    CallTree,
+    CallGraph,
+    FlameGraph,
+    Comparison,
+}
+enum FileResult {
+    Imported(ProfileReport, bool),
+    Saved(PathBuf),
+    Failed(String),
+}
 
 pub enum ProfilerEvent {
     Navigate(PathBuf, usize),
@@ -13,12 +28,22 @@ pub enum ProfilerEvent {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SortBy {
+    Name,
     TotTime,
     CumTime,
     Calls,
 }
 
 pub struct ProfilerPanel {
+    pub options: rustpy_run::profile::ProfileOptions,
+    pub python: Option<PathBuf>,
+    view: ProfileView,
+    baseline: Option<ProfileReport>,
+    file_path: String,
+    file_rx: Option<std::sync::mpsc::Receiver<FileResult>>,
+    graph_zoom: f32,
+    graph_root: Option<usize>,
+    descending: bool,
     accessibility_blocked: bool,
     pub run: Option<ProfileRun>,
     pub report: Option<ProfileReport>,
@@ -33,6 +58,15 @@ pub struct ProfilerPanel {
 impl Default for ProfilerPanel {
     fn default() -> Self {
         Self {
+            options: Default::default(),
+            python: None,
+            view: Default::default(),
+            baseline: None,
+            file_path: String::new(),
+            file_rx: None,
+            graph_zoom: 1.0,
+            graph_root: None,
+            descending: true,
             accessibility_blocked: false,
             run: None,
             report: None,
@@ -63,6 +97,7 @@ impl ProfilerPanel {
     }
 
     pub fn start(&mut self, run: ProfileRun) {
+        self.graph_root = None;
         self.log.clear();
         self.log.push((format!("$ {}", run.command_line), false));
         self.report = None;
@@ -72,11 +107,12 @@ impl ProfilerPanel {
     }
 
     pub fn poll(&mut self) -> bool {
+        let changed = self.poll_files();
         let Some(run) = &mut self.run else {
-            return false;
+            return changed;
         };
         let lines = run.poll();
-        let mut changed = !lines.is_empty();
+        let mut changed = changed || !lines.is_empty();
         self.log.extend(lines);
         if !run.is_running() {
             // (An error is in `lines` already.)
@@ -98,6 +134,7 @@ impl ProfilerPanel {
         root: &Path,
     ) -> Vec<ProfilerEvent> {
         let mut events = Vec::new();
+        self.file_controls(ui, root);
         ui.horizontal(|ui| {
             if self.is_running() {
                 ui.label(egui::RichText::new("Profiling…").color(theme.warning));
@@ -107,14 +144,16 @@ impl ProfilerPanel {
                 {
                     self.stop();
                 }
+                if ui.button("Finish and collect").on_hover_text("Interrupt the program and save its profile, including long-running servers").clicked(){if let Some(run)=&mut self.run{run.finish_and_collect();}}
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(80));
             } else if let Some(r) = &self.report {
                 ui.label(
                     egui::RichText::new(format!(
-                        "{} function(s), {} call(s), {:.3}s",
+                        "{} function(s), {} {}, {:.3}s",
                         r.functions.len(),
                         r.total_calls,
+                        if r.sampling{"weighted samples"}else{"calls"},
                         r.total_time
                     ))
                     .strong(),
@@ -127,6 +166,7 @@ impl ProfilerPanel {
             }
             ui.separator();
             for (label, s) in [
+                ("Name",SortBy::Name),
                 ("Own time", SortBy::TotTime),
                 ("Total time", SortBy::CumTime),
                 ("Calls", SortBy::Calls),
@@ -142,6 +182,7 @@ impl ProfilerPanel {
                     .desired_width(140.0),
             );
             ui.toggle_value(&mut self.show_log, "Output");
+            ui.checkbox(&mut self.descending,"Descending");
         });
         let source = self
             .report
@@ -187,7 +228,38 @@ impl ProfilerPanel {
         let Some(r) = self.report.clone() else {
             return events;
         };
+        ui.horizontal_wrapped(|ui| {
+            for (label, view) in [
+                ("Statistics", ProfileView::Statistics),
+                ("Call Tree", ProfileView::CallTree),
+                ("Call Graph", ProfileView::CallGraph),
+                ("Flame graph (aggregate)", ProfileView::FlameGraph),
+                ("Compare", ProfileView::Comparison),
+            ] {
+                ui.selectable_value(&mut self.view, view, label);
+            }
+        });
+        if !r.threads.is_empty() {
+            ui.collapsing("Threads", |ui| {
+                for thread in &r.threads {
+                    ui.label(format!(
+                        "{} · {} · {:.6}s · {} schedules",
+                        thread.id, thread.name, thread.total_time, thread.schedules
+                    ));
+                }
+            });
+        }
+        if self.view != ProfileView::Statistics {
+            self.views_ui(ui, theme, &r, root, &mut events);
+            return events;
+        }
         let mut order: Vec<usize> = match self.sort {
+            SortBy::Name => {
+                let mut values: Vec<_> = (0..r.functions.len()).collect();
+                values.sort_by_key(|index| r.functions[*index].display_name());
+                values.reverse();
+                values
+            }
             SortBy::TotTime => r.sorted_by_tottime(),
             SortBy::CumTime => r.sorted_by_cumtime(),
             SortBy::Calls => {
@@ -196,6 +268,9 @@ impl ProfilerPanel {
                 v
             }
         };
+        if !self.descending {
+            order.reverse();
+        }
         if self.project_only {
             let proj = r.project_functions(root);
             order.retain(|i| proj.contains(i));
@@ -269,7 +344,7 @@ impl ProfilerPanel {
                     .show(ui, |ui| {
                         for h in [
                             "Function",
-                            "Calls",
+                            if r.sampling { "Samples" } else { "Calls" },
                             "Own time",
                             "Own/call",
                             "Total time",
@@ -278,7 +353,7 @@ impl ProfilerPanel {
                             ui.label(egui::RichText::new(h).strong());
                         }
                         ui.end_row();
-                        for i in order.into_iter().take(500) {
+                        for i in order {
                             let f = &r.functions[i];
                             let selected = self.selected == Some(i);
                             let name = egui::RichText::new(f.display_name()).color(if selected {

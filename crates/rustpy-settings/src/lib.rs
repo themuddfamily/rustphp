@@ -8,6 +8,7 @@ pub mod bundle;
 pub mod code_style_schemes;
 pub mod copyright;
 pub mod coverage;
+pub mod profiler;
 pub mod documentation;
 pub mod python_console;
 pub mod run_console;
@@ -893,6 +894,7 @@ pub struct Settings {
     pub coverage:coverage::CoverageSettings,
     pub run_console: run_console::Settings,
     pub python_testing: python_testing::PythonTestingSettings,
+    pub profiler: profiler::ProfilerSettings,
     pub save_synchronization: save_synchronization::SaveSynchronizationSettings,
     pub vcs: VcsSettings,
     /// Appearance & Behavior › System Settings › Updates.

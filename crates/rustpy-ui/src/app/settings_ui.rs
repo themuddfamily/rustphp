@@ -48,6 +48,7 @@ pub(super) enum SettingsPage {
     Debugger,
     PythonConsole,
     Coverage,
+    Profiler,
     Plugins,
     HttpProxy,
     Passwords,
@@ -93,6 +94,7 @@ impl SettingsPage {
             SettingsPage::SharedIndexes => "Tools › Shared Indexes",
             SettingsPage::PythonConsole => "Build, Execution, Deployment › Python Console",
             SettingsPage::Coverage => "Build, Execution, Deployment › Python Coverage",
+            SettingsPage::Profiler => "Build, Execution, Deployment › Python Profiler",
             SettingsPage::Debugger => "Build, Execution, Deployment › Python Debugger",
             SettingsPage::Plugins => "Plugins",
             SettingsPage::HttpProxy => "Appearance & Behavior › System Settings › HTTP Proxy",
@@ -151,6 +153,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Python Debugger", SettingsPage::Debugger),
             ("Python Console", SettingsPage::PythonConsole),
             ("Python Coverage", SettingsPage::Coverage),
+            ("Python Profiler", SettingsPage::Profiler),
             ("Trusted Locations", SettingsPage::TrustedLocations),
         ],
     ),
@@ -539,6 +542,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         }
         SettingsPage::PythonConsole => old.python_console != new.python_console,
         SettingsPage::Coverage => old.coverage != new.coverage,
+        SettingsPage::Profiler => old.profiler != new.profiler,
         SettingsPage::Debugger => old.debugger != new.debugger,
         SettingsPage::TextMateBundles => old.textmate_bundles != new.textmate_bundles,
         SettingsPage::Plugins => old.plugin_catalog_url != new.plugin_catalog_url,
@@ -1354,6 +1358,7 @@ impl IdeApp {
                     SettingsPage::TrustedLocations => self.page_trusted_locations(ui),
                     SettingsPage::SharedIndexes => self.page_shared_indexes(ui),
                     SettingsPage::Coverage => self.coverage_settings_page(ui),
+                    SettingsPage::Profiler => self.profiler_settings_page(ui),
                     SettingsPage::PythonConsole => {
                         let s = &mut self.settings.python_console;
                         ui.checkbox(&mut s.use_ipython, "Use IPython if available");

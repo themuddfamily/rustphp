@@ -687,10 +687,18 @@ impl IdeApp {
                 Err(e) => self.set_status(format!("Cannot run with coverage: {e}")),
             }
         } else {
-            match rustpy_run::run_with_profiler(id, &launch, interp.as_ref(), &root) {
+            let options=self.profiler_options();
+            let mut launch=launch;
+            if self.settings.profiler.disable_server_reload {
+                let django=matches!(&launch.kind,RunConfigKind::Python{script}if script.file_name().is_some_and(|name|name=="manage.py"))&&launch.parameters.split_whitespace().any(|arg|arg=="runserver");
+                let flask=matches!(&launch.kind,RunConfigKind::PythonModule{module}if module=="flask")&&launch.parameters.split_whitespace().any(|arg|arg=="run");
+                if django&&!launch.parameters.contains("--noreload"){launch.parameters.push_str(" --noreload");}
+                if flask&&!launch.parameters.contains("--no-reload"){launch.parameters.push_str(" --no-reload");}
+            }
+            match rustpy_run::profile::run_with_profiler_opts(id, &launch, interp.as_ref(), &root,&options) {
                 Ok(run) => {
                     self.profiler_panel.start(run);
-                    self.bottom = Some(BottomTool::Profiler);
+                    if self.settings.profiler.activate_view{self.bottom = Some(BottomTool::Profiler);}
                 }
                 Err(e) => self.set_status(format!("Cannot profile: {e}")),
             }
