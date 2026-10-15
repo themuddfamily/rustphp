@@ -65,8 +65,9 @@ pub(super) fn run(
     let django = django_context(file);
     let environment = inf.db.resolver.static_env().for_user_code();
     let mut calls_remaining = 512usize;
+    let mut dead_branches = rustpy_semantic::static_cond::DeadBranchCache::new(&environment);
     for node in file.parse.syntax_node().descendants().take(100_000) {
-        if rustpy_semantic::static_cond::in_dead_branch(&node, &environment) {
+        if dead_branches.in_dead_branch(&node) {
             continue;
         }
         if let Some(call) = ast::CallExpr::cast(node.clone()) {

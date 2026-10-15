@@ -281,28 +281,64 @@ pub fn live_branches(stmt: &ast::IfStmt, env: Option<&StaticEnv>) -> Vec<ast::Bl
 /// `env` (e.g. `if sys.version_info < (3, 8):` on 3.12): such code is not
 /// checked against the target interpreter's API.
 pub fn in_dead_branch(node: &rustpy_syntax::SyntaxNode, env: &StaticEnv) -> bool {
-    for block in node.ancestors().filter(|a| a.kind() == SyntaxKind::BLOCK) {
-        let Some(parent) = block.parent() else {
-            continue;
-        };
-        let if_stmt = match parent.kind() {
-            SyntaxKind::IF_STMT => Some(parent),
-            SyntaxKind::ELIF_CLAUSE | SyntaxKind::ELSE_CLAUSE => {
-                parent.parent().filter(|p| p.kind() == SyntaxKind::IF_STMT)
-            }
-            _ => None,
-        };
-        let Some(i) = if_stmt.and_then(ast::IfStmt::cast) else {
-            continue;
-        };
-        if !live_branches(&i, Some(env))
-            .iter()
-            .any(|b| b.syntax() == &block)
-        {
-            return true;
+    node.ancestors().any(|ancestor| block_is_dead(&ancestor, env))
+}
+
+fn block_is_dead(block: &rustpy_syntax::SyntaxNode, env: &StaticEnv) -> bool {
+    if block.kind() != SyntaxKind::BLOCK {
+        return false;
+    }
+    let Some(parent) = block.parent() else {
+        return false;
+    };
+    let if_stmt = match parent.kind() {
+        SyntaxKind::IF_STMT => Some(parent),
+        SyntaxKind::ELIF_CLAUSE | SyntaxKind::ELSE_CLAUSE => {
+            parent.parent().filter(|p| p.kind() == SyntaxKind::IF_STMT)
+        }
+        _ => None,
+    };
+    let Some(stmt) = if_stmt.and_then(ast::IfStmt::cast) else {
+        return false;
+    };
+    !live_branches(&stmt, Some(env))
+        .iter()
+        .any(|branch| branch.syntax() == block)
+}
+
+/// Reuses ancestry results during one immutable inspection pass under one
+/// environment. In preorder, each node only needs its already visited parent's
+/// result, even for deeply nested expressions without any conditional block.
+/// Out-of-order queries fill the missing ancestor path iteratively as well.
+pub struct DeadBranchCache<'env> {
+    env: &'env StaticEnv,
+    dead: rustc_hash::FxHashMap<rustpy_syntax::SyntaxNode, bool>,
+}
+
+impl<'env> DeadBranchCache<'env> {
+    pub fn new(env: &'env StaticEnv) -> Self {
+        Self {
+            env,
+            dead: rustc_hash::FxHashMap::default(),
         }
     }
-    false
+
+    pub fn in_dead_branch(&mut self, node: &rustpy_syntax::SyntaxNode) -> bool {
+        let mut missing = Vec::new();
+        let mut inherited = false;
+        for ancestor in node.ancestors() {
+            if let Some(&dead) = self.dead.get(&ancestor) {
+                inherited = dead;
+                break;
+            }
+            missing.push(ancestor);
+        }
+        for ancestor in missing.into_iter().rev() {
+            inherited = inherited || block_is_dead(&ancestor, self.env);
+            self.dead.insert(ancestor, inherited);
+        }
+        inherited
+    }
 }
 
 /// Statements of `block` with the live branches of nested `if` statements
@@ -509,6 +545,64 @@ if flag:
         assert!(dead("win()"));
         assert!(!dead("other()"));
         assert!(!dead("flag"));
+    }
+
+    #[test]
+    fn cached_dead_branches_preserve_nested_guards_and_environment() {
+        let src = "if sys.version_info < (3, 12):\n    old()\nelif sys.platform == 'linux':\n    if TYPE_CHECKING:\n        typed()\n    else:\n        runtime()\nelse:\n    fallback()\nif FLAG:\n    unknown()\nelse:\n    unknown_else()\n";
+        let parsed = rustpy_syntax::parse(src);
+        assert!(parsed.errors().is_empty());
+        for (env, dead_calls) in [
+            (
+                StaticEnv::new((3, 11), "linux"),
+                vec!["typed", "runtime", "fallback"],
+            ),
+            (
+                StaticEnv::new((3, 12), "linux"),
+                vec!["old", "runtime", "fallback"],
+            ),
+            (
+                StaticEnv::new((3, 12), "linux").for_user_code(),
+                vec!["old", "fallback"],
+            ),
+            (
+                StaticEnv::new((3, 12), "win32").for_user_code(),
+                vec!["old", "typed", "runtime"],
+            ),
+            (
+                StaticEnv::new((3, 12), "linux").any_platform(),
+                vec!["old", "runtime"],
+            ),
+        ] {
+            let nodes: Vec<_> = parsed.syntax_node().descendants().collect();
+            let mut cached = DeadBranchCache::new(&env);
+            // A leaf queried first must inherit all enclosing branch decisions.
+            for node in nodes.iter().rev().chain(nodes.iter()) {
+                assert_eq!(cached.in_dead_branch(node), in_dead_branch(node, &env));
+                if let Some(ast::Expr::Call(call)) = ast::Expr::cast(node.clone()) {
+                    let name = call.callee().unwrap().syntax().text().to_string();
+                    assert_eq!(
+                        cached.in_dead_branch(node),
+                        dead_calls.contains(&name.as_str())
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cached_dead_branches_visit_every_node_of_a_deep_binary_expression() {
+        let source = format!("value = 0{}\n", " + 1".repeat(9_500));
+        let parsed = rustpy_syntax::parse(&source);
+        assert!(parsed.errors().is_empty());
+        let env = StaticEnv::new((3, 12), "linux").for_user_code();
+        let mut cached = DeadBranchCache::new(&env);
+        let mut binary_count = 0;
+        for node in parsed.syntax_node().descendants() {
+            assert!(!cached.in_dead_branch(&node));
+            binary_count += usize::from(node.kind() == SyntaxKind::BINARY_EXPR);
+        }
+        assert_eq!(binary_count, 9_500);
     }
 
     #[test]

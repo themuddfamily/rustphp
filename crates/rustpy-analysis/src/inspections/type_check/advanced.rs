@@ -25,8 +25,9 @@ pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, version: (u32, u32), 
         return;
     }
     let env = inf.db.resolver.static_env().for_user_code();
+    let mut dead_branches = rustpy_semantic::static_cond::DeadBranchCache::new(&env);
     for node in file.parse.syntax_node().descendants().take(100_000) {
-        if rustpy_semantic::static_cond::in_dead_branch(&node, &env) {
+        if dead_branches.in_dead_branch(&node) {
             continue;
         }
         operations::node(inf, file, &node, version, sink);
