@@ -570,6 +570,7 @@ impl IdeApp {
         let id = self.next_session_id;
         self.next_session_id += 1;
         if mode == RunMode::Coverage {
+            self.configure_coverage();
             match rustpy_run::coverage::run_with_coverage_opts(
                 id,
                 &launch,
@@ -579,7 +580,9 @@ impl IdeApp {
             ) {
                 Ok(run) => {
                     self.coverage_panel.start(run);
-                    self.bottom = Some(BottomTool::Coverage);
+                    if self.settings.coverage.activate_view {
+                        self.bottom = Some(BottomTool::Coverage);
+                    }
                 }
                 Err(e) => self.set_status(format!("Cannot run with coverage: {e}")),
             }

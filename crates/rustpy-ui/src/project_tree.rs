@@ -192,6 +192,7 @@ pub struct ProjectTree {
     pub allowed_paths: Option<HashSet<PathBuf>>,
     pub scope_colors: HashMap<PathBuf, Color32>,
     pub problem_counts: HashMap<PathBuf, usize>,
+    pub coverage_percent: HashMap<PathBuf, f32>,
     pub library_roots: Vec<PathBuf>,
     pub extended_definitions: Vec<PathBuf>,
     drag_paths: Vec<PathBuf>,
@@ -255,6 +256,7 @@ impl ProjectTree {
             allowed_paths: None,
             scope_colors: HashMap::new(),
             problem_counts: HashMap::new(),
+            coverage_percent: HashMap::new(),
             library_roots: Vec::new(),
             extended_definitions: Vec::new(),
             drag_paths: Vec::new(),
@@ -1583,11 +1585,28 @@ impl ProjectTree {
         {
             color = color.gamma_multiply(0.55);
         }
+        if let Some(percent) = self.coverage_percent.get(&entry.path) {
+            let tint = if *percent >= 80.0 {
+                theme.success
+            } else if *percent >= 50.0 {
+                theme.warning
+            } else {
+                theme.error
+            };
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(rect.right() - 4.0, rect.top() + 2.0),
+                    Pos2::new(rect.right() - 1.0, rect.bottom() - 2.0),
+                ),
+                0.0,
+                tint,
+            );
+        }
         ui.painter().text(
             Pos2::new(x, cy),
             egui::Align2::LEFT_CENTER,
             format!(
-                "{}{}{}",
+                "{}{}{}{}",
                 if self.options.visibility_icons && entry.name.starts_with('_') {
                     "◦ "
                 } else {
@@ -1598,6 +1617,10 @@ impl ProjectTree {
                     .get(&entry.path)
                     .filter(|count| **count > 0)
                     .map(|count| format!("  [{count}]"))
+                    .unwrap_or_default(),
+                self.coverage_percent
+                    .get(&entry.path)
+                    .map(|percent| format!("  {percent:.0}%"))
                     .unwrap_or_default()
             ),
             egui::FontId::proportional(13.0),
@@ -1694,7 +1717,12 @@ impl ProjectTree {
             }
             self.selected = Some(entry.path.clone());
         }
-        let menu_authority = egui::Id::new((&self.root, &entry.path, &self.selected, crate::run_context::PathStamp::read(&entry.path)));
+        let menu_authority = egui::Id::new((
+            &self.root,
+            &entry.path,
+            &self.selected,
+            crate::run_context::PathStamp::read(&entry.path),
+        ));
         crate::a11y::bound_context_menu_for_owner(
             &resp,
             focused,
@@ -1797,24 +1825,53 @@ impl ProjectTree {
                     ui.close();
                 }
             });
-            if entry.is_dir || entry.path.extension().is_some_and(|extension| extension == "py" || extension == "pyw") {
+            if entry.is_dir
+                || entry
+                    .path
+                    .extension()
+                    .is_some_and(|extension| extension == "py" || extension == "pyw")
+            {
                 if let Some(stamp) = crate::run_context::PathStamp::read(&entry.path) {
-                    let cache_id = egui::Id::new(("run-context-configuration", &self.root, &entry.path, &stamp));
-                    let configuration = ui.data(|data| data.get_temp::<rustpy_project::RunConfig>(cache_id)).unwrap_or_else(|| {
-                        let configuration = crate::run_context::config_for_path(&self.root, &entry.path);
-                        ui.data_mut(|data| data.insert_temp(cache_id, configuration.clone()));
-                        configuration
-                    });
+                    let cache_id = egui::Id::new((
+                        "run-context-configuration",
+                        &self.root,
+                        &entry.path,
+                        &stamp,
+                    ));
+                    let configuration = ui
+                        .data(|data| data.get_temp::<rustpy_project::RunConfig>(cache_id))
+                        .unwrap_or_else(|| {
+                            let configuration =
+                                crate::run_context::config_for_path(&self.root, &entry.path);
+                            ui.data_mut(|data| data.insert_temp(cache_id, configuration.clone()));
+                            configuration
+                        });
                     for context_action in crate::run_context::ContextAction::ALL {
                         let label = match context_action {
-                            crate::run_context::ContextAction::Launch(mode) => format!("{} '{}'", mode.label(), configuration.name),
+                            crate::run_context::ContextAction::Launch(mode) => {
+                                format!("{} '{}'", mode.label(), configuration.name)
+                            }
                             _ => context_action.label().to_string(),
                         };
                         if ui.button(label).clicked() {
-                            let owner = ui.data(|data| data.get_temp::<crate::run_context::ProjectOwner>(crate::run_context::tree_owner_key())).unwrap_or_else(|| crate::run_context::ProjectOwner {root:self.root.clone(),session:0});
-                            *action = Some(TreeAction::ContextRun(crate::run_context::PathRequest {
-                                owner, path:entry.path.clone(), stamp:stamp.clone(), configuration:configuration.clone(), action:context_action,
-                            }));
+                            let owner = ui
+                                .data(|data| {
+                                    data.get_temp::<crate::run_context::ProjectOwner>(
+                                        crate::run_context::tree_owner_key(),
+                                    )
+                                })
+                                .unwrap_or_else(|| crate::run_context::ProjectOwner {
+                                    root: self.root.clone(),
+                                    session: 0,
+                                });
+                            *action =
+                                Some(TreeAction::ContextRun(crate::run_context::PathRequest {
+                                    owner,
+                                    path: entry.path.clone(),
+                                    stamp: stamp.clone(),
+                                    configuration: configuration.clone(),
+                                    action: context_action,
+                                }));
                             ui.close();
                         }
                     }

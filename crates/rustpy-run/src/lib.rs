@@ -5,6 +5,7 @@ pub mod ansi;
 pub use rustpy_project::config;
 pub mod console_buffer;
 pub mod coverage;
+pub mod coverage_suites;
 pub mod docs;
 pub use rustpy_project::interpreter;
 pub mod process;
