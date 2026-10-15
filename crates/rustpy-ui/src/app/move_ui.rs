@@ -299,21 +299,38 @@ mod tests {
         let mut state = Some(state);
         let context = egui::Context::default();
         crate::theme::install_fonts(&context);
-        let output = context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 1100.0),
-                )),
-                ..Default::default()
-            },
-            |context| {
-                let context = context.ctx();
-                if let Some(state) = state.take() {
-                    app.draw_move_dialog(context, state);
-                }
-            },
-        );
+        let mut shapes = Vec::new();
+        // The first Area frame measures the window without painting its text.
+        // Render the retained production state again for visible controls.
+        for pass in 0..2 {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 1100.0),
+                    )),
+                    ..Default::default()
+                },
+                |context| {
+                    let context = context.ctx();
+                    if let Some(state) = state.take() {
+                        app.draw_move_dialog(context, state);
+                    }
+                },
+            );
+            shapes = std::mem::take(&mut output.shapes);
+            // Retire CPU-only atlas updates before assertions can unwind.
+            output.drop_without_applying_deltas();
+            if pass == 0 {
+                let Dialog::Move(retained) = std::mem::replace(&mut app.dialog, Dialog::None)
+                else {
+                    panic!("dialog disappeared during its sizing frame")
+                };
+                assert_eq!(retained.kind, MoveKind::MakeFunction);
+                assert_eq!(retained.source, source);
+                state = Some(retained);
+            }
+        }
         for label in [
             "Make Function (method to top level)",
             "Browse destination",
@@ -321,9 +338,8 @@ mod tests {
             "Preview",
             "Refactor and Move",
         ] {
-            assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains(label))),"{label}");
+            assert!(shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains(label))),"{label}");
         }
-        output.drop_without_applying_deltas();
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
     #[test]

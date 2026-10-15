@@ -235,27 +235,46 @@ mod tests {
         let context = egui::Context::default();
         crate::theme::install_fonts(&context);
         let mut state = Some(state);
-        let output = context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 900.0),
-                )),
-                ..Default::default()
-            },
-            |context| {
-                let context = context.ctx();
-                app.draw_member_refactoring(context, state.take().unwrap());
-            },
-        );
+        let mut shapes = Vec::new();
+        // The first Area frame measures the window without painting its text.
+        // Render the retained production state again for visible controls.
+        for pass in 0..2 {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |context| {
+                    let context = context.ctx();
+                    if let Some(state) = state.take() {
+                        app.draw_member_refactoring(context, state);
+                    }
+                },
+            );
+            shapes = std::mem::take(&mut output.shapes);
+            // Retire CPU-only atlas updates before assertions can unwind.
+            output.drop_without_applying_deltas();
+            if pass == 0 {
+                let Dialog::Members(retained) = std::mem::replace(&mut app.dialog, Dialog::None)
+                else {
+                    panic!("dialog disappeared during its sizing frame")
+                };
+                assert_eq!(retained.catalogue.source.name.as_str(), "Child");
+                assert_eq!(retained.catalogue.bases.len(), 1);
+                assert_eq!(retained.catalogue.bases[0].class.name.as_str(), "Base");
+                state = Some(retained);
+            }
+        }
         for label in [
             "Move member",
             "Abstract declaration in superclass",
             "Preview Changes",
         ] {
-            assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text)if text.galley.text().contains(label))),"{label}");
+            assert!(shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text)if text.galley.text().contains(label))),"{label}");
         }
-        output.drop_without_applying_deltas();
         assert_eq!(app.tabs[index].state.doc.text(), source);
     }
 }
