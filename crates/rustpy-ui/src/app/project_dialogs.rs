@@ -936,6 +936,20 @@ impl IdeApp {
         }
         std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
         let root = root.canonicalize().map_err(|error| error.to_string())?;
+        if st.git_init {
+            if let Some(file) = template
+                .files
+                .iter_mut()
+                .find(|file| file.path == Path::new(".gitignore"))
+            {
+                file.contents.push_str(NEW_PROJECT_GITIGNORE);
+            } else {
+                template.files.push(TemplateFile {
+                    path: ".gitignore".into(),
+                    contents: NEW_PROJECT_GITIGNORE.into(),
+                });
+            }
+        }
         template
             .write_new(&root)
             .map_err(|error| error.to_string())?;

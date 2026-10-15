@@ -12049,6 +12049,7 @@ impl eframe::App for IdeApp {
             self.stop_svg_previews();
             self.cancel_directory_comparisons();
             self.cancel_native_skeletons();
+            self.cancel_interpreter_management();
             self.poll_directory_comparison(&ctx);
             self.poll_native_skeletons(&ctx);
             if self.svg_jobs.is_active()

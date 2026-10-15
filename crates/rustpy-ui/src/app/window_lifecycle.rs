@@ -399,6 +399,7 @@ impl IdeApp {
         }
         self.cancel_startup_terminal();
         self.cancel_project_tasks();
+        self.cancel_interpreter_management();
         if let Some(setup) = &mut self.pending_venv {
             setup.stop_quit_process();
         }
@@ -604,7 +605,8 @@ impl IdeApp {
                     self.svg_jobs.lifecycle_stamp(),
                     (
                         self.directory_comparison_stamps(),
-                        self.native_skeleton_stamps()
+                        self.native_skeleton_stamps(),
+                        self.interpreter_management_stamps()
                     )
                 ),
                 self.tabs
