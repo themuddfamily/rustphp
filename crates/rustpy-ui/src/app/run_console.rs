@@ -4,6 +4,11 @@ use super::*;
 pub(super) struct State {
     export: Option<Export>,
 }
+impl State {
+    pub(super) fn modal_active(&self) -> bool {
+        self.export.is_some()
+    }
+}
 struct Export {
     text: String,
     path: String,

@@ -20,16 +20,22 @@ const SAFE_MODE: &str =
 fn metadata_test_framework(cfg: &RunConfig) -> Option<Framework> {
     use rustpy_project::configuration_types::ConfigurationType as Kind;
     cfg.type_options.as_ref().and_then(|spec| match spec.kind {
-        Kind::Nose => Some(Framework::Nose), Kind::Nose2 => Some(Framework::Nose2),
-        Kind::Trial => Some(Framework::Trial), Kind::Tox => Some(Framework::Tox),
-        Kind::Behave => Some(Framework::Behave), Kind::Lettuce => Some(Framework::Lettuce), _ => None,
+        Kind::Nose => Some(Framework::Nose),
+        Kind::Nose2 => Some(Framework::Nose2),
+        Kind::Trial => Some(Framework::Trial),
+        Kind::Tox => Some(Framework::Tox),
+        Kind::Behave => Some(Framework::Behave),
+        Kind::Lettuce => Some(Framework::Lettuce),
+        _ => None,
     })
 }
 fn is_test_kind(cfg: &RunConfig) -> bool {
-    metadata_test_framework(cfg).is_some() || matches!(
-        cfg.kind,
-        RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. }
-    ) || matches!(&cfg.kind,RunConfigKind::PythonModule{module}if module=="doctest")
+    metadata_test_framework(cfg).is_some()
+        || matches!(
+            cfg.kind,
+            RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. }
+        )
+        || matches!(&cfg.kind,RunConfigKind::PythonModule{module}if module=="doctest")
 }
 
 /// Run overrides win; otherwise the target file's module supplies its SDK
@@ -195,7 +201,9 @@ impl IdeApp {
     /// an existing configuration with the same target runs instead (with its
     /// parameters and environment).
     pub(super) fn launch_context(&mut self, cfg: RunConfig, mode: RunMode) {
-        if self.maybe_choose_test_or_main(&cfg, mode) { return; }
+        if self.maybe_choose_test_or_main(&cfg, mode) {
+            return;
+        }
         self.launch_resolved(cfg, mode, true, None);
     }
 
@@ -262,8 +270,14 @@ impl IdeApp {
     /// Why `cfg` cannot be launched in `mode`: safe mode, or (like PyCharm) a
     /// missing "Redirect input from" file, which an emulated terminal does not use.
     fn launch_problem(&self, cfg: &RunConfig, mode: RunMode) -> Option<String> {
-        let codec=cfg.env.get("PYTHONIOENCODING").map(|value|value.split(':').next().unwrap_or(value)).unwrap_or(&cfg.console_encoding);
-        if rustpy_run::output_encoding::Encoding::parse(codec).is_none(){return Some(format!("Unsupported console encoding: {codec}"));}
+        let codec = cfg
+            .env
+            .get("PYTHONIOENCODING")
+            .map(|value| value.split(':').next().unwrap_or(value))
+            .unwrap_or(&cfg.console_encoding);
+        if rustpy_run::output_encoding::Encoding::parse(codec).is_none() {
+            return Some(format!("Unsupported console encoding: {codec}"));
+        }
         if self.safe_mode {
             return Some(SAFE_MODE.into());
         }
@@ -384,10 +398,12 @@ impl IdeApp {
         } else {
             RunSession::spawn(id, &launch, p.interpreter.as_ref(), &p.root)
         };
-        self.run_panel.settings=self.settings.run_console.clone();
+        self.run_panel.settings = self.settings.run_console.clone();
         // Preserve the old tab and its output if spawning the replacement failed.
         if !matches!(session.status, rustpy_run::SessionStatus::Failed(_)) {
-            if let Some(old)=replaces.filter(|id|self.run_panel.can_replace(*id)){self.run_panel.sessions.retain(|s|s.id!=old);}
+            if let Some(old) = replaces.filter(|id| self.run_panel.can_replace(*id)) {
+                self.run_panel.sessions.retain(|s| s.id != old);
+            }
         }
         self.run_panel.add_session(session);
         self.run_panel.record_launch(id, cfg);
@@ -420,38 +436,56 @@ impl IdeApp {
                 vec![t.trim().to_string()]
             }
         };
-        let (mut targets, keywords, framework) = if let Some(framework) = metadata_test_framework(&launch) {
-            let spec = launch.type_options.as_ref().unwrap();
-            let targets = if matches!(framework,Framework::Trial|Framework::Behave) { target_list(&spec.target_argument()) } else {Vec::new()};
-            let keywords = if framework == Framework::Trial {spec.keywords.clone()} else {String::new()};
-            (targets, keywords, framework)
-        } else { match &launch.kind {
-            RunConfigKind::Pytest { target, keywords } => {
-                let targets = target_list(target);
-                let framework = if cfg.temporary {
-                    self.configured_test_framework().unwrap_or_else(|| rustpy_test::detect_framework_for(&root, &targets, Some(&interp)))
+        let (mut targets, keywords, framework) =
+            if let Some(framework) = metadata_test_framework(&launch) {
+                let spec = launch.type_options.as_ref().unwrap();
+                let targets = if matches!(framework, Framework::Trial | Framework::Behave) {
+                    target_list(&spec.target_argument())
                 } else {
-                    Framework::Pytest
+                    Vec::new()
                 };
-                (targets, keywords.clone(), framework)
-            }
-            RunConfigKind::Unittest { target } => {
-                (target_list(target), String::new(), Framework::Unittest)
-            }
-            RunConfigKind::PythonModule { module } if module == "doctest" => {
-                (Vec::new(), String::new(), Framework::Doctest)
-            }
-            _ => return,
-        }};
+                let keywords = if framework == Framework::Trial {
+                    spec.keywords.clone()
+                } else {
+                    String::new()
+                };
+                (targets, keywords, framework)
+            } else {
+                match &launch.kind {
+                    RunConfigKind::Pytest { target, keywords } => {
+                        let targets = target_list(target);
+                        let framework = if cfg.temporary {
+                            self.configured_test_framework().unwrap_or_else(|| {
+                                rustpy_test::detect_framework_for(&root, &targets, Some(&interp))
+                            })
+                        } else {
+                            Framework::Pytest
+                        };
+                        (targets, keywords.clone(), framework)
+                    }
+                    RunConfigKind::Unittest { target } => {
+                        (target_list(target), String::new(), Framework::Unittest)
+                    }
+                    RunConfigKind::PythonModule { module } if module == "doctest" => {
+                        (Vec::new(), String::new(), Framework::Doctest)
+                    }
+                    _ => return,
+                }
+            };
         let mut args = Vec::new();
         if !keywords.trim().is_empty() {
             args.push("-k".to_string());
             args.push(keywords.trim().to_string());
         }
         args.extend(RunConfig::split_args(&launch.parameters));
-        if matches!(framework,Framework::Trial|Framework::Behave) {
+        if matches!(framework, Framework::Trial | Framework::Behave) {
             if let Some(spec) = &launch.type_options {
-                if let Some(index) = args.iter().position(|argument| argument == &spec.target_argument()) {args.remove(index);}
+                if let Some(index) = args
+                    .iter()
+                    .position(|argument| argument == &spec.target_argument())
+                {
+                    args.remove(index);
+                }
             }
         }
         if framework == Framework::Doctest {
@@ -497,12 +531,29 @@ impl IdeApp {
     /// processes (`python -m pytest …` / `python -m unittest …`); a context
     /// (temporary) pytest configuration follows the detected framework.
     fn process_test_cfg(&mut self, cfg: RunConfig) -> Option<RunConfig> {
-        if let Some(framework) = metadata_test_framework(&cfg).filter(|framework| matches!(framework, Framework::Nose | Framework::Nose2 | Framework::Lettuce | Framework::Tox)) {
+        if let Some(framework) = metadata_test_framework(&cfg).filter(|framework| {
+            matches!(
+                framework,
+                Framework::Nose | Framework::Nose2 | Framework::Lettuce | Framework::Tox
+            )
+        }) {
             let directory = Settings::system_dir().join("test-reporters");
-            let script = match rustpy_test::provision_reporter(&directory) { Ok(script) => script, Err(error) => {self.set_status(error.to_string()); return None;} };
+            let script = match rustpy_test::provision_reporter(&directory) {
+                Ok(script) => script,
+                Err(error) => {
+                    self.set_status(error.to_string());
+                    return None;
+                }
+            };
             let mut adapted = cfg.clone();
-            adapted.kind = RunConfigKind::Python {script};
-            let mut arguments = vec!["--framework".into(), framework.label().into(), "--root".into(), self.project_root().to_string_lossy().into_owned(), "--".into()];
+            adapted.kind = RunConfigKind::Python { script };
+            let mut arguments = vec![
+                "--framework".into(),
+                framework.label().into(),
+                "--root".into(),
+                self.project_root().to_string_lossy().into_owned(),
+                "--".into(),
+            ];
             arguments.extend(RunConfig::split_args(&cfg.parameters));
             adapted.parameters = quote_args(&arguments);
             return Some(adapted);
@@ -511,7 +562,7 @@ impl IdeApp {
             return Some(cfg);
         };
         if !cfg.temporary {
-            return Some(self.process_test_preferences(cfg,Framework::Pytest));
+            return Some(self.process_test_preferences(cfg, Framework::Pytest));
         }
         let root = self.project_root();
         let routed = self.launch_cfg(&cfg);
@@ -525,8 +576,10 @@ impl IdeApp {
         } else {
             vec![target.trim().to_string()]
         };
-        match self.preferred_test_framework(&root).unwrap_or_else(|| rustpy_test::detect_framework_for(&root, &targets, interp.as_deref())) {
-            Framework::Pytest => Some(self.process_test_preferences(cfg,Framework::Pytest)),
+        match self.preferred_test_framework(&root).unwrap_or_else(|| {
+            rustpy_test::detect_framework_for(&root, &targets, interp.as_deref())
+        }) {
+            Framework::Pytest => Some(self.process_test_preferences(cfg, Framework::Pytest)),
             Framework::Unittest => {
                 let mut c = cfg.clone();
                 c.kind = RunConfigKind::Unittest {
@@ -535,12 +588,28 @@ impl IdeApp {
                 Some(c)
             }
             other => {
-                use rustpy_project::configuration_types::{ConfigurationSpec,ConfigurationType};
-                let kind=match other {Framework::Nose=>ConfigurationType::Nose,Framework::Nose2=>ConfigurationType::Nose2,Framework::Doctest=>ConfigurationType::Doctest,Framework::Trial=>ConfigurationType::Trial,Framework::Behave=>ConfigurationType::Behave,Framework::Lettuce=>ConfigurationType::Lettuce,Framework::Tox=>ConfigurationType::Tox,_=>unreachable!()};
-                let mut spec=ConfigurationSpec::new(kind);spec.target=target.clone();
+                use rustpy_project::configuration_types::{ConfigurationSpec, ConfigurationType};
+                let kind = match other {
+                    Framework::Nose => ConfigurationType::Nose,
+                    Framework::Nose2 => ConfigurationType::Nose2,
+                    Framework::Doctest => ConfigurationType::Doctest,
+                    Framework::Trial => ConfigurationType::Trial,
+                    Framework::Behave => ConfigurationType::Behave,
+                    Framework::Lettuce => ConfigurationType::Lettuce,
+                    Framework::Tox => ConfigurationType::Tox,
+                    _ => unreachable!(),
+                };
+                let mut spec = ConfigurationSpec::new(kind);
+                spec.target = target.clone();
                 match spec.materialize(&cfg) {
-                    Ok(mut adapted)=>{adapted.type_options=Some(spec);self.process_test_cfg(adapted)},
-                    Err(error)=>{self.set_status(error);None},
+                    Ok(mut adapted) => {
+                        adapted.type_options = Some(spec);
+                        self.process_test_cfg(adapted)
+                    }
+                    Err(error) => {
+                        self.set_status(error);
+                        None
+                    }
                 }
             }
         }
@@ -892,7 +961,10 @@ impl IdeApp {
     /// its replacement starts (not in safe mode, with a missing input file,
     /// or when its `$Prompt$` is cancelled).
     pub(super) fn rerun_session(&mut self, id: u64) {
-        if !self.run_panel.authorize_rerun(id){self.bottom=Some(BottomTool::Run);return;}
+        if !self.run_panel.authorize_rerun(id) {
+            self.bottom = Some(BottomTool::Run);
+            return;
+        }
         if self.safe_mode {
             self.set_status(SAFE_MODE);
             return;
@@ -960,7 +1032,9 @@ impl IdeApp {
         let session =
             RunSession::spawn_command(id, name, &spec.program, &spec.args, &spec.cwd, &env);
         if !matches!(session.status, rustpy_run::SessionStatus::Failed(_)) {
-            if let Some(old)=replaces.filter(|id|self.run_panel.can_replace(*id)){self.run_panel.sessions.retain(|s|s.id!=old);}
+            if let Some(old) = replaces.filter(|id| self.run_panel.can_replace(*id)) {
+                self.run_panel.sessions.retain(|s| s.id != old);
+            }
         }
         self.run_panel
             .launcher
@@ -1002,7 +1076,10 @@ impl IdeApp {
     fn stop_items(&mut self, items: Vec<StopItem>) {
         for item in items {
             match item {
-                StopItem::Session(id,_)=>{self.run_panel.request_stop(id);self.bottom=Some(BottomTool::Run);}
+                StopItem::Session(id, _) => {
+                    self.run_panel.request_stop(id);
+                    self.bottom = Some(BottomTool::Run);
+                }
                 StopItem::Debug(_) => {
                     if let Some(d) = &mut self.debug {
                         d.stop();
@@ -1431,9 +1508,10 @@ mod rerun_tests {
 
     /// An IDE window on the project `root`, without interpreter discovery or Git.
     fn app_with_project(root: &Path) -> IdeApp {
-        let mut settings=Settings::default();settings.run_console.confirm_rerun=false;
-        let mut app=IdeApp::new(settings,None);
-        app.run_panel.settings.confirm_rerun=false;
+        let mut settings = Settings::default();
+        settings.run_console.confirm_rerun = false;
+        let mut app = IdeApp::new(settings, None);
+        app.run_panel.settings.confirm_rerun = false;
         app.project = Some(Project {
             root: root.to_path_buf(),
             tree: ProjectTree::new(root.to_path_buf()),

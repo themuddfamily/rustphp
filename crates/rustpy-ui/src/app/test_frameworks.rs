@@ -2,17 +2,23 @@
 use super::*;
 use rustpy_test::{Framework, TestRunOptions};
 impl IdeApp {
-    pub(super) fn test_generation_settings(&mut self,ui:&mut egui::Ui){
-        let settings=&mut self.settings.python_testing;
-        ui.label("Additional pytest arguments");ui.text_edit_singleline(&mut settings.pytest_arguments);
-        ui.label("New test file naming pattern ({module})");ui.text_edit_singleline(&mut settings.test_file_pattern);
-        ui.label("New test class name");ui.text_edit_singleline(&mut settings.test_class_name);
-        ui.label("New test method prefix");ui.text_edit_singleline(&mut settings.test_method_prefix);
-        ui.checkbox(&mut settings.setup,"Generate setup method");ui.checkbox(&mut settings.teardown,"Generate teardown method");
+    pub(super) fn test_generation_settings(&mut self, ui: &mut egui::Ui) {
+        let settings = &mut self.settings.python_testing;
+        ui.label("Additional pytest arguments");
+        ui.text_edit_singleline(&mut settings.pytest_arguments);
+        ui.label("New test file naming pattern ({module})");
+        ui.text_edit_singleline(&mut settings.test_file_pattern);
+        ui.label("New test class name");
+        ui.text_edit_singleline(&mut settings.test_class_name);
+        ui.label("New test method prefix");
+        ui.text_edit_singleline(&mut settings.test_method_prefix);
+        ui.checkbox(&mut settings.setup, "Generate setup method");
+        ui.checkbox(&mut settings.teardown, "Generate teardown method");
     }
     pub(super) fn preferred_test_framework(&self, root: &Path) -> Option<Framework> {
         let _ = root;
-        Framework::from_key(&self.settings.python_testing.runner)
+        Framework::from_key(&self.settings.testing.default_runner)
+            .or_else(|| Framework::from_key(&self.settings.python_testing.runner))
     }
     pub(super) fn process_test_preferences(
         &self,
@@ -21,6 +27,7 @@ impl IdeApp {
     ) -> RunConfig {
         let mut arguments = RunConfig::split_args(&configuration.parameters);
         let mut options = TestRunOptions {
+            inherit_environment: configuration.workflow.inherit_environment,
             env: configuration
                 .env
                 .iter()
@@ -28,6 +35,15 @@ impl IdeApp {
                 .collect(),
             ..Default::default()
         };
+        let targets = match &configuration.kind {
+            RunConfigKind::Unittest { target } | RunConfigKind::Pytest { target, .. }
+                if !target.is_empty() =>
+            {
+                vec![target.clone()]
+            }
+            _ => Vec::new(),
+        };
+        self.configure_test_tools(framework, &targets, &mut arguments, &mut options);
         self.apply_test_preferences(framework, &mut arguments, &mut options);
         configuration.parameters = crate::run_anything::quote_args(&arguments);
         configuration.env = options.env.into_iter().collect();
@@ -54,13 +70,6 @@ impl IdeApp {
                     .env
                     .push(("RUSTPY_PYTEST_PATH".into(), preferences.pytest_path.clone()));
             }
-        } else if framework == Framework::Unittest
-            && !args.iter().any(|value| {
-                value == "-p" || value == "--pattern" || value.starts_with("--pattern=")
-            })
-            && !preferences.unittest_pattern.trim().is_empty()
-        {
-            args.extend(["-p".into(), preferences.unittest_pattern.clone()]);
         }
     }
 }
