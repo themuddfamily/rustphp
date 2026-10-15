@@ -4,7 +4,7 @@
 #   /usr/bin/rustpy
 #   /usr/share/applications/rustpy.desktop
 #   /usr/share/icons/hicolor/scalable/apps/rustpy.svg
-# Depends: libgtk-3-0 | libxkbcommon0, plus what dpkg-shlibdeps finds ($auto).
+# Depends: libgtk-3-0 | libxkbcommon0 and libodbc2, plus dpkg-shlibdeps ($auto).
 #
 # Usage: packaging/linux/build-deb.sh [cargo-deb options...]
 #   e.g. --no-build (package the existing target/release/rustpy),
@@ -15,6 +15,7 @@
 #
 # Requires cargo-deb (installed with `cargo install cargo-deb --locked` when missing)
 # and dpkg-dev, whose dpkg-shlibdeps computes the $auto library dependencies.
+# Source builds also need unixodbc-dev; libodbc2 supplies the installed runtime.
 # Output: target/debian/rustpy_<version>-1_<arch>.deb (the path is printed at the end).
 set -euo pipefail
 

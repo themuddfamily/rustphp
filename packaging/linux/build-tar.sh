@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Archive layout is the updater contract: rustpy is a top-level regular executable.
+# Libraries are not bundled. The host must provide libodbc.so.2 (Debian/Ubuntu
+# libodbc2) for the mandatory database backend; builds require unixodbc-dev.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"

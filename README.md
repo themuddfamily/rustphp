@@ -61,9 +61,15 @@ Requirements: Rust 1.85 or newer, a C toolchain (for libgit2 and SQLite), and Py
 running and analysing code. On Debian/Ubuntu:
 
 ```bash
-sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-dev libgtk-3-dev
+sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-dev libgtk-3-dev unixodbc-dev
 cargo run --release -- /path/to/python/project
 ```
+
+The database backend links unixODBC even when using SQLite or building without
+`native-web-preview`. Debian/Ubuntu builds need `unixodbc-dev` for the linker
+library (`libodbc.so`); running a prebuilt binary needs `libodbc2`
+(`libodbc.so.2`). Installing only the runtime package does not satisfy linking.
+Database-specific ODBC drivers are separate requirements for ODBC connections.
 
 Useful command-line options: `--open-file <file>` opens a file, `--verbose` enables debug
 logging, and `--welcome` starts on the welcome screen. Settings, logs and per-project files are

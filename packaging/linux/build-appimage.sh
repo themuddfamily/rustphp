@@ -22,6 +22,9 @@
 #
 # No libraries are bundled: the AppImage needs a glibc at least as new as the build
 # machine's and the host's X11/Wayland, xkbcommon and EGL/GL libraries (loaded at run time).
+# The mandatory database backend also needs the host unixODBC driver manager
+# (libodbc.so.2; Debian/Ubuntu libodbc2), even without native-web-preview.
+# Building requires unixodbc-dev, not just the installed runtime package.
 # The default native-web-preview feature additionally requires GTK3 and
 # WebKitGTK 4.1 on the host; set RUSTPY_RELEASE_FEATURES='' for a build without it.
 set -euo pipefail

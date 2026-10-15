@@ -36,9 +36,11 @@ Every script prints its usage with `--help` (`Get-Help packaging\windows\build.p
 
 ## What the binary needs at run time
 
-`rustpy` links only against `libc`, `libm`, `libgcc_s` and `libz` (see `readelf -d`) and needs
-a glibc at least as new as the build machine's (2.39 when built on Ubuntu 24.04), so build
-Linux packages on the oldest distribution you want to support. The windowing libraries are
+`rustpy` links unixODBC (`libodbc.so.2`) as well as its C/runtime libraries.
+Other linked dependencies depend on the enabled features; inspect the candidate
+binary's dynamic dependencies before packaging. It needs a glibc at least as new
+as the build machine's (2.39 when built on Ubuntu 24.04), so build Linux packages on
+the oldest distribution you want to support. The windowing libraries are
 opened at run time by winit and glutin: `libxkbcommon.so.0`; on X11 `libxkbcommon-x11.so.0`,
 `libX11`, `libX11-xcb`, `libxcb`, `libXcursor`, `libXi` and `libXrender`; on Wayland
 `libwayland-client` and `libwayland-egl`; and `libEGL` or `libGL`. Desktop systems have them
@@ -52,8 +54,24 @@ AppImage and `install.sh`, which keeps symbol names for backtraces, and cargo-de
 ## Linux
 
 You need a Rust toolchain at least as new as `rust-version` in `Cargo.toml`, the development
-headers CI installs (`libxkbcommon-dev libwayland-dev libgtk-3-dev`), `dpkg-dev` for the
+headers (`libxkbcommon-dev libwayland-dev libgtk-3-dev unixodbc-dev`), `dpkg-dev` for the
 `.deb`, and `curl` or `wget` to download appimagetool.
+
+The mandatory database backend links unixODBC independently of
+`native-web-preview`. On Debian/Ubuntu, `unixodbc-dev` supplies the build-time
+headers and unversioned `libodbc.so` linker library; prebuilt executables require
+`libodbc2`, which supplies `libodbc.so.2`. The runtime package alone cannot fix
+`cannot find -lodbc`. On RPM-based systems the corresponding development package
+is `unixODBC-devel`, and the installed runtime must provide `libodbc.so.2`.
+Database-specific ODBC drivers are not included by installing the driver manager.
+
+AppImage, tar archives and checkout/user-prefix installs do not bundle unixODBC;
+install the host runtime before launching them (Debian/Ubuntu: `libodbc2`). The
+Snap recipe explicitly builds against `unixodbc-dev` and stages `libodbc2`.
+A Flatpak build needs unixODBC development files in its SDK/build modules and the
+matching runtime in the application/runtime; the current SDK/runtime contents
+have not been verified here. Do not assume host libraries are visible in that
+sandbox or claim its ODBC dependency has been validated.
 
 ### AppImage
 
@@ -90,8 +108,10 @@ of `crates/rustpy/Cargo.toml` defines the package:
 - files: `/usr/bin/rustpy`, `/usr/share/applications/rustpy.desktop` and
   `/usr/share/icons/hicolor/scalable/apps/rustpy.svg`, plus the generated
   `/usr/share/doc/rustpy/copyright`;
-- `Depends: $auto, libgtk-3-0 | libxkbcommon0`, where `dpkg-shlibdeps` turns `$auto` into
-  `libc6 (>= <glibc of the build machine>)` and `zlib1g`;
+- `Depends: $auto, libgtk-3-0 | libxkbcommon0, libodbc2`; `dpkg-shlibdeps`
+  derives linked-library requirements such as `libc6`, `zlib1g` and unixODBC.
+  The explicit ODBC runtime dependency must remain even when automatic discovery
+  is unavailable; development headers belong on the build machine;
 - `Recommends: python3, libxkbcommon-x11-0, libegl1 | libgl1`;
 - section `devel`. The maintainer address is a placeholder; replace it before publishing.
 

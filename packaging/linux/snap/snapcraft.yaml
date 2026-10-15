@@ -40,10 +40,15 @@ parts:
     build-packages:
       - pkg-config
       - zlib1g-dev
+      - unixodbc-dev
       - libgtk-3-dev
       - libwebkit2gtk-4.1-dev
       - libxkbcommon-dev
       - libwayland-dev
+    # The database backend always links libodbc.so.2; development files alone
+    # do not provide an installed application's runtime dependency.
+    stage-packages:
+      - libodbc2
     override-pull: |
       craftctl default
       version="$(awk -F'"' '/^\[/ { s = $0 } s == "[workspace.package]" && $1 ~ /^version *= *$/ { print $2; exit }' Cargo.toml)"

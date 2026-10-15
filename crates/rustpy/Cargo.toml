@@ -36,9 +36,10 @@ language intelligence (completion, navigation, inspections, refactorings), \
 run/debug/test tool windows, Git integration, a terminal and a Python console."""
 section = "devel"
 priority = "optional"
-# $auto: the linked libraries (libc6, zlib1g) via dpkg-shlibdeps. The windowing libraries
+# $auto: linked libraries via dpkg-shlibdeps. unixODBC is also explicit so a missing
+# automatic dependency scan cannot omit its mandatory runtime. The windowing libraries
 # are loaded at run time (xkbcommon, X11/xcb, Wayland, EGL/GL), so they are listed by hand.
-depends = "$auto, libgtk-3-0 | libxkbcommon0"
+depends = "$auto, libgtk-3-0 | libxkbcommon0, libodbc2"
 recommends = "python3, libxkbcommon-x11-0, libegl1 | libgl1"
 assets = [
     ["target/release/rustpy", "usr/bin/", "755"],
@@ -68,6 +69,7 @@ assets = [
 # loaded at run time, so they are listed by shared-library name (Fedora, openSUSE, RHEL).
 [package.metadata.generate-rpm.requires]
 "libxkbcommon.so.0()(64bit)" = "*"
+"libodbc.so.2()(64bit)" = "*"
 
 [package.metadata.generate-rpm.recommends]
 python3 = "*"

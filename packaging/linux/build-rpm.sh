@@ -7,7 +7,8 @@
 #   /usr/share/icons/hicolor/scalable/apps/rustpy.svg
 #   /usr/share/metainfo/dev.rustpy.RustPy.metainfo.xml
 #   /usr/share/mime/packages/rustpy.xml
-# Requires: libxkbcommon.so.0 plus the linked libraries (found automatically);
+# Requires: libxkbcommon.so.0, libodbc.so.2 and other linked libraries.
+# Source builds need unixODBC-devel; the runtime must provide libodbc.so.2.
 # Recommends: python3, libxkbcommon-x11, libEGL or libGL.
 #
 # Usage: packaging/linux/build-rpm.sh [--no-build] [--no-strip] [--target TRIPLE] [--out DIR]
