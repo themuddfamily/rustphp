@@ -2,6 +2,13 @@
 use crate::GitRepo;
 use anyhow::{bail, Context};
 use std::path::{Component, Path};
+/// One patch-conflict input: path, base, current contents, patched contents.
+pub type PatchMergeInput = (
+    std::path::PathBuf,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 impl GitRepo {
     pub fn workspace_layers(&self) -> anyhow::Result<Vec<crate::StatusEntry>> {
         let mut result = Vec::new();
@@ -81,14 +88,7 @@ impl GitRepo {
         &self,
         base: &str,
         text: &str,
-    ) -> anyhow::Result<
-        Vec<(
-            std::path::PathBuf,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        )>,
-    > {
+    ) -> anyhow::Result<Vec<PatchMergeInput>> {
         let tree = self.repo.revparse_single(base)?.peel_to_tree()?;
         let diff = git2::Diff::from_buffer(text.as_bytes())?;
         self.workspace_validate_patch(&diff)?;

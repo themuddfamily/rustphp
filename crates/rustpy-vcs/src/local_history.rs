@@ -166,7 +166,22 @@ fn store(
     label: &str,
     deleted: bool,
 ) -> bool {
-    store_with_policy(base, root, path, text, label, deleted, false, &policy())
+    store_with_policy(
+        base,
+        root,
+        path,
+        text,
+        label,
+        SnapshotMode {
+            deleted,
+            force: false,
+        },
+        &policy(),
+    )
+}
+struct SnapshotMode {
+    deleted: bool,
+    force: bool,
 }
 fn store_with_policy(
     base: &Path,
@@ -174,8 +189,7 @@ fn store_with_policy(
     path: &Path,
     text: &str,
     label: &str,
-    deleted: bool,
-    force: bool,
+    mode: SnapshotMode,
     policy: &rustpy_settings::local_history::LocalHistorySettings,
 ) -> bool {
     if !policy.enabled || text.len() as u64 > MAX_FILE_BYTES {
@@ -197,12 +211,12 @@ fn store_with_policy(
     // Written every time: it records the path (for folder history) and a pending delete.
     let meta = Meta {
         path: path.to_path_buf(),
-        deleted,
+        deleted: mode.deleted,
     };
     if let Ok(json) = serde_json::to_string(&meta) {
         let _ = std::fs::write(dir.join("meta.json"), json);
     }
-    if unchanged && !force {
+    if unchanged && !mode.force {
         return false;
     }
     let safe_label: String = label
@@ -232,7 +246,18 @@ fn store_with_policy(
 
 /// A named checkpoint remains visible even when the text has not changed.
 pub fn label_text(base: &Path, root: Option<&Path>, path: &Path, text: &str, label: &str) -> bool {
-    store_with_policy(base, root, path, text, label, false, true, &policy())
+    store_with_policy(
+        base,
+        root,
+        path,
+        text,
+        label,
+        SnapshotMode {
+            deleted: false,
+            force: true,
+        },
+        &policy(),
+    )
 }
 
 /// Snapshots the current disk content of `paths`, descending into directories

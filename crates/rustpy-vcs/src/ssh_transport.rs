@@ -502,13 +502,16 @@ fn update_submodules(
     }
     Ok(())
 }
+struct FetchPolicy {
+    depth: i32,
+    prune: bool,
+    tags: bool,
+}
 fn fetch(
     repo: &Repository,
     remote: &str,
     specs: &[String],
-    depth: i32,
-    prune: bool,
-    tags: bool,
+    policy: FetchPolicy,
     env: &GitEnv,
     cancel: &AtomicBool,
     tx: &Sender<crate::job::Chunk>,
@@ -523,11 +526,11 @@ fn fetch(
     let mut options = FetchOptions::new();
     options
         .remote_callbacks(callbacks(Some(repo), endpoint, env, cancel, tx))
-        .depth(depth);
-    if prune {
+        .depth(policy.depth);
+    if policy.prune {
         options.prune(git2::FetchPrune::On);
     }
-    if tags {
+    if policy.tags {
         options.download_tags(git2::AutotagOption::All);
     }
     if let Some(header) = crate::policy::github_header(&url) {
@@ -585,7 +588,15 @@ fn execute(
             tags,
         } => {
             for remote in remotes {
-                fetch(&repo, &remote, &specs, depth, prune, tags, env, cancel, tx)?;
+                fetch(
+                    &repo,
+                    &remote,
+                    &specs,
+                    FetchPolicy { depth, prune, tags },
+                    env,
+                    cancel,
+                    tx,
+                )?;
             }
         }
         NetworkPlan::Pull {
@@ -594,7 +605,19 @@ fn execute(
             rebase,
             autostash,
         } => {
-            fetch(&repo, &remote, &[], 0, true, false, env, cancel, tx)?;
+            fetch(
+                &repo,
+                &remote,
+                &[],
+                FetchPolicy {
+                    depth: 0,
+                    prune: true,
+                    tags: false,
+                },
+                env,
+                cancel,
+                tx,
+            )?;
             cancelled(cancel)?;
             let handle = crate::GitRepo::discover(root)
                 .ok_or_else(|| anyhow::anyhow!("Repository disappeared"))?;

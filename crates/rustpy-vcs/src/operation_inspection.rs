@@ -1,6 +1,6 @@
 //! Read-only history inspections never block the UI or publish cancelled results.
 use crate::{
-    operations_workspace::{HistoryRevision, RevisionEntry},
+    operations_workspace::{HistoryControl, HistoryRevision, RevisionEntry},
     BlameLine, FileDiff, GitRepo,
 };
 use std::{
@@ -81,7 +81,15 @@ impl Inspection {
                             )
                         } else {
                             Result::History(repo.file_history_cancellable(
-                                &path, &revision, follow, 1000, all, &stopped, &visited,
+                                &path,
+                                &revision,
+                                follow,
+                                1000,
+                                all,
+                                HistoryControl {
+                                    cancel: &stopped,
+                                    progress: &visited,
+                                },
                             )?)
                         }
                     }

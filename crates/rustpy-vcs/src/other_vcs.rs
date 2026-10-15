@@ -286,18 +286,10 @@ pub struct Arguments {
     pub force: bool,
     pub dry_run: bool,
 }
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Credentials {
     pub username: String,
     pub password: String,
-}
-impl Default for Credentials {
-    fn default() -> Self {
-        Self {
-            username: String::new(),
-            password: String::new(),
-        }
-    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {

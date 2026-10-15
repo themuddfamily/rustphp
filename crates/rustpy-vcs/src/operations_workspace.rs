@@ -3,6 +3,12 @@ use crate::{BlameLine, CommitInfo, FileDiff, GitRepo};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Borrowed controls from the captured read-only history request.
+pub struct HistoryControl<'a> {
+    pub cancel: &'a std::sync::atomic::AtomicBool,
+    pub progress: &'a std::sync::atomic::AtomicUsize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pull {
     pub remote: String,
@@ -676,8 +682,10 @@ impl GitRepo {
             follow_renames,
             limit,
             all_branches,
-            &std::sync::atomic::AtomicBool::new(false),
-            &std::sync::atomic::AtomicUsize::new(0),
+            HistoryControl {
+                cancel: &std::sync::atomic::AtomicBool::new(false),
+                progress: &std::sync::atomic::AtomicUsize::new(0),
+            },
         )
     }
     pub fn file_history_cancellable(
@@ -687,9 +695,9 @@ impl GitRepo {
         follow_renames: bool,
         limit: usize,
         all_branches: bool,
-        cancel: &std::sync::atomic::AtomicBool,
-        progress: &std::sync::atomic::AtomicUsize,
+        control: HistoryControl<'_>,
     ) -> anyhow::Result<Vec<HistoryRevision>> {
+        let HistoryControl { cancel, progress } = control;
         let mut path = self.operation_relative(path)?;
         let mut walk = self.repo.revwalk()?;
         walk.push(self.repo.revparse_single(revision)?.peel_to_commit()?.id())?;
