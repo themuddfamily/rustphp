@@ -2,6 +2,7 @@
 use super::*;
 use rustpy_text::DocumentId;
 use std::collections::{HashMap, HashSet};
+mod definition_requests;
 mod import_dialog;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -29,6 +30,7 @@ enum Action {
     RunInspection(String),
     DisableIntention(String),
     Import(rustpy_analysis::intentions::import_actions::ImportRequest),
+    Definition(rustpy_analysis::intentions::definition_actions::RequestAction),
 }
 #[derive(Clone)]
 struct Owner {
@@ -120,6 +122,20 @@ impl IdeApp {
             })
             .collect();
         if let Some((db, file)) = self.analysis_file(i) {
+            for (title, request) in
+                rustpy_analysis::intentions::definition_actions::ui_requests(&db, &file, caret)
+            {
+                if !self.settings.disabled_intentions.contains(&title) {
+                    rows.push((
+                        QuickFix {
+                            title,
+                            edits: Vec::new(),
+                        },
+                        Group::Intentions,
+                        Some(Action::Definition(request)),
+                    ));
+                }
+            }
             for (title, request) in
                 rustpy_analysis::intentions::import_actions::requests(&db, &file, caret)
             {
@@ -226,6 +242,7 @@ impl IdeApp {
         }
         match action {
             Action::Import(request) => self.begin_import_request(request),
+            Action::Definition(request) => self.apply_definition_request(request),
             Action::DisableInspection(code) => {
                 if !self
                     .settings

@@ -34,6 +34,7 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> String {
 }
 
 pub mod control_flow_actions;
+pub mod definition_actions;
 pub mod import_actions;
 pub mod string_actions;
 
@@ -71,6 +72,7 @@ pub fn intentions_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> V
     out.extend(import_actions::at(db, file, offset));
     out.extend(string_actions::at(db, file, offset));
     out.extend(control_flow_actions::at(db, file, offset));
+    out.extend(definition_actions::at(db, file, offset));
     out
 }
 
