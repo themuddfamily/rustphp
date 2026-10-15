@@ -34,6 +34,10 @@ SOURCES = [
      'crates/rustpy-ui/assets/fonts/OFL-NotoEmoji.txt'),
     ('Spelling vocabulary provenance and notice',
      'crates/rustpy-spell/NOTICE.md'),
+    ('Solarized palette license',
+     'crates/rustpy-plugins/examples/solarized-theme/LICENSE.solarized'),
+    ('Solarized palette provenance notice',
+     'crates/rustpy-plugins/examples/solarized-theme/NOTICE.solarized'),
 ]
 HEADER = """RustPy — bundled third-party resource notices
 ============================================

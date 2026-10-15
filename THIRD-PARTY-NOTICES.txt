@@ -1200,3 +1200,52 @@ typeshed standard-library stubs bundled with `rustpy-semantic`
 so that names such as `argv`, `abspath` or `getcwd` are not reported as
 typos. typeshed is licensed under the Apache License, Version 2.0; the full
 license text is in `crates/rustpy-semantic/typeshed/LICENSE`.
+
+
+Solarized palette license
+Source: crates/rustpy-plugins/examples/solarized-theme/LICENSE.solarized
+------------------------------------------------------------------------
+Copyright (c) 2011 Ethan Schoonover
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+
+Solarized palette provenance notice
+Source: crates/rustpy-plugins/examples/solarized-theme/NOTICE.solarized
+------------------------------------------------------------------------
+Solarized palette notice
+
+The Solarized palette is by Ethan Schoonover, copyright (c) 2011,
+and is provided under the MIT license reproduced in LICENSE.solarized.
+
+Upstream project: https://github.com/altercation/solarized
+Author's project page: https://ethanschoonover.com/solarized/
+Upstream revision observed on 2026-10-15:
+62f656a02f93c5190a8753159e34b385588d5ff3
+Pinned license source:
+https://raw.githubusercontent.com/altercation/solarized/62f656a02f93c5190a8753159e34b385588d5ff3/LICENSE
+SHA-256 of the exact LICENSE.solarized bytes:
+494aefdabf86acce06bd63001ad8aedad4ee38da23509d3f917d95aa3368b9a6
+
+This RustPy example adapts the Solarized palette to RustPy's editor scheme
+format and includes RustPy Python live templates. The revision above pins
+the license checked for this notice; it does not establish the revision or
+source file used for the historical palette import. That import provenance
+is not recorded here. The palette has not been changed by this notice update.
