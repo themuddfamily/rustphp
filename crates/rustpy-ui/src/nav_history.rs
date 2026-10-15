@@ -14,12 +14,22 @@
 
 use std::path::{Path, PathBuf};
 
+/// The visible tool-window selection and dimensions at a navigation place.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NavContext {
+    /// Serialized existing ToolWindowLayout (including floating/maximized state).
+    pub layout: String,
+    /// Selection/visibility identity; resizing panels is not another navigation jump.
+    pub identity: String,
+}
+
 /// A place in a file: 0-based line and character column.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NavPoint {
     pub path: PathBuf,
     pub line: usize,
     pub col: usize,
+    pub context: Option<NavContext>,
 }
 
 impl NavPoint {
@@ -28,7 +38,12 @@ impl NavPoint {
             path: path.into(),
             line,
             col,
+            context: None,
         }
+    }
+
+    pub fn same_place(&self, other: &Self) -> bool {
+        self.same_line(other) && self.context.as_ref().map(|context|&context.identity) == other.context.as_ref().map(|context|&context.identity)
     }
 
     /// Same file and line (the column does not make a different place).
@@ -79,7 +94,7 @@ impl NavHistory {
             } else if version != doc_version {
                 // Typing, undo or a refactoring moved the caret: an edit, not navigation.
                 self.note_edit(at.clone());
-            } else if prev.line.abs_diff(at.line) >= self.jump_lines.max(1) {
+            } else if prev.context.as_ref().map(|context|&context.identity) != at.context.as_ref().map(|context|&context.identity) || prev.line.abs_diff(at.line) >= self.jump_lines.max(1) {
                 self.record(prev);
             }
         }
@@ -111,7 +126,7 @@ impl NavHistory {
     }
 
     fn push_back(&mut self, p: NavPoint) {
-        if self.back.last().is_some_and(|l| l.same_line(&p)) {
+        if self.back.last().is_some_and(|l| l.same_place(&p)) {
             self.back.pop();
         }
         self.back.push(p);
@@ -128,12 +143,12 @@ impl NavHistory {
         valid: impl Fn(&NavPoint) -> bool,
     ) -> Option<NavPoint> {
         while let Some(p) = self.back.pop() {
-            if !valid(&p) || current.as_ref().is_some_and(|c| c.same_line(&p)) {
+            if !valid(&p) || current.as_ref().is_some_and(|c| c.same_place(&p)) {
                 continue;
             }
             if let Some(c) = current {
                 self.visit(c.clone());
-                if !self.forward.last().is_some_and(|f| f.same_line(&c)) {
+                if !self.forward.last().is_some_and(|f| f.same_place(&c)) {
                     self.forward.push(c);
                 }
             }
@@ -150,7 +165,7 @@ impl NavHistory {
         valid: impl Fn(&NavPoint) -> bool,
     ) -> Option<NavPoint> {
         while let Some(p) = self.forward.pop() {
-            if !valid(&p) || current.as_ref().is_some_and(|c| c.same_line(&p)) {
+            if !valid(&p) || current.as_ref().is_some_and(|c| c.same_place(&p)) {
                 continue;
             }
             if let Some(c) = current {
@@ -437,5 +452,24 @@ mod tests {
             h.changed_places(),
             vec![p("a.py", 12), p("b.py", 1), p("a.py", 100)]
         );
+    }
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+    #[test]
+    fn tool_state_changes_are_places_but_size_changes_do_not_create_jumps() {
+        let mut history=NavHistory::default();
+        let mut editor=NavPoint::new("/a.py",2,4);
+        editor.context=Some(NavContext {layout:"260px".into(),identity:"Project".into()});
+        history.observe(editor.clone(),1);
+        let mut resized=editor.clone();resized.context.as_mut().unwrap().layout="320px".into();
+        history.observe(resized.clone(),1);assert!(!history.can_go_back());
+        let mut tool=resized.clone();tool.context.as_mut().unwrap().identity="Git".into();
+        history.observe(tool.clone(),1);
+        assert_eq!(history.back(Some(tool.clone()), |_|true),Some(resized));
+        assert_eq!(history.forward(Some(editor), |_|true),Some(tool));
+        assert!(history.changed_places().is_empty());
     }
 }

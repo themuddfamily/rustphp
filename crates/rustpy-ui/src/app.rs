@@ -126,6 +126,7 @@ mod markdown_preview_connected_tests;
 mod menu_tests;
 mod native_skeleton_ui;
 mod navigation;
+mod navigation_history;
 mod navigation_bar;
 #[cfg(test)]
 mod navigation_scroll_tests;
@@ -756,9 +757,6 @@ pub struct IdeApp {
     recent_files: Vec<PathBuf>,
     bookmarks: Vec<Bookmark>,
     bookmark_lists: bookmark_lists_ui::BookmarkListsUi,
-    /// `(path, offset)` of the last text change.
-    last_edit_location: Option<(PathBuf, TextSize)>,
-    last_seen_version: u64,
     /// Per-document anchors for breakpoints, bookmarks and sticky highlights.
     document_markers: document_markers::MarkerState,
     /// Alt+/ hippie completion: (prefix start, candidates, next index, doc version).
@@ -851,8 +849,6 @@ pub struct IdeApp {
     last_user_input: f64,
     /// Bottom tool window shown in its own OS window.
     floating_bottom: bool,
-    /// Line counts per open file as of the last frame (marker shifting).
-    last_line_counts: std::collections::HashMap<PathBuf, usize>,
     bottom_maximized: bool,
     pending_tool: Option<rustpy_settings::ExternalTool>,
     startup_tasks_done: bool,
@@ -1006,8 +1002,6 @@ impl IdeApp {
             recent_files: Vec::new(),
             bookmarks: Vec::new(),
             bookmark_lists: Default::default(),
-            last_edit_location: None,
-            last_seen_version: 0,
             document_markers: Default::default(),
             generate_methods: Default::default(),
             hippie: None,
@@ -1052,7 +1046,6 @@ impl IdeApp {
             detached: None,
             safe_mode: false,
             floating_bottom: false,
-            last_line_counts: std::collections::HashMap::new(),
             bottom_maximized: false,
             pending_tool: None,
             startup_tasks_done: false,
@@ -6789,11 +6782,9 @@ impl IdeApp {
             }
             QuickDefinition => self.quick_definition(),
             HippieCompletion => self.hippie_complete(),
-            LastEditLocation => {
-                if let Some((path, off)) = self.last_edit_location.clone() {
-                    self.navigate_to(&path, TextRange::empty(off));
-                }
-            }
+            LastEditLocation => self.go_to_last_edit_location(),
+            RecentlyChangedFiles => self.open_history_file_list(false),
+            RecentlyEditedFiles => self.open_history_file_list(true),
             RecentFiles => self.open_recent_files_popup(),
             RecentLocations => self.open_recent_locations_popup(),
             ToggleBookmark => self.toggle_bookmark(None),
@@ -7582,7 +7573,7 @@ impl IdeApp {
             });
             ui.menu_button("Navigate", |ui| {
                 ui.checkbox(&mut self.settings.editor.prefer_source_navigation,"Prefer source declarations over stubs");
-                for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToSourceOrStub, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::ShowErrorDescription, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
+                for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToSourceOrStub, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::RecentlyChangedFiles, Action::RecentlyEditedFiles, Action::LastEditLocation, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::ShowErrorDescription, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -12255,52 +12246,6 @@ impl eframe::App for IdeApp {
         }
         if self.fs_dirty_since.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
-        if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
-            let v = tab.state.doc.version();
-            if v != self.last_seen_version {
-                // Navigation history retains its existing coarse line adjustment.
-                // Breakpoints and bookmarks use Document-owned markers above.
-                if let Some(path) = tab.state.path.clone() {
-                    let new_lines = tab.state.doc.line_count();
-                    let old_lines = self
-                        .last_line_counts
-                        .get(&path)
-                        .copied()
-                        .unwrap_or(new_lines);
-                    let delta = new_lines as i64 - old_lines as i64;
-                    if delta != 0 {
-                        let first_edit_line = tab
-                            .state
-                            .doc
-                            .changes_since(self.last_seen_version)
-                            .and_then(|chs| {
-                                chs.iter()
-                                    .flat_map(|e| e.iter())
-                                    .map(|e| e.range.start())
-                                    .min()
-                            })
-                            .map(|off| tab.state.doc.line_of(tab.state.doc.clamp(off)) + 1)
-                            .unwrap_or(1);
-                        self.nav.history.shift_lines(
-                            &path,
-                            first_edit_line.saturating_sub(1),
-                            delta,
-                        );
-                    }
-                    self.last_line_counts.insert(path, new_lines);
-                }
-                self.last_seen_version = v;
-                if tab.has_unsaved_changes() {
-                    if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                        t.preview = false;
-                    }
-                    let tab = &self.tabs[self.active.unwrap()];
-                    if let Some(p) = &tab.state.path {
-                        self.last_edit_location = Some((p.clone(), tab.state.primary().head()));
-                    }
-                }
-            }
         }
         self.observe_navigation();
         self.autoscroll_from_source();

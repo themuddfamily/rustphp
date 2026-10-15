@@ -56,9 +56,10 @@ enum FindTab {
 #[derive(Default)]
 pub(super) struct NavState {
     pub(super) history: NavHistory,
+    pub(super) details: super::navigation_history::HistoryRuntime,
     /// Active file at the last observation (the MRU order changes when it does).
     last_active: Option<PathBuf>,
-    recent_files: RecentFilesPopup,
+    pub(super) recent_files: RecentFilesPopup,
     switcher: SwitcherPopup,
     recent_locations: RecentLocationsPopup,
     /// Rows of the open `ChoiceKind::Nav` popup.
@@ -89,25 +90,30 @@ impl IdeApp {
     // ----- navigation history -------------------------------------------------
 
     /// The active editor's caret as a history place.
-    fn caret_point(&self) -> Option<NavPoint> {
+    pub(super) fn caret_point(&self) -> Option<NavPoint> {
         let tab = self.active.and_then(|i| self.tabs.get(i))?;
         let path = tab.state.path.clone()?;
         let pos = tab.state.primary_position();
-        Some(NavPoint::new(path, pos.line as usize, pos.column as usize))
+        let mut point = NavPoint::new(path, pos.line as usize, pos.column as usize);
+        point.context = Some(self.capture_navigation_context());
+        Some(point)
     }
 
     /// Records the caret before an explicit jump (kept even when it is short).
     pub(super) fn mark_nav_jump(&mut self) {
-        if let Some(p) = self.caret_point() {
-            self.nav.history.mark_jump(p);
-        }
+        let point = self.navigation_point();
+        self.nav.history.mark_jump(point);
     }
 
     /// Per-frame observer of the active editor: feeds the navigation history
     /// and keeps Recent Files in most-recently-used order (tab clicks,
     /// Alt+←/→, the Switcher, … all count).
     pub(super) fn observe_navigation(&mut self) {
+        self.observe_navigation_edits();
+        let context = self.capture_navigation_context();
         let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
+            let mut point = NavPoint::new(PathBuf::new(),0,0); point.context=Some(context);
+            self.nav.history.observe(point,0);
             return;
         };
         let Some(path) = tab.state.path.clone() else {
@@ -120,14 +126,13 @@ impl IdeApp {
             self.record_recent(&path);
             self.everywhere.note_recent(&path);
         }
-        self.nav.history.observe(
-            NavPoint::new(path, pos.line as usize, pos.column as usize),
-            version,
-        );
+        let mut point = NavPoint::new(path, pos.line as usize, pos.column as usize);
+        point.context=Some(context);
+        self.nav.history.observe(point,version);
     }
 
     /// Opens `path` with the caret at 0-based `line` and character `col`.
-    fn open_at(&mut self, path: &Path, line: usize, col: usize) {
+    pub(super) fn open_at(&mut self, path: &Path, line: usize, col: usize) {
         self.open_file(path);
         if let Some(tab) = self
             .active
@@ -147,15 +152,16 @@ impl IdeApp {
 
     /// Back (Ctrl+Alt+←) / Forward (Ctrl+Alt+→).
     pub(super) fn nav_history_step(&mut self, back: bool) {
-        let current = self.caret_point();
-        let valid = |p: &NavPoint| p.path.starts_with("<typeshed>") || p.path.exists();
+        let current = Some(self.navigation_point());
+        let open: Vec<_> = self.tabs.iter().filter_map(|tab|tab.state.path.clone()).collect();
+        let valid = |p: &NavPoint| p.path.as_os_str().is_empty() || p.path.starts_with("<typeshed>") || p.path.exists() || open.contains(&p.path);
         let target = if back {
             self.nav.history.back(current, valid)
         } else {
             self.nav.history.forward(current, valid)
         };
         match target {
-            Some(p) => self.open_at(&p.path, p.line, p.col),
+            Some(p) => self.restore_navigation_point(p),
             None => self.set_status(if back {
                 "No previous location"
             } else {
@@ -178,7 +184,7 @@ impl IdeApp {
         }
     }
 
-    fn file_entry(
+    pub(super) fn file_entry(
         &self,
         path: &Path,
         current: Option<&Path>,
@@ -210,7 +216,7 @@ impl IdeApp {
             .collect()
     }
 
-    fn tool_entries(&self) -> Vec<ToolEntry> {
+    pub(super) fn tool_entries(&self) -> Vec<ToolEntry> {
         TOOL_WINDOWS
             .iter()
             .map(|(label, a)| ToolEntry {
@@ -221,7 +227,7 @@ impl IdeApp {
     }
 
     /// Recent files, most recently used first (the current file on top).
-    fn recent_file_entries(&self) -> Vec<FileEntry> {
+    pub(super) fn recent_file_entries(&self) -> Vec<FileEntry> {
         let current = self
             .active
             .and_then(|i| self.tabs.get(i))
@@ -255,7 +261,8 @@ impl IdeApp {
             self.nav.recent_files.toggle_edited();
             return;
         }
-        let files = self.recent_file_entries();
+        let mut files = self.recent_file_entries();
+        files.truncate(self.settings.navigation_history.recent_limit.clamp(10,100));
         let tools = self.tool_entries();
         self.nav.recent_files.open(files, tools, false);
         self.focus_editor = false;
@@ -359,8 +366,10 @@ impl IdeApp {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let mut point = p.clone();
+        point.line = line;
         Some(PlaceEntry {
-            point: NavPoint::new(p.path.clone(), line, p.col),
+            point,
             title: format!("{name}:{}", line + 1),
             dir: self.relative_dir(&p.path),
             lines: context,
@@ -381,7 +390,7 @@ impl IdeApp {
             .recent_places()
             .into_iter()
             .filter(|p| !current.as_ref().is_some_and(|c| c.same_line(p)))
-            .take(40)
+            .take(self.settings.navigation_history.recent_limit.clamp(10,100))
             .filter_map(|p| self.place_entry(&p, &mut cache))
             .collect();
         let changed: Vec<PlaceEntry> = self
@@ -389,7 +398,7 @@ impl IdeApp {
             .history
             .changed_places()
             .into_iter()
-            .take(40)
+            .take(self.settings.navigation_history.recent_limit.clamp(10,100))
             .filter_map(|p| self.place_entry(&p, &mut cache))
             .collect();
         if recent.is_empty() && changed.is_empty() {
@@ -461,7 +470,7 @@ impl IdeApp {
         for outcome in outcomes {
             match outcome {
                 PopupOutcome::Cancel => self.focus_editor = true,
-                PopupOutcome::File(path) => self.open_file(&path),
+                PopupOutcome::File(path) => { self.mark_nav_jump(); self.open_file(&path); },
                 PopupOutcome::Editor(id) => {
                     // A closed captured editor is never replaced by a different tab at its index.
                     if let Some(i) = self.tabs.iter().position(|t| t.view.id == id) {
@@ -480,7 +489,7 @@ impl IdeApp {
                 }
                 PopupOutcome::Place(p) => {
                     self.mark_nav_jump();
-                    self.open_at(&p.path, p.line, p.col);
+                    self.restore_navigation_point(p);
                 }
             }
         }
