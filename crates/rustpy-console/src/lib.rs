@@ -29,6 +29,8 @@ pub use history::History;
 
 /// The embedded helper script.
 pub const HELPER_SOURCE: &str = include_str!("console_helper.py");
+pub const VALUE_ENGINE_SOURCE: &str = include_str!("console_values.py");
+pub mod debugger;
 /// Prefix of protocol lines on the helper's stdout.
 pub const PROTOCOL_PREFIX: &str = "##rustpy-console## ";
 
@@ -48,7 +50,8 @@ pub struct Completion {
 pub struct VarInfo {
     /// Display name: the variable name, dict key repr, list index or attribute.
     pub name: String,
-    /// Expression that evaluates to this value (pass it to `inspect` to go deeper).
+    /// Expression or opaque value handle (pass it to `inspect` to go deeper).
+    /// Handles expire after execution or assignment; refresh variables then.
     #[serde(default)]
     pub expr: String,
     pub type_name: String,
@@ -60,6 +63,21 @@ pub struct VarInfo {
     pub is_module: bool,
     #[serde(default)]
     pub has_children: bool,
+}
+
+/// A bounded rectangular view; strings preserve target-interpreter reprs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DataPage {
+    pub expression: String,
+    pub kind: String,
+    pub columns: Vec<String>,
+    pub index: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub row_start: usize,
+    pub col_start: usize,
+    pub total_rows: usize,
+    pub total_cols: usize,
+    pub truncated: bool,
 }
 
 /// Events produced by [`ConsoleSession::poll`].
@@ -90,6 +108,41 @@ pub enum ConsoleEvent {
         id: u64,
         name: String,
         items: Vec<VarInfo>,
+        error: Option<String>,
+    },
+    Page {
+        id: u64,
+        name: String,
+        start: usize,
+        total: usize,
+        items: Vec<VarInfo>,
+        error: Option<String>,
+    },
+    ValueSet {
+        id: u64,
+        name: String,
+        error: Option<String>,
+    },
+    Data {
+        id: u64,
+        table: Option<DataPage>,
+        error: Option<String>,
+    },
+    Plot {
+        id: u64,
+        mime: String,
+        data_base64: String,
+    },
+    Configured {
+        id: u64,
+        ipython: bool,
+        plots: bool,
+        error: Option<String>,
+    },
+    Debugger {
+        id: u64,
+        host: String,
+        port: u16,
         error: Option<String>,
     },
     /// The helper started (interpreter version and executable).
@@ -154,6 +207,7 @@ impl ConsoleSession {
         std::fs::create_dir_all(&dir)?;
         let helper_path = dir.join("rustpy_console_helper.py");
         std::fs::write(&helper_path, HELPER_SOURCE)?;
+        std::fs::write(dir.join("console_values.py"), VALUE_ENGINE_SOURCE)?;
 
         let mut cmd = Command::new(&params.interpreter);
         cmd.arg("-u")
@@ -167,11 +221,17 @@ impl ConsoleSession {
         for (k, v) in &params.env {
             cmd.env(k, v);
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x00000200);
+        }
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(e) => {
                 // No session will remove the helper copy.
                 let _ = std::fs::remove_file(&helper_path);
+                let _ = std::fs::remove_file(dir.join("console_values.py"));
                 let _ = std::fs::remove_dir(&dir);
                 anyhow::bail!("cannot start {}: {e}", params.interpreter.display());
             }
@@ -278,8 +338,45 @@ impl ConsoleSession {
         self.request(serde_json::json!({ "op": "inspect", "name": name, "max_items": 200 }))
     }
 
+    pub fn inspect_page(&mut self, name: &str, start: usize, count: usize) -> u64 {
+        self.request(
+            serde_json::json!({"op":"page","name":name,"start":start,"count":count.min(200)}),
+        )
+    }
+    pub fn request_vars_page(&mut self, start: usize, count: usize, include_modules: bool) -> u64 {
+        self.request(serde_json::json!({"op":"vars_page","start":start,"count":count.min(200),"include_modules":include_modules}))
+    }
+    pub fn set_value(&mut self, name: &str, value: &str) -> u64 {
+        self.request(serde_json::json!({"op":"set","name":name,"value":value}))
+    }
+    pub fn request_data(
+        &mut self,
+        name: &str,
+        row_start: usize,
+        row_count: usize,
+        col_start: usize,
+        col_count: usize,
+    ) -> u64 {
+        self.request(serde_json::json!({"op":"data","name":name,"row_start":row_start,"row_count":row_count.min(200),"col_start":col_start,"col_count":col_count.min(50)}))
+    }
+    pub fn use_ipython(&mut self, enabled: bool) -> u64 {
+        self.request(serde_json::json!({"op":"configure","ipython":enabled}))
+    }
+    pub fn set_plot_capture(&mut self, enabled: bool) -> u64 {
+        self.request(serde_json::json!({"op":"configure","plots":enabled}))
+    }
+    pub fn request_debugger(&mut self) -> u64 {
+        self.request(serde_json::json!({"op":"debugger"}))
+    }
+
     /// Sends SIGINT to the helper (raises `KeyboardInterrupt` in running code).
     pub fn interrupt(&mut self) {
+        #[cfg(windows)]
+        if let Some(child) = &self.child {
+            unsafe {
+                GenerateConsoleCtrlEvent(1, child.id());
+            }
+        }
         #[cfg(unix)]
         if let Some(child) = &self.child {
             // SAFETY: plain libc call with our own child's pid.
@@ -362,6 +459,9 @@ impl ConsoleSession {
         }
         self.exited = true;
         let _ = std::fs::remove_file(&self.helper_path);
+        if let Some(dir) = self.helper_path.parent() {
+            let _ = std::fs::remove_file(dir.join("console_values.py"));
+        }
         if let Some(dir) = self.helper_path.parent() {
             let _ = std::fs::remove_dir(dir);
         }
@@ -475,6 +575,44 @@ fn protocol_event(v: &serde_json::Value) -> Option<ConsoleEvent> {
                 error: text("error"),
             })
         }
+        "page" => Some(ConsoleEvent::Page {
+            id,
+            name: text("name").unwrap_or_default(),
+            start: v["start"].as_u64().unwrap_or(0) as usize,
+            total: v["total"].as_u64().unwrap_or(0) as usize,
+            items: serde_json::from_value(v["items"].clone()).unwrap_or_default(),
+            error: text("error"),
+        }),
+        "set" => Some(ConsoleEvent::ValueSet {
+            id,
+            name: text("name").unwrap_or_default(),
+            error: text("error"),
+        }),
+        "data" => Some(ConsoleEvent::Data {
+            id,
+            table: serde_json::from_value(v["table"].clone()).ok(),
+            error: text("error"),
+        }),
+        "plot" => Some(ConsoleEvent::Plot {
+            id,
+            mime: text("mime").unwrap_or_default(),
+            data_base64: text("data_base64").unwrap_or_default(),
+        }),
+        "configured" => Some(ConsoleEvent::Configured {
+            id,
+            ipython: v["ipython"].as_bool().unwrap_or(false),
+            plots: v["plots"].as_bool().unwrap_or(false),
+            error: text("error"),
+        }),
+        "debugger" => Some(ConsoleEvent::Debugger {
+            id,
+            host: text("host").unwrap_or_default(),
+            port: v["port"]
+                .as_u64()
+                .and_then(|port| u16::try_from(port).ok())
+                .unwrap_or(0),
+            error: text("error"),
+        }),
         "ready" => Some(ConsoleEvent::Ready {
             version: text("version").unwrap_or_default(),
             executable: text("executable").unwrap_or_default(),
@@ -543,4 +681,10 @@ mod tests {
         );
         assert!(!dir.exists(), "{} was left behind", dir.display());
     }
+}
+
+#[cfg(windows)]
+#[link(name = "Kernel32")]
+extern "system" {
+    fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
 }

@@ -170,7 +170,7 @@ fn exec_complete_vars_inspect_roundtrip() {
     assert!(b.has_children && b.type_name == "dict");
     assert!(items.iter().any(|v| v.name == "f" && v.is_callable));
 
-    // Inspecting a dict yields its items with evaluable child expressions.
+    // Children use opaque stable handles, including keys without evaluable reprs.
     let id = s.inspect("b");
     let ev = wait_event(
         &mut s,
@@ -186,7 +186,7 @@ fn exec_complete_vars_inspect_roundtrip() {
     assert!(error.is_none());
     let k = items.iter().find(|v| v.name == "'k'").expect("key k");
     assert_eq!(k.type_name, "list");
-    assert_eq!(k.expr, "b['k']");
+    assert!(k.expr.starts_with('@'));
     assert!(k.has_children);
     let id = s.inspect(&k.expr);
     let ev = wait_event(
@@ -400,4 +400,83 @@ fn runfile_runs_scripts_in_the_console_namespace() {
     let (value, _, _, _, _) = wait_result(&mut s, id);
     assert_eq!(value.as_deref(), Some("2"));
     s.stop();
+}
+
+#[test]
+fn lazy_pages_edit_handles_and_rectangular_data_share_namespace() {
+    let Some(py) = python() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = ConsoleSession::start(&py, dir.path(), &[], "").unwrap();
+    let id = session.exec_fragment("items = list(range(1000))\nclass Guard:\n    @property\n    def dangerous(self):\n        raise AssertionError('inspection evaluated property')\nguard = Guard()");
+    assert!(wait_result(&mut session, id).1.is_none());
+    let id = session.inspect_page("items", 400, 3);
+    let event = wait_event(
+        &mut session,
+        |event| matches!(event, ConsoleEvent::Page { id: found, .. } if *found == id),
+    );
+    let handle = match event {
+        ConsoleEvent::Page {
+            start,
+            total,
+            items,
+            error,
+            ..
+        } => {
+            assert_eq!((start, total, items.len()), (400, 1000, 3));
+            assert!(error.is_none());
+            assert_eq!(items[0].value, "400");
+            items[0].expr.clone()
+        }
+        _ => unreachable!(),
+    };
+    let id = session.set_value(&handle, "'changed'");
+    assert!(matches!(
+        wait_event(
+            &mut session,
+            |event| matches!(event, ConsoleEvent::ValueSet { id: found, .. } if *found == id)
+        ),
+        ConsoleEvent::ValueSet { error: None, .. }
+    ));
+    let id = session.exec_fragment("items[400]");
+    assert_eq!(
+        wait_result(&mut session, id).0.as_deref(),
+        Some("'changed'")
+    );
+    let id = session.inspect_page(&handle, 0, 10);
+    assert!(matches!(
+        wait_event(
+            &mut session,
+            |event| matches!(event, ConsoleEvent::Page { id: found, .. } if *found == id)
+        ),
+        ConsoleEvent::Page { error: Some(_), .. }
+    ));
+    let id = session.inspect_page("guard", 0, 200);
+    match wait_event(
+        &mut session,
+        |event| matches!(event, ConsoleEvent::Page { id: found, .. } if *found == id),
+    ) {
+        ConsoleEvent::Page { items, error, .. } => {
+            assert!(error.is_none());
+            assert!(items
+                .iter()
+                .any(|item| item.name == "dangerous" && item.value.contains("descriptor")));
+        }
+        _ => unreachable!(),
+    }
+    let id = session.request_data("items", 399, 3, 0, 1);
+    match wait_event(
+        &mut session,
+        |event| matches!(event, ConsoleEvent::Data { id: found, .. } if *found == id),
+    ) {
+        ConsoleEvent::Data {
+            table: Some(table),
+            error: None,
+            ..
+        } => {
+            assert_eq!(table.total_rows, 1000);
+            assert_eq!(table.rows[1][0], "'changed'");
+            assert!(table.truncated);
+        }
+        event => panic!("unexpected data response {event:?}"),
+    }
 }
