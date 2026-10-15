@@ -268,16 +268,15 @@ impl IdeApp {
             egui::ViewportBuilder::default()
                 .with_title("Terminal — RustPy")
                 .with_inner_size([900.0, 500.0]),
-            |ctx, class| {
-                if ctx.input(|i| i.viewport().close_requested()) {
+            |ui, class| {
+                if ui.input(|i| i.viewport().close_requested()) {
                     reattach = true;
                 }
-                if class == egui::ViewportClass::Embedded {
-                    egui::Window::new("Terminal").show(ctx, |ui| {
-                        self.terminal_panel.ui(ui, &theme, mono.clone(), &cwd, &env)
-                    });
+                if class == egui::ViewportClass::EmbeddedWindow {
+                    // egui already supplies the fallback window's content Ui.
+                    self.terminal_panel.ui(ui, &theme, mono.clone(), &cwd, &env);
                 } else {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
                         self.terminal_panel.ui(ui, &theme, mono.clone(), &cwd, &env)
                     });
                 }

@@ -613,14 +613,7 @@ impl IdeApp {
                 self.run_panel.request_console_focus();
             }
             if let Some(tool) = self.bottom {
-                self.editor_accessibility.pending_tool_focus = Some((
-                    tool,
-                    self.project.as_ref().map(|project| project.root.clone()),
-                    self.active
-                        .and_then(|index| self.tabs.get(index))
-                        .map(|tab| tab.state.doc.identity()),
-                ));
-                self.focus_editor = false;
+                self.queue_tool_controls_focus(tool);
             }
         }
     }

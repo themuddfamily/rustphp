@@ -97,7 +97,7 @@ fn materialize_project_run_config(
 }
 
 impl IdeApp {
-    fn project_root(&self) -> PathBuf {
+    pub(super) fn project_root(&self) -> PathBuf {
         self.project
             .as_ref()
             .map(|p| p.root.clone())
@@ -1679,6 +1679,8 @@ impl IdeApp {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// Every action of the Run menu has its own `handle_action` arm ("Debug…"
     /// used to end in the "is not implemented yet" catch-all).
     #[test]

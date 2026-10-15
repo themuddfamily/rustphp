@@ -874,9 +874,9 @@ impl IdeApp {
                         .unwrap_or_else(|| row["code"].to_string())
                 );
                 Some(if row["severity"].as_i64() == Some(1) {
-                    rustpy_core::Diagnostic::error(range, code, message)
+                    rustpy_core::Diagnostic::error(range, &code, message)
                 } else {
-                    rustpy_core::Diagnostic::warning(range, code, message)
+                    rustpy_core::Diagnostic::warning(range, &code, message)
                 })
             })
             .collect();

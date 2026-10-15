@@ -250,9 +250,7 @@ impl IdeApp {
         if !admitted {
             self.plugin_runtime.script.consent = false;
             self.plugin_runtime.script.consent_scope = None;
-            if self.plugin_runtime.entries.remove("ide-script").is_some() {
-                self.publish_plugin_diagnostics();
-            }
+            self.remove_script_results();
         }
         let Some(pending) = self.plugin_runtime.script.pending.as_mut() else {
             return;
@@ -298,13 +296,13 @@ impl IdeApp {
         }
         egui::Window::new("IDE Scripting Console").open(&mut open).default_width(700.).show(ctx,|ui|{
             ui.colored_label(self.theme.warning,"Python scripts run with your OS permissions. They are supervised and cancellable, not sandboxed. WASM plugins use the separate isolated host.");
-            ui.horizontal(|ui|{ui.label("Python executable (empty: selected SDK)");if ui.text_edit_singleline(&mut self.settings.plugins.scripting_interpreter).changed(){self.plugin_runtime.script.consent=false;self.stop_all_plugin_scripts();self.plugin_runtime.entries.remove("ide-script");let _=self.settings.save();}});
-            if ui.add(egui::TextEdit::multiline(&mut self.plugin_runtime.script.source).code_editor().desired_rows(14)).changed(){self.plugin_runtime.script.consent=false;self.stop_all_plugin_scripts();self.plugin_runtime.entries.remove("ide-script");}
+            ui.horizontal(|ui|{ui.label("Python executable (empty: selected SDK)");if ui.text_edit_singleline(&mut self.settings.plugins.scripting_interpreter).changed(){self.plugin_runtime.script.consent=false;self.stop_all_plugin_scripts();self.remove_script_results();let _=self.settings.save();}});
+            if ui.add(egui::TextEdit::multiline(&mut self.plugin_runtime.script.source).code_editor().desired_rows(14)).changed(){self.plugin_runtime.script.consent=false;self.stop_all_plugin_scripts();self.remove_script_results();}
             ui.label("API: ide.document (path/source/version/offset), ide.notify(text), ide.replace(start,end,text), ide.inspect(...), ide.complete(...), ide.register_action(id,title), ide.tool_window(id,title,text,actions). Offsets are UTF-8 bytes. Action callbacks rerun this script with ide.event / ide.action.");
             let mut authorized = self.script_authorized();
             if ui.checkbox(&mut authorized,"I authorize this script to run with my OS permissions").changed() {
                 self.stop_all_plugin_scripts();
-                self.plugin_runtime.entries.remove("ide-script");
+                self.remove_script_results();
                 if authorized && !self.project_safe_mode() {
                     self.plugin_runtime.script.consent_scope = self.script_authority();
                     self.plugin_runtime.script.consent = self.plugin_runtime.script.consent_scope.is_some();
