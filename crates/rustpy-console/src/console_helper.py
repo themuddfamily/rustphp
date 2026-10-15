@@ -19,6 +19,7 @@ Speaks a JSON-lines protocol with the IDE:
 Only the standard library is used so the helper works with any interpreter.
 """
 
+import ast
 import builtins
 import codeop
 import io
@@ -33,6 +34,7 @@ import traceback
 import types
 import base64
 from console_values import Values, execute, safe_repr
+from rustpy_scientific_table import scientific_table as _scientific_table
 
 PREFIX = "##rustpy-console## "
 _OUT = sys.__stdout__
@@ -104,7 +106,7 @@ STDERR = StreamWriter("stderr")
 MAIN_MODULE = types.ModuleType("__main__")
 NAMESPACE = MAIN_MODULE.__dict__
 NAMESPACE.update({"__doc__": None, "__builtins__": builtins})
-VALUES = Values(NAMESPACE)
+VALUES = Values(NAMESPACE, scientific_table=_scientific_table)
 IPYTHON = None
 CAPTURE_PLOTS = os.environ.get("RUSTPY_SCIENTIFIC_CAPTURE") == "1"
 if CAPTURE_PLOTS:
@@ -130,6 +132,14 @@ def _strip_helper_frames(te, seen):
 def format_traceback(skip_helper=True):
     etype, value, tb = sys.exc_info()
     if skip_helper:
+        # A fragment is parsed by ast.parse, unlike typed-input codeop. Only
+        # compiler-owned SyntaxError traces are presentation-free; a user-raised
+        # SyntaxError or one from compile() inside user code keeps its frames.
+        compiler_files = (_HELPER_FILE, _VALUE_FILE, ast.__file__, codeop.__file__)
+        if isinstance(value, SyntaxError) and all(
+            frame.filename in compiler_files for frame in traceback.extract_tb(tb)
+        ):
+            return "".join(traceback.format_exception_only(etype, value))
         # Drop frames that belong to this helper (the exec/eval/runfile call sites).
         try:
             te = traceback.TracebackException(etype, value, tb)

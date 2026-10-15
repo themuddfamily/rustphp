@@ -32,8 +32,11 @@ def summary(value):
 
 
 class Values:
-    def __init__(self, namespace):
+    def __init__(self, namespace, scientific_table=None):
         self.namespace = namespace
+        # The console injects its installed adapter before replacing the helper
+        # import path with the project. Keep it outside the user's namespace.
+        self.scientific_table = scientific_table
         self.generation = 0
         self.handles = collections.OrderedDict()
         self.sequence = 0
@@ -136,7 +139,9 @@ class Values:
         self.changed()
 
     def data(self, expression, row_start=0, row_count=100, col_start=0, col_count=20, options=None):
-        from rustpy_scientific_table import scientific_table
+        scientific_table = self.scientific_table
+        if scientific_table is None:
+            from rustpy_scientific_table import scientific_table
         settings = dict(row_start=row_start, row_count=row_count, col_start=col_start, col_count=col_count)
         settings.update(options or {})
         result = scientific_table(self.resolve(expression), settings)

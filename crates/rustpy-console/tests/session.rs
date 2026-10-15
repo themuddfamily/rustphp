@@ -297,6 +297,13 @@ fn editor_fragments_run_as_a_whole() {
         "compiler frames leaked: {err:?}"
     );
 
+    // A SyntaxError explicitly raised by user code must retain user frames.
+    let id = s.exec_fragment("raise SyntaxError('user-raised syntax error')");
+    let (_, error, more, _, err) = wait_result(&mut s, id);
+    assert!(!more);
+    assert!(error.unwrap_or_default().contains("user-raised syntax error"));
+    assert!(err.contains("Traceback") && err.contains("<console>"), "{err}");
+
     // Pasted at the prompt: a compound statement followed by more code runs (exec-mode retry).
     let id = s.exec("for i in range(2):\n    pass\nz = 3");
     let (_, error, more, _, err) = wait_result(&mut s, id);
@@ -463,6 +470,10 @@ fn lazy_pages_edit_handles_and_rectangular_data_share_namespace() {
         }
         _ => unreachable!(),
     }
+    // Rendering owns the helper installed at session startup, not whichever
+    // module a user import path (or runfile) later resolves by the same name.
+    let id = session.exec_fragment("import sys\nsys.modules.pop('rustpy_scientific_table', None)\nassert 'scientific_table' not in globals()\nassert '_scientific_table' not in globals()");
+    assert!(wait_result(&mut session, id).1.is_none());
     let id = session.request_data("items", 399, 3, 0, 1);
     match wait_event(
         &mut session,
