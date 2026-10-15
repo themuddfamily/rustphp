@@ -655,17 +655,7 @@ impl IdeApp {
         }
     }
     fn service_run_event(&mut self, event: RunPanelEvent) {
-        match event {
-            RunPanelEvent::Rerun(id) => self.rerun_session(id),
-            RunPanelEvent::Stop(id) => self.stop_service(ServiceId::Process(id)),
-            RunPanelEvent::Close(id) => {
-                self.stop_service(ServiceId::Process(id));
-                self.run_panel.sessions.retain(|session| session.id != id);
-                self.run_panel.active = self.run_panel.sessions.last().map(|session| session.id);
-                self.services_panel.selected = None;
-            }
-            RunPanelEvent::OpenFile(path, line) => self.service_open_file(path, line),
-        }
+        self.handle_run_panel_event(event);
     }
     fn service_open_file(&mut self, path: PathBuf, line: usize) {
         let root = self

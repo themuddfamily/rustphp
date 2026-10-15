@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use crate::ansi::{apply_sgr, SgrState};
+use crate::ansi::{SgrState, apply_sgr};
 use crate::process::OutputKind;
 
 /// Lines a console keeps before it drops the oldest (cf. PyCharm's
@@ -91,6 +91,42 @@ impl ConsoleLine {
         }
     }
 
+    fn write_at(&mut self, column: usize, c: char, style: SgrState, kind: OutputKind) {
+        if column >= self.chars {
+            while self.chars < column {
+                self.push(' ', style, kind);
+            }
+            self.push(c, style, kind);
+            return;
+        }
+        let mut cells = Vec::with_capacity(self.chars);
+        let mut run = 0;
+        for (index, ch) in self.text.chars().enumerate() {
+            while self.runs.get(run + 1).is_some_and(|r| r.start <= index) {
+                run += 1;
+            }
+            let original = self
+                .runs
+                .get(run)
+                .map(|r| (r.style, r.kind))
+                .unwrap_or((SgrState::default(), self.kind));
+            cells.push(if index == column {
+                (c, style, kind)
+            } else {
+                (ch, original.0, original.1)
+            });
+        }
+        self.reset(kind);
+        for (ch, style, kind) in cells {
+            self.push(ch, style, kind);
+        }
+    }
+    fn truncate_at(&mut self, column: usize) {
+        while self.chars > column {
+            self.pop();
+        }
+    }
+
     fn reset(&mut self, kind: OutputKind) {
         self.text.clear();
         self.runs.clear();
@@ -111,6 +147,8 @@ struct StreamState {
     pending_escape: String,
     /// A `\r` was read: the next character rewrites the line (unless it is `\n`).
     pending_cr: bool,
+    cursor: Option<usize>,
+    vertical_cursor: bool,
     /// Absolute number of this stream's line that has no line break yet.
     open: Option<usize>,
 }
@@ -128,6 +166,8 @@ pub struct ConsoleBuffer {
     /// Absolute number of `lines[0]`.
     first: usize,
     max_lines: usize,
+    max_bytes: usize,
+    bytes: usize,
     /// Stdout's and stderr's state; system messages (echoed input, exit
     /// status) continue whichever stream's line is newest.
     streams: [StreamState; 2],
@@ -169,7 +209,7 @@ fn parse_escape(s: &str) -> Escape<'_> {
                             params: &s[2..j],
                             final_byte: x,
                             len: j + 1,
-                        }
+                        };
                     }
                     // Malformed: drop the introducer and parameters, keep the rest as text.
                     _ => return Escape::Other(j),
@@ -201,9 +241,23 @@ impl ConsoleBuffer {
             lines: VecDeque::new(),
             first: 0,
             max_lines: max_lines.max(1),
+            max_bytes: 4 * 1024 * 1024,
+            bytes: 0,
             streams: Default::default(),
             revision: 0,
         }
+    }
+
+    pub fn set_max_bytes(&mut self, bytes: usize) {
+        self.max_bytes = bytes.clamp(1024, 256 * 1024 * 1024);
+        self.revision = self.revision.wrapping_add(1);
+        self.trim();
+    }
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+    pub fn retained_bytes(&self) -> usize {
+        self.bytes
     }
 
     pub fn max_lines(&self) -> usize {
@@ -213,6 +267,7 @@ impl ConsoleBuffer {
     /// Changes the cycle buffer size, dropping the oldest lines beyond it.
     pub fn set_max_lines(&mut self, max_lines: usize) {
         self.max_lines = max_lines.max(1);
+        self.revision = self.revision.wrapping_add(1);
         self.trim();
     }
 
@@ -287,9 +342,12 @@ impl ConsoleBuffer {
     pub fn clear(&mut self) {
         self.first = self.end_line();
         self.lines.clear();
+        self.bytes = 0;
         for st in &mut self.streams {
             st.open = None;
             st.pending_cr = false;
+            st.cursor = None;
+            st.vertical_cursor = false;
         }
         self.revision += 1;
     }
@@ -365,7 +423,10 @@ impl ConsoleBuffer {
                 '\x08' => {
                     if !self.streams[s].pending_cr {
                         if let Some(li) = self.open_index(s) {
+                            let before = self.lines[li].text.len();
                             self.lines[li].pop();
+                            self.bytes -= before - self.lines[li].text.len();
+                            self.streams[s].cursor = None;
                         }
                     }
                 }
@@ -380,37 +441,103 @@ impl ConsoleBuffer {
     /// Cursor column of stream `s`.
     fn column(&self, s: usize) -> usize {
         match self.open_index(s) {
-            Some(li) if !self.streams[s].pending_cr => self.lines[li].chars,
+            Some(li) if !self.streams[s].pending_cr => {
+                self.streams[s].cursor.unwrap_or(self.lines[li].chars)
+            }
             _ => 0,
         }
     }
 
+    fn move_row(&mut self, s: usize, row: usize, column: usize, kind: OutputKind) {
+        let row = row.clamp(self.first, self.first.saturating_add(4095));
+        while self.end_line() <= row {
+            self.lines.push_back(ConsoleLine::new(kind));
+        }
+        self.streams[s].open = Some(row);
+        self.streams[s].vertical_cursor = true;
+        self.streams[s].cursor = Some(column.min(4095));
+        self.streams[s].pending_cr = false;
+    }
     fn csi(&mut self, s: usize, params: &str, final_byte: u8, kind: OutputKind) {
+        let count = params
+            .split(';')
+            .next()
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or(1)
+            .max(1)
+            .min(4096);
         match final_byte {
             b'm' => apply_sgr(params, &mut self.streams[s].style),
-            // Erase in line. The cursor is at the end of the line, or at its
-            // start after `\r` (then "to the end" empties it too).
+            b'A' | b'B' => {
+                let row = self.streams[s]
+                    .open
+                    .unwrap_or_else(|| self.end_line().saturating_sub(1));
+                let column = self.column(s);
+                let row = if final_byte == b'A' {
+                    row.saturating_sub(count)
+                } else {
+                    row.saturating_add(count)
+                };
+                self.move_row(s, row, column, kind);
+            }
+            b'H' | b'f' => {
+                let mut parts = params.split(';');
+                let row = parts
+                    .next()
+                    .and_then(|p| p.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .max(1)
+                    .min(4096);
+                let column = parts
+                    .next()
+                    .and_then(|p| p.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .max(1)
+                    .min(4096);
+                self.move_row(s, self.first + row - 1, column - 1, kind);
+            }
+            b'J' if matches!(params, "2" | "3") => self.clear(),
+            b'G' => self.streams[s].cursor = Some(count - 1),
+            b'C' => self.streams[s].cursor = Some(self.column(s).saturating_add(count).min(4096)),
+            b'D' => self.streams[s].cursor = Some(self.column(s).saturating_sub(count)),
             b'K' => {
                 if let Some(li) = self.open_index(s) {
-                    if matches!(params, "1" | "2") || self.streams[s].pending_cr {
+                    let before = self.lines[li].text.len();
+                    let column = self.column(s);
+                    if params == "2" || self.streams[s].pending_cr {
                         self.lines[li].reset(kind);
+                        self.streams[s].cursor = None;
                         self.streams[s].pending_cr = false;
+                    } else if params == "1" {
+                        for column in 0..=column.min(self.lines[li].chars) {
+                            self.lines[li].write_at(column, ' ', self.streams[s].style, kind);
+                        }
+                    } else {
+                        self.lines[li].truncate_at(column);
                     }
+                    self.bytes = self.bytes.saturating_sub(before) + self.lines[li].text.len();
                 }
             }
-            // Cursor to column 1 works like `\r`.
-            b'G' if matches!(params, "" | "1") => self.streams[s].pending_cr = true,
-            // Other cursor movement is not modelled.
             _ => {}
         }
     }
 
     fn newline(&mut self, s: usize, kind: OutputKind) {
         self.streams[s].pending_cr = false;
+        self.streams[s].cursor = None;
         if self.open_index(s).is_none() {
             self.lines.push_back(ConsoleLine::new(kind));
         }
-        self.streams[s].open = None;
+        self.streams[s].open = match self.streams[s].open {
+            Some(row) if self.streams[s].vertical_cursor && row + 1 < self.end_line() => {
+                self.streams[s].cursor = Some(0);
+                Some(row + 1)
+            }
+            _ => {
+                self.streams[s].vertical_cursor = false;
+                None
+            }
+        };
     }
 
     fn put(&mut self, s: usize, c: char, kind: OutputKind) {
@@ -418,7 +545,9 @@ impl ConsoleBuffer {
             Some(li) => {
                 if self.streams[s].pending_cr {
                     // Carriage return: the new text replaces the line (progress bars).
+                    self.bytes -= self.lines[li].text.len();
                     self.lines[li].reset(kind);
+                    self.streams[s].cursor = None;
                 }
                 li
             }
@@ -434,12 +563,26 @@ impl ConsoleBuffer {
         } else {
             self.streams[s].style
         };
-        self.lines[li].push(c, style, kind);
+        let before = self.lines[li].text.len();
+        if let Some(column) = self.streams[s].cursor {
+            self.lines[li].write_at(column, c, style, kind);
+            self.streams[s].cursor = Some(column + 1);
+        } else {
+            self.lines[li].push(c, style, kind);
+        }
+        self.bytes = self.bytes.saturating_sub(before) + self.lines[li].text.len();
+        if self.lines[li].text.len() > self.max_bytes {
+            self.trim();
+        }
     }
 
     fn trim(&mut self) {
-        while self.lines.len() > self.max_lines {
-            self.lines.pop_front();
+        while self.lines.len() > self.max_lines || self.bytes > self.max_bytes {
+            if let Some(line) = self.lines.pop_front() {
+                self.bytes = self.bytes.saturating_sub(line.text.len());
+            } else {
+                break;
+            }
             self.first += 1;
         }
     }
@@ -621,5 +764,32 @@ mod tests {
         assert_eq!(b.line(5).map(|l| l.text.as_str()), Some("next"));
         b.set_max_lines(1);
         assert_eq!(b.len(), 1);
+    }
+    #[test]
+    fn horizontal_cursor_overwrites_and_erases_with_styles() {
+        let mut buffer = ConsoleBuffer::default();
+        buffer.push(Stdout, "abcdef\x1b[3D\x1b[31mXY\x1b[K");
+        assert_eq!(buffer.text(), "abcXY");
+        assert_eq!(
+            buffer.line(0).unwrap().runs.last().unwrap().style.fg,
+            Some(1)
+        );
+        buffer.push(Stdout, "\x1b[2G!");
+        assert_eq!(buffer.text(), "a!cXY");
+    }
+    #[test]
+    fn byte_cycle_limit_covers_unterminated_output_and_mixed_streams() {
+        let mut buffer = ConsoleBuffer::default();
+        buffer.set_max_bytes(1024);
+        for _ in 0..100 {
+            buffer.push(Stdout, &"μ".repeat(100));
+            buffer.push(Stderr, "error\n");
+            assert!(buffer.retained_bytes() <= 1024);
+        }
+        let bytes = buffer
+            .lines_from(0)
+            .map(|(_, line)| line.text.len())
+            .sum::<usize>();
+        assert_eq!(bytes, buffer.retained_bytes());
     }
 }

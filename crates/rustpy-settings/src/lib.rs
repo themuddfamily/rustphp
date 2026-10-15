@@ -10,6 +10,7 @@ pub mod copyright;
 pub mod coverage;
 pub mod documentation;
 pub mod python_console;
+pub mod run_console;
 pub mod editorconfig;
 pub mod inspection_profiles;
 pub mod macro_shortcuts;
@@ -888,6 +889,7 @@ pub struct Settings {
     pub terminal: TerminalSettings,
     pub python_console: python_console::PythonConsoleSettings,
     pub coverage:coverage::CoverageSettings,
+    pub run_console: run_console::Settings,
     pub save_synchronization: save_synchronization::SaveSynchronizationSettings,
     pub vcs: VcsSettings,
     /// Appearance & Behavior › System Settings › Updates.

@@ -188,6 +188,7 @@ mod remotes_dialog;
 mod rename_ui;
 mod rename_framework_ui;
 mod run_launch;
+mod run_console;
 mod save_pipeline;
 #[cfg(test)]
 mod save_pipeline_tests;
@@ -5072,7 +5073,7 @@ impl IdeApp {
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
     fn editor_controls_available(&self) -> bool {
-        !self.interpreter_management_active() && self.editor_accessibility.owner.is_none()
+        !self.interpreter_management_active() && !self.run_panel.modal_active() && self.editor_accessibility.owner.is_none()
             && !self.project_view.modal_active()
             && !self.intention_menu.dialog_active()
             && !self.bg.problems.infrastructure.dialog
@@ -8644,49 +8645,12 @@ impl IdeApp {
         ui.separator();
         match current {
             BottomTool::Run => {
-                let mono = egui::FontId::new(
-                    self.settings.editor.font_size.max(10.0),
-                    crate::theme::mono_family(false, false),
-                );
-                let events = self.run_panel.ui(ui, &theme, mono);
-                for ev in events {
-                    match ev {
-                        RunPanelEvent::Rerun(id) => self.rerun_session(id),
-                        RunPanelEvent::Stop(id) => {
-                            if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id)
-                            {
-                                s.stop();
-                            }
-                        }
-                        RunPanelEvent::Close(id) => {
-                            if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id)
-                            {
-                                s.stop();
-                            }
-                            self.run_panel.sessions.retain(|s| s.id != id);
-                            self.run_panel.active = self.run_panel.sessions.last().map(|s| s.id);
-                        }
-                        RunPanelEvent::OpenFile(path, line) => {
-                            let root = self
-                                .project
-                                .as_ref()
-                                .map(|p| p.root.clone())
-                                .unwrap_or_default();
-                            let full = crate::run_panel::resolve_output_path(&root, &path);
-                            if full.is_file() {
-                                self.mark_nav_jump();
-                                self.open_file(&full);
-                                if let Some(tab) = self
-                                    .opened_editor_index(&full)
-                                    .and_then(|i| self.tabs.get_mut(i))
-                                {
-                                    tab.view.cancel_session_restore();
-                                    tab.state.go_to_line(line, None);
-                                }
-                            }
-                        }
-                    }
-                }
+                self.run_panel.settings=self.settings.run_console.clone();
+                self.run_panel.soft_wrap=self.settings.run_console.soft_wrap;self.run_panel.scroll_to_end=self.settings.run_console.scroll_to_end;
+                let mono=egui::FontId::new(self.settings.run_console.font_size.clamp(8.0,40.0),crate::theme::mono_family(false,false));
+                let events=self.run_panel.ui(ui,&theme,mono);
+                if self.settings.run_console!=self.run_panel.settings {self.settings.run_console=self.run_panel.settings.clone();let _=self.settings.save();}
+                for event in events {self.handle_run_panel_event(event);}
             }
             BottomTool::Git => {
                 let now = ui.input(|i| i.time);
@@ -11188,9 +11152,11 @@ impl eframe::App for IdeApp {
         self.project_view_dialog(ctx);
         self.autoscroll_from_source();
         self.refresh_git(now);
+        self.run_panel.settings=self.settings.run_console.clone();
         if self.run_panel.poll() || self.run_panel.has_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+        if let Some(id)=self.run_panel.attention.take().filter(|id|self.run_panel.sessions.iter().any(|s|s.id==*id)){self.run_panel.active=Some(id);self.bottom=Some(BottomTool::Run);}
         if self.terminal_panel.poll() {
             ctx.request_repaint();
         } else if matches!(

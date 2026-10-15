@@ -253,6 +253,8 @@ impl IdeApp {
     /// Why `cfg` cannot be launched in `mode`: safe mode, or (like PyCharm) a
     /// missing "Redirect input from" file, which an emulated terminal does not use.
     fn launch_problem(&self, cfg: &RunConfig, mode: RunMode) -> Option<String> {
+        let codec=cfg.env.get("PYTHONIOENCODING").map(|value|value.split(':').next().unwrap_or(value)).unwrap_or(&cfg.console_encoding);
+        if rustpy_run::output_encoding::Encoding::parse(codec).is_none(){return Some(format!("Unsupported console encoding: {codec}"));}
         if self.safe_mode {
             return Some(SAFE_MODE.into());
         }
@@ -354,10 +356,6 @@ impl IdeApp {
         }
         let launch = self.launch_cfg(&cfg);
         self.report_env_errors(&launch);
-        if launch.emulate_terminal {
-            self.run_in_terminal(&launch);
-            return;
-        }
         if launch.run_with_console && matches!(launch.kind, RunConfigKind::Python { .. }) {
             // `runfile` in the Python Console (console_exec.rs): expanded parameters,
             // the resolved working directory and the configuration's own
@@ -377,11 +375,10 @@ impl IdeApp {
         } else {
             RunSession::spawn(id, &launch, p.interpreter.as_ref(), &p.root)
         };
+        self.run_panel.settings=self.settings.run_console.clone();
         // Preserve the old tab and its output if spawning the replacement failed.
         if !matches!(session.status, rustpy_run::SessionStatus::Failed(_)) {
-            if let Some(old) = replaces {
-                self.run_panel.sessions.retain(|s| s.id != old);
-            }
+            if let Some(old)=replaces.filter(|id|self.run_panel.can_replace(*id)){self.run_panel.sessions.retain(|s|s.id!=old);}
         }
         self.run_panel.add_session(session);
         self.run_panel.record_launch(id, cfg);
@@ -861,6 +858,7 @@ impl IdeApp {
     /// its replacement starts (not in safe mode, with a missing input file,
     /// or when its `$Prompt$` is cancelled).
     pub(super) fn rerun_session(&mut self, id: u64) {
+        if !self.run_panel.authorize_rerun(id){self.bottom=Some(BottomTool::Run);return;}
         if self.safe_mode {
             self.set_status(SAFE_MODE);
             return;
@@ -928,9 +926,7 @@ impl IdeApp {
         let session =
             RunSession::spawn_command(id, name, &spec.program, &spec.args, &spec.cwd, &env);
         if !matches!(session.status, rustpy_run::SessionStatus::Failed(_)) {
-            if let Some(old) = replaces {
-                self.run_panel.sessions.retain(|s| s.id != old);
-            }
+            if let Some(old)=replaces.filter(|id|self.run_panel.can_replace(*id)){self.run_panel.sessions.retain(|s|s.id!=old);}
         }
         self.run_panel
             .launcher
@@ -972,11 +968,7 @@ impl IdeApp {
     fn stop_items(&mut self, items: Vec<StopItem>) {
         for item in items {
             match item {
-                StopItem::Session(id, _) => {
-                    if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id) {
-                        s.stop();
-                    }
-                }
+                StopItem::Session(id,_)=>{self.run_panel.request_stop(id);self.bottom=Some(BottomTool::Run);}
                 StopItem::Debug(_) => {
                     if let Some(d) = &mut self.debug {
                         d.stop();
@@ -1405,7 +1397,9 @@ mod rerun_tests {
 
     /// An IDE window on the project `root`, without interpreter discovery or Git.
     fn app_with_project(root: &Path) -> IdeApp {
-        let mut app = IdeApp::new(Settings::default(), None);
+        let mut settings=Settings::default();settings.run_console.confirm_rerun=false;
+        let mut app=IdeApp::new(settings,None);
+        app.run_panel.settings.confirm_rerun=false;
         app.project = Some(Project {
             root: root.to_path_buf(),
             tree: ProjectTree::new(root.to_path_buf()),

@@ -9,6 +9,7 @@ pub mod coverage_suites;
 pub mod docs;
 pub use rustpy_project::interpreter;
 pub mod process;
+pub mod output_encoding;
 pub mod profile;
 mod streamed;
 pub mod typecollect;

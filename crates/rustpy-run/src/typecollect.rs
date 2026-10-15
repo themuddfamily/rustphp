@@ -55,7 +55,7 @@ pub fn spawn_collecting(
     if std::fs::write(&collector, COLLECTOR_SOURCE).is_err() {
         return RunSession::spawn(id, cfg, interpreter, project_root);
     }
-    let n = RunConfig::split_args(&cfg.interpreter_options).len();
+    let n = RunSession::interpreter_option_count(cfg);
     let args = wrap_args(
         &args,
         n,
@@ -63,15 +63,32 @@ pub fn spawn_collecting(
         &output_path(project_root),
         project_root,
     );
-    let mut session = RunSession::spawn_command_with_stdin(
-        id,
-        &cfg.name,
-        &program,
-        &args,
-        &cwd,
-        &env,
-        crate::process::config_stdin(cfg, project_root),
-    );
+    let mut session = if cfg.emulate_terminal {
+        RunSession::spawn_pty_command_with_environment(
+            id,
+            &cfg.name,
+            &program,
+            &args,
+            &cwd,
+            &env,
+            cfg.workflow.inherit_environment,
+        )
+    } else {
+        RunSession::spawn_command_with_environment(
+            id,
+            &cfg.name,
+            &program,
+            &args,
+            &cwd,
+            &env,
+            crate::process::config_stdin(cfg, project_root),
+            cfg.workflow.inherit_environment,
+        )
+    };
+    session.config = Some(cfg.clone());
+    if let Some(kib) = cfg.console_buffer_kib {
+        session.set_capture_limit(kib.saturating_mul(1024));
+    }
     session.close_redirected_stdin(cfg, project_root);
     session
 }

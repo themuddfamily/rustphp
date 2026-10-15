@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{Color32, FontId, Galley, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
+use rustpy_run::OutputKind;
 use rustpy_run::ansi::SgrState;
 use rustpy_run::console_buffer::{ConsoleBuffer, ConsoleLine};
 use rustpy_run::process::file_links;
-use rustpy_run::OutputKind;
 
 use crate::a11y::Accessible;
-use crate::text_selection::{unit_span, SelectUnit, TextPos, TextSelection};
+use crate::text_selection::{SelectUnit, TextPos, TextSelection, unit_span};
 use crate::theme::UiTheme;
 
 const ANSI: [Color32; 16] = [
@@ -79,6 +79,7 @@ pub fn wrap_spans(len: usize, cols: usize) -> impl Iterator<Item = (usize, usize
 pub struct RowIndex {
     /// Columns per row when soft-wrapping; `None`: one row per line.
     wrap: Option<usize>,
+    hidden: std::collections::BTreeSet<usize>,
     rows: VecDeque<VisualRow>,
     synced_end: usize,
     /// Oldest line that could still change at the last sync.
@@ -89,9 +90,19 @@ pub struct RowIndex {
 }
 
 impl RowIndex {
+    pub fn set_hidden(&mut self, hidden: std::collections::BTreeSet<usize>) {
+        if self.hidden != hidden {
+            self.hidden = hidden;
+            self.rows.clear();
+            self.synced_end = 0;
+            self.synced_open = None;
+            self.synced_revision = None;
+        }
+    }
     pub fn sync(&mut self, buf: &ConsoleBuffer, wrap: Option<usize>) {
         if wrap != self.wrap || self.synced_end > buf.end_line() {
             *self = RowIndex {
+                hidden: std::mem::take(&mut self.hidden),
                 wrap,
                 ..Default::default()
             };
@@ -111,15 +122,22 @@ impl RowIndex {
             self.rows.pop_back();
         }
         for (n, line) in buf.lines_from(from) {
+            if self.hidden.contains(&n) {
+                continue;
+            }
             let len = line.char_len();
             self.max_chars = self.max_chars.max(len.min(MAX_ROW_CHARS));
-            if let Some(cols) = wrap {
+            if wrap.is_some() || !self.hidden.is_empty() {
                 self.rows
-                    .extend(wrap_spans(len, cols).map(|(start, end)| VisualRow {
-                        line: n,
-                        start,
-                        end,
-                    }));
+                    .extend(
+                        wrap_spans(len, wrap.unwrap_or(MAX_ROW_CHARS)).map(|(start, end)| {
+                            VisualRow {
+                                line: n,
+                                start,
+                                end,
+                            }
+                        }),
+                    );
             }
         }
         self.synced_end = buf.end_line();
@@ -128,7 +146,7 @@ impl RowIndex {
     }
 
     pub fn len(&self, buf: &ConsoleBuffer) -> usize {
-        if self.wrap.is_some() {
+        if self.wrap.is_some() || !self.hidden.is_empty() {
             self.rows.len()
         } else {
             buf.len()
@@ -137,8 +155,8 @@ impl RowIndex {
 
     pub fn row(&self, buf: &ConsoleBuffer, i: usize) -> Option<VisualRow> {
         match self.wrap {
-            Some(_) => self.rows.get(i).copied(),
-            None => {
+            _ if self.wrap.is_some() || !self.hidden.is_empty() => self.rows.get(i).copied(),
+            _ => {
                 let line = buf.first_line() + i;
                 buf.line(line).map(|l| VisualRow {
                     line,
@@ -152,13 +170,13 @@ impl RowIndex {
     /// Index of the row that shows character `col` of `line`.
     pub fn row_of(&self, buf: &ConsoleBuffer, line: usize, col: usize) -> Option<usize> {
         match self.wrap {
-            Some(_) => {
+            _ if self.wrap.is_some() || !self.hidden.is_empty() => {
                 let i = self
                     .rows
                     .partition_point(|r| (r.line, r.start) <= (line, col));
                 (i > 0 && self.rows[i - 1].line == line).then(|| i - 1)
             }
-            None => line
+            _ => line
                 .checked_sub(buf.first_line())
                 .filter(|&i| i < buf.len()),
         }
@@ -445,9 +463,14 @@ pub fn row_job(
         let mut color = if st.high_contrast {
             base
         } else {
-            style.fg.map_or(base, |c| {
-                ansi_color(if style.bold && c < 8 { c + 8 } else { c }, st.dark)
-            })
+            style
+                .fg_rgb
+                .map(|[r, g, b]| Color32::from_rgb(r, g, b))
+                .unwrap_or_else(|| {
+                    style.fg.map_or(base, |c| {
+                        ansi_color(if style.bold && c < 8 { c + 8 } else { c }, st.dark)
+                    })
+                })
         };
         let link = links.iter().any(|&r| inside(a, r));
         if link {
@@ -460,17 +483,18 @@ pub fn row_job(
         let background = if selected.is_some_and(|r| inside(a, r)) {
             st.selection
         } else if let Some(current) = hit {
-            if current {
-                st.current_hit
-            } else {
-                st.hit
-            }
+            if current { st.current_hit } else { st.hit }
         } else if st.high_contrast {
             Color32::TRANSPARENT
         } else {
             style
-                .bg
-                .map_or(Color32::TRANSPARENT, |c| ansi_color(c, st.dark))
+                .bg_rgb
+                .map(|[r, g, b]| Color32::from_rgb(r, g, b))
+                .unwrap_or_else(|| {
+                    style
+                        .bg
+                        .map_or(Color32::TRANSPARENT, |c| ansi_color(c, st.dark))
+                })
         };
         let underline = if link || style.underline {
             Stroke::new(1.0, color)
@@ -501,6 +525,8 @@ pub enum ConsoleAction {
     OpenFile(PathBuf, usize),
     /// "Clear All" from the context menu.
     ClearAll,
+    OpenUrl(String),
+    SelectInProject(PathBuf),
 }
 
 /// A row on screen, for hit testing.
@@ -553,6 +579,48 @@ fn links_of(line: &ConsoleLine) -> Vec<((usize, usize), PathBuf, usize)> {
         .collect()
 }
 
+#[derive(Clone)]
+enum LinkTarget {
+    File(PathBuf, usize),
+    Url(String),
+}
+fn all_links(line: &ConsoleLine, filters: &[regex::Regex]) -> Vec<((usize, usize), LinkTarget)> {
+    let mut output = links_of(line)
+        .into_iter()
+        .map(|(range, path, line)| (range, LinkTarget::File(path, line)))
+        .collect::<Vec<_>>();
+    let to_char = |byte: usize| line.text[..byte].chars().count();
+    static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    for found in URL
+        .get_or_init(|| regex::Regex::new(r#"https?://[^\s<>"']+"#).unwrap())
+        .find_iter(&line.text)
+    {
+        let value = found.as_str().trim_end_matches(['.', ',', ')', ']', ';']);
+        output.push((
+            (to_char(found.start()), to_char(found.start() + value.len())),
+            LinkTarget::Url(value.into()),
+        ));
+    }
+    for filter in filters {
+        for captures in filter.captures_iter(&line.text) {
+            let Some(path) = captures.name("path").or_else(|| captures.get(1)) else {
+                continue;
+            };
+            let number = captures
+                .name("line")
+                .or_else(|| captures.get(2))
+                .and_then(|n| n.as_str().parse::<usize>().ok())
+                .unwrap_or(1)
+                .max(1);
+            output.push((
+                (to_char(path.start()), to_char(path.end())),
+                LinkTarget::File(PathBuf::from(path.as_str()), number),
+            ));
+        }
+    }
+    output
+}
+
 /// The console of one run session at a time (the Run window's active tab).
 #[derive(Default)]
 pub struct ConsoleView {
@@ -568,9 +636,43 @@ pub struct ConsoleView {
     /// Whether the console area or its find field has keyboard focus.
     pub focused: bool,
     announcement_blocked: bool,
+    options: rustpy_settings::run_console::Settings,
+    link_filters: Vec<regex::Regex>,
+    folded_revision: Option<u64>,
+    folded_active: Option<bool>,
+    expanded_folds: bool,
 }
 
 impl ConsoleView {
+    pub fn terminal_input_focus(&self) -> bool {
+        self.area_focused
+            && !self.find.open
+            && !self
+                .selection
+                .is_some_and(|selection| !selection.is_empty())
+    }
+    pub fn configure(&mut self, options: &rustpy_settings::run_console::Settings) {
+        if &self.options != options {
+            if self.options.fold_output != options.fold_output
+                || self.options.fold_contains != options.fold_contains
+            {
+                self.expanded_folds = false;
+            }
+            self.options = options.clone();
+            self.link_filters = options
+                .link_filters
+                .iter()
+                .take(32)
+                .filter_map(|pattern| {
+                    regex::RegexBuilder::new(pattern)
+                        .size_limit(64 * 1024)
+                        .build()
+                        .ok()
+                })
+                .collect();
+            self.folded_revision = None;
+        }
+    }
     pub(crate) fn claims_context_menu(
         &self,
         ctx: &egui::Context,
@@ -640,11 +742,26 @@ impl ConsoleView {
         if let Some(background) = theme.scheme_override("console.background") {
             ui.painter().rect_filled(ui.max_rect(), 0.0, background);
         }
+        if self.options.custom_colors {
+            ui.painter().rect_filled(
+                ui.max_rect(),
+                0.0,
+                Color32::from_rgb(
+                    self.options.background[0],
+                    self.options.background[1],
+                    self.options.background[2],
+                ),
+            );
+        }
         let mut actions = Vec::new();
         if self.session != Some(session) {
             let find = std::mem::take(&mut self.find);
             let announcement_blocked = self.announcement_blocked;
+            let options = self.options.clone();
+            let filters = std::mem::take(&mut self.link_filters);
             *self = ConsoleView {
+                options,
+                link_filters: filters,
                 announcement_blocked,
                 session: Some(session),
                 find: FindState {
@@ -772,6 +889,38 @@ impl ConsoleView {
         let row_h = ui.fonts_mut(|f| f.row_height(&mono)) + 2.0;
         let wrap =
             soft_wrap.then(|| (((ui.available_width() - 24.0) / char_w).floor() as usize).max(10));
+        let fold = self.options.fold_output && !self.expanded_folds && !self.find.open;
+        if self.folded_revision != Some(buf.revision())
+            || self.find.open
+            || !fold
+            || self.folded_active != Some(fold)
+        {
+            let hidden = if fold {
+                buf.lines_from(buf.first_line())
+                    .filter(|(_, line)| {
+                        self.options
+                            .fold_contains
+                            .iter()
+                            .any(|pattern| !pattern.is_empty() && line.text.contains(pattern))
+                    })
+                    .map(|(line, _)| line)
+                    .collect()
+            } else {
+                Default::default()
+            };
+            self.rows.set_hidden(hidden);
+            self.folded_revision = Some(buf.revision());
+            self.folded_active = Some(fold);
+        }
+        if !self.rows.hidden.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(format!("{} lines folded", self.rows.hidden.len()));
+                if ui.small_button("Expand all").clicked() {
+                    self.expanded_folds = true;
+                    self.rows.set_hidden(Default::default());
+                }
+            });
+        }
         self.rows.sync(buf, wrap);
         let mut first_visible = buf.first_line();
         if self.find.open {
@@ -817,7 +966,14 @@ impl ConsoleView {
                 area = area.horizontal_scroll_offset((m.start as f32 * char_w - 80.0).max(0.0));
             }
         }
-        let style = RowStyle::new(theme, mono.clone());
+        let mut style = RowStyle::new(theme, mono.clone());
+        if self.options.custom_colors {
+            let rgb = |color: [u8; 3]| Color32::from_rgb(color[0], color[1], color[2]);
+            style.text = rgb(self.options.foreground);
+            style.stderr = rgb(self.options.stderr);
+            style.system = rgb(self.options.system);
+        }
+        let filters = self.link_filters.clone();
         let selection = self.selection;
         let find_open = self.find.open;
         let (find, rows) = (&self.find, &self.rows);
@@ -838,7 +994,10 @@ impl ConsoleView {
                         if links.0 != Some(row.line) {
                             links = (
                                 Some(row.line),
-                                links_of(line).into_iter().map(|(r, ..)| r).collect(),
+                                all_links(line, &filters)
+                                    .into_iter()
+                                    .map(|(range, _)| range)
+                                    .collect(),
                             );
                         }
                         let links = &links.1;
@@ -929,10 +1088,10 @@ impl ConsoleView {
         let link_at = |p: Pos2| {
             let (_, cell) = hit_test(&shown, p)?;
             let line = buf.line(cell.line)?;
-            links_of(line)
+            all_links(line, &filters)
                 .into_iter()
-                .find(|((a, b), ..)| cell.col >= *a && cell.col < *b)
-                .map(|(_, path, n)| (path, n))
+                .find(|((a, b), _)| cell.col >= *a && cell.col < *b)
+                .map(|(_, target)| target)
         };
         if let Some(p) = resp.hover_pos() {
             let icon = if link_at(p).is_some() {
@@ -959,8 +1118,13 @@ impl ConsoleView {
                 }
                 _ => {
                     self.selection = None;
-                    if let Some((path, n)) = pointer.and_then(link_at) {
-                        actions.push(ConsoleAction::OpenFile(path, n));
+                    if let Some(target) = pointer.and_then(link_at) {
+                        match target {
+                            LinkTarget::File(path, line) => {
+                                actions.push(ConsoleAction::OpenFile(path, line))
+                            }
+                            LinkTarget::Url(url) => actions.push(ConsoleAction::OpenUrl(url)),
+                        }
                     }
                 }
             }
@@ -1014,6 +1178,12 @@ impl ConsoleView {
                 ui.close();
             }
             ui.separator();
+            if let Some(LinkTarget::File(path, _)) = pointer.and_then(link_at) {
+                if ui.button("Select in Project").clicked() {
+                    actions.push(ConsoleAction::SelectInProject(path));
+                    ui.close();
+                }
+            }
             if ui.button("Clear All").clicked() {
                 actions.push(ConsoleAction::ClearAll);
                 ui.close();
@@ -1061,9 +1231,22 @@ impl ConsoleView {
                         })
                     })
                     .unwrap_or_else(|| "No console output".into());
-                crate::a11y::announce(ui.ctx(), resp.id, &format!(
-                    "Console output. {} retained lines. {}{line}. Ctrl F searches; Ctrl A selects all; Ctrl C copies; Tab moves to controls",
-                    buf.len(), if self.selection.is_some_and(|selection| !selection.is_empty()) { "Selection active. " } else { "" }));
+                crate::a11y::announce(
+                    ui.ctx(),
+                    resp.id,
+                    &format!(
+                        "Console output. {} retained lines. {}{line}. Ctrl F searches; Ctrl A selects all; Ctrl C copies; Tab moves to controls",
+                        buf.len(),
+                        if self
+                            .selection
+                            .is_some_and(|selection| !selection.is_empty())
+                        {
+                            "Selection active. "
+                        } else {
+                            ""
+                        }
+                    ),
+                );
             }
         }
         actions
@@ -1313,5 +1496,49 @@ mod tests {
             &st,
         );
         assert_eq!(job.text, "\"/tmp/a.py");
+    }
+    #[test]
+    fn urls_custom_unicode_file_filters_and_folded_rows_remain_navigable() {
+        let mut buffer = buffer(
+            "μ /project/test.py:23 https://example.com/docs.\ninternal/site-packages/hidden.py\nvisible\n",
+        );
+        let pattern = regex::Regex::new(r"(?P<path>/[^ :]+):(?P<line>\d+)").unwrap();
+        let links = all_links(buffer.line(0).unwrap(), &[pattern]);
+        assert!(links.iter().any(|(_,target)|matches!(target,LinkTarget::File(path,23)if path==&PathBuf::from("/project/test.py"))));
+        assert!(links.iter().any(
+            |(_, target)| matches!(target,LinkTarget::Url(url)if url=="https://example.com/docs")
+        ));
+        let mut rows = RowIndex::default();
+        rows.set_hidden([1].into());
+        rows.sync(&buffer, None);
+        assert_eq!(rows.len(&buffer), 2);
+        assert_eq!(rows.row(&buffer, 1).unwrap().line, 2);
+        buffer.push(OutputKind::Stdout, "new\n");
+        rows.sync(&buffer, None);
+        assert_eq!(rows.len(&buffer), 3);
+    }
+    #[test]
+    fn truecolor_layout_preserves_exact_foreground_and_background() {
+        let buffer = buffer("\x1b[38;2;12;34;56;48;2;65;43;21;3;4mX");
+        let line = buffer.line(0).unwrap();
+        let style = RowStyle::new(&UiTheme::dark(), FontId::monospace(13.0));
+        let job = row_job(
+            line,
+            VisualRow {
+                line: 0,
+                start: 0,
+                end: 1,
+            },
+            &[],
+            &[],
+            None,
+            &style,
+        );
+        assert_eq!(job.sections[0].format.color, Color32::from_rgb(12, 34, 56));
+        assert_eq!(
+            job.sections[0].format.background,
+            Color32::from_rgb(65, 43, 21)
+        );
+        assert!(job.sections[0].format.underline.width > 0.0);
     }
 }

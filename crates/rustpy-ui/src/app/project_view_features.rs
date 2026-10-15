@@ -710,6 +710,13 @@ impl IdeApp {
         self.focus_editor = false;
     }
 
+    /// Reuse the authenticated Gist preview for retained console output.
+    pub(super) fn console_create_gist(&mut self,text:String){
+        if text.len()>1024*1024{self.set_status("Gist input exceeds 1 MiB; export the console instead");return;}
+        self.project_view.gist_dialog=Some((PathBuf::from("console-output.log"),text,"Run console output".into(),false));
+        self.focus_editor=false;
+    }
+
     pub(super) fn project_many_actions(&mut self, paths: Vec<PathBuf>, action: Action) {
         let files = self.project_files();
         let mut selected = std::collections::BTreeSet::new();
