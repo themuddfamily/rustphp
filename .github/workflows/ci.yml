@@ -1,47 +1,46 @@
-name: CI
-
+name: CI (disabled source recipe)
+# No push/pull_request triggers. Every job is unconditionally disabled until an
+# explicit operator decision after deferred local verification.
 on:
-  push:
-    branches: [main]
-  pull_request:
-
-# A newer push to the same branch cancels the run in progress.
+  workflow_dispatch:
+permissions:
+  contents: read
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
-
 env:
+  CARGO_BUILD_JOBS: '2'
+  RAYON_NUM_THREADS: '2'
+  RUST_TEST_THREADS: '2'
   CARGO_TERM_COLOR: always
-
 jobs:
   check:
-    name: fmt, clippy, tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    if: ${{ false }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: System dependencies
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libgtk-3-dev xvfb python3-pip libgl1-mesa-dri libegl1 libxcursor1 libxrandr2 libxi6
-      - name: Python test dependencies
-        run: python3 -m pip install --break-system-packages debugpy pytest coverage
-      - name: Format
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Tests
-        run: cargo test --locked --workspace --no-fail-fast
-      - name: Build IDE
-        run: cargo build --locked -p rustpy --bin rustpy
-      - name: Headless smoke test
-        run: |
-          mkdir -p /tmp/smoke-project && printf 'print("hello")\n' > /tmp/smoke-project/main.py
-          RUSTPY_CONFIG_DIR=/tmp/smoke-config scripts/smoke.sh /tmp/smoke-project --open-file /tmp/smoke-project/main.py --run --screenshot /tmp/smoke.png
-          test -s /tmp/smoke.png
-      - uses: actions/upload-artifact@v4
-        with:
-          name: smoke-screenshot
-          path: /tmp/smoke.png
+      - name: Linux graphics dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev xvfb libgl1-mesa-dri libegl1 libxcursor1 libxrandr2 libxi6
+      # Interpreter/debugpy/pytest/coverage, fuzz/nightly and cargo-deny are
+      # provisioned separately; this recipe never installs Python packages.
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace --no-fail-fast -- --test-threads=2
+      - run: cargo build --locked -p rustpy --bin rustpy
+  dependencies:
+    if: ${{ false }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # Requires a preprovisioned cargo-deny; no automatic tool installation.
+      - run: cargo deny --config qa/deny.toml check

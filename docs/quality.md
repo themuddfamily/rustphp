@@ -1,0 +1,109 @@
+# Quality gates and deferred verification
+
+This document maps authored checks to their consumers. It is a reproducible final
+verification plan, **not a report of new test results**. All new `qa/` harnesses,
+fuzz targets and benchmark sources are unexecuted. Existing evidence recorded by
+the orchestrator remains valid for its exact revision; it does not cover later source.
+
+| Requirement | Existing or newly authored entry point | Remaining proof |
+|---|---|---|
+| Unit tests per crate | Workspace `cargo test`; inline `#[test]` and crate `tests/` | Run every crate, report counts/ignored tests; a crate with no executable tests is a coverage gap |
+| CPython/parser corpus | `rustpy-syntax/tests/corpus.rs`; CPython oracle and mutation tests | Provision pinned CPython Lib/test and popular-package sources; record accepted/rejected/skipped counts |
+| Typeshed/popular valid sources | `qa/tests/parser_sources.rs` includes `.py` and `.pyi`, no silent empty success | Provision pinned valid-source roots; triage every parse/encoding failure |
+| Inference conformance subset | `qa/tests/typing_conformance.rs`; extensive `rustpy-semantic/tests/` controls | Execute subset and maintained semantic suite; no full upstream-conformance claim |
+| Inspection goldens | Semantic inspection tests, syntax support JSON goldens, TextMate token goldens | Compare diagnostic code/severity/range/quick-fix outputs, review updates |
+| Formatter | `rustpy-format/tests/black_corpus.rs`, pinned manifest/provenance and formatter unit fixtures | Run full corpus, idempotency and range/comment/import checks; retain Black-version provenance |
+| Refactoring | `rustpy-refactor` fixtures and UI connected editor/refactor tests | Execute stale/read-only/multi-file/undo controls |
+| UI snapshots/behavior | Headless egui `rustpy-ui` connected fixtures (`Context::run_ui`), accessibility/tree tests | Run assertions plus native scripted screenshots and visual review on each platform |
+| Fuzzing | `qa/fuzz/fuzz_targets/python.rs`: lexer/parser/lossless/formatter-idempotency; seed corpus | Provision nightly/cargo-fuzz; bounded serial run, triage/minimize crashes; not exhaustive proof |
+| Benchmarks | `qa/benches/editor_pipeline.rs`, Criterion lexer/parser/formatter sizes | Record release hardware/toolchain/baseline/noise; million-line gate separately deferred |
+| Platform matrix | Disabled CI Linux/Windows/macOS source recipe; release architecture recipes | Actual native builds and GUI/input/process/keyring/font/browser checks on supported platforms |
+| fmt / Clippy | Workspace commands below | Execute on integrated revision, fix concrete findings |
+| Dependencies | `qa/deny.toml`: advisories/licenses/source restrictions | Provision cargo-deny and advisory DB, resolve findings, verify vendored/resources/corpus licenses separately |
+| Release | [Release checklist](release.md), existing packaging/checksum fixtures | Authorized signed/notarized/native packaging and install/update/uninstall checks; no publication here |
+
+The [per-crate source inventory](quality-inventory.md) identifies declared test sites
+and integration files without equating them to executed coverage. Regenerate it after
+source integration; its counts refer only to the source used for generation.
+
+## Resource envelope
+
+Use the existing shared `CARGO_TARGET_DIR=/tmp/rustpy-insight3-fix/target` and an
+**already allocated** isolated `TMPDIR` inside the existing RustPy temporary root.
+Do not copy caches or make another top-level RustPy folder. Keep all gates serial.
+Linux execution through `scripts/quality.py` selects at most two CPUs from the
+current allowed affinity, lowers priority, and exports two Cargo jobs, Rayon workers
+and Rust test threads. It refuses execution if the existing target/temp directories
+are absent. Its default mode only prints the command.
+
+```sh
+export CARGO_TARGET_DIR=/tmp/rustpy-insight3-fix/target
+# Set this to the already allocated final-verification directory, not /tmp itself.
+export TMPDIR=/path/inside/existing-rustpy-root/final-verification
+python3 scripts/quality.py fmt
+# Execute only in the authorized final verification stage:
+python3 scripts/quality.py fmt --execute
+python3 scripts/quality.py clippy --execute
+python3 scripts/quality.py unit --execute
+python3 scripts/quality.py docs --execute
+python3 scripts/quality.py build --execute
+python3 scripts/quality.py qa --execute
+python3 scripts/quality.py deny --execute
+```
+
+Run `python3 -m unittest discover -s qa -p 'test_*.py'` for the authored recipe/generator guards.
+
+The separate `qa/Cargo.toml` and `qa/fuzz/Cargo.toml` need their own first dependency
+resolution/lockfile review at final verification; no lockfiles were generated during
+source work. `criterion`, `libfuzzer-sys`, cargo-fuzz/nightly and cargo-deny are not
+assumed installed. Run `cargo fmt --manifest-path qa/Cargo.toml -- --check` and the
+fuzz manifest equivalent too. fmt/Clippy for QA crates are separate from workspace
+checks. The license policy allows listed permissive licenses and MPL-2.0; it is a
+technical check configuration, not legal advice or proof that every asset is covered.
+
+For valid corpora, set `RUSTPY_VALID_CORPUS_DIRS` using the platform PATH separator,
+including vendored `crates/rustpy-semantic/typeshed/stdlib` and explicitly selected
+valid package/test roots, then run `python3 scripts/quality.py corpus --execute`.
+The valid-source harness treats non-UTF8 as a reported failure; source-codec and
+CPython-oracle gates classify those cases separately. Do not point it blindly at
+CPython intentionally invalid fixtures and then suppress errors. For the existing
+oracle gates set `RUSTPY_CORPUS_DIRS` and `RUSTPY_CORPUS_PYTHON`, and run `python3 scripts/quality.py oracle-valid --execute` and
+`python3 scripts/quality.py oracle-mutation --execute` under the same resource envelope.
+Its `corpus_perf_100k_lines` and any million-line workload remain performance gates.
+Record corpus repository revisions, interpreter version and every exclusion.
+
+At the final stage run `python3 scripts/quality.py fuzz --execute` and
+`python3 scripts/quality.py bench --execute` separately. Fuzz memory/length/time
+limits are explicit. Keep crash artifacts in the allocated temporary root using
+libFuzzer's artifact-prefix option; retain minimal regressions before cleanup.
+Criterion output shares the existing target and should not be presented as a stable
+regression threshold without a measured baseline.
+
+## Native and integration gates
+
+Headless egui is not a native-window test. On Linux use the existing Xvfb smoke
+script with an explicit config/temp directory and the built binary; adjust its
+binary path when using the shared target. A scripted capture can use
+`--input-script qa/ui-smoke.txt --screenshot <capture.png>`; the authored script
+opens Find Action and Settings without executing project code. Its timing and final
+capture still need visual review at the exact scale/theme/font configuration.
+`RUSTPY_SMOKE_UNTRUSTED=1` exercises Safe Mode; default smoke mode explicitly trusts
+the fixture project and must never target an arbitrary real checkout.
+
+Windows/macOS require their native runner, input/display system and platform process
+cleanup checks. Apply equivalent two-CPU affinity and below-normal priority to the
+entire process tree (Windows job/ProcessStartInfo or OS runner policy; macOS runner
+CPU allocation). The Linux wrapper deliberately fails closed elsewhere. CI matrix
+commands alone do not establish CPU affinity and remain disabled recipes.
+
+Provision and record only the integrations a gate exercises: Python versions,
+debugpy/pytest/coverage, notebook kernels, shell/PTY, SSH/Docker/WSL, VCS providers,
+database drivers, package managers, browser engine/native-web-preview feature,
+keyring and signing tools. Test missing-tool and untrusted-project behavior too.
+Network or account tests need isolated credentials/servers and explicit authorization.
+Never infer a successful cancellation from a hidden view: verify physical worker
+retirement, output drain, child-tree reap and stale callback rejection.
+
+CI has manual dispatch only and an unconditional `if: false` on every job. Release
+jobs likewise remain unconditionally disabled; there is no upload/publication job.
+Enabling automation is outside this implementation task.

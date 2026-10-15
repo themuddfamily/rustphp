@@ -37,8 +37,8 @@ open (`[ ]`); its status log records what changed.
   formatting to Neovim, Helix, VS Code or Emacs over the Language Server Protocol; see
   [docs/lsp.md](docs/lsp.md).
 - **AI Assistant:** chat with editor context, AI actions (explain, refactor, tests, docstrings,
-  fix errors) and commit-message generation on the Anthropic Messages API (default model Claude
-  Opus 5.5; set `ANTHROPIC_API_KEY` or enter a key in Settings › Tools › AI Assistant).
+  fix errors) and commit-message generation through Anthropic Messages or a configured compatible Chat Completions provider.
+  Select your actual endpoint/model and password-safe credential in Settings › Tools › AI Assistant.
 - **Network and secrets:** HTTP proxy settings (none, from the environment, or a manual
   HTTP/SOCKS proxy with "no proxy for" list and authentication) for PyPI and vulnerability
   lookups, the AI Assistant, the HTTP Client and issue trackers, also passed to pip and uv (Git
@@ -50,6 +50,10 @@ open (`[ ]`); its status log records what changed.
 | Debugger | AI Assistant |
 |---|---|
 | ![Debugger](docs/images/debugger.png) | ![AI Assistant](docs/images/ai-assistant.png) |
+
+Read the [user guide and help index](docs/README.md), [keymap reference](docs/keymap.md),
+[architecture](docs/architecture.md) and [contributing guide](docs/contributing.md).
+The [quality plan](docs/quality.md) separates authored checks from deferred verification.
 
 ## Build and run
 
@@ -93,7 +97,7 @@ The workspace is split into crates under [crates/](crates):
 | `rustpy-packages`, `rustpy-http`, `rustpy-db`, `rustpy-docker` | pip/PyPI/OSV, HTTP client, SQLite tools, Docker CLI |
 | `rustpy-search`, `rustpy-templates`, `rustpy-regex`, `rustpy-grammar` | Find in files, live templates, regex injection, grammar checks |
 | `rustpy-index` | Persistent symbol indexes of interpreter libraries and projects, shared index bundles |
-| `rustpy-ai` | AI Assistant backend (Anthropic Messages API, streaming) |
+| `rustpy-ai` | AI Assistant backend (Anthropic and compatible Chat Completions, streaming) |
 | `rustpy-i18n` | UI translations (Simplified Chinese, Japanese, Korean, German, French, Spanish, Brazilian Portuguese, Russian), plural rules, system locale and CJK font lookup |
 | `rustpy-plugins` | Declarative plugins (Settings › Plugins): manifests, install/enable/uninstall, Marketplace catalog, contributed templates, schemes, keymaps, tools |
 | `rustpy-net`, `rustpy-secrets` | HTTP proxy and certificate trust for the IDE's own HTTP(S) requests, password safe |
