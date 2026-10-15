@@ -606,118 +606,6 @@ fn form(
     changed
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn new_configurations_get_unique_names_and_kinds() {
-        let root = Path::new("/proj");
-        let mut store = RunConfigStore::default();
-        for kind in NewKind::ALL {
-            let cfg = new_config(kind, &store, root);
-            assert!(!cfg.temporary);
-            assert_eq!(cfg.working_dir.as_deref(), Some(root));
-            store.configs.push(cfg);
-        }
-        let labels: Vec<(&str, &str)> = store
-            .configs
-            .iter()
-            .map(|c| (c.name.as_str(), c.kind_label()))
-            .collect();
-        assert_eq!(
-            labels,
-            vec![
-                ("Unnamed", "Python"),
-                ("pytest", "pytest"),
-                ("Unittests", "unittest"),
-                ("Doctests", "Python"),
-                ("Shell Script", "Shell")
-            ]
-        );
-        assert_eq!(
-            store.configs[3].kind,
-            RunConfigKind::PythonModule {
-                module: "doctest".into()
-            }
-        );
-        assert_eq!(new_config(NewKind::Pytest, &store, root).name, "pytest (1)");
-    }
-
-    #[test]
-    fn copy_inserts_after_the_original_and_selects_it() {
-        let mut store = RunConfigStore::default();
-        let mut cfg = RunConfig::for_pytest("tests", Path::new("/p"));
-        cfg.env.insert("A".into(), "1".into());
-        store.configs.push(cfg);
-        store.configs.push(RunConfig {
-            name: "other".into(),
-            ..Default::default()
-        });
-        assert_eq!(
-            copy_config(&mut store, "pytest in tests").as_deref(),
-            Some("pytest in tests (1)")
-        );
-        assert_eq!(store.configs[1].name, "pytest in tests (1)");
-        assert_eq!(store.configs[1].env.get("A").map(String::as_str), Some("1"));
-        assert!(!store.configs[1].temporary, "copies are permanent");
-        assert_eq!(store.selected.as_deref(), Some("pytest in tests (1)"));
-        assert_eq!(copy_config(&mut store, "missing"), None);
-    }
-
-    #[test]
-    fn validation() {
-        let mut store = RunConfigStore::default();
-        store.configs.push(RunConfig {
-            name: "a".into(),
-            kind: RunConfigKind::Python {
-                script: PathBuf::new(),
-            },
-            ..Default::default()
-        });
-        let dir = crate::run_context::tests::ScratchDir::new("validate");
-        let root = dir.0.as_path();
-        std::fs::write(root.join("input.txt"), "1\n").unwrap();
-        assert_eq!(
-            validate(&store.configs[0], &store, root).as_deref(),
-            Some("Specify the script path")
-        );
-        store.configs[0].kind = RunConfigKind::Python {
-            script: "main.py".into(),
-        };
-        assert_eq!(validate(&store.configs[0], &store, root), None);
-        // "Redirect input from" needs an existing file.
-        store.configs[0].redirect_input = Some(PathBuf::new());
-        assert_eq!(
-            validate(&store.configs[0], &store, root).as_deref(),
-            Some("Specify the file to redirect input from")
-        );
-        store.configs[0].redirect_input = Some(PathBuf::from("missing.txt"));
-        assert!(
-            validate(&store.configs[0], &store, root).is_some_and(|p| p.contains("missing.txt"))
-        );
-        store.configs[0].redirect_input = Some(PathBuf::from("input.txt"));
-        assert_eq!(validate(&store.configs[0], &store, root), None);
-        store.configs.push(store.configs[0].clone());
-        assert!(validate(&store.configs[0], &store, root)
-            .unwrap()
-            .contains("Another configuration"));
-        let module = RunConfig {
-            name: "m".into(),
-            kind: RunConfigKind::PythonModule { module: " ".into() },
-            ..Default::default()
-        };
-        assert_eq!(
-            validate(&module, &store, root).as_deref(),
-            Some("Specify the module name")
-        );
-        assert_eq!(
-            validate(&RunConfig::for_pytest("", Path::new("/p")), &store, root),
-            None
-        );
-    }
-}
-
 /// The type-specific editor is intentionally separate from shared launch options.
 fn typed_form(ui: &mut egui::Ui, cfg: &mut RunConfig) -> bool {
     let Some(spec) = &mut cfg.type_options else {
@@ -916,4 +804,116 @@ fn typed_form(ui: &mut egui::Ui, cfg: &mut RunConfig) -> bool {
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_configurations_get_unique_names_and_kinds() {
+        let root = Path::new("/proj");
+        let mut store = RunConfigStore::default();
+        for kind in NewKind::ALL {
+            let cfg = new_config(kind, &store, root);
+            assert!(!cfg.temporary);
+            assert_eq!(cfg.working_dir.as_deref(), Some(root));
+            store.configs.push(cfg);
+        }
+        let labels: Vec<(&str, &str)> = store
+            .configs
+            .iter()
+            .map(|c| (c.name.as_str(), c.kind_label()))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                ("Unnamed", "Python"),
+                ("pytest", "pytest"),
+                ("Unittests", "unittest"),
+                ("Doctests", "Python"),
+                ("Shell Script", "Shell")
+            ]
+        );
+        assert_eq!(
+            store.configs[3].kind,
+            RunConfigKind::PythonModule {
+                module: "doctest".into()
+            }
+        );
+        assert_eq!(new_config(NewKind::Pytest, &store, root).name, "pytest (1)");
+    }
+
+    #[test]
+    fn copy_inserts_after_the_original_and_selects_it() {
+        let mut store = RunConfigStore::default();
+        let mut cfg = RunConfig::for_pytest("tests", Path::new("/p"));
+        cfg.env.insert("A".into(), "1".into());
+        store.configs.push(cfg);
+        store.configs.push(RunConfig {
+            name: "other".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            copy_config(&mut store, "pytest in tests").as_deref(),
+            Some("pytest in tests (1)")
+        );
+        assert_eq!(store.configs[1].name, "pytest in tests (1)");
+        assert_eq!(store.configs[1].env.get("A").map(String::as_str), Some("1"));
+        assert!(!store.configs[1].temporary, "copies are permanent");
+        assert_eq!(store.selected.as_deref(), Some("pytest in tests (1)"));
+        assert_eq!(copy_config(&mut store, "missing"), None);
+    }
+
+    #[test]
+    fn validation() {
+        let mut store = RunConfigStore::default();
+        store.configs.push(RunConfig {
+            name: "a".into(),
+            kind: RunConfigKind::Python {
+                script: PathBuf::new(),
+            },
+            ..Default::default()
+        });
+        let dir = crate::run_context::tests::ScratchDir::new("validate");
+        let root = dir.0.as_path();
+        std::fs::write(root.join("input.txt"), "1\n").unwrap();
+        assert_eq!(
+            validate(&store.configs[0], &store, root).as_deref(),
+            Some("Specify the script path")
+        );
+        store.configs[0].kind = RunConfigKind::Python {
+            script: "main.py".into(),
+        };
+        assert_eq!(validate(&store.configs[0], &store, root), None);
+        // "Redirect input from" needs an existing file.
+        store.configs[0].redirect_input = Some(PathBuf::new());
+        assert_eq!(
+            validate(&store.configs[0], &store, root).as_deref(),
+            Some("Specify the file to redirect input from")
+        );
+        store.configs[0].redirect_input = Some(PathBuf::from("missing.txt"));
+        assert!(
+            validate(&store.configs[0], &store, root).is_some_and(|p| p.contains("missing.txt"))
+        );
+        store.configs[0].redirect_input = Some(PathBuf::from("input.txt"));
+        assert_eq!(validate(&store.configs[0], &store, root), None);
+        store.configs.push(store.configs[0].clone());
+        assert!(validate(&store.configs[0], &store, root)
+            .unwrap()
+            .contains("Another configuration"));
+        let module = RunConfig {
+            name: "m".into(),
+            kind: RunConfigKind::PythonModule { module: " ".into() },
+            ..Default::default()
+        };
+        assert_eq!(
+            validate(&module, &store, root).as_deref(),
+            Some("Specify the module name")
+        );
+        assert_eq!(
+            validate(&RunConfig::for_pytest("", Path::new("/p")), &store, root),
+            None
+        );
+    }
 }

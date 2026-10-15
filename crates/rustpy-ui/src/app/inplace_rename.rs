@@ -440,9 +440,7 @@ impl IdeApp {
         let (Some(sess), Some(tab)) = (self.inplace_rename.as_mut(), self.tabs.get_mut(i)) else {
             return;
         };
-        if !sess.sync(&tab.state.doc) {
-            self.finish_inplace_rename();
-        } else if !sess.follow_carets(&mut tab.state) {
+        if !sess.sync(&tab.state.doc) || !sess.follow_carets(&mut tab.state) {
             self.finish_inplace_rename();
         }
     }

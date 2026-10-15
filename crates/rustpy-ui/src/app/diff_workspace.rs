@@ -189,7 +189,7 @@ impl IdeApp {
             return false;
         }
         let length = self.tabs[index].state.doc.len();
-        let range = TextRange::new(0.into(), length.into());
+        let range = TextRange::new(0.into(), length);
         if !self.tabs[index]
             .state
             .apply_text_edits(vec![(range, edit.replacement.clone())], "Apply diff change")

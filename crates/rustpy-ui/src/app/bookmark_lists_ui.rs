@@ -336,7 +336,7 @@ impl IdeApp {
         if self.bookmark_lists.follow_source && !self.bookmark_lists.pin_preview {
             if let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) {
                 if let Some(path) = tab.state.path.as_ref() {
-                    let line = tab.state.doc.line_of(tab.state.primary().head()) as usize + 1;
+                    let line = tab.state.doc.line_of(tab.state.primary().head()) + 1;
                     if let Some((index, _)) = self
                         .bookmarks
                         .iter()

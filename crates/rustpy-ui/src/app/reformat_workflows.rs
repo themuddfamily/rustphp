@@ -249,7 +249,7 @@ pub(super) fn cleanup_edits(
     }
     let mut edits = Vec::<(TextRange, String)>::new();
     for problem in inspections::inspect(analysis, file, &options) {
-        if !inspections::infrastructure::inspection(&problem.diagnostic.code.to_string())
+        if !inspections::infrastructure::inspection(problem.diagnostic.code.as_ref())
             .is_some_and(|entry| entry.cleanup)
         {
             continue;
@@ -693,7 +693,7 @@ impl IdeApp {
             });
             if !file_scope{state.choices.optimize=false;state.choices.rearrange=false;state.choices.cleanup=false;}
             ui.checkbox(&mut state.choices.vcs,"Only VCS changed text (HEAD)");
-            let mut discard=!state.choices.keep_breaks;if ui.checkbox(&mut discard,"Do not keep line breaks").changed(){state.choices.keep_breaks=!discard;}
+            let mut discard=!state.choices.keep_breaks;if ui.checkbox(&mut discard,"Do not keep line breaks").changed(){state.choices.keep_breaks = !discard;}
             ui.checkbox(&mut self.settings.code_style.show_reformat_dialog,"Show Reformat File dialog for Ctrl+Alt+L");
             ui.collapsing("Actions on Save",|ui|{
                 ui.checkbox(&mut self.settings.code_style.format_on_save,"Reformat code");
@@ -1767,9 +1767,11 @@ mod tests {
     fn typing_indent_and_paste_reformat_are_separate_single_editor_actions() {
         let mut editor = EditorState::from_text("if ready:", Language::Python);
         editor.set_carets(vec![crate::editor::Caret::at(editor.doc.len())]);
-        let mut opts = crate::editor::EditOptions::default();
-        opts.indent_size = 4;
-        opts.auto_indent = true;
+        let mut opts = crate::editor::EditOptions {
+            indent_size: 4,
+            auto_indent: true,
+            ..Default::default()
+        };
         editor.newline(&opts);
         assert_eq!(editor.doc.text(), "if ready:\n    ");
         let mut pasted = EditorState::from_text("", Language::Python);

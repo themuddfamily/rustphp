@@ -233,8 +233,7 @@ impl IdeApp {
         } else {
             let section = before
                 .lines()
-                .filter(|line| line.trim().starts_with('[') && line.trim().ends_with(']'))
-                .last()
+                .rfind(|line| line.trim().starts_with('[') && line.trim().ends_with(']'))
                 .map(str::trim)
                 .unwrap_or("");
             let words: &[&str] = match language {

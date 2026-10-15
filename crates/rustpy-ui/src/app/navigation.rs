@@ -1019,7 +1019,7 @@ impl IdeApp {
         if self.tool_lists.legacy_find_from {
             if let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) {
                 if let Some(path) = tab.state.path.as_ref() {
-                    let line = tab.state.doc.line_of(tab.state.primary().head()) as usize;
+                    let line = tab.state.doc.line_of(tab.state.primary().head());
                     if let Some(found) = matches
                         .iter()
                         .filter(|found| &found.path == path)

@@ -87,7 +87,7 @@ impl CopyPlan {
         crate::history_store::snapshot_paths(
             &crate::history_store::base_dir(),
             Some(&self.destination_root),
-            &[self.destination.clone()],
+            std::slice::from_ref(&self.destination),
             "Before directory synchronization",
             false,
         );

@@ -160,7 +160,7 @@ impl IdeApp {
             .and_then(|tab| {
                 Some((
                     tab.state.path.clone()?,
-                    tab.state.doc.line_of(tab.state.primary().head()) as usize,
+                    tab.state.doc.line_of(tab.state.primary().head()),
                 ))
             });
         let follow_changed = state.follow_from && state.editor != editor;

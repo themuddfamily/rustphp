@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Default)]
 pub(super) struct Runtime {
     seen: HashMap<rustpy_text::DocumentId, (u64, PathBuf)>,
     label: Option<(PathBuf, String)>,
@@ -15,19 +16,6 @@ pub(super) struct Runtime {
     last_maintenance: Option<Instant>,
     disk_queue: std::collections::HashSet<(Option<PathBuf>, PathBuf)>,
     disk_job: Option<TaskHandle<usize>>,
-}
-impl Default for Runtime {
-    fn default() -> Self {
-        Self {
-            seen: HashMap::new(),
-            label: None,
-            export: None,
-            maintenance: None,
-            last_maintenance: None,
-            disk_queue: Default::default(),
-            disk_job: None,
-        }
-    }
 }
 impl Runtime {
     pub(super) fn modal_active(&self) -> bool {
@@ -44,42 +32,7 @@ pub(super) struct Selection {
     pub last_line: usize,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn selection_revert_is_undoable_and_refuses_an_edited_document() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("main.py");
-        let current = "head\nvalue = 2\ntail\n";
-        std::fs::write(&path, current).unwrap();
-        let snapshot = directory.path().join("old.txt");
-        std::fs::write(&snapshot, "head\nvalue = 1\ntail\n").unwrap();
-        let entry = history_store::HistoryEntry {
-            file: snapshot,
-            label: "Earlier".into(),
-            time: 1,
-        };
-        let mut app = IdeApp::new(Settings::default(), Some(directory.path().into()));
-        app.open_file(&path);
-        let document = &app.tabs[0].state.doc;
-        let selection = Selection {
-            range: document.line_range_with_newline(1),
-            document: document.identity(),
-            version: document.version(),
-            source: current.into(),
-            current: document.line_text(1),
-            first_line: 1,
-            last_line: 1,
-        };
-        assert!(app.restore_history_selection(&path, &entry, &selection));
-        assert_eq!(app.tabs[0].state.doc.text(), "head\nvalue = 1\ntail\n");
-        assert!(app.tabs[0].state.undo());
-        assert_eq!(app.tabs[0].state.doc.text(), current);
-        assert!(!app.restore_history_selection(&path, &entry, &selection));
-        assert_eq!(app.tabs[0].state.doc.text(), current);
-    }
-}
+
 impl IdeApp {
     pub(super) fn checkpoint_execution_history(&self, label: &str) {
         let root = self.project.as_ref().map(|project| project.root.as_path());
@@ -150,8 +103,7 @@ impl IdeApp {
                 .disk_queue
                 .iter()
                 .next()
-                .map(|(root, _)| root.clone())
-                .flatten();
+                .and_then(|(root, _)| root.clone());
             let paths = self
                 .local_history_runtime
                 .disk_queue
@@ -503,5 +455,42 @@ impl IdeApp {
                     .text("Snapshots per file"),
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn selection_revert_is_undoable_and_refuses_an_edited_document() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("main.py");
+        let current = "head\nvalue = 2\ntail\n";
+        std::fs::write(&path, current).unwrap();
+        let snapshot = directory.path().join("old.txt");
+        std::fs::write(&snapshot, "head\nvalue = 1\ntail\n").unwrap();
+        let entry = history_store::HistoryEntry {
+            file: snapshot,
+            label: "Earlier".into(),
+            time: 1,
+        };
+        let mut app = IdeApp::new(Settings::default(), Some(directory.path().into()));
+        app.open_file(&path);
+        let document = &app.tabs[0].state.doc;
+        let selection = Selection {
+            range: document.line_range_with_newline(1),
+            document: document.identity(),
+            version: document.version(),
+            source: current.into(),
+            current: document.line_text(1),
+            first_line: 1,
+            last_line: 1,
+        };
+        assert!(app.restore_history_selection(&path, &entry, &selection));
+        assert_eq!(app.tabs[0].state.doc.text(), "head\nvalue = 1\ntail\n");
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), current);
+        assert!(!app.restore_history_selection(&path, &entry, &selection));
+        assert_eq!(app.tabs[0].state.doc.text(), current);
     }
 }

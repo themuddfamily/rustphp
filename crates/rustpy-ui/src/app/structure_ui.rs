@@ -101,17 +101,18 @@ fn visible(
             }
         }
     }
-    fn append(
-        parent: Option<usize>,
-        tree: &[Vec<usize>],
-        rows: &[Row],
-        keep: &[bool],
-        options: &rustpy_settings::StructureSettings,
-        query: &str,
-        collapsed: &HashSet<Key>,
-        out: &mut Vec<usize>,
-    ) {
-        let mut children: Vec<_> = tree[parent.map_or(rows.len(), |index| index)]
+    struct OutlineTraversal<'a> {
+        tree: &'a [Vec<usize>],
+        rows: &'a [Row],
+        keep: &'a [bool],
+        options: &'a rustpy_settings::StructureSettings,
+        query: &'a str,
+        collapsed: &'a HashSet<Key>,
+    }
+    impl OutlineTraversal<'_> {
+        fn append(&self, parent: Option<usize>, out: &mut Vec<usize>) {
+            let Self {tree,rows,keep,options,query,collapsed}=self;
+        let mut children: Vec<_> = tree[parent.unwrap_or(rows.len())]
             .iter()
             .copied()
             .filter(|index| keep[*index])
@@ -139,27 +140,17 @@ fn visible(
         for index in children {
             out.push(index);
             if !query.is_empty() || !collapsed.contains(&rows[index].key()) {
-                append(
-                    Some(index),
-                    tree,
-                    rows,
-                    keep,
-                    options,
-                    query,
-                    collapsed,
-                    out,
-                );
+                self.append(Some(index), out);
             }
         }
+    }
     }
     let mut tree = vec![Vec::new(); rows.len() + 1];
     for (index, row) in rows.iter().enumerate() {
         tree[row.parent.unwrap_or(rows.len())].push(index);
     }
     let mut out = Vec::new();
-    append(
-        None, &tree, rows, &keep, options, query, collapsed, &mut out,
-    );
+    OutlineTraversal {tree:&tree,rows,keep:&keep,options,query,collapsed}.append(None,&mut out);
     out
 }
 fn controls(ui: &mut egui::Ui, options: &mut rustpy_settings::StructureSettings) {
@@ -481,10 +472,9 @@ impl IdeApp {
                                     "▾"
                                 })
                                 .clicked()
+                                && !self.structure_ui.collapsed.remove(&row.key())
                             {
-                                if !self.structure_ui.collapsed.remove(&row.key()) {
-                                    self.structure_ui.collapsed.insert(row.key());
-                                }
+                                self.structure_ui.collapsed.insert(row.key());
                             }
                         } else {
                             ui.add_space(18.0);
@@ -525,7 +515,7 @@ impl IdeApp {
                     .tabs
                     .iter()
                     .find(|tab| tab.state.path.as_ref() == Some(&row.path))
-                    .map(|tab| tab.state.doc.line_of(row.item.name_range.start()) as usize)
+                    .map(|tab| tab.state.doc.line_of(row.item.name_range.start()))
                     .unwrap_or(0);
                 self.tool_source_preview(ui, &row.path, line);
             }
@@ -782,9 +772,11 @@ mod tests {
             .iter()
             .position(|row| row.item.name == "Example")
             .unwrap();
-        let mut options = rustpy_settings::StructureSettings::default();
-        options.show_fields = false;
-        options.show_dunder = false;
+        let mut options = rustpy_settings::StructureSettings {
+            show_fields: false,
+            show_dunder: false,
+            ..Default::default()
+        };
         let names: Vec<_> = visible(&rows, &options, "", &HashSet::new())
             .iter()
             .map(|index| rows[*index].item.name.as_str())

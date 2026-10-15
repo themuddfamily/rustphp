@@ -30,7 +30,7 @@ enum Action {
         input: Option<PathBuf>,
     },
     Upload {
-        server: rustpy_deploy::Server,
+        server: Box<rustpy_deploy::Server>,
         path: PathBuf,
         root: PathBuf,
     },
@@ -382,7 +382,7 @@ impl IdeApp {
                         (
                             format!("Upload to {}", server.name),
                             Action::Upload {
-                                server,
+                                server: Box::new(server),
                                 path: directory(&path),
                                 root: root.clone(),
                             },

@@ -102,7 +102,7 @@ impl IdeApp {
             .chain(self.settings.disabled_intentions.iter().cloned())
             .collect();
         let mut available = Vec::new();
-        let source = self.active.and_then(|index| {
+        let source = self.active.map(|index| {
             let state = &self.tabs[index].state;
             for (_, fixes) in analysis_jobs::current_quick_fixes(state) {
                 for fix in fixes {
@@ -126,7 +126,7 @@ impl IdeApp {
                         }),
                 );
             }
-            Some(source)
+            source
         });
         names.extend(available.iter().map(|fix| fix.title.clone()));
         let selection_id = ui.id().with("intention-settings-selection");

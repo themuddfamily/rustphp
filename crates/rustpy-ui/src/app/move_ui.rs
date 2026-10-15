@@ -101,7 +101,8 @@ impl IdeApp {
             egui::ComboBox::from_id_salt("move-operation").selected_text(kind_label(state.kind)).show_ui(ui,|ui|{for kind in [MoveKind::Symbol,MoveKind::Module,MoveKind::MakeFunction,MoveKind::MakeStatic,MoveKind::ViaParameter,MoveKind::ClassVariable,MoveKind::NestedFunction]{ui.selectable_value(&mut state.kind,kind,kind_label(kind));}});
             if !matches!(state.kind,MoveKind::ClassVariable|MoveKind::NestedFunction|MoveKind::ViaParameter){
                 ui.horizontal(|ui|{ui.label(if state.kind==MoveKind::Module{"Destination directory or full path:"}else{"Destination module (.py):"});ui.text_edit_singleline(&mut state.target);});
-                ui.collapsing("Browse destination",|ui|{if let Some(path)=state.browser.ui(ui,&self.theme,true,220.0){state.target=path.to_string_lossy().into_owned();}if ui.button("Use shown directory").clicked(){state.target=state.browser.path_input.clone();}});
+                ui.collapsing("Browse destination",|ui|{if let Some(path)=state.browser.ui(ui,&self.theme,true,220.0){state.target=path.to_string_lossy().into_owned();}
+if ui.button("Use shown directory").clicked(){state.target=state.browser.path_input.clone();}});
             }
             if state.kind==MoveKind::MakeStatic{ui.horizontal(|ui|{ui.label("Destination class:");ui.text_edit_singleline(&mut state.class_name);});}
             if matches!(state.kind,MoveKind::MakeFunction|MoveKind::ViaParameter){ui.horizontal(|ui|{ui.label("New callable name:");ui.text_edit_singleline(&mut state.name);});}

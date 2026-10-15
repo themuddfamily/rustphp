@@ -140,7 +140,9 @@ impl IdeApp {
                 }
             }
             if let Some(error)=&state.error {ui.colored_label(self.theme.error,error);}
-            ui.horizontal(|ui|{if ui.button("Preview").clicked(){preview=true;}if ui.button("Refactor").clicked(){execute=true;}if ui.button("Cancel").clicked()||ui.input(|input|input.key_pressed(egui::Key::Escape)){cancel=true;}});
+            ui.horizontal(|ui|{if ui.button("Preview").clicked(){preview=true;}
+if ui.button("Refactor").clicked(){execute=true;}
+if ui.button("Cancel").clicked()||ui.input(|input|input.key_pressed(egui::Key::Escape)){cancel=true;}});
         });
         if execute || preview {
             match self.plan_and_apply_extraction(&state, preview) {

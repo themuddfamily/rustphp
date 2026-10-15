@@ -322,10 +322,7 @@ fn create_file_checked_with_header(
     format: &rustpy_format::FormatOptions,
 ) -> Result<PathBuf, String> {
     create_prepared_file(
-        set,
-        dir,
-        template,
-        typed,
+        FileTemplateRequest {set,dir,template,typed},
         vars,
         header,
         |_| format.clone(),
@@ -338,16 +335,22 @@ struct CreatedFile {
     path: PathBuf,
     expansion: Option<rustpy_templates::Expansion>,
 }
+/// Captured template/destination identity stays together while the per-file
+/// expansion, copyright, formatter and encoding policies run in their original order.
+struct FileTemplateRequest<'a> {
+    set: &'a TemplateSet,
+    dir: &'a Path,
+    template: &'a str,
+    typed: &'a str,
+}
 fn create_prepared_file(
-    set: &TemplateSet,
-    dir: &Path,
-    template: &str,
-    typed: &str,
+    request: FileTemplateRequest<'_>,
     vars: impl Fn(&Path) -> Result<BTreeMap<String, String>, String>,
     header: impl Fn(&Path, &str) -> Result<String, String>,
     format: impl Fn(&Path) -> rustpy_format::FormatOptions,
     encode: impl Fn(&Path, &str) -> Result<Vec<u8>, String>,
 ) -> Result<CreatedFile, String> {
+    let FileTemplateRequest {set,dir,template,typed}=request;
     let t = if template.is_empty() {
         None
     } else {
@@ -574,10 +577,7 @@ impl IdeApp {
         typed: &str,
     ) -> Result<CreatedFile, String> {
         create_prepared_file(
-            &self.template_set(),
-            dir,
-            template,
-            typed,
+            FileTemplateRequest {set:&self.template_set(),dir,template,typed},
             |p| self.new_file_vars(p),
             |p, text| self.new_file_copyright(p, text),
             |path| {

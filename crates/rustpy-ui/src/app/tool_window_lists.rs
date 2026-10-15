@@ -194,7 +194,7 @@ impl IdeApp {
         let active = self.active.and_then(|index| self.tabs.get(index));
         let active_path = active.and_then(|tab| tab.state.path.as_ref());
         let active_line =
-            active.map(|tab| tab.state.doc.line_of(tab.state.primary().head()) as usize);
+            active.map(|tab| tab.state.doc.line_of(tab.state.primary().head()));
         let pattern = self
             .tool_lists
             .pattern
@@ -250,10 +250,9 @@ impl IdeApp {
             .follow_source
             .then(|| {
                 rows.iter()
-                    .filter(|((path, line, _), _)| {
+                    .rfind(|((path, line, _), _)| {
                         Some(path) == active_path && Some(*line) <= active_line
                     })
-                    .last()
                     .map(|((path, line, _), _)| (path.clone(), *line))
             })
             .flatten();
