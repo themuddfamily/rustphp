@@ -379,6 +379,16 @@ impl IdeApp {
         }
     }
 
+    /// Navigation uses the same tool-window layout authority without exiting
+    /// the user's current presentation/distraction-free mode.
+    pub(super) fn restore_navigation_tool_window_layout(&mut self, layout:&ToolWindowLayout) {
+        let mode=self.layout.view_mode;
+        let stash=self.layout.mode_stash.clone();
+        self.restore_tool_window_layout(layout);
+        self.layout.view_mode=mode;
+        self.layout.mode_stash=stash;
+    }
+
     /// Applies a project's saved layout (when the project opens).
     pub(super) fn restore_tool_window_layout(&mut self, l: &ToolWindowLayout) {
         self.layout.view_mode = ViewMode::Normal;

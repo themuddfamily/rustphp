@@ -438,7 +438,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 e.reader_mode = Default::default();
                 e
             };
-            strip(a) != strip(b)
+            strip(a) != strip(b) || old.navigation_history != new.navigation_history
         }
         SettingsPage::EditorFont => {
             (
@@ -1920,6 +1920,7 @@ impl IdeApp {
     }
 
     fn page_editor_general(&mut self, ui: &mut egui::Ui) {
+        self.navigation_history_options(ui);
         let e = &mut self.settings.editor;
         ui.heading("Error Navigation");
         ui.checkbox(

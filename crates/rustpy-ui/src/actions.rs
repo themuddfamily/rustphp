@@ -266,6 +266,8 @@ actions! {
     GoToTest => ("GotoTest", "Go to Test", ["Ctrl+Shift+T"]),
     FileStructure => ("FileStructurePopup", "File Structure", ["Ctrl+F12"]),
     RecentFiles => ("RecentFiles", "Recent Files", ["Ctrl+E"]),
+    RecentlyChangedFiles => ("RecentlyChangedFiles", "Recently Changed Files", []),
+    RecentlyEditedFiles => ("RecentlyEditedFiles", "Recently Edited Files", []),
     RecentLocations => ("RecentLocations", "Recent Locations", ["Ctrl+Shift+E"]),
     Switcher => ("Switcher", "Switcher", ["Ctrl+Tab"]),
     NavigateBack => ("Back", "Back", ["Ctrl+Alt+ArrowLeft"]),
