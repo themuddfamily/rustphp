@@ -5031,10 +5031,7 @@ impl IdeApp {
         };
         for ev in events {
             match ev {
-                crate::notebook_view::NotebookEvent::Debugger{host,port}=>{
-                    let setup=self.debug_launch_setup();
-                    match DebugSession::attach_endpoint(&host,port,setup.options,setup.breakpoints){Ok(mut session)=>{session.id=self.next_session_id;self.next_session_id+=1;session.name="Notebook cell".into();self.retain_debug_session();self.debug=Some(session);self.debug_panel=DebugPanel::default();self.bottom=Some(BottomTool::Debug);},Err(error)=>self.set_status(format!("Cannot attach notebook debugger: {error}")),}
-                }
+                crate::notebook_view::NotebookEvent::Debugger{host,port}=>self.attach_notebook_debugger(host,port),
                 crate::notebook_view::NotebookEvent::Status(m) => self.set_status(m),
             }
         }
@@ -11191,12 +11188,15 @@ impl eframe::App for IdeApp {
             }
         }
         let mut nb_busy = false;
+        let mut notebook_debuggers=Vec::new();
         for t in &mut self.tabs {
             if let Some(nb) = t.notebook.as_mut() {
                 nb.poll();
+                if let Some(endpoint)=nb.take_debugger_endpoint(){notebook_debuggers.push(endpoint);}
                 nb_busy |= nb.is_busy();
             }
         }
+        for endpoint in notebook_debuggers{match endpoint{Ok((host,port))=>self.attach_notebook_debugger(host,port),Err(error)=>self.set_status(error),}}
         if nb_busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }

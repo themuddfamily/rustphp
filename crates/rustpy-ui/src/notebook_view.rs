@@ -176,6 +176,13 @@ impl NotebookTab {
             .expect("notebook authority poisoned")
             .is_busy()
     }
+    pub(crate) fn take_debugger_endpoint(&mut self) -> Option<Result<(String, u16), String>> {
+        self.data
+            .lock()
+            .expect("notebook authority poisoned")
+            .debugger_endpoint
+            .take()
+    }
     pub fn poll(&mut self) -> bool {
         self.data
             .lock()

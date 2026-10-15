@@ -1,6 +1,23 @@
 //! Each process retains its session, panel state, transport and stop ownership.
 use super::*;
 impl IdeApp {
+    pub(super) fn attach_notebook_debugger(&mut self, host: String, port: u16) {
+        if self.safe_mode {
+            return;
+        }
+        let setup = self.debug_launch_setup();
+        match DebugSession::attach_endpoint(&host, port, setup.options, setup.breakpoints) {
+            Ok(mut session) => {
+                session.id = self.next_session_id;
+                self.next_session_id += 1;
+                session.name = "Notebook cell".into();
+                self.retain_debug_session();
+                self.debug = Some(session);
+                self.bottom = Some(BottomTool::Debug);
+            }
+            Err(error) => self.set_status(format!("Cannot attach notebook debugger: {error}")),
+        }
+    }
     pub(super) fn attach_failed_test_debugger(&mut self, host: String, port: u16) {
         if self.safe_mode {
             return;
@@ -43,6 +60,20 @@ impl IdeApp {
                     self.breakpoints.sync(path, session);
                 }
                 self.breakpoints.sync_global(session);
+                session.options.backend.breakpoints = self
+                    .breakpoints
+                    .all()
+                    .into_iter()
+                    .map(|(path, line, bp)| {
+                        rustpy_settings::debugger_workspace::AdvancedBreakpoint {
+                            path,
+                            line,
+                            metadata: bp.metadata,
+                        }
+                    })
+                    .collect();
+            }
+            if let Some(session) = &mut self.debug {
                 session.options.backend.breakpoints = self
                     .breakpoints
                     .all()

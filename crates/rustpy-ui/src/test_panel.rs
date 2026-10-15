@@ -247,6 +247,7 @@ impl TestPanel {
         }
         self.archived = false;
         self.terminated = false;
+        self.debugger_endpoints.clear();
         self.results.clear();
         self.metadata.clear();
         self.started.clear();
