@@ -318,7 +318,7 @@ fn models_with_classifier(
                 }
                 if !scalar.is_empty() {
                     fields.push(Field {
-                        name: name.into(),
+                        name,
                         range: target.syntax().text_range(),
                         scalar,
                         related,

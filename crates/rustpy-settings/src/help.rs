@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub shortcut_hints: bool,
@@ -14,18 +14,6 @@ pub struct Preferences {
     baseline: BTreeMap<String, u64>,
     #[serde(skip)]
     reset: bool,
-}
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            shortcut_hints: false,
-            welcome_seen: false,
-            next_tip: 0,
-            counts: BTreeMap::new(),
-            baseline: BTreeMap::new(),
-            reset: false,
-        }
-    }
 }
 impl Preferences {
     pub fn load(path: &Path) -> Self {

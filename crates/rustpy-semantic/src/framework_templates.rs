@@ -20,7 +20,7 @@ pub fn links(source: &str) -> Vec<Link> {
         .take(8192)
     {
         let body = &source[region.content.clone()];
-        let kind = body.trim().split_whitespace().next().unwrap_or("");
+        let kind = body.split_whitespace().next().unwrap_or("");
         if ![
             "extends", "include", "import", "from", "static", "block", "endblock", "macro",
         ]
@@ -30,7 +30,7 @@ pub fn links(source: &str) -> Vec<Link> {
         }
         let offset = region.content.start;
         if matches!(kind, "block" | "endblock" | "macro") {
-            if let Some(name) = body.trim().split_whitespace().nth(1) {
+            if let Some(name) = body.split_whitespace().nth(1) {
                 let name = name.split('(').next().unwrap_or(name);
                 if let Some(start) = body.find(name) {
                     out.push(Link {

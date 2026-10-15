@@ -229,7 +229,8 @@ impl Glob {
         false
     }
 }
-fn class(chars: &[char], start: usize) -> Option<(usize, Vec<char>, Vec<(char, char)>, bool)> {
+type ParsedClass = (usize, Vec<char>, Vec<(char, char)>, bool);
+fn class(chars: &[char], start: usize) -> Option<ParsedClass> {
     let mut at = start + 1;
     let negate = chars.get(at) == Some(&'!');
     at += usize::from(negate);
