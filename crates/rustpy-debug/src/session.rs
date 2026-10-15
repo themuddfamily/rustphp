@@ -922,10 +922,22 @@ impl DebugSession {
                         ConfigurationType::JavaScriptDebug => {
                             request = spec.debug_request.clone();
                             args = spec.debug_options.clone();
-                            args.as_object_mut()
-                                .unwrap()
-                                .entry("program")
-                                .or_insert(json!(spec.target));
+                            if !spec.target.is_empty() {
+                                let target = PathBuf::from(&spec.target);
+                                let target = if target.is_absolute() {
+                                    target
+                                } else {
+                                    self.config
+                                        .working_dir
+                                        .clone()
+                                        .unwrap_or_default()
+                                        .join(target)
+                                };
+                                args.as_object_mut()
+                                    .unwrap()
+                                    .entry("program")
+                                    .or_insert(json!(target));
+                            }
                             if let Some(cwd) = &self.config.working_dir {
                                 args.as_object_mut()
                                     .unwrap()
@@ -1870,7 +1882,7 @@ impl DebugSession {
         } else {
             self.request(
                 "disconnect",
-                json!({ "terminateDebuggee": self.child.is_some() }),
+                json!({ "terminateDebuggee": self.child.is_some() || self.config.type_options.as_ref().is_some_and(|spec|spec.kind==rustpy_project::configuration_types::ConfigurationType::JavaScriptDebug && spec.debug_request=="launch") }),
                 Pending::Disconnect,
             );
             std::thread::sleep(Duration::from_millis(100));

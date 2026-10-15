@@ -233,7 +233,11 @@ impl ConfigurationSpec {
             executable: PathBuf::new(),
             adapter_arguments: Vec::new(),
             debug_request: "launch".into(),
-            debug_options: serde_json::json!({}),
+            debug_options: if kind == ConfigurationType::JavaScriptDebug {
+                serde_json::json!({"type":"pwa-node","console":"internalConsole","sourceMaps":true})
+            } else {
+                serde_json::json!({})
+            },
             request_line: 0,
         }
     }
