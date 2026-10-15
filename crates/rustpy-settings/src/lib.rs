@@ -9,6 +9,7 @@ pub mod code_style_schemes;
 pub mod copyright;
 pub mod documentation;
 pub mod python_console;
+pub mod python_testing;
 pub mod editorconfig;
 pub mod inspection_profiles;
 pub mod macro_shortcuts;
@@ -886,6 +887,7 @@ pub struct Settings {
     pub inspections: InspectionSettings,
     pub terminal: TerminalSettings,
     pub python_console: python_console::PythonConsoleSettings,
+    pub python_testing: python_testing::PythonTestingSettings,
     pub save_synchronization: save_synchronization::SaveSynchronizationSettings,
     pub vcs: VcsSettings,
     /// Appearance & Behavior › System Settings › Updates.

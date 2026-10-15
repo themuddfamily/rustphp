@@ -208,6 +208,9 @@ class PytestReporter:
         self.counts = {"passed": 0, "failed": 0, "skipped": 0, "errors": 0}
         self.started = time.perf_counter()
         self.reported = set()
+        self.outcomes = {}
+        self.metadata = {}
+        self.worker = os.environ.get("PYTEST_XDIST_WORKER")
         # (assert location, explanations at that location before it,
         # expected, actual) of the failing `==` assertions explained so far in
         # the current test (values None when the operands do not differ), how
@@ -277,6 +280,8 @@ class PytestReporter:
         return None
 
     def pytest_itemcollected(self, item):
+        if self.worker:
+            return
         try:
             path, line, _ = item.location
         except Exception:
@@ -288,6 +293,10 @@ class PytestReporter:
             file=rel(os.path.join(self.root, path), self.root) if path else None,
             line=(line + 1) if isinstance(line, int) else None,
         )
+
+    def pytest_xdist_node_collection_finished(self, node, ids):
+        for nodeid in ids:
+            emit(event="collected", id=nodeid, name=nodeid.rsplit("::", 1)[-1], file=nodeid.split("::", 1)[0])
 
     def pytest_collectreport(self, report):
         if report.failed:
@@ -305,6 +314,8 @@ class PytestReporter:
             )
 
     def pytest_runtest_logstart(self, nodeid, location):
+        if self.worker:
+            return
         self.comparisons = []
         self.explained = {}
         self.last_exc = None
@@ -324,6 +335,23 @@ class PytestReporter:
         return first_line(report.longreprtext)
 
     def pytest_runtest_logreport(self, report):
+        if self.worker:
+            return
+        for name, value in getattr(report, "user_properties", []):
+            if name == "rustpy_metadata":
+                try:
+                    incoming = json.loads(value)
+                    previous = self.metadata.setdefault(report.nodeid, {})
+                    for key, field in incoming.items():
+                        if key in ("logs", "hypothesis"):
+                            if field:
+                                old = previous.get(key, "")
+                                previous[key] = old + ("\n" if old else "") + field if field not in old else old
+                        elif field is not None:
+                            previous[key] = field
+                    emit(event="metadata", **previous)
+                except (ValueError, TypeError):
+                    pass
         nodeid = report.nodeid
         when = report.when
         outcome = report.outcome
@@ -339,12 +367,20 @@ class PytestReporter:
         if nodeid in self.reported and when != "teardown":
             return
         self.reported.add(nodeid)
+        prior = self.outcomes.get(nodeid)
+        if prior is not None:
+            prior_key = "errors" if prior == "error" else prior
+            self.counts[prior_key] = max(0, self.counts.get(prior_key, 0) - 1)
+        self.outcomes[nodeid] = outcome
         key = outcome if outcome != "error" else "errors"
         self.counts[key] = self.counts.get(key, 0) + 1
         message = self._message(report)
         if when == "teardown":
             message = "teardown failed: " + message
         comparison = self._comparison() if outcome in ("failed", "error") else None
+        for property_name, property_value in getattr(report, "user_properties", []):
+            if property_name == "rustpy_comparison":
+                comparison = property_value
         emit(
             event="result",
             id=nodeid,
@@ -360,11 +396,16 @@ class PytestReporter:
         )
 
     def pytest_sessionfinish(self, session, exitstatus):
+        if self.worker:
+            return
         try:
             code = int(exitstatus)
         except Exception:
             code = -1
         emit(event="done", duration=time.perf_counter() - self.started, exit_code=code, **self.counts)
+
+
+PytestReporter.pytest_xdist_node_collection_finished.pytest_impl = {"optionalhook": True}
 
 
 def run_pytest(root, args):
@@ -377,10 +418,9 @@ def run_pytest(root, args):
             % (sys.executable, sys.executable),
         )
         return 2
-    full = ["--rootdir", root, "--capture=sys"] + list(args)
-    reporter = PytestReporter(root)
-    count_assert_explanations(reporter)
-    code = pytest.main(full, plugins=[reporter])
+    os.environ["RUSTPY_TEST_ROOT"] = root
+    full = ["--rootdir", root, "--capture=sys", "-p", "rustpy_pytest_plugin"] + list(args)
+    code = pytest.main(full)
     try:
         return int(code)
     except Exception:
@@ -393,6 +433,14 @@ def run_pytest(root, args):
 
 
 def unittest_node_id(test, root):
+    address = getattr(test, "address", None)
+    if callable(address):
+        try:
+            file, module, member = address()
+            if file:
+                return rel(file, root) + ("::" + member.replace(".", "::") if member else "")
+        except Exception:
+            pass
     cls = type(test)
     method = getattr(test, "_testMethodName", None) or "runTest"
     if cls.__module__ == "unittest.loader":
@@ -506,6 +554,15 @@ class UnittestReporter(unittest.TestResult):
 
     def addSubTest(self, test, subtest, err):
         super().addSubTest(test, subtest, err)
+        parent = unittest_node_id(test, self.root)
+        description = getattr(subtest, "_subDescription", lambda: str(subtest))()
+        child = parent + "::subTest" + description
+        emit(event="collected", id=child, name="subTest " + description, line=test_line(test))
+        emit(event="start", id=child)
+        outcome = "passed" if err is None else ("failed" if issubclass(err[0], test.failureException) else "error")
+        emit(event="result", id=child, outcome=outcome, duration=0.0,
+             message=self._exc_message(err) if err else "",
+             traceback=self._exc_info_to_string(err, test) if err else "", stdout="", stderr="")
         if err is not None:
             outcome = "failed" if issubclass(err[0], test.failureException) else "error"
             self._set(outcome, "%s: %s" % (subtest.id(), self._exc_message(err)), self._exc_info_to_string(err, test))
@@ -787,7 +844,13 @@ def main(argv):
         os.chdir(os.path.abspath(cwd) if cwd else root)
     except OSError:
         pass
+    pytest_path = os.environ.get("RUSTPY_PYTEST_PATH", "").strip()
+    if pytest_path:
+        sys.path.insert(0, os.path.dirname(pytest_path) if os.path.basename(pytest_path) == "pytest" else pytest_path)
     install_equality_capture()
+    if framework in ("nose", "nose2", "lettuce", "tox"):
+        import rustpy_legacy_reporter
+        return rustpy_legacy_reporter.run(framework, root, rest, globals())
     if framework == "doctest":
         import runpy
         adapter = runpy.run_path(os.path.join(os.path.dirname(__file__), "rustpy_doctest_reporter.py"))

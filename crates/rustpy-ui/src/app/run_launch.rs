@@ -17,8 +17,16 @@ use rustpy_test::{Framework, TestRunOptions};
 const SAFE_MODE: &str =
     "Safe mode: this project is not trusted yet (File → Trust Project to allow running code)";
 
+fn metadata_test_framework(cfg: &RunConfig) -> Option<Framework> {
+    use rustpy_project::configuration_types::ConfigurationType as Kind;
+    cfg.type_options.as_ref().and_then(|spec| match spec.kind {
+        Kind::Nose => Some(Framework::Nose), Kind::Nose2 => Some(Framework::Nose2),
+        Kind::Trial => Some(Framework::Trial), Kind::Tox => Some(Framework::Tox),
+        Kind::Behave => Some(Framework::Behave), Kind::Lettuce => Some(Framework::Lettuce), _ => None,
+    })
+}
 fn is_test_kind(cfg: &RunConfig) -> bool {
-    matches!(
+    metadata_test_framework(cfg).is_some() || matches!(
         cfg.kind,
         RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. }
     ) || matches!(&cfg.kind,RunConfigKind::PythonModule{module}if module=="doctest")
@@ -285,11 +293,16 @@ impl IdeApp {
                 vec![t.trim().to_string()]
             }
         };
-        let (mut targets, keywords, framework) = match &launch.kind {
+        let (mut targets, keywords, framework) = if let Some(framework) = metadata_test_framework(&launch) {
+            let spec = launch.type_options.as_ref().unwrap();
+            let targets = if matches!(framework,Framework::Trial|Framework::Behave) { target_list(&spec.target_argument()) } else {Vec::new()};
+            let keywords = if framework == Framework::Trial {spec.keywords.clone()} else {String::new()};
+            (targets, keywords, framework)
+        } else { match &launch.kind {
             RunConfigKind::Pytest { target, keywords } => {
                 let targets = target_list(target);
                 let framework = if cfg.temporary {
-                    rustpy_test::detect_framework_for(&root, &targets, Some(&interp))
+                    self.preferred_test_framework(&root).unwrap_or_else(|| rustpy_test::detect_framework_for(&root, &targets, Some(&interp)))
                 } else {
                     Framework::Pytest
                 };
@@ -302,13 +315,18 @@ impl IdeApp {
                 (Vec::new(), String::new(), Framework::Doctest)
             }
             _ => return,
-        };
+        }};
         let mut args = Vec::new();
         if !keywords.trim().is_empty() {
             args.push("-k".to_string());
             args.push(keywords.trim().to_string());
         }
         args.extend(RunConfig::split_args(&launch.parameters));
+        if matches!(framework,Framework::Trial|Framework::Behave) {
+            if let Some(spec) = &launch.type_options {
+                if let Some(index) = args.iter().position(|argument| argument == &spec.target_argument()) {args.remove(index);}
+            }
+        }
         if framework == Framework::Doctest {
             let mut options = Vec::new();
             let mut takes_value = false;
@@ -331,11 +349,13 @@ impl IdeApp {
         if let Some(e) = errors.into_iter().next() {
             self.set_status(e);
         }
-        let options = TestRunOptions {
+        let mut options = TestRunOptions {
+            inherit_environment: cfg.workflow.inherit_environment,
             env: env.into_iter().collect(),
             cwd: launch.working_dir.clone(),
             interpreter_options: RunConfig::split_args(&launch.interpreter_options),
         };
+        self.apply_test_preferences(framework, &mut args, &mut options);
         self.bottom = Some(BottomTool::Tests);
         if let Err(e) = self
             .test_panel
@@ -349,11 +369,21 @@ impl IdeApp {
     /// processes (`python -m pytest …` / `python -m unittest …`); a context
     /// (temporary) pytest configuration follows the detected framework.
     fn process_test_cfg(&mut self, cfg: RunConfig) -> Option<RunConfig> {
+        if let Some(framework) = metadata_test_framework(&cfg).filter(|framework| matches!(framework, Framework::Nose | Framework::Nose2 | Framework::Lettuce | Framework::Tox)) {
+            let directory = Settings::system_dir().join("test-reporters");
+            let script = match rustpy_test::provision_reporter(&directory) { Ok(script) => script, Err(error) => {self.set_status(error.to_string()); return None;} };
+            let mut adapted = cfg.clone();
+            adapted.kind = RunConfigKind::Python {script};
+            let mut arguments = vec!["--framework".into(), framework.label().into(), "--root".into(), self.project_root().to_string_lossy().into_owned(), "--".into()];
+            arguments.extend(RunConfig::split_args(&cfg.parameters));
+            adapted.parameters = quote_args(&arguments);
+            return Some(adapted);
+        }
         let RunConfigKind::Pytest { target, .. } = &cfg.kind else {
             return Some(cfg);
         };
         if !cfg.temporary {
-            return Some(cfg);
+            return Some(self.process_test_preferences(cfg,Framework::Pytest));
         }
         let root = self.project_root();
         let routed = self.launch_cfg(&cfg);
@@ -367,8 +397,8 @@ impl IdeApp {
         } else {
             vec![target.trim().to_string()]
         };
-        match rustpy_test::detect_framework_for(&root, &targets, interp.as_deref()) {
-            Framework::Pytest => Some(cfg),
+        match self.preferred_test_framework(&root).unwrap_or_else(|| rustpy_test::detect_framework_for(&root, &targets, interp.as_deref())) {
+            Framework::Pytest => Some(self.process_test_preferences(cfg,Framework::Pytest)),
             Framework::Unittest => {
                 let mut c = cfg.clone();
                 c.kind = RunConfigKind::Unittest {
@@ -377,11 +407,13 @@ impl IdeApp {
                 Some(c)
             }
             other => {
-                self.set_status(format!(
-                    "Debugging, coverage and profiling are not available for {} tests yet",
-                    other.label()
-                ));
-                None
+                use rustpy_project::configuration_types::{ConfigurationSpec,ConfigurationType};
+                let kind=match other {Framework::Nose=>ConfigurationType::Nose,Framework::Nose2=>ConfigurationType::Nose2,Framework::Doctest=>ConfigurationType::Doctest,Framework::Trial=>ConfigurationType::Trial,Framework::Behave=>ConfigurationType::Behave,Framework::Lettuce=>ConfigurationType::Lettuce,Framework::Tox=>ConfigurationType::Tox,_=>unreachable!()};
+                let mut spec=ConfigurationSpec::new(kind);spec.target=target.clone();
+                match spec.materialize(&cfg) {
+                    Ok(mut adapted)=>{adapted.type_options=Some(spec);self.process_test_cfg(adapted)},
+                    Err(error)=>{self.set_status(error);None},
+                }
             }
         }
     }

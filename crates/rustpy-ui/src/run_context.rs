@@ -11,9 +11,9 @@
 use std::path::{Path, PathBuf};
 
 use rustpy_project::{RunConfig, RunConfigKind};
-use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::Parse;
-use rustpy_test::{discover_parsed_in, is_test_file, TestItem, TestKind};
+use rustpy_syntax::ast::{self, AstNode};
+use rustpy_test::{TestItem, TestKind, discover_parsed_in};
 
 /// How a configuration is launched.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -149,8 +149,7 @@ pub fn located_tests_in(root: &Path, path: &Path, text: &str, parse: &Parse) -> 
     if items.is_empty() {
         return Vec::new();
     }
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    let test_file = is_test_file(rel);
+    let test_file = rustpy_test::is_test_file_in(root, path);
     let defs: std::collections::HashMap<usize, Definition> = definitions(text, parse)
         .into_iter()
         .map(|d| (d.keyword_line, d))
@@ -339,9 +338,7 @@ pub fn config_for_target(root: &Path, path: &Path, target: &GutterTarget) -> Run
 /// What "Current File" runs for an editor file: the tests of a test file,
 /// otherwise the file as a script.
 pub fn file_config(root: &Path, path: &Path, text: &str) -> RunConfig {
-    if is_test_file(path.strip_prefix(root).unwrap_or(path))
-        && !located_tests(root, path, text).is_empty()
-    {
+    if rustpy_test::is_test_file_in(root, path) && !located_tests(root, path, text).is_empty() {
         return RunConfig::for_pytest(&relative(root, path), root);
     }
     RunConfig::for_script(path)
@@ -660,7 +657,7 @@ mod doctest_gutter_ownership_tests {
     fn only_owned_docstrings_offer_one_target_and_selected_parameters_roundtrip() {
         let root = Path::new("/proj");
         let path = root.join("a file.py");
-        let source="# >>> comment\ntext = '''>>> not_a_docstring()'''\nclass Examples:\n    def first(self):\n        \"\"\"Doc.\n        >>> 1 + 1\n        2\n        >>> 2 + 2\n        4\n        \"\"\"\n";
+        let source = "# >>> comment\ntext = '''>>> not_a_docstring()'''\nclass Examples:\n    def first(self):\n        \"\"\"Doc.\n        >>> 1 + 1\n        2\n        >>> 2 + 2\n        4\n        \"\"\"\n";
         let targets = gutter_targets(root, &path, source);
         let selected: Vec<_> = targets
             .iter()

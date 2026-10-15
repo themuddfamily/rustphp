@@ -31,6 +31,13 @@ enum Kind {
         subjects: Vec<TestSubject>,
         selected: BTreeSet<usize>,
         pytest: bool,
+        framework: String,
+        target_dir: PathBuf,
+        file_name: String,
+        class_name: String,
+        method_prefix: String,
+        setup: bool,
+        teardown: bool,
     },
 }
 impl GenerateMethodsUi {
@@ -146,13 +153,24 @@ impl IdeApp {
             .as_ref()
             .map(|project| project.root.clone())
             .unwrap_or_else(|| source_path.parent().unwrap_or(Path::new(".")).to_path_buf());
-        let interpreter = self
-            .project
-            .as_ref()
-            .and_then(|project| project.interpreter.as_ref())
-            .map(|interpreter| interpreter.path.clone());
-        let pytest = rustpy_test::detect_framework(&root, interpreter.as_deref())
+        let pytest = rustpy_test::configured_framework(&root, &self.settings.python_testing.runner)
+            .unwrap_or(rustpy_test::Framework::Unittest)
             == rustpy_test::Framework::Pytest;
+        let default_target = rustpy_test::related::new_test_path(&root, &source_path);
+        let module = source_path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let pattern = &self.settings.python_testing.test_file_pattern;
+        let file_name = if pattern.trim().is_empty() {
+            default_target
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            pattern.replace("{module}", &module)
+        };
         self.generate_methods.session = Some(Session {
             document: state.doc.identity(),
             version: state.doc.version(),
@@ -163,6 +181,13 @@ impl IdeApp {
                 subjects,
                 selected: BTreeSet::new(),
                 pytest,
+                framework: "auto".into(),
+                target_dir: default_target.parent().unwrap_or(&root).into(),
+                file_name,
+                class_name: self.settings.python_testing.test_class_name.clone(),
+                method_prefix: self.settings.python_testing.test_method_prefix.clone(),
+                setup: self.settings.python_testing.setup,
+                teardown: self.settings.python_testing.teardown,
             },
             error: None,
         });
@@ -228,6 +253,13 @@ impl IdeApp {
                 subjects,
                 selected,
                 pytest,
+                framework,
+                target_dir,
+                file_name,
+                class_name,
+                method_prefix,
+                setup,
+                teardown,
             } => {
                 let root = session.project.clone().unwrap_or_else(|| {
                     source_path.parent().unwrap_or(Path::new(".")).to_path_buf()
@@ -236,14 +268,58 @@ impl IdeApp {
                     .iter()
                     .map(|index| subjects[*index].clone())
                     .collect::<Vec<_>>();
-                generation::test_source(
-                    &rustpy_test::related::import_path(&root, source_path),
-                    &chosen,
-                    *pytest,
-                )
+                (if framework == "doctest" {
+                    super::test_frameworks::doctest_source(
+                        &rustpy_test::related::import_path(&root, source_path),
+                        &chosen,
+                    )
+                } else {
+                    generation::test_source(
+                        &rustpy_test::related::import_path(&root, source_path),
+                        &chosen,
+                        if framework == "auto" {
+                            *pytest
+                        } else {
+                            framework == "pytest"
+                        },
+                    )
+                })
+                .and_then(|source| {
+                    super::test_frameworks::customize_test_source(
+                        source,
+                        if framework == "auto" {
+                            if *pytest { "pytest" } else { "unittest" }
+                        } else {
+                            framework
+                        },
+                        class_name,
+                        *setup,
+                        *teardown,
+                    )
+                })
+                .and_then(|source| {
+                    let source = source.replace("def test_", &format!("def {method_prefix}"));
+                    if !rustpy_syntax::parse(&source).errors().is_empty() {
+                        return Err("Choose a valid test method prefix".into());
+                    }
+                    Ok(source)
+                })
                 .and_then(|source| {
                     use std::io::Write;
-                    let target = rustpy_test::related::new_test_path(&root, source_path);
+                    if Path::new(file_name.as_str())
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        != Some(file_name.as_str())
+                        || !file_name.ends_with(".py")
+                    {
+                        return Err(
+                            "Choose a Python test filename without directory separators".into()
+                        );
+                    }
+                    let target = target_dir.join(file_name.as_str());
+                    if !target_dir.is_absolute() {
+                        return Err("Choose an absolute target directory".into());
+                    }
                     if target.exists() {
                         return Err("The test file already exists; open it instead".into());
                     }
@@ -409,12 +485,41 @@ impl IdeApp {
                             subjects,
                             selected,
                             pytest,
+                            framework,
+                            target_dir,
+                            file_name,
+                            class_name,
+                            method_prefix,
+                            setup,
+                            teardown,
                             ..
                         } => {
-                            ui.horizontal(|ui| {
-                                ui.radio_value(pytest, true, "pytest");
-                                ui.radio_value(pytest, false, "unittest");
-                            });
+                            egui::ComboBox::from_id_salt("create-test-framework")
+                                .selected_text(if framework == "auto" {
+                                    if *pytest { "pytest" } else { "unittest" }
+                                } else {
+                                    framework.as_str()
+                                })
+                                .show_ui(ui, |ui| {
+                                    for name in
+                                        ["pytest", "unittest", "doctest", "nose", "nose2", "trial"]
+                                    {
+                                        ui.selectable_value(framework, name.into(), name);
+                                    }
+                                });
+                            let mut directory = target_dir.to_string_lossy().into_owned();
+                            ui.label("Target directory");
+                            if ui.text_edit_singleline(&mut directory).changed() {
+                                *target_dir = directory.into();
+                            }
+                            ui.label("Test file name");
+                            ui.text_edit_singleline(file_name);
+                            ui.label("Test class name (optional)");
+                            ui.text_edit_singleline(class_name);
+                            ui.label("Test method prefix");
+                            ui.text_edit_singleline(method_prefix);
+                            ui.checkbox(setup, "Generate setUp / setup_method");
+                            ui.checkbox(teardown, "Generate tearDown / teardown_method");
                             ui.label("Functions and methods");
                             for (index, subject) in subjects.iter().enumerate() {
                                 let mut checked = selected.contains(&index);
@@ -663,7 +768,7 @@ mod tests {
     }
     #[test]
     fn create_test_picker_uses_actual_declared_methods_and_framework_without_replacing_source() {
-        let source="class Service:\n    def first(self):\n        pass\n    def second(self):\n        pass\n\ndef utility():\n    pass\n";
+        let source = "class Service:\n    def first(self):\n        pass\n    def second(self):\n        pass\n\ndef utility():\n    pass\n";
         for pytest in [true, false] {
             let (mut app, dir, path) = fixture(source);
             app.open_generate_test_picker(path.clone());
