@@ -5,8 +5,8 @@ from acceptance import evaluate, percentile
 
 
 def native_trace():
-    run = dict(app_pid=40,start_epoch_ns=1_000_000_000,returncode=0,timed_out=False,
-               renderer="software",stage="native10k",peak_tree_rss_bytes=900_000_000,
+    run = dict(app_pid=40,app_pid_verified=True,app_executable_sha256="frozen-sha",binary_sha256="frozen-sha",app_start_epoch_ns=1_000_000_000,start_epoch_ns=500_000_000,returncode=0,timed_out=False,gui_route="scripts/smoke.sh",
+               renderer="software",stage="native10k",peak_app_rss_bytes=800_000_000,peak_app_tree_rss_bytes=900_000_000,peak_tree_rss_bytes=950_000_000,
                watcher_path="/fixture/external.py",watcher_write_epoch_ns=5_000_000_000)
     rows = []
     def add(kind,data,ns=2_000_000_000):
@@ -57,7 +57,7 @@ class NativeAcceptanceContracts(unittest.TestCase):
             self.assertFalse(next(c for c in checks if c["name"] == "cancellation_p95_ms")["passed"])
 
     def test_boundaries_are_strict_and_backend_is_observed(self):
-        for field,value in (("peak_tree_rss_bytes",1_000_000_000),("renderer","gpu"),("timed_out",True)):
+        for field,value in (("peak_app_tree_rss_bytes",1_000_000_000),("renderer","gpu"),("timed_out",True)):
             rows,run=native_trace();run[field]=value
             self.assertEqual(evaluate(rows,run)["status"],"fail")
         rows,run=native_trace()
@@ -92,3 +92,15 @@ class NativeAcceptanceContracts(unittest.TestCase):
                 if row["kind"] == "typing_frame": row["data"].update(updates)
             checks=evaluate(rows,run)["checks"]
             self.assertFalse(next(c for c in checks if c["name"] == "typing_document")["passed"])
+
+
+    def test_wrapper_rss_cannot_substitute_for_missing_application_identity(self):
+        rows,run=native_trace()
+        for mutation in ({"app_pid_verified":False},{"app_executable_sha256":"other"},{"peak_app_rss_bytes":0},{"gui_route":"direct-display"}):
+            changed=dict(run,**mutation)
+            self.assertEqual(evaluate(rows,changed)["status"],"fail")
+
+    def test_cold_start_uses_application_birth_while_retaining_wrapper_start(self):
+        rows,run=native_trace()
+        run["start_epoch_ns"] = 1
+        self.assertEqual(evaluate(rows,run)["status"],"pass")

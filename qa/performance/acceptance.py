@@ -26,10 +26,12 @@ def evaluate(rows, run):
     check("bounded_trace", len(rows) < 100_000)
     def data(kind):
         return [r["data"] for r in valid if r.get("kind") == kind]
+    check("app_process_identity", run.get("app_pid_verified") and run.get("app_executable_sha256") == run.get("binary_sha256") and bool(run.get("binary_sha256")))
     first = next((r["epoch_ns"] for r in valid if r.get("kind") == "first_frame"), None)
-    cold = (first-run["start_epoch_ns"])/1e6 if first is not None else None
-    check("cold_start_ms", cold is not None and 0 <= cold < 2000, cold, "<2000; process launch to first completed UI frame")
-    check("normal_exit", run.get("returncode") == 0 and not run.get("timed_out"))
+    cold = (first-run["app_start_epoch_ns"])/1e6 if first is not None and run.get("app_start_epoch_ns") is not None else None
+    check("cold_start_ms", cold is not None and 0 <= cold < 2000, cold, "<2000; verified RustPy process birth to first completed UI frame (wrapper/Xvfb startup excluded)")
+    check("normal_exit", run.get("returncode") == 0 and not run.get("timed_out") and not run.get("memory_limit_exceeded"))
+    check("gui_route", run.get("gui_route") == "scripts/smoke.sh")
     viewports = data("viewport")
     check("virtualization", bool(viewports) and all(0 <= v["first"] <= v["last"] <= v["total_rows"] and v["laid_out"] <= v["last"]-v["first"] and v["last"]-v["first"] <= math.ceil(v["clip_height"]/v["line_height"])+3 for v in viewports), len(viewports), "visible rows plus <=3 overscan")
     renderer = data("renderer")
@@ -66,7 +68,7 @@ def evaluate(rows, run):
             p95 = percentile(values) if values else None
             check(name, len(values) >= 20 and p95 < limit, {"samples":len(values),"p95":p95}, f">=20 samples, p95<{limit}")
         check("typing_document", bool(data("typing_frame")) and all(v.get("document_lines",0) >= 5000 and not v.get("large_file",True) for v in data("typing_frame")), None, "focused non-large 5k-line editor; excludes modal typing and plain-text fallback")
-        check("peak_tree_rss_bytes", 0 < run.get("peak_tree_rss_bytes",0) < LIMITS["peak_tree_rss_bytes"], run.get("peak_tree_rss_bytes"), "<1000000000; sampled application process tree RSS")
+        check("peak_app_tree_rss_bytes", 0 < run.get("peak_app_rss_bytes",0) <= run.get("peak_app_tree_rss_bytes",0) < LIMITS["peak_tree_rss_bytes"], {"app":run.get("peak_app_rss_bytes"),"app_tree":run.get("peak_app_tree_rss_bytes"),"owned_tree_safety":run.get("peak_tree_rss_bytes")}, "<1000000000; verified RustPy plus descendants, excluding wrapper/Xvfb")
         sent = run.get("watcher_write_epoch_ns")
         deliveries = [r["epoch_ns"] for r in valid if r.get("kind") == "watcher_event" and any(p == run.get("watcher_path") for p in r["data"].get("paths", [])) and sent is not None and r["epoch_ns"] >= sent]
         latency = (min(deliveries)-sent)/1e6 if deliveries else None
@@ -78,4 +80,4 @@ def evaluate(rows, run):
     if run["stage"] == "largefile":
         check("large_file_mode", any(v["large_file"] and v["document_lines"] >= 100_000 for v in viewports))
     return {"schema":1,"scope":"one stage only; not whole roadmap acceptance","status":"pass" if all(c["passed"] for c in checks) else "fail", "checks":checks,
-            "boundaries":["UI completion/input timings end at completed layout, not display presentation", "Linux sampled RSS includes owned descendant processes; platform-native acceptance remains separate", "Cold means fresh RustPy process and isolated system index directory; kernel page cache is not forcibly dropped"]}
+            "boundaries":["UI completion/input timings end at completed layout, not display presentation", "Linux application RSS and app-tree RSS exclude Xvfb/wrappers; whole owned tree is a separate safety watchdog", "Cold means fresh verified RustPy process and isolated system index directory; kernel page cache is not forcibly dropped", "Unchanged smoke.sh is software-only; hardware GPU acceptance remains unavailable"]}

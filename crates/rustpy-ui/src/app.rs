@@ -11681,11 +11681,15 @@ impl eframe::App for IdeApp {
             ctx.request_repaint();
             // Capture once the UI has settled (semantic analysis is debounced,
             // and it and Find in Files run in the background).
-            if elapsed
-                > std::env::var("RUSTPY_SMOKE_DELAY")
-                    .ok()
-                    .and_then(|v| v.parse::<f64>().ok())
-                    .unwrap_or(2.5)
+            // Keep normal smoke runs' 20s deadline, while allowing explicitly
+            // delayed captures enough time to finish under smoke.sh's 120s cap.
+            let screenshot_delay = std::env::var("RUSTPY_SMOKE_DELAY")
+                .ok()
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|delay| delay.is_finite() && (0.0..=90.0).contains(delay))
+                .unwrap_or(2.5);
+            let screenshot_deadline = 20.0_f64.max(screenshot_delay + 15.0);
+            if elapsed > screenshot_delay
                 && self.actions_on_start.is_empty()
                 && self.frame_count % 7 == 0
                 && !self.screenshot_requested
@@ -11727,7 +11731,7 @@ impl eframe::App for IdeApp {
                 }
                 self.exit_requested = true;
             }
-            if elapsed > 20.0 {
+            if elapsed > screenshot_deadline {
                 log::error!("screenshot timed out");
                 self.exit_requested = true;
             }

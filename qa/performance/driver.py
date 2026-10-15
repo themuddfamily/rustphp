@@ -2,14 +2,18 @@
 """Final acceptance driver. Default prints a plan; only --execute starts work.
 
 Examples (FINAL GATE ONLY, not feature implementation):
-  python3 qa/performance/driver.py native10k --binary "$CARGO_TARGET_DIR/release/rustpy" --output "$TMPDIR/perf-10k" --execute
-  python3 qa/performance/driver.py memory100k --binary "$CARGO_TARGET_DIR/release/rustpy" --output "$TMPDIR/perf-100k" --seconds 300 --execute
-  python3 qa/performance/driver.py largefile --binary "$CARGO_TARGET_DIR/release/rustpy" --output "$TMPDIR/perf-large" --renderer software --execute
-  python3 qa/performance/driver.py million --output "$TMPDIR/perf-million" --execute
-Native DISPLAY must be explicitly provisioned (e.g. existing Xvfb). A fresh
-process/config/system directory is used per run; OS page caches are not dropped.
-Evidence and failures are retained. No network, installations or builds implicit
-in native stages. The million stage explicitly invokes the existing release test.
+  python3 qa/performance/driver.py native10k --binary ./target/debug/rustpy --output "$TMPDIR/perf-10k" --execute
+  python3 qa/performance/driver.py memory100k --binary ./target/debug/rustpy --output "$TMPDIR/perf-100k" --seconds 110 --execute
+  python3 qa/performance/driver.py largefile --binary ./target/debug/rustpy --output "$TMPDIR/perf-large" --execute
+  python3 qa/performance/driver.py million --output "$TMPDIR/perf-million" --seconds 300 --execute
+Native GUI execution is ONLY through unchanged scripts/smoke.sh and its private
+Xvfb; inherited real DISPLAY is removed. Its fixed debug binary and forced
+software renderer are authoritative. Hardware acceptance is unavailable here.
+Native limits are60..110s beneath smoke.sh's120s timeout; 300s native requests
+are unavailable, not truncated. Million is a separate nonGUI30..300s stage.
+Fresh generated-project-only trust/config/system directories are isolated.
+Evidence/failures are retained; no build or installation is implicit in native
+stages. Million explicitly invokes the existing release test.
 """
 import argparse
 import hashlib
@@ -24,6 +28,39 @@ import time
 from acceptance import evaluate
 
 ROOT = Path(__file__).resolve().parents[2]
+SMOKE = ROOT / "scripts/smoke.sh"
+SMOKE_BINARY = ROOT / "target/debug/rustpy"
+
+
+def native_contract(seconds, renderer):
+    if renderer != "software":
+        raise ValueError("unavailable: unchanged scripts/smoke.sh forces software GL; hardware measurement needs a separately authorized native path")
+    if not 60 <= seconds <= 110:
+        raise ValueError("unavailable: native smoke runs require60..110s under unchanged smoke.sh120s timeout;300s native requests are unsupported")
+    return seconds-20
+
+
+def measured_binary(requested, actual=SMOKE_BINARY):
+    if requested is None or not requested.is_file() or not actual.is_file():
+        raise ValueError("explicit existing --binary and ./target/debug/rustpy used by smoke.sh are required; build centrally first")
+    actual_sha = hashlib.sha256(actual.read_bytes()).hexdigest()
+    if hashlib.sha256(requested.read_bytes()).hexdigest() != actual_sha:
+        raise ValueError("--binary SHA does not match ./target/debug/rustpy actually launched by unchanged smoke.sh")
+    return actual.resolve(), actual_sha
+
+
+def smoke_environment(environment, delay):
+    env = environment.copy()
+    env["RUSTPY_SMOKE_DELAY"] = str(delay)
+    env["RUSTPY_SMOKE_UNTRUSTED"] = "1"
+    for key in ("RUSTPY_TRUST_ALL","DISPLAY","WAYLAND_DISPLAY"):
+        env.pop(key,None)
+    return env
+
+
+def smoke_command(project, active, script, output):
+    return [str(SMOKE),"--new-window",str(project),"--open-file",str(active),"--input-script",str(script),"--screenshot",str(output/"final.png")]
+
 
 
 def controls(output):
@@ -89,8 +126,7 @@ def prepare(output, stage):
     return project, active, script, inventory
 
 
-def process_tree_rss(root_pid):
-    """Aggregate the application's observed live descendants at this sample."""
+def proc_snapshot():
     parents, resident = {}, {}
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit(): continue
@@ -101,12 +137,46 @@ def process_tree_rss(root_pid):
             resident[int(entry.name)] = int(fields.get("VmRSS","0 kB").split()[0])*1024
         except (FileNotFoundError, PermissionError, ProcessLookupError, ValueError, KeyError):
             continue
+    return parents, resident
+
+
+def descendants(root_pid, parents):
     owned = {root_pid}
     while True:
         expanded = owned | {pid for pid,parent in parents.items() if parent in owned}
-        if expanded == owned: break
+        if expanded == owned: return owned
         owned = expanded
-    return sum(resident.get(pid,0) for pid in owned)
+
+
+def process_tree_rss(root_pid, parents, resident):
+    return sum(resident.get(pid,0) for pid in descendants(root_pid,parents))
+
+
+def trace_pid(trace):
+    try:
+        with trace.open() as source:
+            first = source.readline(65536)
+        row = json.loads(first)
+        pid = row.get("pid")
+        return pid if row.get("schema") == 1 and type(pid) is int and pid > 0 else None
+    except (OSError,ValueError):
+        return None
+
+
+def identify_app(pid, wrapper_pid, parents, expected_sha):
+    if pid not in descendants(wrapper_pid,parents) or pid == wrapper_pid:
+        raise ValueError("trace PID is not a RustPy descendant of the owned smoke wrapper")
+    executable = Path(f"/proc/{pid}/exe")
+    if hashlib.sha256(executable.read_bytes()).hexdigest() != expected_sha:
+        raise ValueError("trace process executable SHA does not match the measured smoke binary")
+    # Linux process birth, rounded down to its kernel clock tick. This keeps
+    # cold RustPy launch distinct from Xvfb/wrapper startup (also retained).
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()
+    born_ticks = int(fields[19])
+    clock_hz = os.sysconf("SC_CLK_TCK")
+    epoch_ns = time.time_ns() - int((time.clock_gettime(time.CLOCK_BOOTTIME)-born_ticks/clock_hz)*1e9)
+    return dict(app_pid=pid, app_pid_verified=True, app_start_epoch_ns=epoch_ns,
+                app_start_precision_ms=1000/clock_hz, app_executable_sha256=expected_sha)
 
 
 def terminate(process):
@@ -120,13 +190,14 @@ def terminate(process):
 
 def run(args):
     output = args.output.resolve()
+    if args.stage != "million":
+        delay = native_contract(args.seconds,args.renderer)
+        binary, binary_sha = measured_binary(args.binary)
     env, cpus = controls(output)
-    metadata = dict(schema=1, stage=args.stage, renderer=args.renderer, cpus=cpus, nice=os.getpriority(os.PRIO_PROCESS,0), caps={k:env[k] for k in ("CARGO_BUILD_JOBS","RAYON_NUM_THREADS","RUST_TEST_THREADS")}, peak_tree_rss_bytes=0, timed_out=False)
+    metadata = dict(schema=1, stage=args.stage, renderer=args.renderer, cpus=cpus, nice=os.getpriority(os.PRIO_PROCESS,0), caps={k:env[k] for k in ("CARGO_BUILD_JOBS","RAYON_NUM_THREADS","RUST_TEST_THREADS")}, peak_tree_rss_bytes=0, peak_app_rss_bytes=0, peak_app_tree_rss_bytes=0, app_pid=None, app_pid_verified=False, timed_out=False)
     if args.stage == "million":
         command = ["cargo","test","--locked","--release","-p","rustpy-analysis","--test","million_line_project","million_line_parallel_project_analysis_retains_all_diagnostics_with_a_small_disk_cache","--","--ignored","--exact","--nocapture","--test-threads=2"]
     else:
-        if not args.binary or not args.binary.is_file(): raise ValueError("explicit existing native binary required; build centrally first")
-        if not env.get("DISPLAY"): raise ValueError("unavailable: provision an isolated native DISPLAY/Xvfb before this gate")
         project, active, script, inventory = prepare(output,args.stage)
         metadata["inventory"] = inventory
         for key, directory in (("RUSTPY_CONFIG_DIR","config"),("RUSTPY_SYSTEM_DIR","system"),("RUSTPY_LOG_DIR","logs")):
@@ -139,22 +210,39 @@ def run(args):
                     "diagnostics":{"collect_usage_statistics":False}}
         (output/"config"/"settings.json").write_text(json.dumps(settings,indent=2))
         env["RUSTPY_PERFORMANCE_TRACE"] = str(output/"trace.jsonl")
-        env["RUSTPY_SMOKE_DELAY"] = str(args.seconds-5)
-        if args.renderer == "software": env["LIBGL_ALWAYS_SOFTWARE"] = "1"
-        else: env.pop("LIBGL_ALWAYS_SOFTWARE",None)
-        command = [str(args.binary.resolve()),"--new-window",str(project),"--open-file",str(active),"--input-script",str(script),"--screenshot",str(output/"final.png")]
-        metadata["binary_sha256"] = hashlib.sha256(args.binary.read_bytes()).hexdigest()
+        env = smoke_environment(env,delay)
+        command = smoke_command(project,active,script,output)
+        metadata.update(binary_sha256=binary_sha, binary_path=str(binary),
+                        smoke_script_sha256=hashlib.sha256(SMOKE.read_bytes()).hexdigest(),
+                        gui_route="scripts/smoke.sh", native_timeout_seconds=args.seconds,
+                        screenshot_delay_seconds=delay, screenshot_deadline_seconds=max(20,delay+15),
+                        hardware_measurement="unavailable: smoke.sh forces software renderer")
     metadata["command"] = command
     metadata["start_epoch_ns"] = time.time_ns()
     with (output/"stdout.log").open("wb") as stdout, (output/"stderr.log").open("wb") as stderr:
         process = subprocess.Popen(command,cwd=ROOT,env=env,stdout=stdout,stderr=stderr,start_new_session=True)
-        metadata["app_pid"] = process.pid
+        metadata["wrapper_pid"] = process.pid
         started = time.monotonic()
         sentinel_written = False
         try:
             while process.poll() is None:
                 elapsed = time.monotonic()-started
-                metadata["peak_tree_rss_bytes"] = max(metadata["peak_tree_rss_bytes"],process_tree_rss(process.pid))
+                parents, resident = proc_snapshot()
+                metadata["peak_tree_rss_bytes"] = max(metadata["peak_tree_rss_bytes"],process_tree_rss(process.pid,parents,resident))
+                if args.stage != "million":
+                    if not metadata["app_pid_verified"]:
+                        pid = trace_pid(output/"trace.jsonl")
+                        if pid is not None:
+                            try:
+                                metadata.update(identify_app(pid,process.pid,parents,binary_sha))
+                            except (OSError,ValueError) as error:
+                                metadata["app_identity_error"] = str(error)
+                                terminate(process)
+                                break
+                    if metadata["app_pid_verified"]:
+                        app_pid = metadata["app_pid"]
+                        metadata["peak_app_rss_bytes"] = max(metadata["peak_app_rss_bytes"],resident.get(app_pid,0))
+                        metadata["peak_app_tree_rss_bytes"] = max(metadata["peak_app_tree_rss_bytes"],process_tree_rss(app_pid,parents,resident))
                 if metadata["peak_tree_rss_bytes"] >= 1_000_000_000:
                     # Cooperative shared-PC watchdog: preserve failure rather
                     # than continuing an already failed memory/resource gate.
@@ -200,11 +288,15 @@ def main():
     parser.add_argument("stage",choices=("native10k","memory100k","largefile","million"))
     parser.add_argument("--binary",type=Path)
     parser.add_argument("--output",type=Path,required=True)
-    parser.add_argument("--renderer",choices=("gpu","software"),default="gpu")
+    parser.add_argument("--renderer",choices=("gpu","software"),default="software")
     parser.add_argument("--seconds",type=int,default=90)
     parser.add_argument("--execute",action="store_true")
     args = parser.parse_args()
-    if not 30 <= args.seconds <= 300: parser.error("bounded timeout must be30..300 seconds")
+    if args.stage == "million":
+        if not 30 <= args.seconds <= 300: parser.error("million timeout must be30..300 seconds")
+    else:
+        try: native_contract(args.seconds,args.renderer)
+        except ValueError as error: parser.error(str(error))
     if not args.execute:
         print(json.dumps(dict(stage=args.stage, output=str(args.output), renderer=args.renderer, execution="deferred; add --execute only during final verification", limits="two cores, nice>=10, Cargo2/Rayon2/test2, existing shared target and nested TMPDIR", evidence=["run.json","inventory.json (native)","trace.jsonl (native)","acceptance.json","stdout.log","stderr.log","final.png (native)"]),indent=2))
         return 0
@@ -220,6 +312,6 @@ if __name__ == "__main__":
 # python3 -m unittest discover -s qa/performance -p 'test_*.py'
 # cargo test --locked --release -p rustpy-ui -p rustpy-index -p rustpy-analysis --lib -- --test-threads=2
 # Run the native10k driver five times into distinct empty nested output dirs for
-# cold-start evidence, then memory100k and largefile. All four renderer/stage
-# combinations in requirements.json are required; any unavailable GPU/native
-# platform remains unavailable, not a passing software-only substitute.
+# cold-start evidence, then memory100k and largefile, all through smoke.sh.
+# Hardware/native platforms remain unavailable through this software-only path;
+# no whole-roadmap acceptance is inferred from these stages.
