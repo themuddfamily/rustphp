@@ -7,11 +7,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use once_cell::sync::Lazy;
 use regex::Regex;
 
 use crate::console_buffer::ConsoleBuffer;
+use crate::output_encoding::{Decoder, Encoding};
 use rustpy_project::config::{RunConfig, RunConfigKind};
 use rustpy_project::interpreter::Interpreter;
 
@@ -52,6 +53,11 @@ pub struct RunSession {
     /// The output as console lines (colors, `\r` progress bars, cycle buffer).
     pub console: ConsoleBuffer,
     output_bytes: usize,
+    stdout_revision: u64,
+    stderr_revision: u64,
+    raw_limit: usize,
+    input_encoding: Encoding,
+    pty: Option<PtySession>,
     pub finished_at: Option<Instant>,
     /// The configuration the session runs, as launched (macros expanded; set
     /// by [`RunSession::spawn`], `None` for a bare command line). Rerun of an
@@ -65,7 +71,17 @@ pub struct RunSession {
     stdin: Option<Arc<Mutex<std::process::ChildStdin>>>,
 }
 
+struct PtySession {
+    child: Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>,
+    writer: Mutex<Box<dyn Write + Send>>,
+    master: Box<dyn portable_pty::MasterPty + Send>,
+    size: Mutex<(u16, u16)>,
+}
+
 impl RunSession {
+    pub fn interpreter_option_count(cfg: &RunConfig) -> usize {
+        RunConfig::split_args(&cfg.interpreter_options).len()
+    }
     /// Builds the command for a configuration.
     pub fn command_for(
         cfg: &RunConfig,
@@ -138,10 +154,18 @@ impl RunSession {
         }
         env.entry("PYTHONUNBUFFERED".into()).or_insert("1".into());
         env.entry("PYTHONIOENCODING".into())
-            .or_insert("utf-8".into());
+            .or_insert_with(|| cfg.console_encoding.clone());
+        if cfg.console_encoding.eq_ignore_ascii_case("utf-8") {
+            env.entry("PYTHONUTF8".into()).or_insert("1".into());
+        }
         if cfg.add_content_roots {
             let mut pp = project_root.to_string_lossy().into_owned();
-            if let Ok(existing) = std::env::var("PYTHONPATH") {
+            if let Some(existing) = cfg
+                .workflow
+                .inherit_environment
+                .then(|| std::env::var("PYTHONPATH").ok())
+                .flatten()
+            {
                 if !existing.is_empty() {
                     pp.push(if cfg!(windows) { ';' } else { ':' });
                     pp.push_str(&existing);
@@ -166,15 +190,31 @@ impl RunSession {
         project_root: &Path,
     ) -> RunSession {
         let (program, args, cwd, env) = Self::command_for(cfg, interpreter, project_root);
-        let mut session = Self::spawn_command_with_stdin(
-            id,
-            &cfg.name,
-            &program,
-            &args,
-            &cwd,
-            &env,
-            config_stdin(cfg, project_root),
-        );
+        let mut session = if cfg.emulate_terminal {
+            Self::spawn_pty_command_with_environment(
+                id,
+                &cfg.name,
+                &program,
+                &args,
+                &cwd,
+                &env,
+                cfg.workflow.inherit_environment,
+            )
+        } else {
+            Self::spawn_command_with_environment(
+                id,
+                &cfg.name,
+                &program,
+                &args,
+                &cwd,
+                &env,
+                config_stdin(cfg, project_root),
+                cfg.workflow.inherit_environment,
+            )
+        };
+        if let Some(kib) = cfg.console_buffer_kib {
+            session.set_capture_limit(kib.saturating_mul(1024));
+        }
         session.close_redirected_stdin(cfg, project_root);
         session.config = Some(cfg.clone());
         session
@@ -203,6 +243,18 @@ impl RunSession {
         env: &BTreeMap<String, String>,
         stdin: Option<Stdio>,
     ) -> RunSession {
+        Self::spawn_command_with_environment(id, name, program, args, cwd, env, stdin, true)
+    }
+    pub fn spawn_command_with_environment(
+        id: u64,
+        name: &str,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        stdin: Option<Stdio>,
+        inherit_environment: bool,
+    ) -> RunSession {
         let command_line = std::iter::once(program.to_string_lossy().into_owned())
             .chain(args.iter().cloned())
             .map(|a| {
@@ -214,7 +266,7 @@ impl RunSession {
             })
             .collect::<Vec<_>>()
             .join(" ");
-        let (tx, rx) = unbounded();
+        let (tx, rx) = crossbeam_channel::bounded(256);
         let (status_tx, status_rx) = unbounded();
         let mut session = RunSession {
             id,
@@ -225,6 +277,16 @@ impl RunSession {
             output: Vec::new(),
             console: ConsoleBuffer::default(),
             output_bytes: 0,
+            stdout_revision: 0,
+            stderr_revision: 0,
+            raw_limit: RAW_OUTPUT_LIMIT,
+            input_encoding: Encoding::parse(
+                env.get("PYTHONIOENCODING")
+                    .map(|s| s.split(':').next().unwrap_or(s))
+                    .unwrap_or("utf-8"),
+            )
+            .unwrap_or(Encoding::Utf8),
+            pty: None,
             finished_at: None,
             config: None,
             child: None,
@@ -233,6 +295,9 @@ impl RunSession {
             stdin: None,
         };
         let mut cmd = Command::new(program);
+        if !inherit_environment {
+            cmd.env_clear();
+        }
         cmd.args(args)
             .current_dir(cwd)
             .envs(env)
@@ -243,6 +308,11 @@ impl RunSession {
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x00000200);
         }
         match cmd.spawn() {
             Ok(mut child) => {
@@ -257,10 +327,20 @@ impl RunSession {
                     text: format!("{command_line}\n"),
                 });
                 if let Some(out) = stdout {
-                    spawn_reader(out, OutputKind::Stdout, tx.clone());
+                    spawn_reader_encoding(
+                        out,
+                        OutputKind::Stdout,
+                        tx.clone(),
+                        session.input_encoding,
+                    );
                 }
                 if let Some(err) = stderr {
-                    spawn_reader(err, OutputKind::Stderr, tx.clone());
+                    spawn_reader_encoding(
+                        err,
+                        OutputKind::Stderr,
+                        tx.clone(),
+                        session.input_encoding,
+                    );
                 }
                 std::thread::spawn(move || {
                     let status = loop {
@@ -307,16 +387,251 @@ impl RunSession {
         session
     }
 
+    pub fn output_activity(&self) -> (u64, u64) {
+        (self.stdout_revision, self.stderr_revision)
+    }
+    pub fn process_id(&self) -> Option<u32> {
+        self.pty
+            .as_ref()
+            .and_then(|pty| {
+                pty.child.lock().ok().and_then(|mut child| {
+                    if matches!(child.try_wait(), Ok(None)) {
+                        child.process_id()
+                    } else {
+                        None
+                    }
+                })
+            })
+            .or_else(|| {
+                self.child.as_ref().and_then(|child| {
+                    child.lock().ok().and_then(|mut child| {
+                        if matches!(child.try_wait(), Ok(None)) {
+                            Some(child.id())
+                        } else {
+                            None
+                        }
+                    })
+                })
+            })
+    }
+    pub fn accepts_stdin(&self) -> bool {
+        self.stdin.is_some() || self.pty.is_some()
+    }
+    pub fn is_pty(&self) -> bool {
+        self.pty.is_some()
+    }
+    pub fn resize_pty(&self, cols: u16, rows: u16) {
+        if let Some(pty) = &self.pty {
+            let size = (cols.max(1), rows.max(1));
+            if let Ok(mut previous) = pty.size.lock() {
+                if *previous != size {
+                    if pty
+                        .master
+                        .resize(portable_pty::PtySize {
+                            rows: size.1,
+                            cols: size.0,
+                            pixel_width: 0,
+                            pixel_height: 0,
+                        })
+                        .is_ok()
+                    {
+                        *previous = size;
+                    }
+                }
+            }
+        }
+    }
+    pub fn set_capture_limit(&mut self, bytes: usize) {
+        self.raw_limit = bytes.clamp(1024, 256 * 1024 * 1024);
+        self.console.set_max_bytes(self.raw_limit);
+        let mut drop_count = 0;
+        while self.output_bytes > self.raw_limit && drop_count < self.output.len() {
+            self.output_bytes -= self.output[drop_count].text.len();
+            drop_count += 1;
+        }
+        self.output.drain(..drop_count);
+    }
+    /// Send an interrupt without blocking rendering. A later explicit Stop can
+    /// force termination after the user has seen that the process is still live.
+    pub fn interrupt(&mut self) {
+        if !self.is_running() {
+            return;
+        }
+        if let Some(pty) = &self.pty {
+            if let Ok(mut writer) = pty.writer.lock() {
+                let _ = writer.write_all(b"\x03");
+                let _ = writer.flush();
+            }
+            return;
+        }
+        if let Some(child) = &self.child {
+            if let Ok(mut child) = child.lock() {
+                if matches!(child.try_wait(), Ok(None)) {
+                    #[cfg(unix)]
+                    unsafe {
+                        libc_kill(-(child.id() as i32), 2);
+                    }
+                    #[cfg(windows)]
+                    unsafe {
+                        #[link(name = "kernel32")]
+                        unsafe extern "system" {
+                            fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+                        }
+                        let _ = GenerateConsoleCtrlEvent(1, child.id());
+                    }
+                }
+            }
+        }
+    }
+    pub fn spawn_pty_command(
+        id: u64,
+        name: &str,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+    ) -> RunSession {
+        Self::spawn_pty_command_with_environment(id, name, program, args, cwd, env, true)
+    }
+    pub fn spawn_pty_command_with_environment(
+        id: u64,
+        name: &str,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        inherit_environment: bool,
+    ) -> RunSession {
+        let command_line = std::iter::once(program.display().to_string())
+            .chain(args.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (tx, rx) = crossbeam_channel::bounded(256);
+        let (status_tx, status_rx) = unbounded();
+        let encoding = Encoding::parse(
+            env.get("PYTHONIOENCODING")
+                .map(|s| s.split(':').next().unwrap_or(s))
+                .unwrap_or("utf-8"),
+        )
+        .unwrap_or(Encoding::Utf8);
+        let mut session = Self {
+            id,
+            name: name.into(),
+            command_line: command_line.clone(),
+            started: Instant::now(),
+            status: SessionStatus::Running,
+            output: Vec::new(),
+            console: ConsoleBuffer::default(),
+            output_bytes: 0,
+            stdout_revision: 0,
+            stderr_revision: 0,
+            raw_limit: RAW_OUTPUT_LIMIT,
+            input_encoding: encoding,
+            pty: None,
+            finished_at: None,
+            config: None,
+            child: None,
+            rx,
+            status_rx,
+            stdin: None,
+        };
+        let result = (|| -> anyhow::Result<PtySession> {
+            let pair = portable_pty::native_pty_system().openpty(portable_pty::PtySize {
+                rows: 24,
+                cols: 120,
+                pixel_width: 0,
+                pixel_height: 0,
+            })?;
+            let mut command = portable_pty::CommandBuilder::new(program);
+            if !inherit_environment {
+                command.env_clear();
+            }
+            command.args(args);
+            command.cwd(cwd);
+            command.env("TERM", "xterm-256color");
+            command.env("COLORTERM", "truecolor");
+            for (key, value) in env {
+                command.env(key, value);
+            }
+            let mut child = pair.slave.spawn_command(command)?;
+            drop(pair.slave);
+            // If any PTY endpoint setup fails, kill/reap the child before returning.
+            let endpoints = (|| -> anyhow::Result<_> {
+                Ok((pair.master.try_clone_reader()?, pair.master.take_writer()?))
+            })();
+            let (reader, writer) = match endpoints {
+                Ok(endpoints) => endpoints,
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+            };
+            let child = Arc::new(Mutex::new(child));
+            let worker = child.clone();
+            spawn_reader_encoding(reader, OutputKind::Stdout, tx.clone(), encoding);
+            std::thread::spawn(move || {
+                loop {
+                    let result = worker
+                        .lock()
+                        .ok()
+                        .and_then(|mut child| child.try_wait().ok().flatten());
+                    if let Some(status) = result {
+                        let _ = status_tx.send(SessionStatus::Exited(status.exit_code() as i32));
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+            });
+            Ok(PtySession {
+                child,
+                writer: Mutex::new(writer),
+                master: pair.master,
+                size: Mutex::new((120, 24)),
+            })
+        })();
+        match result {
+            Ok(pty) => {
+                session.pty = Some(pty);
+                session.push_output(OutputChunk {
+                    kind: OutputKind::System,
+                    text: format!("{command_line}\n"),
+                });
+            }
+            Err(error) => {
+                session.status = SessionStatus::Failed(error.to_string());
+                session.finished_at = Some(Instant::now());
+                session.push_output(OutputChunk {
+                    kind: OutputKind::Stderr,
+                    text: format!("Cannot start PTY: {error}\n"),
+                });
+            }
+        }
+        session
+    }
+
     /// Records a chunk of output: in the console and in the raw log, whose
     /// oldest chunks go once it exceeds [`RAW_OUTPUT_LIMIT`].
-    fn push_output(&mut self, chunk: OutputChunk) {
+    fn push_output(&mut self, mut chunk: OutputChunk) {
+        match chunk.kind {
+            OutputKind::Stdout => self.stdout_revision = self.stdout_revision.wrapping_add(1),
+            OutputKind::Stderr => self.stderr_revision = self.stderr_revision.wrapping_add(1),
+            OutputKind::System => {}
+        }
         self.console.push(chunk.kind, &chunk.text);
+        if chunk.text.len() > self.raw_limit {
+            let mut cut = chunk.text.len() - self.raw_limit;
+            while !chunk.text.is_char_boundary(cut) {
+                cut += 1;
+            }
+            chunk.text.drain(..cut);
+        }
         self.output_bytes += chunk.text.len();
         self.output.push(chunk);
-        if self.output_bytes > RAW_OUTPUT_LIMIT {
+        if self.output_bytes > self.raw_limit {
             // Drop down to 3/4 of the limit so the shift is amortized.
             let mut n = 0;
-            while self.output_bytes > RAW_OUTPUT_LIMIT / 4 * 3 && n + 1 < self.output.len() {
+            while self.output_bytes > self.raw_limit / 4 * 3 && n + 1 < self.output.len() {
                 self.output_bytes -= self.output[n].text.len();
                 n += 1;
             }
@@ -372,6 +687,14 @@ impl RunSession {
 
     /// Terminates the process (SIGTERM-ish via kill).
     pub fn stop(&mut self) {
+        if let Some(pty) = &self.pty {
+            if let Ok(mut child) = pty.child.lock() {
+                if matches!(child.try_wait(), Ok(None)) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
         if let Some(child) = &self.child {
             if let Ok(mut c) = child.lock() {
                 // The UI status can lag behind process exit. Never signal a reaped PID.
@@ -381,11 +704,9 @@ impl RunSession {
                 #[cfg(unix)]
                 {
                     let pid = c.id() as i32;
-                    // Terminate the whole process group first.
                     unsafe {
-                        libc_kill(-pid, 15);
+                        libc_kill(-pid, 9);
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(150));
                 }
                 let _ = c.kill();
                 // Release process-owned resources before a rerun starts (e.g. listening sockets).
@@ -406,9 +727,16 @@ impl RunSession {
     pub fn write_stdin(&mut self, text: &str) {
         if let Some(stdin) = &self.stdin {
             if let Ok(mut s) = stdin.lock() {
-                let _ = s.write_all(text.as_bytes());
+                let _ = s.write_all(&self.input_encoding.encode(text));
                 let _ = s.flush();
             }
+        }
+        if let Some(pty) = &self.pty {
+            if let Ok(mut writer) = pty.writer.lock() {
+                let _ = writer.write_all(&self.input_encoding.encode(text));
+                let _ = writer.flush();
+            }
+            return;
         }
         self.push_output(OutputChunk {
             kind: OutputKind::System,
@@ -470,20 +798,20 @@ pub fn resolve_program(program: &Path) -> PathBuf {
 
 /// Forwards a pipe's output as soon as it arrives, not only at line ends, so
 /// prompts and `\r` progress bars show while they are written.
-fn spawn_reader<R: Read + Send + 'static>(
+fn spawn_reader_encoding<R: Read + Send + 'static>(
     mut reader: R,
     kind: OutputKind,
     tx: Sender<OutputChunk>,
+    encoding: Encoding,
 ) {
     std::thread::spawn(move || {
-        let mut buf = [0u8; 8192];
-        let mut pending: Vec<u8> = Vec::new();
+        let mut buffer = [0u8; 8192];
+        let mut decoder = Decoder::new(encoding);
         loop {
-            match reader.read(&mut buf) {
+            match reader.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(n) => {
-                    pending.extend_from_slice(&buf[..n]);
-                    let text = take_utf8_prefix(&mut pending);
+                    let text = decoder.push(&buffer[..n], false);
                     if !text.is_empty() && tx.send(OutputChunk { kind, text }).is_err() {
                         return;
                     }
@@ -492,11 +820,9 @@ fn spawn_reader<R: Read + Send + 'static>(
                 Err(_) => break,
             }
         }
-        if !pending.is_empty() {
-            let _ = tx.send(OutputChunk {
-                kind,
-                text: String::from_utf8_lossy(&pending).into_owned(),
-            });
+        let text = decoder.push(&[], true);
+        if !text.is_empty() {
+            let _ = tx.send(OutputChunk { kind, text });
         }
     });
 }
@@ -647,10 +973,11 @@ mod tests {
         assert_eq!(s.status, SessionStatus::Exited(3));
         let text = s.text();
         assert!(text.contains("hello\n"), "{text}");
-        assert!(s
-            .output
-            .iter()
-            .any(|c| c.kind == OutputKind::Stderr && c.text.contains("err")));
+        assert!(
+            s.output
+                .iter()
+                .any(|c| c.kind == OutputKind::Stderr && c.text.contains("err"))
+        );
         assert!(text.contains("exit code 3"));
     }
 
@@ -745,9 +1072,10 @@ mod tests {
         // A missing file is reported before launching; if it disappears in
         // between, the process reads an empty input instead of waiting forever.
         cfg.redirect_input = Some(PathBuf::from("missing.txt"));
-        assert!(cfg
-            .input_problem(dir.path())
-            .is_some_and(|p| p.contains("missing.txt")));
+        assert!(
+            cfg.input_problem(dir.path())
+                .is_some_and(|p| p.contains("missing.txt"))
+        );
         let mut s = RunSession::spawn(4, &cfg, None, dir.path());
         wait_for_exit(&mut s);
         assert_eq!(s.status, SessionStatus::Exited(0), "{}", s.text());
@@ -1014,5 +1342,19 @@ mod tests {
         assert_eq!(l[0].2, 12);
         let l = file_links("tests/test_a.py:7: AssertionError");
         assert_eq!(l[0].2, 7);
+    }
+    #[test]
+    fn console_encoding_and_environment_inheritance_are_command_policy() {
+        let mut config = RunConfig::for_script(Path::new("/project/main.py"));
+        config.console_encoding = "latin-1".into();
+        config.interpreter_options = "-X utf8".into();
+        config.workflow.inherit_environment = false;
+        let (_, args, _, env) = RunSession::command_for(&config, None, Path::new("/project"));
+        assert_eq!(&args[..2], &["-X", "utf8"]);
+        assert_eq!(
+            env.get("PYTHONIOENCODING").map(String::as_str),
+            Some("latin-1")
+        );
+        assert_eq!(env.get("PYTHONPATH").map(String::as_str), Some("/project"));
     }
 }

@@ -16,6 +16,14 @@ pub enum RunPanelEvent {
     Stop(u64),
     Close(u64),
     OpenFile(PathBuf, usize),
+    OpenUrl(String),
+    SelectInProject(PathBuf),
+    Attach(u64),
+    Services(u64),
+    Hide,
+    Print(u64),
+    Export(u64),
+    Gist(u64),
 }
 
 /// What Rerun of a Run-window session starts.
@@ -33,14 +41,60 @@ pub struct RunPanel {
     pub active: Option<u64>,
     pub scroll_to_end: bool,
     pub soft_wrap: bool,
-    input: String,
-    /// Console of the active session: wrapped rows, selection, find.
-    console: ConsoleView,
+    tabs: std::collections::HashMap<u64, TabState>,
+    pub settings: rustpy_settings::run_console::Settings,
+    pub attention: Option<u64>,
+    secondary: Option<u64>,
+    confirm: Option<Confirmation>,
+    approved_rerun: Option<u64>,
+    announcement_owner: bool,
+    focus_requested: bool,
+    keyboard_session: Option<u64>,
     /// Whether the console, its find field or the input line has keyboard
     /// focus (the app then leaves Ctrl+F / F3 to the console).
     pub focused: bool,
     /// Run Anything, the Run…/Debug… choosers and the Stop picker.
     pub launcher: crate::run_anything::Launcher,
+}
+
+#[derive(Default)]
+struct TabState {
+    console: ConsoleView,
+    input: String,
+    pinned: bool,
+    paused: Option<rustpy_run::console_buffer::ConsoleBuffer>,
+    interrupted: bool,
+    close_after_stop: bool,
+    background: bool,
+    raw_terminal: bool,
+}
+#[derive(Clone, Copy)]
+enum Confirmation {
+    Rerun(u64),
+    Terminate(u64),
+}
+fn terminal_key(key: egui::Key, modifiers: egui::Modifiers) -> Option<&'static str> {
+    if modifiers.command || modifiers.ctrl {
+        return match key {
+            egui::Key::C => Some("\x03"),
+            egui::Key::D => Some("\x04"),
+            _ => None,
+        };
+    }
+    match key {
+        egui::Key::Enter => Some("\r"),
+        egui::Key::Backspace => Some("\x7f"),
+        egui::Key::Tab => Some("\t"),
+        egui::Key::Escape => Some("\x1b"),
+        egui::Key::ArrowUp => Some("\x1b[A"),
+        egui::Key::ArrowDown => Some("\x1b[B"),
+        egui::Key::ArrowRight => Some("\x1b[C"),
+        egui::Key::ArrowLeft => Some("\x1b[D"),
+        egui::Key::Home => Some("\x1b[H"),
+        egui::Key::End => Some("\x1b[F"),
+        egui::Key::Delete => Some("\x1b[3~"),
+        _ => None,
+    }
 }
 
 impl Default for RunPanel {
@@ -50,8 +104,15 @@ impl Default for RunPanel {
             active: None,
             scroll_to_end: true,
             soft_wrap: true,
-            input: String::new(),
-            console: ConsoleView::default(),
+            tabs: Default::default(),
+            settings: Default::default(),
+            attention: None,
+            secondary: None,
+            confirm: None,
+            approved_rerun: None,
+            announcement_owner: true,
+            focus_requested: false,
+            keyboard_session: None,
             focused: false,
             launcher: Default::default(),
         }
@@ -65,22 +126,32 @@ impl RunPanel {
         key: egui::Key,
         mods: egui::Modifiers,
     ) -> bool {
-        self.console
-            .claims_context_menu(ctx, key, mods, self.active)
+        let id = self.keyboard_session.or(self.active);
+        id.and_then(|id| self.tabs.get(&id))
+            .is_some_and(|tab| tab.console.claims_context_menu(ctx, key, mods, id))
     }
 
     pub(crate) fn set_announcement_owner(&mut self, available: bool) {
-        self.console.set_announcement_owner(available);
+        self.announcement_owner = available;
+        for tab in self.tabs.values_mut() {
+            tab.console.set_announcement_owner(available);
+        }
     }
 
-    pub fn add_session(&mut self, s: RunSession) {
+    pub fn add_session(&mut self, mut s: RunSession) {
+        let limit = s
+            .config
+            .as_ref()
+            .and_then(|cfg| cfg.console_buffer_kib)
+            .unwrap_or(self.settings.buffer_kib);
+        s.set_capture_limit(limit.saturating_mul(1024));
         // A failed spawn must preserve previous output, including finished sessions.
-        if !matches!(s.status, SessionStatus::Failed(_)) {
-            if let Some(i) = self
-                .sessions
-                .iter()
-                .position(|x| x.name == s.name && !x.is_running())
-            {
+        if !self.settings.open_new_tab && !matches!(s.status, SessionStatus::Failed(_)) {
+            if let Some(i) = self.sessions.iter().position(|x| {
+                x.name == s.name
+                    && !x.is_running()
+                    && !self.tabs.get(&x.id).is_some_and(|tab| tab.pinned)
+            }) {
                 self.sessions.remove(i);
             }
         }
@@ -124,7 +195,9 @@ impl RunPanel {
             .find(|s| s.id == id && s.is_running())
         {
             s.stop();
-            self.sessions.retain(|s| s.id != id);
+            if self.can_replace(id) {
+                self.sessions.retain(|s| s.id != id);
+            }
         }
     }
 
@@ -136,10 +209,120 @@ impl RunPanel {
     /// Polls all sessions; returns true if any output changed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
-        for s in &mut self.sessions {
-            changed |= s.poll();
+        for session in &mut self.sessions {
+            let bytes = session
+                .config
+                .as_ref()
+                .and_then(|cfg| cfg.console_buffer_kib)
+                .unwrap_or(self.settings.buffer_kib)
+                .saturating_mul(1024)
+                .clamp(1024, 256 * 1024 * 1024);
+            if session.console.max_bytes() != bytes {
+                session.set_capture_limit(bytes);
+            }
+            let before = session.output_activity();
+            changed |= session.poll();
+            let after = session.output_activity();
+            let tab = self.tabs.entry(session.id).or_default();
+            let stdout = session
+                .config
+                .as_ref()
+                .is_some_and(|cfg| cfg.show_console_on_stdout);
+            let stderr = session
+                .config
+                .as_ref()
+                .is_none_or(|cfg| cfg.show_console_on_stderr);
+            if !tab.background
+                && ((stdout && before.0 != after.0) || (stderr && before.1 != after.1))
+            {
+                self.attention = Some(session.id);
+            }
+        }
+        let close = self
+            .sessions
+            .iter()
+            .filter(|session| {
+                !session.is_running()
+                    && (self
+                        .tabs
+                        .get(&session.id)
+                        .is_some_and(|tab| tab.close_after_stop)
+                        || (self.settings.close_tabs_on_stop
+                            && !self.tabs.get(&session.id).is_some_and(|tab| tab.pinned)))
+            })
+            .map(|session| session.id)
+            .collect::<Vec<_>>();
+        self.sessions.retain(|s| !close.contains(&s.id));
+        self.tabs
+            .retain(|id, _| self.sessions.iter().any(|s| s.id == *id));
+        if self
+            .active
+            .is_some_and(|id| !self.sessions.iter().any(|s| s.id == id))
+        {
+            self.active = self.sessions.last().map(|s| s.id);
         }
         changed
+    }
+    pub fn modal_active(&self) -> bool {
+        self.confirm.is_some()
+    }
+    pub fn request_console_focus(&mut self) {
+        self.focus_requested = true;
+    }
+    pub fn can_replace(&self, id: u64) -> bool {
+        !self.settings.open_new_tab && !self.tabs.get(&id).is_some_and(|tab| tab.pinned)
+    }
+    pub fn authorize_rerun(&mut self, id: u64) -> bool {
+        if self.approved_rerun.take() == Some(id) {
+            return true;
+        }
+        if self.settings.confirm_rerun && self.sessions.iter().any(|s| s.id == id && s.is_running())
+        {
+            self.confirm = Some(Confirmation::Rerun(id));
+            false
+        } else {
+            true
+        }
+    }
+    pub fn request_stop(&mut self, id: u64) {
+        if let Some(session) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id && s.is_running())
+        {
+            let tab = self.tabs.entry(id).or_default();
+            if tab.interrupted {
+                self.confirm = Some(Confirmation::Terminate(id));
+            } else {
+                session.interrupt();
+                tab.interrupted = true;
+            }
+        }
+    }
+    pub fn request_close(&mut self, id: u64) {
+        if self.sessions.iter().any(|s| s.id == id && s.is_running()) {
+            self.tabs.entry(id).or_default().close_after_stop = true;
+            self.request_stop(id);
+        } else {
+            self.sessions.retain(|s| s.id != id);
+            self.tabs.remove(&id);
+            if self.active == Some(id) {
+                self.active = self.sessions.last().map(|s| s.id);
+            }
+        }
+    }
+    pub fn background(&mut self, id: u64) {
+        self.tabs.entry(id).or_default().background = true;
+    }
+    pub fn retained_text(&self, id: u64) -> Option<String> {
+        let session = self.sessions.iter().find(|s| s.id == id)?;
+        Some(
+            self.tabs
+                .get(&id)
+                .and_then(|tab| tab.paused.as_ref())
+                .unwrap_or(&session.console)
+                .text(),
+        )
     }
 
     /// Error output of the most recent session that failed (for "Fix with AI").
@@ -181,140 +364,400 @@ impl RunPanel {
     ) -> Vec<RunPanelEvent> {
         let mut events = Vec::new();
         if self.sessions.is_empty() {
-            ui.label(
-                egui::RichText::new(
-                    "Nothing has been run yet. Use Run ▶ (Shift+F10) or the gutter icons.",
-                )
-                .color(theme.text_dim),
-            );
+            ui.label("Nothing has been run yet. Use Run ▶ (Shift+F10) or the gutter icons.");
             return events;
         }
-        // Session tabs.
-        ui.horizontal(|ui| {
-            let mut close = None;
-            for s in &self.sessions {
-                let running = s.is_running();
-                let label = format!("{}{}", if running { "▶ " } else { "" }, s.name);
-                let resp = ui.selectable_label(
-                    self.active == Some(s.id),
-                    egui::RichText::new(label).color(if running {
+        ui.horizontal_wrapped(|ui| {
+            for session in &self.sessions {
+                let pinned = self.tabs.get(&session.id).is_some_and(|tab| tab.pinned);
+                let label = format!(
+                    "{}{}{}",
+                    if session.is_running() { "▶ " } else { "" },
+                    if pinned { "📌 " } else { "" },
+                    session.name
+                );
+                let response = ui.selectable_label(
+                    self.active == Some(session.id),
+                    egui::RichText::new(label).color(if session.is_running() {
                         theme.success
                     } else {
                         theme.text
                     }),
                 );
-                if resp.clicked() {
-                    self.active = Some(s.id);
+                if response.clicked() {
+                    self.active = Some(session.id);
+                    self.tabs.entry(session.id).or_default().background = false;
                 }
-                if resp.middle_clicked() {
-                    close = Some(s.id);
+                if response.middle_clicked() {
+                    events.push(RunPanelEvent::Close(session.id));
                 }
-            }
-            if let Some(id) = close {
-                events.push(RunPanelEvent::Close(id));
             }
         });
-        let Some(id) = self.active else { return events };
-        let Some(idx) = self.sessions.iter().position(|s| s.id == id) else {
+        let Some(active) = self.active else {
             return events;
         };
-        let (running, status, elapsed, name) = {
-            let s = &self.sessions[idx];
-            (
-                s.is_running(),
-                s.status.clone(),
-                s.elapsed(),
-                s.name.clone(),
-            )
-        };
         ui.horizontal(|ui| {
-            if ui
-                .button("↻ Rerun")
-                .on_hover_text("Rerun (Ctrl+F5)")
-                .clicked()
-            {
+            ui.menu_button("Console options", |ui| self.settings_ui(ui));
+            egui::ComboBox::from_id_salt("run-side-by-side")
+                .selected_text(if self.secondary.is_some() {
+                    "Side by side"
+                } else {
+                    "Single console"
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.secondary, None, "Single console");
+                    for session in &self.sessions {
+                        if session.id != active {
+                            ui.selectable_value(
+                                &mut self.secondary,
+                                Some(session.id),
+                                &session.name,
+                            );
+                        }
+                    }
+                });
+            if ui.button("Reset to default layout").clicked() {
+                self.secondary = None;
+                self.scroll_to_end = true;
+                self.soft_wrap = true;
+                self.settings.show_command_line = true;
+            }
+            if ui.button("Processes in background").clicked() {
+                self.background(active);
+                events.push(RunPanelEvent::Hide);
+            }
+            if ui.button("Services").clicked() {
+                events.push(RunPanelEvent::Services(active));
+            }
+        });
+        let focused = if let Some(other) = self
+            .secondary
+            .filter(|id| *id != active && self.sessions.iter().any(|s| s.id == *id))
+        {
+            ui.columns(2, |columns| {
+                let first =
+                    self.session_ui(&mut columns[0], theme, mono.clone(), active, &mut events);
+                let second = self.session_ui(&mut columns[1], theme, mono, other, &mut events);
+                first || second
+            })
+        } else {
+            self.session_ui(ui, theme, mono, active, &mut events)
+        };
+        self.focused = focused;
+        if let Some(confirm) = self.confirm {
+            let mut answer = None;
+            egui::Modal::new(egui::Id::new("run-console-confirm")).show(ui.ctx(), |ui| {
+                ui.heading(match confirm {
+                    Confirmation::Rerun(_) => "Confirm rerun",
+                    Confirmation::Terminate(_) => "Terminate?",
+                });
+                ui.label(match confirm {
+                    Confirmation::Rerun(_) => {
+                        "Stop this running process and rerun its configuration?"
+                    }
+                    Confirmation::Terminate(_) => {
+                        "The process has already received an interrupt. Force termination?"
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(match confirm {
+                            Confirmation::Rerun(_) => "Rerun",
+                            Confirmation::Terminate(_) => "Terminate",
+                        })
+                        .clicked()
+                    {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+            if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                answer = Some(false);
+            }
+            if let Some(accepted) = answer {
+                self.confirm = None;
+                if accepted {
+                    match confirm {
+                        Confirmation::Rerun(id) => {
+                            self.approved_rerun = Some(id);
+                            events.push(RunPanelEvent::Rerun(id));
+                        }
+                        Confirmation::Terminate(id) => {
+                            if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                                session.stop();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.settings.soft_wrap = self.soft_wrap;
+        self.settings.scroll_to_end = self.scroll_to_end;
+        events
+    }
+    fn session_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        mono: egui::FontId,
+        id: u64,
+        events: &mut Vec<RunPanelEvent>,
+    ) -> bool {
+        let Some(index) = self.sessions.iter().position(|s| s.id == id) else {
+            return false;
+        };
+        let mut tab = self.tabs.remove(&id).unwrap_or_default();
+        let session = &mut self.sessions[index];
+        let running = session.is_running();
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("↻ Rerun").clicked() {
                 events.push(RunPanelEvent::Rerun(id));
             }
             if ui
-                .add_enabled(running, egui::Button::new("■ Stop"))
-                .on_hover_text("Stop (Ctrl+F2)")
+                .add_enabled(
+                    running,
+                    egui::Button::new(if tab.interrupted {
+                        "■ Terminate…"
+                    } else {
+                        "■ Stop"
+                    }),
+                )
                 .clicked()
             {
                 events.push(RunPanelEvent::Stop(id));
             }
-            if ui.button("Clear").on_hover_text("Clear All").clicked() {
-                self.sessions[idx].clear_output();
+            if ui.button("Clear All").clicked() {
+                session.clear_output();
+                tab.paused = None;
             }
-            ui.checkbox(&mut self.scroll_to_end, "Scroll to end");
-            ui.checkbox(&mut self.soft_wrap, "Soft wrap");
-            if ui.button("×").on_hover_text("Close tab").clicked() {
+            ui.checkbox(&mut tab.pinned, "Pin tab");
+            let mut paused = tab.paused.is_some();
+            if ui.checkbox(&mut paused, "Pause output").changed() {
+                tab.paused = paused.then(|| session.console.clone());
+            }
+            ui.checkbox(&mut self.scroll_to_end, "Scroll to the end");
+            ui.checkbox(&mut self.soft_wrap, "Use soft wraps");
+            if ui.button("Find…").clicked() {
+                tab.console
+                    .open_find(tab.paused.as_ref().unwrap_or(&session.console));
+            }
+            if ui.button("Print").clicked() {
+                events.push(RunPanelEvent::Print(id));
+            }
+            if ui.button("Export to file…").clicked() {
+                events.push(RunPanelEvent::Export(id));
+            }
+            if ui.button("Create Gist…").clicked() {
+                events.push(RunPanelEvent::Gist(id));
+            }
+            if ui
+                .add_enabled(
+                    running && session.process_id().is_some(),
+                    egui::Button::new("Attach debugger"),
+                )
+                .clicked()
+            {
+                events.push(RunPanelEvent::Attach(id));
+            }
+            if ui.button("Close").clicked() {
                 events.push(RunPanelEvent::Close(id));
             }
-            let status_text = match &status {
-                SessionStatus::Running => {
-                    format!("{name}: running ({:.1}s)", elapsed.as_secs_f32())
-                }
-                SessionStatus::Exited(c) => {
-                    format!("{name}: exit code {c} ({:.1}s)", elapsed.as_secs_f32())
-                }
-                SessionStatus::Killed => format!("{name}: killed"),
-                SessionStatus::Failed(_) => format!("{name}: failed to start"),
-            };
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(status_text).color(theme.text_dim))
-                        .truncate(),
-                );
-            });
         });
-        ui.separator();
-        // Console.
-        let mut input_submit = None;
-        let input_h = 28.0;
-        let actions = self.console.ui(
+        if self.settings.show_command_line {
+            ui.label(
+                egui::RichText::new(&session.command_line)
+                    .monospace()
+                    .color(theme.text_dim),
+            );
+        }
+        let status = match &session.status {
+            SessionStatus::Running => "running".into(),
+            SessionStatus::Exited(code) => format!("Process finished with exit code {code}"),
+            SessionStatus::Killed => "Process terminated".into(),
+            SessionStatus::Failed(error) => error.clone(),
+        };
+        ui.label(
+            egui::RichText::new(format!(
+                "{} — {status} ({:.1}s)",
+                session.name,
+                session.elapsed().as_secs_f32()
+            ))
+            .color(theme.text_dim),
+        );
+        if session.is_pty() {
+            ui.checkbox(&mut tab.raw_terminal, "Send terminal keys directly");
+            let width = ui.fonts_mut(|fonts| fonts.glyph_width(&mono, 'M')).max(1.0);
+            let height = ui.fonts_mut(|fonts| fonts.row_height(&mono)).max(1.0);
+            session.resize_pty(
+                (ui.available_width() / width).max(20.0) as u16,
+                (ui.available_height() / height).max(4.0) as u16,
+            );
+        }
+        tab.console.configure(&self.settings);
+        tab.console.set_announcement_owner(self.announcement_owner);
+        let buffer = tab.paused.as_ref().unwrap_or(&session.console);
+        let keys = tab.console.focused || (self.secondary.is_none() && self.focused);
+        let actions = tab.console.ui(
             ui,
             theme,
             mono,
             id,
-            &self.sessions[idx].console,
+            buffer,
             self.soft_wrap,
             self.scroll_to_end,
-            input_h,
-            self.focused,
+            30.0,
+            keys,
         );
         for action in actions {
             match action {
                 ConsoleAction::OpenFile(path, line) => {
                     events.push(RunPanelEvent::OpenFile(path, line))
                 }
-                ConsoleAction::ClearAll => self.sessions[idx].clear_output(),
+                ConsoleAction::OpenUrl(url) => events.push(RunPanelEvent::OpenUrl(url)),
+                ConsoleAction::SelectInProject(path) => {
+                    events.push(RunPanelEvent::SelectInProject(path))
+                }
+                ConsoleAction::ClearAll => {
+                    session.clear_output();
+                    tab.paused = None;
+                }
             }
         }
-        // stdin input line.
-        let input_focused = ui
-            .horizontal(|ui| {
-                ui.label(egui::RichText::new("›").color(theme.text_dim));
-                let resp = ui.add_enabled(
-                    running,
-                    egui::TextEdit::singleline(&mut self.input)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Type input and press Enter to send to the process"),
-                );
-                if (resp.lost_focus() || resp.has_focus())
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    && running
-                {
-                    input_submit = Some(std::mem::take(&mut self.input));
-                    resp.request_focus();
+        if tab.raw_terminal && session.is_pty() && tab.console.terminal_input_focus() {
+            for event in ui.input(|input| input.events.clone()) {
+                match event {
+                    egui::Event::Text(text) | egui::Event::Paste(text) => {
+                        session.write_stdin(&text)
+                    }
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => {
+                        if let Some(bytes) = terminal_key(key, modifiers) {
+                            session.write_stdin(bytes);
+                        }
+                    }
+                    _ => {}
                 }
-                resp.has_focus()
+            }
+        }
+        let request_focus = self.focus_requested && self.active == Some(id);
+        let input = ui
+            .horizontal(|ui| {
+                ui.label("›");
+                let response = ui.add_enabled(
+                    running && session.accepts_stdin(),
+                    egui::TextEdit::singleline(&mut tab.input)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(if session.accepts_stdin() {
+                            "Type input and press Enter"
+                        } else {
+                            "Standard input is redirected"
+                        }),
+                );
+                if request_focus && running && session.accepts_stdin() {
+                    response.request_focus();
+                }
+                if running
+                    && (response.has_focus() || response.lost_focus())
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
+                    session.write_stdin(&format!("{}\n", std::mem::take(&mut tab.input)));
+                    response.request_focus();
+                }
+                response.has_focus()
             })
             .inner;
-        self.focused = self.console.focused || input_focused;
-        if let Some(text) = input_submit {
-            self.sessions[idx].write_stdin(&format!("{text}\n"));
+        if request_focus {
+            if !running || !session.accepts_stdin() {
+                ui.memory_mut(|memory| {
+                    memory.request_focus(egui::Id::new(("run_console_area", id)))
+                });
+            }
+            self.focus_requested = false;
         }
-        events
+        let focused = tab.console.focused || input;
+        if focused {
+            self.keyboard_session = Some(id);
+        }
+        self.tabs.insert(id, tab);
+        focused
+    }
+    fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(
+            &mut self.settings.show_command_line,
+            "Show command line header",
+        );
+        ui.checkbox(
+            &mut self.settings.confirm_rerun,
+            "Confirm rerun of a running process",
+        );
+        ui.checkbox(
+            &mut self.settings.open_new_tab,
+            "Open every run in a new tab",
+        );
+        ui.checkbox(
+            &mut self.settings.close_tabs_on_stop,
+            "Close unpinned tabs on stop",
+        );
+        ui.horizontal(|ui| {
+            ui.label("Override console cycle buffer size (KiB)");
+            ui.add(egui::DragValue::new(&mut self.settings.buffer_kib).range(1..=262144));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Console font size");
+            ui.add(egui::DragValue::new(&mut self.settings.font_size).range(8.0..=40.0));
+        });
+        ui.checkbox(&mut self.settings.fold_output, "Fold lines containing");
+        let mut patterns = self.settings.fold_contains.join("\n");
+        if ui.text_edit_multiline(&mut patterns).changed() {
+            self.settings.fold_contains = patterns
+                .lines()
+                .filter(|s| !s.is_empty())
+                .take(64)
+                .map(str::to_string)
+                .collect();
+        }
+        ui.label("Custom link filters: regex captures named path/line, or groups 1/2");
+        let mut filters = self.settings.link_filters.join("\n");
+        if ui.text_edit_multiline(&mut filters).changed() {
+            self.settings.link_filters = filters
+                .lines()
+                .filter(|s| !s.is_empty())
+                .take(32)
+                .map(str::to_string)
+                .collect();
+        }
+        for pattern in &self.settings.link_filters {
+            if let Err(error) = regex::RegexBuilder::new(pattern)
+                .size_limit(64 * 1024)
+                .build()
+            {
+                ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+            }
+        }
+        ui.checkbox(
+            &mut self.settings.custom_colors,
+            "Custom console colors (otherwise editor color scheme)",
+        );
+        if self.settings.custom_colors {
+            for (label, color) in [
+                ("Text", &mut self.settings.foreground),
+                ("Stderr", &mut self.settings.stderr),
+                ("System", &mut self.settings.system),
+                ("Background", &mut self.settings.background),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    ui.color_edit_button_srgb(color);
+                });
+            }
+        }
     }
 }
 
@@ -476,5 +919,25 @@ mod tests {
             "a deleted configuration reruns as a temporary one"
         );
         assert_eq!(plan_moved, Some(RerunPlan::Config(moved)));
+    }
+    #[test]
+    fn terminal_keys_and_console_preferences_are_explicit() {
+        assert_eq!(
+            terminal_key(egui::Key::ArrowUp, egui::Modifiers::NONE),
+            Some("\x1b[A")
+        );
+        assert_eq!(
+            terminal_key(egui::Key::C, egui::Modifiers::CTRL),
+            Some("\x03")
+        );
+        assert_eq!(terminal_key(egui::Key::F, egui::Modifiers::CTRL), None);
+        let mut panel = RunPanel::default();
+        panel.settings.open_new_tab = true;
+        assert!(!panel.can_replace(1));
+        panel.settings.open_new_tab = false;
+        panel.tabs.entry(1).or_default().pinned = true;
+        assert!(!panel.can_replace(1));
+        panel.tabs.get_mut(&1).unwrap().pinned = false;
+        assert!(panel.can_replace(1));
     }
 }

@@ -6,7 +6,9 @@ pub struct StyledSpan {
     pub text: String,
     /// 0-15 standard colors, 16-255 palette; `None` = default.
     pub fg: Option<u8>,
+    pub fg_rgb: Option<[u8; 3]>,
     pub bg: Option<u8>,
+    pub bg_rgb: Option<[u8; 3]>,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
@@ -15,7 +17,9 @@ pub struct StyledSpan {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SgrState {
     pub fg: Option<u8>,
+    pub fg_rgb: Option<[u8; 3]>,
     pub bg: Option<u8>,
+    pub bg_rgb: Option<[u8; 3]>,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
@@ -31,7 +35,9 @@ pub fn parse_line(line: &str, state: &mut SgrState) -> Vec<StyledSpan> {
             spans.push(StyledSpan {
                 text: std::mem::take(cur),
                 fg: st.fg,
+                fg_rgb: st.fg_rgb,
                 bg: st.bg,
+                bg_rgb: st.bg_rgb,
                 bold: st.bold,
                 italic: st.italic,
                 underline: st.underline,
@@ -98,34 +104,56 @@ pub(crate) fn apply_sgr(params: &str, st: &mut SgrState) {
             22 => st.bold = false,
             23 => st.italic = false,
             24 => st.underline = false,
-            30..=37 => st.fg = Some((nums[i] - 30) as u8),
-            90..=97 => st.fg = Some((nums[i] - 90 + 8) as u8),
-            39 => st.fg = None,
-            40..=47 => st.bg = Some((nums[i] - 40) as u8),
-            100..=107 => st.bg = Some((nums[i] - 100 + 8) as u8),
-            49 => st.bg = None,
+            30..=37 => {
+                st.fg = Some((nums[i] - 30) as u8);
+                st.fg_rgb = None;
+            }
+            90..=97 => {
+                st.fg = Some((nums[i] - 90 + 8) as u8);
+                st.fg_rgb = None;
+            }
+            39 => {
+                st.fg = None;
+                st.fg_rgb = None;
+            }
+            40..=47 => {
+                st.bg = Some((nums[i] - 40) as u8);
+                st.bg_rgb = None;
+            }
+            100..=107 => {
+                st.bg = Some((nums[i] - 100 + 8) as u8);
+                st.bg_rgb = None;
+            }
+            49 => {
+                st.bg = None;
+                st.bg_rgb = None;
+            }
             38 | 48 => {
                 let is_fg = nums[i] == 38;
                 if nums.get(i + 1) == Some(&5) {
                     if let Some(&c) = nums.get(i + 2) {
                         let v = Some(c.min(255) as u8);
                         if is_fg {
-                            st.fg = v
+                            st.fg = v;
+                            st.fg_rgb = None;
                         } else {
-                            st.bg = v
+                            st.bg = v;
+                            st.bg_rgb = None;
                         }
                     }
                     i += 2;
                 } else if nums.get(i + 1) == Some(&2) {
-                    // Truecolor: approximate to the nearest of 16 colors by brightness.
+                    // Preserve exact RGB values independently from palette colors.
                     if let (Some(&r), Some(&g), Some(&b)) =
                         (nums.get(i + 2), nums.get(i + 3), nums.get(i + 4))
                     {
-                        let v = Some(approx_16(r as u8, g as u8, b as u8));
+                        let rgb = Some([r.min(255) as u8, g.min(255) as u8, b.min(255) as u8]);
                         if is_fg {
-                            st.fg = v
+                            st.fg = None;
+                            st.fg_rgb = rgb;
                         } else {
-                            st.bg = v
+                            st.bg = None;
+                            st.bg_rgb = rgb;
                         }
                     }
                     i += 4;
@@ -134,16 +162,6 @@ pub(crate) fn apply_sgr(params: &str, st: &mut SgrState) {
             _ => {}
         }
         i += 1;
-    }
-}
-
-fn approx_16(r: u8, g: u8, b: u8) -> u8 {
-    let bright = (r as u32 + g as u32 + b as u32) > 384;
-    let idx = ((r > 127) as u8) | (((g > 127) as u8) << 1) | (((b > 127) as u8) << 2);
-    if bright {
-        idx + 8
-    } else {
-        idx
     }
 }
 
@@ -172,5 +190,19 @@ mod tests {
         assert_eq!(strip("a\x1b[32mb\x1b[m\r"), "ab");
         let spans = parse_line("\x1b[38;5;196mX", &mut st);
         assert_eq!(spans[0].fg, Some(196));
+    }
+    #[test]
+    fn truecolor_is_exact_and_palette_default_reset_clears_rgb() {
+        let mut state = SgrState::default();
+        let spans = parse_line(
+            "\x1b[38;2;12;34;56;48;2;65;43;21;1;3;4mX\x1b[31mY\x1b[0mZ",
+            &mut state,
+        );
+        assert_eq!(spans[0].fg_rgb, Some([12, 34, 56]));
+        assert_eq!(spans[0].bg_rgb, Some([65, 43, 21]));
+        assert!(spans[0].bold && spans[0].italic && spans[0].underline);
+        assert_eq!(spans[1].fg_rgb, None);
+        assert_eq!(spans[1].fg, Some(1));
+        assert_eq!(state, SgrState::default());
     }
 }

@@ -4272,6 +4272,7 @@ dependencies = [
  "crossbeam-channel",
  "log",
  "once_cell",
+ "portable-pty",
  "regex",
  "rustpy-core",
  "rustpy-project",
