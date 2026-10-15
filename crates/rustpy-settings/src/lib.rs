@@ -21,6 +21,7 @@ pub mod macro_shortcuts;
 pub mod navigation_history;
 pub mod navigation_search;
 pub mod network;
+pub mod other_vcs;
 pub mod persist;
 pub mod profiler;
 pub mod python_style;
@@ -978,6 +979,7 @@ pub struct Settings {
     pub vcs: VcsSettings,
     pub local_history: local_history::LocalHistorySettings,
     pub diff_merge: diff_merge::DiffMergeSettings,
+    pub other_vcs: other_vcs::OtherVcsSettings,
     /// Appearance & Behavior › System Settings › Updates.
     pub updates: UpdateSettings,
     /// Recorded editor macros: `(name, steps)` where a step is `action:<id>` or `text:<text>`.

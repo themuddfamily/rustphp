@@ -85,6 +85,7 @@ actions! {
     PasteSimple => ("PasteSimple", "Paste as Plain Text", ["Ctrl+Alt+Shift+V"]),
     Annotate => ("Annotate", "Annotate with Git Blame", []),
     ShowFileHistory => ("Vcs.ShowTabbedFileHistory", "Show History", []),
+    ToggleOtherVcsView => ("Vcs.OtherProviders", "Mercurial / SVN / Perforce", []),
     StashChanges => ("Git.Stash", "Stash Changes…", []),
     AddToGitignore => ("Git.Ignore", "Add to .gitignore", []),
     GitBranches => ("Git.Branches", "Branches…", ["Ctrl+Shift+Backquote"]),

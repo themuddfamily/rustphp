@@ -23,6 +23,7 @@ mod operation;
 mod ops;
 pub mod policy;
 pub mod provider;
+pub mod other_vcs;
 mod push;
 mod ssh_transport;
 mod workflow;

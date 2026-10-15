@@ -395,6 +395,7 @@ impl IdeApp {
     pub(super) fn vcs_mapping_settings(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         ui.heading("Directory mappings");
+        if !self.vcs_workspace.mappings.providers.is_empty() && ui.button("Open Mercurial / SVN / Perforce tool window").clicked(){self.dialog=Dialog::None;self.bottom=Some(BottomTool::OtherVcs);}
         self.vcs_roots_ui(ui);
         ui.horizontal(|ui| {
             ui.label("VCS provider");

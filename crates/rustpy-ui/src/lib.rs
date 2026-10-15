@@ -27,6 +27,7 @@ pub mod fonts;
 pub mod freeze;
 pub mod git_jobs;
 pub mod git_panel;
+pub mod other_vcs_panel;
 pub mod hierarchy_panel;
 pub mod history_store;
 pub mod http_panel;

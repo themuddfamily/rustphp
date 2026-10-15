@@ -135,6 +135,7 @@ const BOTTOM_TOOLS: &[BottomTool] = &[
     BottomTool::PythonConsole,
     BottomTool::Git,
     BottomTool::Branches,
+    BottomTool::OtherVcs,
     BottomTool::Find,
     BottomTool::Notifications,
     BottomTool::Documentation,

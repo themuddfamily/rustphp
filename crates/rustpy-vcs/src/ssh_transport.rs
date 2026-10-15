@@ -18,6 +18,10 @@ use std::{
 static SESSION_HOSTS: LazyLock<Mutex<BTreeSet<(String, String)>>> = LazyLock::new(Mutex::default);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NetworkPlan {
+    Submodules {
+        init: bool,
+        recursive: bool,
+    },
     Clone {
         url: String,
         target: PathBuf,
@@ -139,6 +143,18 @@ fn selected_plan(cwd: &Path, args: &[String]) -> anyhow::Result<Option<NetworkPl
             branch,
         }));
     }
+    if operation == "submodule" && args.get(1).is_some_and(|arg| arg == "update") {
+        anyhow::ensure!(
+            args.iter()
+                .skip(2)
+                .all(|arg| matches!(arg.as_str(), "--init" | "--recursive" | "--progress")),
+            "Unsupported built-in submodule update option; select Native SSH for this command"
+        );
+        return Ok(Some(NetworkPlan::Submodules {
+            init: args.iter().any(|arg| arg == "--init"),
+            recursive: args.iter().any(|arg| arg == "--recursive"),
+        }));
+    }
     if !matches!(operation, "fetch" | "push" | "pull") {
         return Ok(None);
     }
@@ -216,11 +232,27 @@ fn selected_plan(cwd: &Path, args: &[String]) -> anyhow::Result<Option<NetworkPl
             if !remote_ssh(&selected, true) {
                 return Ok(None);
             }
+            let hook = repo
+                .config()?
+                .get_path("core.hooksPath")
+                .ok()
+                .map(|path| {
+                    if path.is_absolute() {
+                        path
+                    } else {
+                        cwd.join(path)
+                    }
+                })
+                .unwrap_or_else(|| repo.path().join("hooks"))
+                .join("pre-push");
+            anyhow::ensure!(args.iter().any(|arg| arg == "--no-verify") || !hook.is_file(),
+                "This repository has a pre-push hook. Select Native SSH to run it, or explicitly disable push hooks for this operation");
             for arg in args.iter().skip(1).filter(|s| s.starts_with('-')) {
                 anyhow::ensure!(
                     matches!(
                         arg.as_str(),
                         "--porcelain"
+                            | "--no-verify"
                             | "--progress"
                             | "--set-upstream"
                             | "-u"
@@ -402,6 +434,37 @@ fn callbacks<'a>(
     });
     callbacks
 }
+fn update_submodules(
+    repo: &Repository,
+    init: bool,
+    recursive: bool,
+    level: usize,
+    env: &GitEnv,
+    cancel: &AtomicBool,
+    tx: &Sender<crate::job::Chunk>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(level < 32, "Submodule nesting exceeds the supported depth");
+    for mut module in repo.submodules()? {
+        cancelled(cancel)?;
+        let _ = tx.send(crate::job::Chunk::Line(format!(
+            "Updating submodule {} with built-in transport",
+            module.path().display()
+        )));
+        let mut fetch = FetchOptions::new();
+        fetch.remote_callbacks(callbacks(Some(repo), env, cancel, tx));
+        if let Some(header) = module.url().and_then(crate::policy::github_header) {
+            fetch.custom_headers(&[header.as_str()]);
+        }
+        let mut options = git2::SubmoduleUpdateOptions::new();
+        options.fetch(fetch);
+        module.update(init, Some(&mut options))?;
+        cancelled(cancel)?;
+        if recursive {
+            update_submodules(&module.open()?, init, recursive, level + 1, env, cancel, tx)?;
+        }
+    }
+    Ok(())
+}
 fn fetch(
     repo: &Repository,
     remote: &str,
@@ -466,6 +529,9 @@ fn execute(
     }
     let repo = Repository::discover(root)?;
     match plan {
+        NetworkPlan::Submodules { init, recursive } => {
+            update_submodules(&repo, init, recursive, 0, env, cancel, tx)?;
+        }
         NetworkPlan::Fetch {
             remotes,
             specs,

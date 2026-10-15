@@ -111,6 +111,7 @@ mod git_ops;
 mod vcs_mapping_ui;
 mod vcs_oauth;
 mod vcs_operations;
+mod other_vcs_ui;
 mod git_workflows;
 mod grammar_policy;
 mod gutter_actions;
@@ -509,6 +510,7 @@ enum BottomTool {
     PythonConsole,
     SciView,
     Git,
+    OtherVcs,
     Find,
     Notifications,
     Documentation,
@@ -527,6 +529,7 @@ impl BottomTool {
             BottomTool::PythonConsole => "Python Console",
             BottomTool::SciView => "Plots / SciView",
             BottomTool::Git => "Git",
+            BottomTool::OtherVcs => "Mercurial / SVN / Perforce",
             BottomTool::Find => "Find",
             BottomTool::Debug => "Debug",
             BottomTool::Tests => "Tests",
@@ -757,6 +760,7 @@ pub struct IdeApp {
     terminal_panel: TerminalPanel,
     git_panel: GitPanel,
     vcs_workspace: vcs_mapping_ui::VcsWorkspace,
+    other_vcs_workspace: other_vcs_ui::OtherVcsWorkspace,
     py_console: crate::console_workspace::ConsoleWorkspace,
     find_in_files: FindInFiles,
     everywhere: SearchEverywhere,
@@ -1036,6 +1040,7 @@ impl IdeApp {
             terminal_panel: TerminalPanel::default(),
             git_panel: GitPanel::default(),
             vcs_workspace: Default::default(),
+            other_vcs_workspace: Default::default(),
             py_console: crate::console_workspace::ConsoleWorkspace::default(),
             find_in_files: FindInFiles::default(),
             everywhere: SearchEverywhere::default(),
@@ -5320,6 +5325,7 @@ impl IdeApp {
         self.bg.freeze.note_action(action.text());
         self.learn_observe(action);
         self.macro_record_action(action);
+        if self.route_other_vcs_action(action) {return;}
         if let Some(digit) = action.bookmark_digit() {
             self.go_to_numbered_bookmark(digit);
             return;
@@ -6382,6 +6388,7 @@ impl IdeApp {
             ToggleBranchesView => self.toggle_bottom(BottomTool::Branches),
             ToggleGitView => self.toggle_bottom(BottomTool::Git),
             VcsPopup => self.open_git_operations(),
+            ToggleOtherVcsView => self.toggle_bottom(BottomTool::OtherVcs),
             // Alt+0 shows or hides the Commit view (layout.rs); Ctrl+K always shows it.
             ToggleCommitView => {
                 self.save_for_vcs();
@@ -8661,6 +8668,7 @@ impl IdeApp {
                 BottomTool::Packages,
                 BottomTool::Services,
                 BottomTool::Git,
+                BottomTool::OtherVcs,
                 BottomTool::Find,
                 BottomTool::Problems,
                 BottomTool::Todo,
@@ -8709,6 +8717,7 @@ impl IdeApp {
                 for event in events {self.handle_run_panel_event(event);}
             }
             BottomTool::Branches => self.branch_workspace_docked_ui(ui,&theme),
+            BottomTool::OtherVcs => self.other_vcs_tool_window(ui),
             BottomTool::Git => {
                 self.vcs_roots_ui(ui);
                 self.prepare_branch_workspace();
@@ -10925,6 +10934,7 @@ impl eframe::App for IdeApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_vcs_mappings(ui.ctx());
+        self.poll_other_vcs(ui.ctx());
         self.theme.bind_editor_scheme(&self.scheme);
         crate::diff_view::configure(&self.settings.diff_merge);
         self.retire_diff_workspace();
@@ -11895,6 +11905,7 @@ impl eframe::App for IdeApp {
             self.bottom = match tool.as_str() {
                 "git" => Some(BottomTool::Git),
                 "branches" => Some(BottomTool::Branches),
+                "other-vcs" | "svn" | "mercurial" | "perforce" => Some(BottomTool::OtherVcs),
                 "run" => Some(BottomTool::Run),
                 "terminal" => Some(BottomTool::Terminal),
                 "problems" => Some(BottomTool::Problems),
