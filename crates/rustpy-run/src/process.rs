@@ -843,7 +843,7 @@ impl RunSession {
         self.status == SessionStatus::Running
     }
 
-    /// Terminates the process (SIGTERM-ish via kill).
+    /// Requests forced process-tree termination without waiting on the UI thread.
     pub fn stop(&mut self) {
         // A forced close must unblock a reader waiting on a full UI channel;
         // it keeps draining/discarding until the owned pipes reach EOF.
@@ -851,16 +851,10 @@ impl RunSession {
         let Some(tree) = &self.tree else {
             return;
         };
-        if let Some(pty) = &self.pty {
-            if let Ok(mut child) = pty.child.lock() {
-                tree.force_pty(child.as_mut());
-            }
-        }
-        if let Some(child) = &self.child {
-            if let Ok(mut child) = child.lock() {
-                tree.force(&mut child);
-            }
-        }
+        // Both pipe and PTY spawn paths retain an Arc owner plus child in
+        // their background waiter until poll observes physical retirement.
+        // UI Stop/Drop must neither acquire that mutex nor perform cleanup here.
+        tree.request_force();
     }
     /// A redirected input file never accepts console input. If opening it
     /// failed, closing the fallback pipe delivers EOF without depending on NUL.
@@ -1194,6 +1188,37 @@ mod tests {
             alive,
             "stopping a retired session must not signal an unrelated process group"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_returns_without_waiting_for_the_background_child_lock() {
+        let mut session = RunSession::spawn_command(
+            92, "held waiter", Path::new("/bin/sh"),
+            &["-c".into(), "while :; do sleep 1; done".into()],
+            Path::new("/"), &BTreeMap::new(),
+        );
+        let child = session.child.as_ref().expect("owned child").clone();
+        let guard = child.lock().unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let stopper = std::thread::spawn(move || {
+            session.stop();
+            let _ = sent.send(session);
+        });
+        let requested = received.recv_timeout(std::time::Duration::from_secs(2));
+        let returned_without_lock = requested.is_ok();
+        // Always release the artificial barrier before assertions, including
+        // the failure path, so the real waiter can retire its process tree.
+        drop(guard);
+        let mut session = requested.unwrap_or_else(|_| received.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
+        stopper.join().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while session.is_running() && Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!session.is_running(), "background waiter must complete retirement");
+        assert!(returned_without_lock, "Stop must not acquire the waiter's child mutex");
     }
 
     #[test]

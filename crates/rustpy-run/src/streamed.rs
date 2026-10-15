@@ -278,9 +278,9 @@ impl Streamed {
 
     pub(crate) fn stop(&mut self) {
         self.capture_cancel.store(true, Ordering::Release);
-        if let Ok(mut child) = self.child.lock() {
-            self.tree.force(&mut child);
-        }
+        // The retained waiter owns child + tree through physical retirement;
+        // cancellation never waits for its mutex or cleanup on the UI thread.
+        self.tree.request_force();
     }
     pub(crate) fn elapsed(&self) -> Duration {
         self.finished_at
