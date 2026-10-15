@@ -3,10 +3,13 @@
 use std::sync::Arc;
 
 use rustpy_core::Severity;
-use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::SyntaxKind;
+use rustpy_syntax::ast::{self, AstNode};
 
-use super::Sink;
+use super::{InspectionOptions, Sink};
+use rustpy_semantic::infer::Inferer;
+mod authority;
+mod calls;
 use rustpy_semantic::db::FileInfo;
 
 const SECRET_WORDS: &[&str] = &[
@@ -50,149 +53,145 @@ const NOT_SECRET_SUFFIXES: &[&str] = &[
     "_re",
 ];
 
-pub(super) fn run(file: &Arc<FileInfo>, sink: &mut Sink) {
-    let root = file.parse.syntax_node();
-    for node in root.descendants() {
-        match node.kind() {
-            SyntaxKind::CALL_EXPR => {
-                if let Some(call) = ast::CallExpr::cast(node.clone()) {
-                    check_call(&call, sink);
-                }
+pub(super) fn run(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    options: &InspectionOptions,
+    sink: &mut Sink,
+) {
+    if file.text.len() > 2 * 1024 * 1024 {
+        return;
+    }
+    let django = django_context(file);
+    let environment = inf.db.resolver.static_env().for_user_code();
+    let mut calls_remaining = 512usize;
+    for node in file.parse.syntax_node().descendants().take(100_000) {
+        if rustpy_semantic::static_cond::in_dead_branch(&node, &environment) {
+            continue;
+        }
+        if let Some(call) = ast::CallExpr::cast(node.clone()) {
+            if calls_remaining > 0 {
+                calls_remaining -= 1;
+                calls::check(inf, file, &call, options, sink);
             }
-            SyntaxKind::ASSIGN_STMT => {
-                if let Some(a) = ast::AssignStmt::cast(node.clone()) {
-                    if let Some(v) = a.value() {
-                        for t in a.targets() {
-                            let name = match &t {
-                                ast::Expr::Name(n) => n.name_text(),
-                                ast::Expr::Attribute(at) => at.attr_text(),
-                                _ => continue,
-                            };
-                            check_secret(&name, &v, sink);
+            if let Some(args) = call.arg_list() {
+                for argument in args.args().take(128) {
+                    if let ast::AnyArg::Keyword(k) = argument {
+                        if let Some(value) = k.value() {
+                            check_secret(&k.name_text(), &value, sink);
                         }
                     }
                 }
             }
-            SyntaxKind::ANN_ASSIGN_STMT => {
-                if let Some(a) = ast::AnnAssignStmt::cast(node.clone()) {
-                    if let (Some(ast::Expr::Name(n)), Some(v)) = (a.target(), a.value()) {
-                        check_secret(&n.name_text(), &v, sink);
-                    }
+        }
+        if let Some(param) = ast::Param::cast(node.clone()) {
+            if let (Some(name), Some(value)) = (param.name(), param.default()) {
+                check_secret(name.text(), &value, sink);
+            }
+        }
+        if let Some(dict) = ast::DictExpr::cast(node.clone()) {
+            for element in dict.items().take(128) {
+                if let (Some(ast::Expr::String(key)), Some(value)) =
+                    (element.key(), element.value())
+                {
+                    check_secret(&key.value(), &value, sink);
                 }
             }
-            _ => {}
         }
-    }
-}
-
-fn callee_names(call: &ast::CallExpr) -> (String, String) {
-    match call.callee() {
-        Some(ast::Expr::Name(n)) => (String::new(), n.name_text()),
-        Some(ast::Expr::Attribute(a)) => (
-            a.object()
-                .map(|o| o.syntax().text().to_string())
-                .unwrap_or_default(),
-            a.attr_text(),
-        ),
-        _ => (String::new(), String::new()),
-    }
-}
-
-fn keyword<'a>(args: &'a [ast::AnyArg], name: &str) -> Option<&'a ast::KeywordArg> {
-    args.iter().find_map(|a| match a {
-        ast::AnyArg::Keyword(k) if k.name_text() == name => Some(k),
-        _ => None,
-    })
-}
-
-fn is_string_literal(e: &ast::Expr) -> bool {
-    matches!(
-        e.clone().unparen(),
-        ast::Expr::String(_) | ast::Expr::ConcatString(_)
-    )
-}
-
-fn check_call(call: &ast::CallExpr, sink: &mut Sink) {
-    let (obj, name) = callee_names(call);
-    let args: Vec<ast::AnyArg> = call
-        .arg_list()
-        .map(|l| l.args().collect())
-        .unwrap_or_default();
-    let first = args.first().and_then(|a| a.value());
-    let range = call
-        .callee()
-        .map(|c| c.text_range())
-        .unwrap_or(call.text_range());
-    match (obj.as_str(), name.as_str()) {
-        ("", "eval" | "exec") => {
-            if first.as_ref().is_some_and(|f| !is_string_literal(f)) {
-                sink.push(
-                    range,
-                    Severity::WeakWarning,
-                    "PySecurityEval",
-                    format!("Use of '{name}' with a non-literal argument is a security risk"),
-                    Vec::new(),
-                );
+        if let Some(a) = ast::AssignStmt::cast(node.clone()) {
+            if let Some(value) = a.value() {
+                for target in a.targets() {
+                    assignment(inf, file, &target, &value, django, sink);
+                }
             }
         }
-        (_, "run" | "call" | "check_call" | "check_output" | "Popen")
-            if obj == "subprocess" || obj.is_empty() =>
+        if let Some(a) = ast::AnnAssignStmt::cast(node.clone()) {
+            if let (Some(target), Some(value)) = (a.target(), a.value()) {
+                assignment(inf, file, &target, &value, django, sink);
+            }
+        }
+        if node.kind() == SyntaxKind::ASSERT_STMT
+            && !test_file(file)
+            && calls::option(options, "PySecurityAssert", "warn_assertions", true)
         {
-            if let Some(k) = keyword(&args, "shell") {
-                if k.value().map(|v| v.syntax().text().to_string()) == Some("True".into()) {
-                    sink.push(
-                        k.text_range(),
-                        Severity::WeakWarning,
-                        "PySecurityShellInjection",
-                        "subprocess call with shell=True may allow shell injection",
-                        Vec::new(),
-                    );
-                }
-            }
+            sink.push(node.text_range(), Severity::WeakWarning, "PySecurityAssert", "Assertions are removed by optimized Python; do not use them for input or security validation", Vec::new());
         }
-        ("pickle" | "cPickle" | "marshal" | "shelve" | "dill", "load" | "loads") => {
-            sink.push(
-                range,
-                Severity::WeakWarning,
-                "PySecurityUnsafeDeserialization",
-                format!("Deserializing untrusted data with {obj}.{name} is a security risk"),
-                Vec::new(),
-            );
-        }
-        ("yaml", "load") => {
-            if keyword(&args, "Loader").is_none() {
+    }
+}
+fn test_file(file: &FileInfo) -> bool {
+    file.path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("test_") || n.ends_with("_test.py"))
+        || file.path.components().any(|c| c.as_os_str() == "tests")
+}
+fn assignment(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    target: &ast::Expr,
+    value: &ast::Expr,
+    django: bool,
+    sink: &mut Sink,
+) {
+    let name = match target {
+        ast::Expr::Name(n) => n.name_text(),
+        ast::Expr::Attribute(a) => a.attr_text(),
+        _ => return,
+    };
+    check_secret(&name, value, sink);
+    if let ast::Expr::Attribute(attribute) = target {
+        if let Some(object) = attribute.object() {
+            let receiver = authority::receiver_module(inf, file, &object);
+            if receiver.as_deref() == Some("ssl")
+                && ((name == "check_hostname" && value.syntax().text().to_string() == "False")
+                    || (name == "verify_mode"
+                        && authority::identity(inf, file, value).as_deref()
+                            == Some("ssl.CERT_NONE")))
+            {
                 sink.push(
-                    range,
+                    value.text_range(),
                     Severity::WeakWarning,
-                    "PySecurityUnsafeDeserialization",
-                    "yaml.load without an explicit Loader is unsafe; use yaml.safe_load",
+                    "PySecurityTls",
+                    "SSL certificate or hostname verification is disabled",
                     Vec::new(),
                 );
             }
         }
-        ("tempfile", "mktemp") => sink.push(
-            range,
-            Severity::WeakWarning,
-            "PySecurityTempfile",
-            "tempfile.mktemp is insecure; use mkstemp or NamedTemporaryFile",
-            Vec::new(),
-        ),
-        ("os", "system" | "popen") => sink.push(
-            range,
-            Severity::WeakWarning,
-            "PySecurityOsSystem",
-            format!("os.{name} runs a shell; prefer subprocess.run with a list of arguments"),
-            Vec::new(),
-        ),
-        _ => {}
     }
-    for a in &args {
-        if let ast::AnyArg::Keyword(k) = a {
-            if let Some(v) = k.value() {
-                check_secret(&k.name_text(), &v, sink);
-            }
-        }
+    if django
+        && ((name == "DEBUG" && value.syntax().text().to_string() == "True")
+            || (name == "ALLOWED_HOSTS"
+                && value
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::StringExpr::cast)
+                    .any(|s| s.value() == "*")))
+    {
+        sink.push(
+            value.text_range(),
+            Severity::WeakWarning,
+            "PySecurityDjango",
+            format!("Unsafe Django {name} setting for production"),
+            Vec::new(),
+        );
     }
+}
+
+fn django_context(file: &FileInfo) -> bool {
+    file.path
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .is_some_and(|n| n == "settings" || n.starts_with("settings_"))
+        || file
+            .parse
+            .syntax_node()
+            .descendants()
+            .take(10000)
+            .filter_map(ast::ImportFromStmt::cast)
+            .any(|i| {
+                i.level() == 0
+                    && (i.module_path() == "django" || i.module_path().starts_with("django."))
+            })
 }
 
 fn check_secret(name: &str, value: &ast::Expr, sink: &mut Sink) {
@@ -202,13 +201,9 @@ fn check_secret(name: &str, value: &ast::Expr, sink: &mut Sink) {
     {
         return;
     }
-    let ast::Expr::String(s) = value.clone().unparen() else {
+    let Some(v) = calls::text(value) else {
         return;
     };
-    if s.is_bytes() {
-        return;
-    }
-    let v = s.value();
     let placeholder = v.trim().is_empty()
         || v.starts_with('<')
         || v.starts_with('{')

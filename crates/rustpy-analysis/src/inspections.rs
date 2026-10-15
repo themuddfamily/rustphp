@@ -329,7 +329,7 @@ pub fn inspect_cancellable(
     }
     if opts.security {
         token.check()?;
-        security::run(file, &mut sink);
+        security::run(&inf, file, opts, &mut sink);
     }
     if opts.naming {
         token.check()?;
