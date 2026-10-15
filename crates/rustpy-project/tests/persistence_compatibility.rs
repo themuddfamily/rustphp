@@ -32,7 +32,10 @@ fn copied_legacy_project_keeps_structure_and_run_configuration_formats() {
     assert_eq!(shared["excluded"], serde_json::json!(["vendor"]));
 
     let run_json = r#"{"configs":[{"name":"legacy tests","kind":{"type":"pytest","target":"tests","keywords":"fast"},"parameters":"-x","env":{"MODE":"test"}}],"selected":"legacy tests"}"#;
-    std::fs::write(RunConfigStore::path_for(new_root), run_json).unwrap();
+    // Exercise the actual pre-directory format, then verify canonical migration.
+    let legacy_runs = new_root.join(".rustpy/runConfigurations.json");
+    std::fs::write(&legacy_runs, run_json).unwrap();
+    assert!(!RunConfigStore::path_for(new_root).exists());
     let store = RunConfigStore::load(new_root);
     let cfg = store.selected_config().unwrap();
     assert_eq!(
@@ -45,5 +48,6 @@ fn copied_legacy_project_keeps_structure_and_run_configuration_formats() {
     assert!(cfg.env_files.is_empty());
     assert!(cfg.add_content_roots && cfg.add_source_roots);
     store.save(new_root).unwrap();
+    assert!(RunConfigStore::path_for(new_root).is_file());
     assert_eq!(RunConfigStore::load(new_root), store);
 }

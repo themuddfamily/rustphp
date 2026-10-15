@@ -171,7 +171,7 @@ pub fn read_manifest(root: &Path) -> Manifest {
     let pyproject = root.join("pyproject.toml");
     if let Ok(source) = std::fs::read_to_string(&pyproject) {
         out.sources.push(pyproject);
-        match source.parse::<toml::Value>() {
+        match toml::from_str::<toml::Value>(&source) {
             Ok(value) => {
                 if let Some(array) = value
                     .get("project")
@@ -208,7 +208,7 @@ pub fn read_manifest(root: &Path) -> Manifest {
     if let Ok(source) = std::fs::read_to_string(&pipfile) {
         out.sources.push(pipfile);
         out.manager = Manager::Pipenv;
-        match source.parse::<toml::Value>() {
+        match toml::from_str::<toml::Value>(&source) {
             Ok(value) => {
                 if let Some(table) = value.get("packages").and_then(toml::Value::as_table) {
                     dependency_table(&mut out, table);

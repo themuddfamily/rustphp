@@ -439,7 +439,11 @@ mod tests {
 
         b.appearance.theme = "Light".into();
         b.add_recent_project(Path::new("/p/b"));
-        b.trust_project(Path::new("/p/b"));
+        // Trust admission requires an existing canonical directory. Recent
+        // project history intentionally also retains unavailable project paths.
+        let trusted = dir.join("trusted-project-b");
+        std::fs::create_dir(&trusted).unwrap();
+        assert!(b.trust_project(&trusted));
         save_to(&path, &b, &mut base_b).unwrap();
 
         let (merged, _, _) = load_from(&path);
@@ -453,7 +457,10 @@ mod tests {
                 PathBuf::from("/p/old")
             ]
         );
-        assert_eq!(merged.trusted_projects, vec![PathBuf::from("/p/b")]);
+        assert_eq!(
+            merged.trusted_projects,
+            vec![std::fs::canonicalize(&trusted).unwrap()]
+        );
 
         // A saves again without new changes: B's values are not reverted.
         save_to(&path, &a, &mut base_a).unwrap();
