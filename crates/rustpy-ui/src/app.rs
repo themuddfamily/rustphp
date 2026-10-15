@@ -203,6 +203,7 @@ mod rename_framework_ui;
 mod run_launch;
 mod run_console;
 mod save_pipeline;
+mod save_actions_workflows;
 #[cfg(test)]
 mod save_pipeline_tests;
 mod save_synchronization;
@@ -5063,6 +5064,7 @@ impl IdeApp {
         path: PathBuf,
         revision: rustpy_core::vfs::ContentRevision,
         pre_save_text: &str,
+        disk_changed: bool,
     ) {
         self.snapshot_text(&path, pre_save_text, "Before Save");
         self.note_saved_history(&path);
@@ -5072,10 +5074,15 @@ impl IdeApp {
         self.publish_encoding_override(&path, written_encoding);
         self.persist_encoding_overrides();
         self.reconcile_document_markers();
-        self.run_file_watchers(&path);
-        if !self.safe_mode { self.test_panel.on_source_change(&path); }
-        if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
-            self.deploy.on_saved(&root, &path, true);
+        if disk_changed {
+            let actions = self.save_actions_apply(&path);
+            if actions && self.settings.save_actions.run_file_watchers { self.run_file_watchers(&path); }
+            if !self.safe_mode { self.test_panel.on_source_change(&path); }
+            if actions && self.settings.save_actions.upload {
+                if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+                    self.deploy.on_saved(&root, &path, true);
+                }
+            }
         }
         if let Some(project) = &mut self.project {
             project.git_refreshed = -100.0;

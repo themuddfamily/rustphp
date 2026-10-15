@@ -25,6 +25,7 @@ pub mod persist;
 pub mod profiler;
 pub mod python_style;
 pub mod save_synchronization;
+pub mod save_actions;
 pub mod scopes;
 pub mod sphinx;
 pub mod testing;
@@ -971,6 +972,7 @@ pub struct Settings {
     /// Opt-in clipboard stack analysis when the application regains focus.
     pub detect_clipboard_stack_traces: bool,
     pub save_synchronization: save_synchronization::SaveSynchronizationSettings,
+    pub save_actions: save_actions::Settings,
     pub vcs: VcsSettings,
     pub local_history: local_history::LocalHistorySettings,
     pub diff_merge: diff_merge::DiffMergeSettings,

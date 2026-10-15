@@ -480,7 +480,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 || old.semantic_highlighting != new.semantic_highlighting
         }
         SettingsPage::CodeStyle => {
-            old.code_style != new.code_style
+            old.save_actions != new.save_actions || old.code_style != new.code_style
                 || old.code_style_schemes != new.code_style_schemes
                 || old.copyright != new.copyright
                 || old.copyright_profiles != new.copyright_profiles
@@ -2595,6 +2595,7 @@ impl IdeApp {
         ui.checkbox(&mut cs.cleanup_on_save, "Code cleanup on save");
         ui.checkbox(&mut cs.show_reformat_dialog, "Show Reformat File dialog (Ctrl+Alt+L)");
         ui.add_space(8.0);
+        self.save_action_settings(ui);
         self.copyright_profiles_panel(ui);
     }
 

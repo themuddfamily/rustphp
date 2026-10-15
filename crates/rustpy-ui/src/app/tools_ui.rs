@@ -155,6 +155,7 @@ impl IdeApp {
 
     /// File Watchers: runs the enabled watchers whose pattern matches the saved file.
     pub(super) fn run_file_watchers(&mut self, path: &Path) {
+        if self.safe_mode { return; }
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

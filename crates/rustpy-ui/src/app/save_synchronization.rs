@@ -43,6 +43,7 @@ fn stamps(app: &IdeApp) -> Vec<Stamp> {
 }
 #[derive(Default)]
 pub(super) struct SaveSynchronization {
+    pub(super) automatic: bool,
     last_activity: Option<f64>,
     focused: bool,
     active: Option<rustpy_text::DocumentId>,
@@ -180,6 +181,7 @@ impl IdeApp {
             return;
         }
         let mut failure = None;
+        self.save_synchronization.automatic = true;
         for index in 0..self.tabs.len() {
             let tab = &self.tabs[index];
             if !tab.has_unsaved_changes()
@@ -206,6 +208,7 @@ impl IdeApp {
                 }
             }
         }
+        self.save_synchronization.automatic = false;
         if failure.is_some() {
             self.status = failure;
         }
